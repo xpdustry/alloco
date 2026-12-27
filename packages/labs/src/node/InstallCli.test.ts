@@ -10,7 +10,6 @@ import * as Commands from "@alloco/cli/Commands.ts";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import { freePort } from "@alloco/core/http/TestPorts.ts";
 import { EngineError } from "@alloco/runtime/engine/EngineErrors.ts";
-import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
@@ -18,6 +17,7 @@ import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { installCommand } from "@alloco/server/system/cli/InstallCommand.ts";
 import { layoutOf } from "@alloco/server/system/InstallSettings.ts";
+import * as TestUpdateRecord from "@alloco/server/system/TestUpdateRecord.ts";
 import { holdUpdaterLock } from "@alloco/server/system/UpdateParts.ts";
 import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
@@ -53,29 +53,6 @@ const SOCKET = "/run/containerd/containerd.sock";
 
 const decodeLaunch = Schema.decodeUnknownEffect(UpdateRecord.LaunchSettingsJson);
 const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
-const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(UpdateRecord.UpdateRecord));
-
-/** An `update.json` at `stage`. */
-const record = (stage: UpdateRecord.Stage) =>
-  encodeRecord({
-    updateId: "upd-1",
-    stage,
-    from: {
-      containerId: ContainerId.make("old-1"),
-      name: "alloco",
-      image: "sha256:old",
-      imageId: ImageId.make(`sha256:${"0".repeat(64)}`),
-      digest: null,
-    },
-    to: { image: PINNED, version: "0.1.0", digest: DIGEST },
-    imageId: IMAGE_ID,
-    settingsFile: "/srv/alloco/data/launch.json",
-    backup: null,
-    failure: null,
-    startedAt: 1,
-    updatedAt: 2,
-  });
-
 /** A server on 127.0.0.1:`port` until the scope closes. */
 const holding = (port: number) =>
   Effect.acquireRelease(
@@ -638,14 +615,12 @@ describe("alloco install", () => {
           expect(held, 1);
           assert.include(held.err, `using ${old}/updater.lock. Wait for it to finish.`);
 
-          const updateFile = `${old}/update.json`;
-          const running = yield* record("running");
-          yield* fs.writeFileString(updateFile, running);
+          yield* TestUpdateRecord.put(old, "running");
           const updating = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
           expect(updating, 1);
-          assert.include(updating.err, `Update stage is running in ${old}/update.json`);
+          assert.include(updating.err, `The update in ${old} is running`);
           assert.deepStrictEqual(w.control.calls(), []);
-          yield* fs.remove(updateFile);
+          yield* UpdateRecord.removeMarker(old);
 
           // An update swapped in before the locks runs from where they do not reach.
           let inspected = 0;
@@ -1033,22 +1008,20 @@ describe("alloco install", () => {
       Effect.fn(function* (w) {
         const fs = yield* FileSystem.FileSystem;
         yield* fs.makeDirectory(`${w.root}/data`);
-        const updateFile = `${w.root}/data/update.json`;
-        const rollingBack = yield* record("rolling_back");
-        yield* fs.writeFileString(updateFile, rollingBack);
+        const dataDir = `${w.root}/data`;
+        yield* TestUpdateRecord.put(dataDir, "rolling_back");
         const underWay = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
         expect(underWay, 1);
-        assert.include(underWay.err, "Update stage is rolling_back");
+        assert.include(underWay.err, "is rolling_back");
         const dry = yield* w.alloco(["--image", IMAGE, "--reconfigure", "--dry-run"]);
         expect(dry, 1);
-        assert.include(dry.err, "Update stage is rolling_back");
-        yield* fs.writeFileString(updateFile, '{"stage":"done"}');
+        assert.include(dry.err, "is rolling_back");
+        yield* fs.writeFileString(`${dataDir}/update.running.json`, "{}");
         const unreadable = yield* w.alloco(["--image", IMAGE]);
         expect(unreadable, 1);
-        assert.include(unreadable.err, "Cannot read the update record");
+        assert.include(unreadable.err, "update.running.json is unreadable");
         assert.deepStrictEqual(w.control.calls(), []);
-        const rolledBack = yield* record("rolled_back");
-        yield* fs.writeFileString(updateFile, rolledBack);
+        yield* TestUpdateRecord.put(dataDir, "rolled_back");
         const finished = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
         expect(finished, 0);
         assert.include(finished.err, "update record: rolled_back");

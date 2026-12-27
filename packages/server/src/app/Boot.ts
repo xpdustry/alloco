@@ -283,10 +283,10 @@ const Announce = Layer.effectDiscard(
       Effect.option,
       Effect.map(Option.flatten),
     );
-    // Log rollback details even while awaiting_previous because the previous node boots before the updater records rolled_back.
+    // The previous node boots before the update is over.
     if (
       Option.isSome(update) &&
-      (update.value.stage === "rolled_back" || update.value.stage === "awaiting_previous")
+      (update.value.stage === "rolled_back" || update.value.stage === "rolling_back")
     ) {
       yield* Effect.logWarning("update.rolled_back").pipe(
         Effect.annotateLogs({

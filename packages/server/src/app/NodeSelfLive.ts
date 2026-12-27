@@ -48,7 +48,7 @@ export const layer = (options: {
         lastUpdate: UpdateRecord.read(options.dataDir).pipe(
           Effect.mapBoth({
             onSuccess: Option.map((record) => ({
-              kind: record.kind ?? "update",
+              kind: record.kind,
               stage: record.stage,
               version: record.to.version,
               failure: record.failure,

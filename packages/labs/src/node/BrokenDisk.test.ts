@@ -65,9 +65,14 @@ const flakey = Effect.fn("flakey")(function* (dir: string) {
   };
 });
 
-it.effect(
-  "takes no change after a `done` the disk lost, and a resume after the power cut ends on the new release",
-  (ctx) =>
+// As it says how the update ended, the file is synced first, and the directory after the rename.
+// The first sync also takes with it that the copy of the database was removed just before.
+it.effect.each([
+  { broken: "file", at: 1, next: "either" },
+  { broken: "directory", at: 2, next: "on" },
+])(
+  "takes no change when the disk breaks at the sync of the $broken, and a resume after the power cut ends it",
+  ({ at: nth, next }, ctx) =>
     Effect.gen(function* () {
       const isMissing = yield* Effect.isFailure(
         Effect.try({
@@ -90,23 +95,23 @@ it.effect(
         const breaking = Host.of({
           ...host,
           writeFileAt: (root, relPath, content, options) => {
-            // The file is synced first, and the directory after the rename.
-            if (new TextDecoder().decode(content).includes('"stage":"done"')) syncs = 2;
+            if (new TextDecoder().decode(content).includes('"stage":"done"')) syncs = nth;
             return host.writeFileAt(root, relPath, content, options);
           },
         });
         // The world was made without an fsync, unlike a node.
         run("sync", "--file-system", at);
         const exit = yield* TestUpdater.runOnce().pipe(Effect.provideService(Host, breaking));
-        assert.include(String(exit), UpdateRecord.DISK_ADVICE);
+        // What `alloco` adds the advice for the disk to.
+        assert.match(String(exit), /EIO|EROFS/u);
         yield* TestUpdater.recordedAt("done");
         const isHeld = yield* UpdateRecord.unsettled(node.dataDir);
         assert.isTrue(isHeld, "the node refuses changes");
 
         yield* powerCut;
         const lost = yield* UpdateRecord.read(node.dataDir);
-        assert.strictEqual(Option.getOrUndefined(lost)?.stage, "running", "the disk lost `done`");
-        yield* TestUpdater.finishes(TestUpdater.runOnce({ target: undefined }), "done");
+        assert.strictEqual(Option.getOrUndefined(lost)?.next, next);
+        yield* TestUpdater.finishes(TestUpdater.resumeOnce(), "done");
         yield* TestUpdater.swapped;
         const isStillHeld = yield* UpdateRecord.unsettled(node.dataDir);
         assert.isFalse(isStillHeld);

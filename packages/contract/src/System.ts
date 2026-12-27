@@ -401,13 +401,12 @@ export type SystemLogsResponse = typeof SystemLogsResponse.Type;
 export const SystemUpdateStage = Schema.Literals([
   "running",
   "rolling_back",
-  "awaiting_previous",
   "done",
   "rolled_back",
 ]).annotate({
   identifier: "SystemUpdateStage",
   description:
-    "Updater lifecycle stage. `running`: installing and verifying the candidate. `rolling_back` and `awaiting_previous`: restoring the previous release after failure. `done` and `rolled_back` are terminal.",
+    "Updater lifecycle stage. `running`: installing and verifying the candidate. `rolling_back`: restoring the previous release after failure. `done` and `rolled_back` are terminal.",
 });
 export type SystemUpdateStage = typeof SystemUpdateStage.Type;
 
@@ -448,6 +447,10 @@ export type SystemRelease = typeof SystemRelease.Type;
 
 export const HostCommands = Schema.Struct({
   resume: Schema.String.annotate({ description: "Resumes an interrupted update or restart." }),
+  resumeBack: Schema.String.annotate({
+    description:
+      "Goes back to how the node ran before it instead. Absent when that is not possible.",
+  }).pipe(Schema.optionalKey),
   updaterLog: Schema.String.annotate({ description: "Prints what the last updater wrote." }),
 }).annotate({
   identifier: "HostCommands",

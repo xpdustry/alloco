@@ -8,8 +8,8 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
@@ -18,6 +18,7 @@ import * as BootGuard from "./BootGuard.ts";
 import {
   crashes,
   finishes,
+  goesOn,
   layerFrom,
   marked,
   PREVIOUS,
@@ -29,7 +30,6 @@ import {
   UPDATE_ID,
   UpdateWorld,
 } from "./TestUpdater.ts";
-import { sha256Of } from "./UpdateParts.ts";
 import type * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -41,11 +41,10 @@ import * as UpdateRecord from "./UpdateRecord.ts";
 const fenced = Effect.gen(function* () {
   const containers = yield* FakeSelfContainersControl;
   assert.isAtMost(containers.all().filter((container) => container.running).length, 1);
-  const { dataDir } = yield* UpdateWorld;
-  const record = yield* UpdateRecord.read(dataDir);
-  if (Option.isNone(record)) return;
-  const { stage } = record.value;
-  if (UpdateRecord.isFinal(stage)) {
+  const record = yield* (yield* UpdateWorld).recordNow;
+  if (record === undefined) return;
+  const { stage } = record;
+  if (stage === "done" || stage === "rolled_back") {
     const ticket = UpdateRecord.ticketOf(UPDATE_ID, stage === "done" ? "candidate" : "previous");
     const node = containers.byName("alloco");
     assert.isTrue(node?.running, `${stage} is never recorded without its node running`);
@@ -53,7 +52,7 @@ const fenced = Effect.gen(function* () {
     return;
   }
   const boots = [undefined, UPDATE_ID, PREVIOUS].filter(
-    (ticket) => BootGuard.refusal(record.value, ticket) === undefined,
+    (ticket) => BootGuard.refusal(record, ticket) === undefined,
   );
   assert.notInclude(boots, undefined, stage);
   assert.isAtMost(boots.length, 1, stage);
@@ -76,12 +75,12 @@ const worldFrom =
 
 /**
  * Counts the calls a clean run makes, then, in a fresh world for each, lets the updater's
- * process die at that one call and runs the same command again.
+ * process die at that one call and goes on.
  */
 const sweep = Effect.fn("sweep")(function* <E>(
   arrange: (node: typeof UpdateWorld.Service) => void,
   final: UpdateRecord.Stage,
-  settled: (record: UpdateRecord.UpdateRecord, original: string) => Effect.Effect<void, E, Inside>,
+  settled: Effect.Effect<void, E, Inside>,
   change: Partial<Updater.RunOptions> = {},
 ) {
   const from = yield* template;
@@ -104,14 +103,12 @@ const sweep = Effect.fn("sweep")(function* <E>(
         Effect.gen(function* () {
           const node = yield* UpdateWorld;
           arrange(node);
-          const original = yield* sha256Of(`${node.dataDir}/alloco.db`);
           node.script.dieAtCall = call;
           yield* crashes(runOnce(change));
           node.script.dieAtCall = undefined;
           yield* fenced;
           yield* marked;
-          const record = yield* finishes(runOnce(change), final);
-          yield* settled(record, original);
+          yield* settled;
           yield* locksFree;
         }),
       ).pipe(
@@ -128,14 +125,14 @@ describe("Updater crash sweep", () => {
     sweep(
       () => undefined,
       "done",
-      Effect.fnUntraced(function* (record, original) {
+      Effect.gen(function* () {
+        yield* finishes(goesOn(), "done");
         yield* swapped;
         const containers = yield* FakeSelfContainersControl;
         assert.lengthOf(
           containers.calls().filter((call) => call === "create:alloco"),
           1,
         );
-        assert.strictEqual(record.backup?.database, original);
       }),
     ).pipe(Effect.provide(TestStore.platform)),
   );
@@ -146,12 +143,25 @@ describe("Updater crash sweep", () => {
         node.script.newNode = "down";
       },
       "rolled_back",
-      Effect.fnUntraced(function* (record, original) {
-        yield* restored(record);
-        assert.strictEqual(record.backup?.database, original);
-      }),
+      Effect.andThen(finishes(goesOn({ deadlineSeconds: 3 }), "rolled_back"), restored),
       // Still several polls and an expired deadline, with fewer identical poll calls to crash at.
       { deadlineSeconds: 3 },
+    ).pipe(Effect.provide(TestStore.platform)),
+  );
+
+  it.effect("goes back after a crash at any one call, until the new release is accepted", () =>
+    sweep(
+      () => undefined,
+      "done",
+      Effect.gen(function* () {
+        const left = yield* (yield* UpdateWorld).recordNow;
+        const exit = yield* goesOn({ back: true });
+        if (left?.next === "either") return yield* restored;
+        // It never began, so it does now. Or it was accepted, so only the way on is left.
+        assert.strictEqual(Exit.isFailure(exit), left?.next === "on");
+        yield* finishes(goesOn(), "done");
+        yield* swapped;
+      }),
     ).pipe(Effect.provide(TestStore.platform)),
   );
 

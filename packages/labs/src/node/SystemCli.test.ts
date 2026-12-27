@@ -303,19 +303,6 @@ describe("alloco update", () => {
       ];
       const bad = yield* update(["update", "run", "--data-dir", dataDir, "--target-image", "x"]);
       assert.strictEqual(bad.code, 2);
-      const done = yield* update([
-        "update",
-        "run",
-        "--data-dir",
-        dataDir,
-        "--update-id",
-        "u1",
-        ...target,
-      ]);
-      assert.strictEqual(done.code, 0, done.err);
-      assert.match(done.out, /^stage\s+done$/mu);
-      const status = yield* expect(0, ["update", "status", "--data-dir", dataDir, "--json"]);
-      assert.include(status.out, '"stage": "done"');
       world.script.newNode = "down";
       const failed = yield* update([
         "update",
@@ -330,13 +317,27 @@ describe("alloco update", () => {
       ]);
       assert.strictEqual(failed.code, 1);
       assert.include(failed.err, "update u2 rolled back");
+      world.script.newNode = "ready";
+      const done = yield* update([
+        "update",
+        "run",
+        "--data-dir",
+        dataDir,
+        "--update-id",
+        "u1",
+        ...target,
+      ]);
+      assert.strictEqual(done.code, 0, done.err);
+      assert.match(done.out, /^stage\s+done$/mu);
+      const status = yield* expect(0, ["update", "status", "--data-dir", dataDir, "--json"]);
+      assert.include(status.out, '"stage": "done"');
     }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 
   /** Runs an update that dies once its pre-update copies are durable. */
   const interrupted = Effect.gen(function* () {
     const world = yield* TestUpdater.UpdateWorld;
-    world.script.dieAfterRecording = (record) => record.backup !== null;
+    world.script.dieAfterRecording = ({ isCopied }) => isCopied;
     yield* TestUpdater.crashes(TestUpdater.runOnce());
     world.script.dieAfterRecording = undefined;
     return yield* TestUpdater.recordedAt("running");
@@ -355,21 +356,11 @@ describe("alloco update", () => {
       assert.strictEqual(unknown.code, 2, "resume takes no target");
       const done = yield* update(resume);
       assert.strictEqual(done.code, 0, done.err);
-      assert.include(done.err, "its database from before the update");
       assert.match(done.out, /^stage\s+done$/mu);
       yield* TestUpdater.swapped;
       const again = yield* update(resume);
-      assert.strictEqual(again.code, 0, again.err);
-      assert.include(again.err, "already finished: nothing to resume");
-      // As left by an updater that ended before it removed its copy: the node takes no changes.
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.writeFileString(`${dataDir}/update.alloco.db`, "");
-      const held = yield* expect(0, ["update", "status", "--data-dir", dataDir]);
-      assert.include(held.out, "alloco update resume");
-      const last = yield* update(resume);
-      assert.strictEqual(last.code, 0, last.err);
-      assert.include(last.err, "finishing update");
-      yield* TestUpdater.swapped;
+      assert.strictEqual(again.code, 1);
+      assert.include(again.err, "Nothing to resume");
     }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 
@@ -401,8 +392,8 @@ describe("alloco update", () => {
       const back = yield* update(argv);
       assert.strictEqual(back.code, 1);
       assert.include(back.err, "rolled back");
-      const record = yield* TestUpdater.recordedAt("rolled_back");
-      yield* TestUpdater.restored(record);
+      yield* TestUpdater.recordedAt("rolled_back");
+      yield* TestUpdater.restored;
     }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 
@@ -424,21 +415,17 @@ describe("alloco update", () => {
       }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 
-  it.effect("resumes when the updater container the node started is started again", () =>
+  it.effect("prints the command for the host on a line of its own", () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const { dataDir } = yield* TestUpdater.UpdateWorld;
-      const update = yield* scripted;
-      const left = yield* interrupted;
-      const manifest = `${dataDir}/${SelfUpdate.MANIFEST_FILE}`;
+      const fs = yield* FileSystem.FileSystem;
       yield* fs.writeFileString(
-        manifest,
-        `{"version": "${left.to.version}", "images": {"alloco": "${left.to.image}"}}`,
+        `${dataDir}/update.json`,
+        `{"updateId":"u","stage":"running","to":{"version":"0.1.0"},"failure":null,"updatedAt":1}`,
       );
-      const argv = ["update", "run", "--manifest", manifest, "--data-dir", dataDir];
-      const done = yield* update([...argv, "--update-id", left.updateId]);
-      assert.strictEqual(done.code, 0, done.err);
-      yield* TestUpdater.swapped;
+      const refused = yield* (yield* scripted)(["update", "resume", "--data-dir", dataDir]);
+      assert.strictEqual(refused.code, 1);
+      assert.match(refused.err, /^ {2}chmod \+x \S+\/alloco\.before-update && /mu);
     }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 
@@ -585,7 +572,7 @@ describe("alloco update", () => {
       assert.include(launch, builder);
       const status = yield* expect(0, ["update", "status", "--data-dir", world.dataDir, "--json"]);
       assert.include(status.out, '"stage": "done"');
-      assert.include(status.out, `"digest": "${TestUpdater.TARGET.digest}"`);
+      assert.include(status.out, `"version": "${TestUpdater.TARGET.version}"`);
     }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 

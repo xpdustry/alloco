@@ -38,18 +38,18 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import { Conflict, type NotFound, type StoreFailure } from "#store/StoreErrors.ts";
 
+import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
 import * as Manifest from "./Manifest.ts";
 import * as Releases from "./Releases.ts";
 import { UpdaterUnavailable } from "./SystemErrors.ts";
-import { LAUNCH_FILE } from "./UpdateParts.ts";
+import { LAUNCH_FILE, VERSION_LABEL } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 export const UPDATER_NAME = "alloco-updater";
 /** Marks the sibling this node started, carrying its update ID, so a leftover is ours to remove. */
 export const UPDATER_LABEL = "alloco.updater";
 export const MANIFEST_FILE = "update-manifest.json";
-const VERSION_LABEL = "org.opencontainers.image.version";
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const MAX_LAUNCH_BYTES = 1024 * 1024;
 
@@ -167,12 +167,17 @@ export const updaterSpec = (
   };
 };
 
-const hostCommandsOf = ({ env }: UpdateRecord.LaunchSettings): Wire.HostCommands | null => {
+const hostCommandsOf = (
+  { env }: UpdateRecord.LaunchSettings,
+  next: UpdateRecord.Next,
+): Wire.HostCommands | null => {
   const dataDir = env["ALLOCO_DATA_DIR"];
   if (dataDir === undefined) return null;
   const alloco = InstallSettings.hostCommandOf(dataDir);
+  const resume = `${alloco} update resume`;
   return {
-    resume: `${alloco} update resume`,
+    resume: next === "before" ? HostBinary.finishBefore(dataDir) : resume,
+    ...(next === "either" ? { resumeBack: `${resume} --back` } : {}),
     updaterLog: `${alloco} node logs ${UPDATER_NAME}`,
   };
 };
@@ -185,7 +190,7 @@ const UNMANAGED = unmanaged("update");
 
 const recordOf = (record: UpdateRecord.UpdateRecord): Wire.SystemUpdateRecord => ({
   updateId: record.updateId,
-  kind: record.kind ?? "update",
+  kind: record.kind,
   stage: record.stage,
   targetVersion: record.to.version,
   failure: record.failure,
@@ -241,21 +246,16 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
 
   const record = (dir: string) => Effect.provideService(UpdateRecord.read(dir), Host, host);
 
-  const isSettled = (dir: string, last: UpdateRecord.UpdateRecord) =>
-    Effect.provideService(UpdateRecord.isSettled(dir, last), Host, host);
+  const isUnfinished = ({ next }: UpdateRecord.UpdateRecord) => next !== "none";
 
-  /** The last update or restart, unless it is settled. */
+  /** The last update or restart, unless it is over. */
   const unfinished =
     dataDir === undefined
       ? Effect.succeedNone
-      : Effect.gen(function* () {
-          const last = yield* record(dataDir);
-          if (Option.isNone(last)) return last;
-          return (yield* isSettled(dataDir, last.value)) ? Option.none() : last;
-        });
+      : Effect.map(record(dataDir), Option.filter(isUnfinished));
 
   const settling: Shape["settling"] = unfinished.pipe(
-    Effect.map(Option.map((last): Settling => last.kind ?? "update")),
+    Effect.map(Option.map((last): Settling => last.kind)),
     Effect.catch((error) =>
       Effect.succeedSome<Settling>(error.isDiskError ? "disk" : "unreadable"),
     ),
@@ -281,15 +281,13 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     }).pipe(Effect.catch((error) => Effect.succeed(`containerd is unreachable: ${error.message}`)));
     const sibling = yield* updater.pipe(Effect.orElseSucceed(Option.none));
     const siblingRunning = Option.exists(sibling, (found) => found.running);
-    const unsettled =
-      dataDir !== undefined && Option.isSome(last) && !(yield* isSettled(dataDir, last.value));
     const release = yield* Ref.get(checked);
     const status: Wire.SystemUpdateStatus = {
       version: VERSION,
       supported: reason === null,
       unsupportedReason: reason,
       inProgress: siblingRunning,
-      needsRecovery: unsettled && !siblingRunning,
+      needsRecovery: Option.exists(last, isUnfinished) && !siblingRunning,
       record: Option.getOrNull(Option.map(last, recordOf)),
       available: Option.getOrNull(
         Option.map(release, (found) => ({
@@ -301,7 +299,10 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           upToDate: Releases.isUpToDate(found, running),
         })),
       ),
-      hostCommands: typeof settings === "string" ? null : hostCommandsOf(settings),
+      hostCommands:
+        typeof settings === "string"
+          ? null
+          : hostCommandsOf(settings, Option.isSome(last) ? last.value.next : "none"),
     };
     return status;
   });
@@ -403,6 +404,40 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     }
   });
 
+  /**
+   * The image the node container runs, as the updater pins it: by the digest it was installed by
+   * when the image still carries it, else by its ID.
+   */
+  const runningImage = Effect.fn("SelfUpdate.runningImage")(function* (
+    settings: UpdateRecord.LaunchSettings,
+  ) {
+    const node = yield* containers.inspect(settings.name).pipe(Effect.mapError(engineDown));
+    if (Option.isNone(node) || !node.value.running) {
+      return yield* conflict("update_unsupported")(
+        `Container ${settings.name} is not running, so the updater cannot replace it.`,
+      );
+    }
+    const image = yield* containers.inspectImage(node.value.imageId).pipe(
+      Effect.mapError(engineDown),
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(
+              UpdaterUnavailable.make({
+                detail: `The image ${node.value.imageId} the node runs is gone from containerd.`,
+              }),
+            ),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+    const claimed = node.value.env["ALLOCO_IMAGE_DIGEST"] ?? running.digest;
+    const pinned =
+      claimed !== undefined &&
+      (image.id === claimed || image.repoDigests.some((ref) => ref.endsWith(`@${claimed}`)));
+    return { id: image.id, digest: pinned ? claimed : image.id };
+  });
+
   const prepareUpdater = Effect.fn("SelfUpdate.prepareUpdater")(function* (
     dir: string,
     settings: UpdateRecord.LaunchSettings,
@@ -410,9 +445,11 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   ) {
     yield* refuseRunning;
     yield* refuseBusy;
-    const image = yield* releaseImage(release);
+    yield* releaseImage(release);
+    // The node's own release updates it, so an updater never meets a node it was not made for.
+    const { id } = yield* runningImage(settings);
     const updateId = yield* Ids.unprefixed();
-    const spec = updaterSpec(settings, image.id, updateId);
+    const spec = updaterSpec(settings, id, updateId);
     if (typeof spec === "string") return yield* conflict("update_unsupported")(spec);
     yield* dropLeftover;
     const text = yield* Effect.orDie(Manifest.encode(release.manifest));
@@ -456,7 +493,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     );
     if (Option.exists(Option.flatten(found), ({ running }) => running)) return;
     const begun = Option.filter(Option.flatten(last), (update) => update.updateId === updateId);
-    if (Option.exists(begun, ({ stage }) => UpdateRecord.isFinal(stage))) return;
+    if (Option.exists(begun, ({ next }) => next === "none")) return;
     const isKnown = Option.isSome(found) && Option.isSome(last) && Option.isNone(begun);
     return yield* UpdaterUnavailable.make({
       detail: isKnown
@@ -524,40 +561,6 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
         return started;
       }),
     );
-  });
-
-  /**
-   * The image the node container runs, as the updater pins it: by the digest it was installed by
-   * when the image still carries it, else by its ID.
-   */
-  const runningImage = Effect.fn("SelfUpdate.runningImage")(function* (
-    settings: UpdateRecord.LaunchSettings,
-  ) {
-    const node = yield* containers.inspect(settings.name).pipe(Effect.mapError(engineDown));
-    if (Option.isNone(node) || !node.value.running) {
-      return yield* conflict("update_unsupported")(
-        `Container ${settings.name} is not running, so the updater cannot replace it.`,
-      );
-    }
-    const image = yield* containers.inspectImage(node.value.imageId).pipe(
-      Effect.mapError(engineDown),
-      Effect.flatMap(
-        Option.match({
-          onNone: () =>
-            Effect.fail(
-              UpdaterUnavailable.make({
-                detail: `The image ${node.value.imageId} the node runs is gone from containerd.`,
-              }),
-            ),
-          onSome: Effect.succeed,
-        }),
-      ),
-    );
-    const claimed = node.value.env["ALLOCO_IMAGE_DIGEST"] ?? running.digest;
-    const pinned =
-      claimed !== undefined &&
-      (image.id === claimed || image.repoDigests.some((ref) => ref.endsWith(`@${claimed}`)));
-    return { id: image.id, digest: pinned ? claimed : image.id };
   });
 
   const restartable: Shape["restartable"] = Effect.gen(function* () {

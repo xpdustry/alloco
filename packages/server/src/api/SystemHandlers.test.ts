@@ -469,7 +469,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           assert.strictEqual(checked.status, 200);
 
           // The previous node a rollback starts again waits too, until the record is final.
-          yield* recordAt("awaiting_previous");
+          yield* recordAt("rolling_back");
           const previous = yield* change();
           settling(previous, "an update");
           // A record no one can read could be either: say how to recover, not to wait.

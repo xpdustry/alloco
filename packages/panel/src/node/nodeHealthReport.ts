@@ -22,7 +22,6 @@ export const HEALTH_LOOKS = {
 const UPDATED: Readonly<Record<System.SystemUpdateStage, string>> = {
   running: "Updating to",
   rolling_back: "Rolling back the update to",
-  awaiting_previous: "Restoring the release before",
   rolled_back: "Rolled back the update to",
   done: "Updated to",
 };
@@ -30,7 +29,6 @@ const UPDATED: Readonly<Record<System.SystemUpdateStage, string>> = {
 const RESTARTED: Readonly<Record<System.SystemUpdateStage, string>> = {
   running: "Restarting Alloco",
   rolling_back: "Rolling back the restart",
-  awaiting_previous: "Bringing Alloco back as it ran before the restart",
   rolled_back: "Rolled back the restart",
   done: "Restarted Alloco",
 };

@@ -51,11 +51,12 @@ export const refuse = (step: string, detail: string) =>
 export const undecided = (step: string, detail: string) =>
   Effect.fail(UpdateStepFailed.make({ step, detail, undecided: true }));
 
-/** The output of the release that failed in an update, beside the nodes' logs: its container is gone. */
-export const failedLogOf = ({ logDir }: LaunchSettings, updateId: string) =>
-  `${logDir}/alloco-failed-${encodeURIComponent(updateId)}.log`;
+/** The output of the last release that failed in an update, beside the nodes' logs. */
+export const failedLogOf = ({ logDir }: LaunchSettings) => `${logDir}/alloco-failed.log`;
 /** Container label carrying the update ticket so reruns identify updater-owned containers. */
 export const UPDATE_LABEL = "alloco.update";
+/** What an image of alloco names its release in. */
+export const VERSION_LABEL = "org.opencontainers.image.version";
 export const DATABASE = "alloco.db";
 export const LAUNCH_FILE = "launch.json";
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });

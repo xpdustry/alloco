@@ -1,6 +1,4 @@
 import { Access, FileMode, ShortIds } from "@alloco/contract";
-import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
-import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { HostFsError, QuotaUnavailable } from "@alloco/runtime/host/HostErrors.ts";
@@ -28,6 +26,7 @@ import * as Doctor from "./Doctor.ts";
 import { storageHeadroom } from "./HostChecks.ts";
 import * as Recovery from "./Recovery.ts";
 import { PERSON_ID, seeded, sessionsOpen, USERNAME, withDatabase, yields } from "./TestRecovery.ts";
+import * as TestUpdateRecord from "./TestUpdateRecord.ts";
 import { holdUpdaterLock, sha256Of } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -52,25 +51,8 @@ const decodePerson = Schema.decodeUnknownEffect(
   ),
 );
 
-/** One update's record, at `stage`. */
-const record = (stage: UpdateRecord.Stage): UpdateRecord.UpdateRecord => ({
-  updateId: "upd-1",
-  stage,
-  from: {
-    containerId: ContainerId.make("old"),
-    name: "alloco",
-    image: "img@sha256:old",
-    imageId: ImageId.make(`sha256:${"0".repeat(64)}`),
-    digest: null,
-  },
-  to: { image: "img@sha256:new", version: "0.1.0", digest: "sha256:new" },
-  imageId: ImageId.make(`sha256:${"a".repeat(64)}`),
-  settingsFile: "/data/launch.json",
-  backup: null,
-  failure: null,
-  startedAt: 1,
-  updatedAt: 1,
-});
+const put = (dataDir: string, stage: UpdateRecord.Stage, updateId = "upd-1") =>
+  TestUpdateRecord.put(dataDir, stage, { updateId });
 
 describe("recover reset-password", () => {
   it.effect(
@@ -169,18 +151,18 @@ describe("recover reset-password", () => {
         username: USERNAME,
         password: Redacted.make("whatever"),
       });
-      yield* UpdateRecord.write(dataDir, record("running"));
-      yield* refusal(reset, `move ${dataDir}/update.json aside and run this again`);
+      yield* put(dataDir, "running");
+      yield* refusal(
+        reset,
+        `move update.running.json and update.json out of ${dataDir} and run this again`,
+      );
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
       const fs = yield* FileSystem.FileSystem;
       yield* fs.writeFileString(`${dataDir}/${UpdateRecord.DATABASE_COPY}`, "");
-      yield* UpdateRecord.write(dataDir, {
-        ...record("done"),
-        backup: { database: "0", settings: "0" },
-      });
+      yield* put(dataDir, "done");
       yield* refusal(reset, "Run `alloco update resume` to finish it first");
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
-      yield* UpdateRecord.write(dataDir, record("rolled_back"));
+      yield* put(dataDir, "rolled_back");
       yield* reset;
       yield* yields(sessionsOpen(dataDir), 0);
     }).pipe(Effect.scoped, Effect.provide(platform)),
@@ -568,14 +550,14 @@ describe("recover restore-db", () => {
       yield* Effect.scoped(
         Effect.andThen(holdUpdaterLock(dataDir), refusal(restore, "using " + dataDir)),
       );
-      for (const stage of ["running", "rolling_back", "awaiting_previous"] as const) {
-        yield* UpdateRecord.write(dataDir, record(stage));
+      for (const stage of ["running", "rolling_back"] as const) {
+        yield* put(dataDir, stage);
         yield* refusal(restore, `Update upd-1 is ${stage}`);
       }
-      yield* fs.writeFileString(`${dataDir}/update.json`, "{");
+      yield* fs.writeFileString(`${dataDir}/update.running.json`, "{");
       yield* refusal(restore, "is unreadable");
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
-      yield* UpdateRecord.write(dataDir, record("done"));
+      yield* put(dataDir, "done");
       yield* restore;
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
@@ -869,7 +851,7 @@ describe("recover doctor", () => {
         `${dataDir}/master.key`,
         FileMode.of({ owner: { r: true, w: true }, group: { r: true } }),
       );
-      yield* UpdateRecord.write(dataDir, { ...record("running"), updateId: "upd-stuck" });
+      yield* put(dataDir, "running", "upd-stuck");
       const report = yield* Effect.scoped(
         Effect.andThen(holdingLock(dataDir), Doctor.examine({ dataDir, backupsDir })),
       );
@@ -927,6 +909,15 @@ describe("recover doctor", () => {
 });
 
 describe("boot guard", () => {
+  const record = (stage: UpdateRecord.Stage): UpdateRecord.UpdateRecord => ({
+    updateId: "upd-1",
+    kind: "update",
+    stage,
+    to: { version: "0.1.0" },
+    failure: null,
+    updatedAt: 1,
+    next: "none",
+  });
   it("admits anyone without an update under way, and only its own container while one runs", () => {
     assert.isUndefined(BootGuard.refusal(undefined, undefined));
     for (const stage of ["done", "rolled_back"] as const) {
@@ -947,7 +938,7 @@ describe("boot guard", () => {
       const boot = (updateId: string | undefined) =>
         BootGuard.layer({ dataDir, updateId }).pipe(Layer.build, Effect.scoped);
       yield* boot(undefined);
-      yield* UpdateRecord.write(dataDir, record("running"));
+      yield* put(dataDir, "running");
       const refused = yield* Effect.flip(boot(undefined));
       assert.strictEqual(refused._tag, "BootRefused");
       yield* Effect.scoped(host.acquireStoreLock(`${dataDir}/store.lock`));

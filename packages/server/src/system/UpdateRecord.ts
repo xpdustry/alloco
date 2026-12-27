@@ -1,6 +1,12 @@
 /**
- * Persists `update.json` outside SQLite so boot can read it before opening the store.
- * Writes atomically via temp file, fsync, rename, and directory fsync.
+ * What an update leaves on disk, outside SQLite so that boot can read it before the store opens.
+ *
+ * `update.running.json` is there from before the old node stops until the update is over. While it
+ * is, the node takes no changes, and only the container it names may open the database. The copy
+ * of the database goes once a node was accepted: without it, nothing is ever put back.
+ *
+ * `update.json` says how the last update ended. Nothing is decided by it, except for an update
+ * that a release from before the marker runs: those keep all they know in it.
  */
 import { FileMode } from "@alloco/contract";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -10,6 +16,9 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+/** What `Marker` looks like. A release that changes it must refuse a newer one, as this does. */
+const FORMAT = 1;
+const MARKER = "update.running.json";
 const FILE = "update.json";
 export const DATABASE_COPY = "update.alloco.db";
 export const SETTINGS_COPY = "update.settings.json";
@@ -29,77 +38,79 @@ export type LaunchSettings = typeof LaunchSettings.Type;
 
 export const LaunchSettingsJson = Schema.fromJsonString(LaunchSettings);
 
-/**
- * Update lifecycle stages:
- * - `running`: swaps the old node for the candidate; only the candidate may boot.
- * - `rolling_back`: removes the candidate and restores pre-update copies; no node may boot.
- * - `awaiting_previous`: store holds the restored copy; only the recreated previous node may boot.
- * - `done` and `rolled_back`: terminal stages, written only after the active node answers ready.
- */
-export const Stage = Schema.Literals([
-  "running",
-  "rolling_back",
-  "awaiting_previous",
-  "done",
-  "rolled_back",
-]);
-export type Stage = typeof Stage.Type;
+export type Role = "candidate" | "previous";
 
-export const UpdateRecord = Schema.Struct({
+/**
+ * Builds the ticket stored in `ALLOCO_UPDATE_ID` and the `alloco.update` label so `BootGuard`
+ * admits only the container that the update made for `role`.
+ */
+export const ticketOf = (updateId: string, role: Role) =>
+  role === "candidate" ? updateId : `${updateId}.previous`;
+
+/** `restart` recreates the node with the image it ran, so settings that apply on restart do. */
+const Kind = Schema.Literals(["update", "restart"]);
+
+export const Marker = Schema.Struct({
+  format: Schema.Literal(FORMAT),
+  /** The release that wrote it. Every release can read this and `format`. */
+  release: Schema.NonEmptyString,
   updateId: Schema.NonEmptyString,
-  /** `restart` recreates the node with the image it ran, so settings that apply on restart do. */
-  kind: Schema.Literals(["update", "restart"]).pipe(Schema.optionalKey),
-  stage: Stage,
-  from: Schema.Struct({
-    containerId: ContainerId,
-    name: Schema.String,
-    image: Schema.String,
-    imageId: ImageId,
-    digest: Schema.NullOr(Schema.String),
-  }),
+  kind: Kind,
+  /** The one container that may open the database. The previous one: the update goes back. */
+  boots: Schema.Literals(["candidate", "previous"]),
+  oldId: ContainerId,
+  /** Made from the old image before the old node stops, and first started to go back. */
+  previousId: ContainerId,
+  previousDigest: Schema.NullOr(Schema.String),
+  imageId: ImageId,
   to: Schema.Struct({
-    image: Schema.NonEmptyString,
     version: Schema.NonEmptyString,
     digest: Schema.NonEmptyString,
     /** The release's gateway and builder images, set in the candidate's `launch.json`. */
     gatewayImage: Schema.NonEmptyString.pipe(Schema.optionalKey),
     builderImage: Schema.NonEmptyString.pipe(Schema.optionalKey),
   }),
-  imageId: ImageId,
-  settingsFile: Schema.NonEmptyString,
-  /**
-   * SHA-256 digests of the pre-update copies, which rollback verifies before restoring. `binary` is
-   * the host's `alloco`, absent when the update does not replace it.
-   */
-  backup: Schema.NullOr(
-    Schema.Struct({
-      database: Schema.String,
-      settings: Schema.String,
-      binary: Schema.String.pipe(Schema.optionalKey),
-    }),
-  ),
+  /** SHA-256 of the copies. Without them, the candidate was never started. */
+  copies: Schema.NullOr(Schema.Struct({ database: Schema.String, settings: Schema.String })),
   failure: Schema.NullOr(Schema.String),
-  /** Seconds a node has to answer ready, when the run that started the update set it. */
-  deadlineSeconds: Schema.Int.pipe(Schema.optionalKey),
-  startedAt: Schema.Int,
   updatedAt: Schema.Int,
 });
-export type UpdateRecord = typeof UpdateRecord.Type;
+export type Marker = typeof Marker.Type;
 
-export const isFinal = (stage: Stage) => stage === "done" || stage === "rolled_back";
+/** `done` and `rolled_back` name the node that stays. Only `next` says whether that is all. */
+const Stage = Schema.Literals(["running", "rolling_back", "done", "rolled_back"]);
+export type Stage = typeof Stage.Type;
 
-export type Role = "candidate" | "previous";
+const Last = Schema.Struct({
+  updateId: Schema.NonEmptyString,
+  kind: Kind.pipe(Schema.withDecodingDefaultKey(Effect.succeed("update" as const))),
+  /** Releases from before the marker also wrote `awaiting_previous`. */
+  stage: Schema.Union([Stage, Schema.Literal("awaiting_previous")]),
+  to: Schema.Struct({ version: Schema.NonEmptyString }),
+  failure: Schema.NullOr(Schema.String),
+  updatedAt: Schema.Int,
+});
 
 /**
- * Builds the ticket stored in `ALLOCO_UPDATE_ID` and the `alloco.update` label so `BootGuard`
- * admits only the container created for the active stage.
+ * Which way an update can go: `on` or `back` alone, or `either`. `before`: only the release before
+ * the marker can finish it. `none`: it is over.
  */
-export const ticketOf = (updateId: string, role: Role) =>
-  role === "candidate" ? updateId : `${updateId}.previous`;
+export type Next = "none" | "on" | "back" | "either" | "before";
 
-const RecordJson = Schema.fromJsonString(UpdateRecord);
-const decodeRecord = Schema.decodeUnknownEffect(RecordJson);
-const encodeRecord = Schema.encodeEffect(RecordJson);
+/** The last update, over or not. */
+export interface UpdateRecord extends Omit<typeof Last.Type, "stage"> {
+  readonly stage: Stage;
+  readonly next: Next;
+}
+
+const Head = Schema.Struct({ format: Schema.Int, release: Schema.String });
+const decodeHead = Schema.decodeUnknownEffect(Schema.fromJsonString(Head));
+const MarkerJson = Schema.fromJsonString(Marker);
+const decodeMarker = Schema.decodeUnknownEffect(MarkerJson);
+const encodeMarker = Schema.encodeEffect(MarkerJson);
+const LastJson = Schema.fromJsonString(Last);
+const decodeLast = Schema.decodeUnknownEffect(LastJson);
+const encodeLast = Schema.encodeEffect(LastJson);
 
 /** Once a filesystem has seen a disk error, only mounting it again brings it back. */
 export const DISK_ADVICE =
@@ -112,79 +123,134 @@ class UpdateRecordUnreadable extends Schema.TaggedError<UpdateRecordUnreadable>(
     detail: Schema.String,
     /** The disk did not give the file, which may be whole. */
     isDiskError: Schema.Boolean,
+    /** The later release that wrote the file, which is whole. */
+    newer: Schema.String.pipe(Schema.optionalKey),
   },
 ) {
   override get message() {
+    if (this.newer !== undefined) {
+      return `Alloco ${this.newer} began this update, and this alloco is too old to read it. Finish it with the alloco of ${this.newer}: \`alloco update resume\``;
+    }
     if (this.isDiskError) return `${this.path} cannot be read (${this.detail}). ${DISK_ADVICE}`;
     return `${this.path} is unreadable (${this.detail}); repair or remove it by hand before going on.`;
   }
 }
 
-export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
+const readText = Effect.fnUntraced(function* (dataDir: string, file: string) {
   const host = yield* Host;
-  const unreadable = (detail: string, isDiskError = false) =>
-    UpdateRecordUnreadable.make({ path: `${dataDir}/${FILE}`, detail, isDiskError });
-  const found = yield* host
-    .readFile(dataDir, FILE, { maxBytes: MAX_BYTES })
-    .pipe(
-      Effect.mapError((error) =>
-        unreadable(
-          error.message,
-          error._tag === "HostFsError" && !/\b(?:EACCES|EPERM)\b/u.test(error.detail),
-        ),
-      ),
-    );
-  if (Option.isNone(found)) return Option.none<UpdateRecord>();
-  const text = new TextDecoder().decode(found.value.content);
-  const record = yield* decodeRecord(text).pipe(
-    Effect.mapError((error) => unreadable(error.message)),
+  const found = yield* host.readFile(dataDir, file, { maxBytes: MAX_BYTES }).pipe(
+    Effect.mapError((error) =>
+      UpdateRecordUnreadable.make({
+        path: `${dataDir}/${file}`,
+        detail: error.message,
+        isDiskError: error._tag === "HostFsError" && !/\b(?:EACCES|EPERM)\b/u.test(error.detail),
+      }),
+    ),
   );
-  return Option.some(record);
+  return Option.map(found, ({ content }) => new TextDecoder().decode(content));
+});
+
+const unreadable = (path: string) => (error: { readonly message: string }) =>
+  UpdateRecordUnreadable.make({ path, detail: error.message, isDiskError: false });
+
+export const readMarker = Effect.fnUntraced(function* (dataDir: string) {
+  const path = `${dataDir}/${MARKER}`;
+  const text = yield* readText(dataDir, MARKER);
+  if (Option.isNone(text)) return Option.none<Marker>();
+  const { format, release } = yield* Effect.mapError(decodeHead(text.value), unreadable(path));
+  if (format > FORMAT) {
+    const detail = `format ${format}`;
+    return yield* UpdateRecordUnreadable.make({ path, detail, isDiskError: false, newer: release });
+  }
+  return yield* Effect.asSome(Effect.mapError(decodeMarker(text.value), unreadable(path)));
+});
+
+/** Whether the copy of the database is there. A disk that does not say so fails: it is no answer. */
+const hasCopy = Effect.fnUntraced(function* (dataDir: string) {
+  const host = yield* Host;
+  return yield* host.statPath(dataDir, DATABASE_COPY).pipe(
+    Effect.mapBoth({
+      onSuccess: Option.isSome,
+      onFailure: (error) =>
+        UpdateRecordUnreadable.make({
+          path: `${dataDir}/${DATABASE_COPY}`,
+          detail: error.message,
+          isDiskError: true,
+        }),
+    }),
+  );
 });
 
 /**
- * Whether nothing can roll the store back any more. Anyone can read `done` before it is on disk,
- * and a power cut then brings the unfinished record back. A second fsync does not tell: Linux
- * reports a failed one once, and the next succeeds with the rename still lost. The updater removes
- * its copy of the database only after its own fsync succeeded, so a copy that is gone does tell.
- * `rolled_back` may fall back to `awaiting_previous`, which restores nothing.
+ * Whether a node was accepted, the new one or the one before: the copies were made, and the one of
+ * the database is gone. Nothing may be put back any more.
  */
-export const isSettled = Effect.fn("UpdateRecord.isSettled")(function* (
+export const isAccepted = (dataDir: string, { copies }: Pick<Marker, "copies">) =>
+  copies === null ? Effect.succeed(false) : Effect.map(hasCopy(dataDir), (is) => !is);
+
+const nextOf = Effect.fnUntraced(function* (
   dataDir: string,
-  { stage, backup }: UpdateRecord,
-) {
-  if (stage !== "done" || backup === null) return isFinal(stage);
-  const host = yield* Host;
-  return yield* host.statPath(dataDir, DATABASE_COPY).pipe(
-    Effect.map(Option.isNone),
-    Effect.catch((error) =>
-      Effect.as(Effect.logWarning(`cannot tell whether ${DATABASE_COPY} is gone`, error), false),
-    ),
-  );
+  stage: (typeof Last.Type)["stage"],
+): Effect.fn.Return<Next, UpdateRecordUnreadable, Host> {
+  if (stage === "rolled_back") return "none";
+  if (stage !== "done") return "before";
+  return (yield* hasCopy(dataDir)) ? "on" : "none";
 });
 
-/** Returns true when an update is not settled or `update.json` is unreadable (matching `BootGuard`). */
+export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
+  const marker = yield* readMarker(dataDir);
+  if (Option.isSome(marker)) {
+    const { updateId, kind, boots, to, failure, updatedAt } = marker.value;
+    const shown = { updateId, kind, to: { version: to.version }, failure, updatedAt };
+    const way: Pick<UpdateRecord, "stage" | "next"> =
+      boots === "previous"
+        ? { stage: "rolling_back", next: "back" }
+        : (yield* isAccepted(dataDir, marker.value))
+          ? { stage: "done", next: "on" }
+          : { stage: "running", next: "either" };
+    return Option.some<UpdateRecord>({ ...shown, ...way });
+  }
+  const text = yield* readText(dataDir, FILE);
+  if (Option.isNone(text)) return Option.none<UpdateRecord>();
+  const last = yield* Effect.mapError(decodeLast(text.value), unreadable(`${dataDir}/${FILE}`));
+  const next = yield* nextOf(dataDir, last.stage);
+  const stage = last.stage === "awaiting_previous" ? "rolling_back" : last.stage;
+  return Option.some<UpdateRecord>({ ...last, stage, next });
+});
+
+/** Whether an update is not over, or cannot be read to tell (matching `BootGuard`). */
 export const unsettled = (dataDir: string) =>
   read(dataDir).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed(false),
-        onSome: (record) => Effect.map(isSettled(dataDir, record), (settled) => !settled),
-      }),
-    ),
+    Effect.map(Option.exists(({ next }) => next !== "none")),
     Effect.catchTags({
       UpdateRecordUnreadable: (error) =>
         Effect.as(Effect.logWarning("update record unreadable", error.message), true),
     }),
   );
 
-export const write = Effect.fn("UpdateRecord.write")(function* (
-  dataDir: string,
-  record: UpdateRecord,
-) {
+/** A new file, synced and renamed, then its directory synced. */
+const write = Effect.fnUntraced(function* (dataDir: string, file: string, text: string) {
   const host = yield* Host;
-  const text = yield* Effect.orDie(encodeRecord(record));
-  yield* host.writeFileAt(dataDir, FILE, new TextEncoder().encode(`${text}\n`), {
+  yield* host.writeFileAt(dataDir, file, new TextEncoder().encode(`${text}\n`), {
     mode: PRIVATE_FILE,
   });
 });
+
+export const writeMarker = Effect.fn("UpdateRecord.writeMarker")(function* (
+  dataDir: string,
+  marker: Omit<Marker, "format">,
+) {
+  const text = yield* Effect.orDie(encodeMarker({ ...marker, format: FORMAT }));
+  yield* write(dataDir, MARKER, text);
+});
+
+export const writeLast = Effect.fn("UpdateRecord.writeLast")(function* (
+  dataDir: string,
+  last: typeof Last.Type,
+) {
+  const text = yield* Effect.orDie(encodeLast(last));
+  yield* write(dataDir, FILE, text);
+});
+
+export const removeMarker = (dataDir: string) =>
+  Effect.flatMap(Host, (host) => host.removePath(dataDir, MARKER));

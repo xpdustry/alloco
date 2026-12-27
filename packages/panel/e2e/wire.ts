@@ -36,6 +36,7 @@ export interface Schemas {
   Recipe: Wire<typeof Catalog.Recipe>;
   Role: Wire<typeof Access.Role>;
   RunLogs: Wire<typeof Runtime.RunLogs>;
+  SystemUpdateStatus: Wire<typeof System.SystemUpdateStatus>;
   Unit: Wire<typeof Catalog.Unit>;
   UnitList: Wire<typeof Catalog.UnitList>;
   UnitRun: Wire<typeof Runtime.UnitRun>;
