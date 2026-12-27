@@ -37,7 +37,7 @@ const volume = () => {
   NodeFS.mkdirSync(`${root}/data/.alloco/tmp`, { recursive: true });
   const stand = (command: string, script: string) =>
     NodeFS.writeFileSync(`${root}/bin/${command}`, `#!/bin/sh\n${script}`, { mode: EXECUTABLE });
-  const run = (script: string) => {
+  const run = (script: string, env: Readonly<Record<string, string>> = {}) => {
     const ran = NodeChildProcess.spawnSync("sh", ["-eu", "-c", script], {
       cwd: `${root}/data`,
       env: {
@@ -45,6 +45,7 @@ const volume = () => {
         PATH: `${root}/bin:${NodeProcess.env["PATH"]}`,
         ALLOCO_SCRATCH: `${root}/data/.alloco`,
         TMPDIR: `${root}/data/.alloco/tmp`,
+        ...env,
       },
       encoding: "utf8",
     });
@@ -278,6 +279,34 @@ describe("shipped install steps", () => {
     }
     // A setting cleared since it was given: refused, not an empty line Terraria would ask about.
     assert.isTrue(Result.isFailure(rendered({ WORLD_SIZE: "1", DIFFICULTY: "0" })));
+  });
+
+  it("writes Satisfactory's start.sh once, and leaves an edited one alone", () => {
+    const at = volume();
+    try {
+      const game = "server/Engine/Binaries/Linux/FactoryServer-Linux-Shipping";
+      at.write(game, '#!/bin/sh\necho "game $*"\n');
+      NodeFS.chmodSync(`${at.root}/data/${game}`, EXECUTABLE);
+      const write = scriptOf("satisfactory", "Write start.sh once").replaceAll(
+        "/data/",
+        `${at.root}/data/`,
+      );
+      assert.strictEqual(at.run(write).code, 0);
+      const start = `${at.root}/data/start.sh`;
+      assert.strictEqual(
+        at.run(start, { ALLOCO_PORT_RELIABLE: "31008" }).output,
+        "game FactoryGame -Port=7777 -ReliablePort=8888 -ExternalReliablePort=31008\n",
+      );
+      const unpublished = at.run(start);
+      assert.notStrictEqual(unpublished.code, 0);
+      assert.include(unpublished.output, "Publish port 8888");
+
+      at.write("start.sh", "#!/bin/sh\necho mine\n");
+      assert.strictEqual(at.run(write).code, 0);
+      assert.strictEqual(at.read("start.sh"), "#!/bin/sh\necho mine\n");
+    } finally {
+      at.removed();
+    }
   });
 
   it("writes velocity.toml only from a whole default, never from a failed unzip", () => {

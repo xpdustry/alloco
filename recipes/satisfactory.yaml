@@ -11,8 +11,11 @@
 #
 # Saves and settings go under HOME, /data.
 #
+# The install writes /data/start.sh once. After that the file is the owner's, kept through updates
+# and reinstalls. A file from an older revision has the reliable port as a number.
+#
 # start.sh runs the game itself, not FactoryServer.sh: its shell would keep the stop signal from the
-# game.
+# game. sh reads start-satisfactory because Debian and Ubuntu mount /run, where its file is, noexec.
 slug: satisfactory
 name: Satisfactory
 icon: satisfactory
@@ -22,6 +25,7 @@ notes: |
   Give the server 8 GiB of memory, or at least 12 GiB for large factories.
   Stopping the server while players are online can lose up to 5 minutes of progress, so wait for them to leave first.
   A backup holds the last autosave, up to 5 minutes old.
+  Edit /data/start.sh to change how the game starts. To get the original back, delete the file and reinstall.
 architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl
@@ -39,16 +43,24 @@ ports:
   - { name: reliable, containerPort: 8888 }
 volumes:
   - { name: data, target: /data, sizeGiB: 20 }
-managedFiles:
-  - target: /data/start.sh
-    executable: true
-    content: |
-      #!/bin/sh
-      exec /data/server/Engine/Binaries/Linux/FactoryServer-Linux-Shipping FactoryGame \
-        -Port=7777 -ReliablePort=8888 -ExternalReliablePort={{ALLOCO_PORT_RELIABLE}}
 readiness: { type: tcp, port: 7777, timeoutSeconds: 600 }
 wipe:
   - { volume: data, path: server }
 install:
   - name: Download the server
     steamcmd: { appId: 1690800, installDir: /data/server }
+  - name: Write start.sh once
+    shell:
+      script: |
+        if [ -e /data/start.sh ]; then
+          echo "start.sh is kept as it is"
+          exit 0
+        fi
+        cat > /data/start.sh.new <<'EOF'
+        #!/bin/sh
+        exec /data/server/Engine/Binaries/Linux/FactoryServer-Linux-Shipping FactoryGame \
+          -Port=7777 -ReliablePort=8888 \
+          -ExternalReliablePort="${ALLOCO_PORT_RELIABLE:?Publish port 8888 so players can join}"
+        EOF
+        chmod 755 /data/start.sh.new
+        mv /data/start.sh.new /data/start.sh

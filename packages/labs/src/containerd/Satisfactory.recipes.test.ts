@@ -1,5 +1,6 @@
-import type { Catalog } from "@alloco/contract";
-import { jsonText } from "@alloco/server/api/TestHttp.ts";
+import { Catalog } from "@alloco/contract";
+import { as, jsonText } from "@alloco/server/api/TestHttp.ts";
+import { Files } from "@alloco/server/storage/UnitFilesService.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -9,8 +10,6 @@ import * as Str from "effect/String";
 
 import * as Lab from "./Lab.ts";
 import * as Shipped from "./Shipped.ts";
-
-const GiB = 1024 * 1024 * 1024;
 
 /** One call of Satisfactory's HTTPS API on 127.0.0.1:7777: `FUNCTION DATA [TOKEN]`. */
 const SATISFACTORY_API = String.raw`
@@ -94,27 +93,6 @@ const satisfactory = () =>
         within: "15 minutes",
       });
       const { scene, unit } = made;
-      // A second one keeping its reliable port private is refused before it installs anything.
-      const revision = yield* Shipped.seededRevision(scene, "satisfactory");
-      const refused = yield* scene.send(`/v1/projects/${scene.project.id}/units`, {
-        method: "POST",
-        cookie: scene.cookie,
-        json: {
-          name: "private",
-          kind: "game",
-          recipeRevisionId: revision,
-          ports: [
-            { containerPort: 7777, protocol: "udp", hostPort: 31_017 },
-            { containerPort: 7777, protocol: "tcp", hostPort: 31_017 },
-            { containerPort: 8888, protocol: "tcp" },
-          ],
-          mounts: [{ create: { name: "private-data", capBytes: GiB }, target: "/data" }],
-          start: true,
-        },
-      });
-      const said = yield* jsonText(refused.json);
-      assert.strictEqual(refused.status, 422, said);
-      assert.include(said, "needs its reliable port (8888/tcp) published");
       let container = yield* Lab.serverOf(unit.id);
       const started = yield* Lab.logsOf(container);
       assert.include(
@@ -122,6 +100,8 @@ const satisfactory = () =>
         "-ExternalReliablePort=31008",
         "the published port reached its start",
       );
+      const start = yield* Lab.exec(container, ["stat", "-c", "%a %u:%g", "/data/start.sh"]);
+      assert.strictEqual(Str.trim(start), "755 1000:1000");
       const health = yield* api(container, "HealthCheck", { ClientCustomData: "" });
       assert.deepInclude(health, { data: { health: "healthy", serverCustomData: "" } });
 
@@ -167,6 +147,34 @@ const satisfactory = () =>
       assert.include(run.logs, "RequestExit(bForce=false", "asked to exit, not killed");
       Shipped.exitedCleanly(run, "130");
 
+      // The owner's edit of start.sh stays, and the game learns its new reliable port.
+      const files = yield* Files;
+      const startText = Effect.map(
+        files.readFile(scene.admin, unit.id, "/data/start.sh"),
+        ({ content }) => new TextDecoder().decode(content),
+      );
+      const given = yield* startText;
+      const mine = Str.replace("-Port=7777", "-AllocoLab -Port=7777")(given);
+      yield* files.writeFile(
+        scene.admin,
+        unit.id,
+        "/data/start.sh",
+        new TextEncoder().encode(`${mine}# mine\n`),
+      );
+      const listed = yield* scene
+        .send(`/v1/units/${unit.id}/ports`, { cookie: scene.cookie })
+        .pipe(Effect.flatMap((sent) => as(Catalog.PortList)(sent.json)));
+      const reliable = yield* Effect.fromOption(
+        Arr.findFirst(listed.ports, (port) => port.containerPort === 8888),
+      );
+      const moved = yield* scene.send(`/v1/units/${unit.id}/ports/${reliable.id}`, {
+        method: "PATCH",
+        cookie: scene.cookie,
+        json: { hostPort: 31_018 },
+      });
+      const movedSaid = yield* jsonText(moved.json);
+      assert.strictEqual(moved.status, 200, movedSaid);
+
       const signedIn = Effect.fn("signedIn")(function* (at: string) {
         const signed = yield* api(at, "PasswordLogin", {
           MinimumPrivilegeLevel: "Administrator",
@@ -179,6 +187,10 @@ const satisfactory = () =>
         assert.strictEqual(state.data.serverGameState.activeSessionName, "alloco", "the game too");
       });
       container = yield* Shipped.startedAgain(made);
+      const kept = yield* startText;
+      assert.strictEqual(kept, `${mine}# mine\n`);
+      const restarted = yield* Lab.logsOf(container);
+      assert.match(restarted, /-AllocoLab .*-ExternalReliablePort=31018/u);
       yield* signedIn(container);
       const wrong = yield* api(container, "PasswordLogin", {
         MinimumPrivilegeLevel: "Administrator",
