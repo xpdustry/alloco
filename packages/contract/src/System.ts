@@ -406,7 +406,7 @@ export const SystemUpdateStage = Schema.Literals([
 ]).annotate({
   identifier: "SystemUpdateStage",
   description:
-    "Updater lifecycle stage. `running`: installing and verifying the candidate. `rolling_back`: restoring the previous release after failure. `done` and `rolled_back` are terminal.",
+    "The updater installs and checks the candidate (`running`) or restores the previous release (`rolling_back`). The result is `done` or `rolled_back`. Cleanup can still be pending at `done`. Check `inProgress` and `needsRecovery` on the update status.",
 });
 export type SystemUpdateStage = typeof SystemUpdateStage.Type;
 

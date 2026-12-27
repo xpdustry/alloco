@@ -251,6 +251,8 @@ export const updateCommand = (json: JsonSetting, platform: Platform = live) =>
           // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the host is this machine's.
           Effect.provide(Host.layer()),
         ),
-      ).pipe(Command.withDescription("Show the current or last recorded update from update.json")),
+      ).pipe(
+        Command.withDescription("Show the current or last update or restart and what to do next"),
+      ),
     ]),
   );

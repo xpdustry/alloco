@@ -462,10 +462,6 @@ const makeDirectory = (run: Run, dir: string, mode: FileMode.FileMode = PRIVATE_
 const dataDirOf = (node: Option.Option<SelfContainer>) =>
   Option.flatMapNullishOr(node, (found) => found.env["ALLOCO_DATA_DIR"]);
 
-/**
- * Collects the data directories whose `updater.lock` and `update.json` must be locked: both the
- * target root and any previous root the existing node still binds, sorted for consistent lock order.
- */
 const dataDirsOf = Effect.fn("Installer.dataDirsOf")(function* (
   run: Run,
   node: Option.Option<SelfContainer>,

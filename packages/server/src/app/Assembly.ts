@@ -91,7 +91,6 @@ export interface NodeOptions {
   readonly systemBackupsDir?: string | undefined;
   readonly keepSystemBackups?: number | Effect.Effect<number> | undefined;
   readonly gateway?: Omit<CaddyContainerOptions.Options, "gatewayPorts"> | undefined;
-  /** Directory holding `update.json`; scheduled backups pause while an update is unsettled. */
   readonly dataDir?: string | undefined;
   readonly logDir?: string | undefined;
   readonly imageDigest?: string | undefined;

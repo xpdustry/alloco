@@ -479,7 +479,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           assert.deepInclude(unreadable.json, {
             type: "https://alloco.dev/problems/unavailable",
             detail:
-              "alloco cannot tell whether an update or restart is still settling. update.json is unreadable: run `alloco update status` on the host.",
+              "alloco cannot tell whether an update or restart is still settling. The update record cannot be read. Run `alloco update status` on the host.",
           });
 
           // The disk does not give it: the record may be whole, so nothing is repaired by hand.
