@@ -1,4 +1,4 @@
-import { type Access, Gateway, Ids } from "@alloco/contract";
+import { type Access, ApprovedDomains, Gateway, Ids } from "@alloco/contract";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
@@ -18,13 +18,7 @@ import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { FormOrder, holdUnsaved, SaveUnsaved, SettleUnsaved } from "../ui/UnsavedForms.ts";
 import { SetPanelHostname } from "./nodeCommands.ts";
-import {
-  hostnameProblem,
-  normalHostname,
-  type PanelZones,
-  panelZonesOf,
-  usableIntegration,
-} from "./panelZones.ts";
+import { hostnameProblem, type PanelZones, panelZonesOf, usableIntegration } from "./panelZones.ts";
 
 const NAME = "Panel address";
 
@@ -69,7 +63,7 @@ const Model = Schema.Struct({
   problem: Schema.NullOr(Problem),
 });
 
-const typedHostname = (draft: Draft) => normalHostname(draft.hostname);
+const typedHostname = (draft: Draft) => ApprovedDomains.normalize(draft.hostname);
 
 const formOf = (
   saved: SavedPanelAddress,

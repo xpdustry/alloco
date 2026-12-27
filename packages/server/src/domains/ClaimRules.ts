@@ -14,7 +14,6 @@ import * as Rows from "#store/Rows.ts";
 import { NotFound, Conflict } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import { verificationOf } from "./DnsRecords.ts";
 import * as Zones from "./DnsZones.ts";
 import * as DomainProof from "./DomainProof.ts";
 import * as DomainRoutes from "./DomainRoutes.ts";
@@ -23,9 +22,6 @@ import * as GatewaySettings from "./GatewaySettings.ts";
 import * as Hostnames from "./Hostnames.ts";
 
 type Sees = ReturnType<typeof callerReaches>;
-
-/** Stand-in subdomain used to probe A/AAAA records for wildcard claims. */
-const WILDCARD_PROBE = "alloco-dns-check";
 
 const HostnameRow = Schema.Struct({ hostname: Schema.String });
 
@@ -37,13 +33,6 @@ const OverlapRow = Schema.Struct({
   hostname: Schema.String,
   created_at: Schema.Int,
 });
-
-const verificationName = (hostname: string) => verificationOf(hostname, "").name;
-
-export const probeName = (hostname: string) =>
-  Str.startsWith("*.")(hostname)
-    ? `${WILDCARD_PROBE}.${Hostnames.withoutWildcard(hostname)}`
-    : hostname;
 
 const coversOne = (pattern: string, hostname: string) => {
   const suffix = `.${Hostnames.withoutWildcard(pattern)}`;
@@ -342,16 +331,10 @@ export const makeClaimRules = ({ configured }: ClaimRulesDependencies) => {
     const checked = Hostnames.check(input.hostname);
     if ("problem" in checked) return yield* invalid(input.hostname, checked.problem);
     const { hostname, wildcard } = checked;
-    // Verify derived DNS lookup names (`_alloco-verify.` / wildcard probe) also stay within RFC 1035's 253-char limit.
-    if (
-      Arr.some(
-        [verificationName(hostname), probeName(hostname)],
-        (name) => name.length > Hostnames.MAX_LENGTH,
-      )
-    ) {
+    if (!Gateway.fitsVerification(hostname)) {
       return yield* invalid(
         hostname,
-        `The hostname is too long to verify: its DNS records' names would exceed ${Hostnames.MAX_LENGTH} characters.`,
+        `The hostname is too long to verify: its DNS records' names would exceed ${Gateway.MAX_HOSTNAME_LENGTH} characters.`,
       );
     }
     const integration = input.dnsIntegrationId ?? null;

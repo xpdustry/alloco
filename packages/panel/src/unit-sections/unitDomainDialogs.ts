@@ -11,9 +11,7 @@ import {
   domainEditDraftOf,
   domainUpdateOf,
   hostnameProblem,
-  isWildcard,
   NO_DNS,
-  normalHostname,
   type RouteDraft,
   routingProblems,
   settledDns,
@@ -48,7 +46,7 @@ const zoneHint = (hostname: string, zones: ClaimDomainSubject["zones"], offered:
     return "This organisation has no Cloudflare integration. You add the DNS records at your provider.";
   if (hostname !== "" && offered === 0)
     return `No Cloudflare zone of this organisation holds ${hostname}.`;
-  return isWildcard(hostname)
+  return ApprovedDomains.isWildcard(hostname)
     ? "A wildcard domain needs an integration. Cloudflare DNS issues its certificate."
     : "With an integration, Cloudflare DNS issues the certificate instead of an HTTP check.";
 };
@@ -131,7 +129,7 @@ const directFields = (
   subject: ClaimDomainSubject,
   hostPort: number,
 ): ReadonlyArray<FormField<ClaimDraft>> => {
-  const hostname = normalHostname(draft.hostname);
+  const hostname = ApprovedDomains.normalize(draft.hostname);
   const choices = zoneChoices(subject.zones, hostname, null);
   const keeper = keeperOf(draft, subject);
   const records = addressRecords(hostname, subject.addresses);
@@ -197,15 +195,14 @@ const directFields = (
   ];
 };
 
-/** What the hostname field says. Adding the records yourself is no fault of the hostname. */
 const claimError = (draft: ClaimDraft, subject: ClaimDomainSubject) =>
-  normalHostname(draft.hostname) === "" ||
+  ApprovedDomains.normalize(draft.hostname) === "" ||
   (targetOf(draft, subject).kind !== "http" && keeperOf(draft, subject) === "manual")
     ? null
     : claimProblem(draft, subject);
 
 const claimProblem = (draft: ClaimDraft, subject: ClaimDomainSubject) => {
-  const hostname = normalHostname(draft.hostname);
+  const hostname = ApprovedDomains.normalize(draft.hostname);
   const target = targetOf(draft, subject);
   const invalid = hostnameProblem(hostname, target.kind);
   if (invalid !== null) return invalid;
@@ -220,7 +217,7 @@ const claimProblem = (draft: ClaimDraft, subject: ClaimDomainSubject) => {
 
 const claimPayload = (draft: ClaimDraft, subject: ClaimDomainSubject): Gateway.DomainClaim => {
   const { kind, portId } = targetOf(draft, subject);
-  const hostname = normalHostname(draft.hostname);
+  const hostname = ApprovedDomains.normalize(draft.hostname);
   const choices = zoneChoices(subject.zones, hostname, null);
   return kind === "direct"
     ? {
@@ -255,7 +252,7 @@ export const { definition: ClaimDomainDialog } = makeUnitDialog({
   draftOf: () => EMPTY_CLAIM,
   fields: (draft, subject) => {
     const target = targetOf(draft, subject);
-    const hostname = normalHostname(draft.hostname);
+    const hostname = ApprovedDomains.normalize(draft.hostname);
     const isApproved =
       target.kind === "http" &&
       hostnameProblem(hostname, "http") === null &&
@@ -304,7 +301,7 @@ export const { definition: ClaimDomainDialog } = makeUnitDialog({
   problemIn: claimProblem,
   submit: (draft, subject) =>
     ClaimDomain.make({ unitId: subject.unit.id, claim: claimPayload(draft, subject) }),
-  done: ({ hostname }) => `${normalHostname(hostname)} claimed`,
+  done: ({ hostname }) => `${ApprovedDomains.normalize(hostname)} claimed`,
 });
 
 const RouteTarget = Schema.Struct({ value: Schema.String, label: Schema.String });
