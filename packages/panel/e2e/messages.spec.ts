@@ -79,6 +79,29 @@ const STATES: Readonly<Record<string, State>> = {
         ];
       }),
   },
+  "an interrupted update": {
+    path: () => "/node/system?section=updates",
+    title: "Or go back to the previous release.",
+    arrange: (page) =>
+      patchJson<Schemas["SystemUpdateStatus"]>(page, "**/v1/system/update", (status) => {
+        Object.assign(status, {
+          needsRecovery: true,
+          record: {
+            updateId: "u1",
+            kind: "update",
+            stage: "running",
+            targetVersion: "2026.12.15",
+            failure: null,
+            updatedAt: AT,
+          },
+          hostCommands: {
+            resume: "/srv/alloco/bin/alloco update resume",
+            resumeBack: "/srv/alloco/bin/alloco update resume --back",
+            updaterLog: "/srv/alloco/bin/alloco node logs alloco-updater",
+          },
+        });
+      }),
+  },
   "a failed off-site copy": {
     path: () => "/node/system?section=off-site-copies",
     title: "The last upload failed",

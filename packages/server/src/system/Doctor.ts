@@ -151,23 +151,20 @@ const volumeState = Effect.fn("Doctor.volumeState")(function* (
 
 const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) {
   return yield* UpdateRecord.read(dataDir).pipe(
-    Effect.flatMap(
-      Effect.fnUntraced(function* (found) {
-        const record = Option.getOrNull(found);
-        const isSettled = record === null || (yield* UpdateRecord.isSettled(dataDir, record));
-        const problems: ReadonlyArray<Problem> =
-          record !== null && !isSettled
-            ? [
-                {
-                  code: "update-unfinished",
-                  what: `update ${record.updateId} stopped while ${record.stage}`,
-                  fix: "resume it: `alloco update resume`",
-                },
-              ]
-            : [];
-        return { record, problems };
-      }),
-    ),
+    Effect.map((found) => {
+      const record = Option.getOrNull(found);
+      const problems: ReadonlyArray<Problem> =
+        record !== null && record.next !== "none"
+          ? [
+              {
+                code: "update-unfinished",
+                what: `update ${record.updateId} stopped while ${record.stage}`,
+                fix: "resume it: `alloco update resume`",
+              },
+            ]
+          : [];
+      return { record, problems };
+    }),
     Effect.catch((error) =>
       Effect.succeed({
         record: null,
@@ -175,9 +172,12 @@ const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) 
           {
             code: "update-record-unreadable" as const,
             what: error.message,
-            fix: error.isDiskError
-              ? UpdateRecord.DISK_ADVICE
-              : `run \`alloco node list\`: once no alloco-updater runs, move ${dataDir}/update.json aside and run \`alloco node start\``,
+            fix:
+              error.newer !== undefined
+                ? "use that alloco"
+                : error.isDiskError
+                  ? UpdateRecord.DISK_ADVICE
+                  : `run \`alloco node list\`: once no alloco-updater runs, move ${error.path} aside and run \`alloco node start\``,
           },
         ],
       }),

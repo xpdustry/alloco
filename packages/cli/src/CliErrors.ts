@@ -126,6 +126,12 @@ const describeFailure = (error: unknown) =>
     ? error.message
     : String(error);
 
+/** The command that `error` tells a person to run, to copy from a line of its own. */
+const commandOf = (error: unknown) =>
+  Predicate.hasProperty(error, "command") && Predicate.isString(error.command)
+    ? ["", `  ${error.command}`]
+    : [];
+
 /** Runs `command` over `argv`, normalizing unexpected failures onto stderr so stdout stays clean for MCP and `--json`. */
 export const run = <Name extends string, Input, ContextInput, E, R>(
   command: Command.Command<Name, Input, ContextInput, E, R>,
@@ -135,7 +141,7 @@ export const run = <Name extends string, Input, ContextInput, E, R>(
     Effect.catchIf(CliError.isCliError, () => CliExit.make({ code: EXIT.invalid })),
     Effect.catchIf(
       (error): error is Exclude<typeof error, CliExit> => !isCliExit(error),
-      (error) => stop(EXIT.failed, `error: ${describeFailure(error)}`),
+      (error) => stop(EXIT.failed, [`error: ${describeFailure(error)}`, ...commandOf(error)]),
     ),
     Effect.provideService(Logger.LogToStderr, true),
     Effect.provideService(Settings.Resolved, {}),

@@ -50,10 +50,6 @@ const UPDATE: Access.Check = { action: "system.update", targets: {} };
 const STAGES = {
   running: { label: { update: "Updating", restart: "Restarting" }, variant: "info" },
   rolling_back: { label: { update: "Rolling back", restart: "Rolling back" }, variant: "warning" },
-  awaiting_previous: {
-    label: { update: "Restoring previous", restart: "Restoring previous" },
-    variant: "warning",
-  },
   done: { label: { update: "Updated", restart: "Restarted" }, variant: "success" },
   rolled_back: {
     label: { update: "Rolled back", restart: "Restart rolled back" },
@@ -99,31 +95,23 @@ const LastUpdate = (h: Html.H<Message>, { record, needsRecovery }: Status) => {
     );
 };
 
-const recoveryAdvice = (record: Status["record"]) => {
-  const restart = kindOf(record) === "restart";
-  if (record?.stage === "done") {
-    const node = restart ? "The restarted node" : record.targetVersion;
-    return `${node} runs and stays, but Alloco takes no changes until you resume.`;
-  }
-  if (record?.stage !== "running")
-    return restart
-      ? "Resume to finish restoring Alloco as it ran before the restart."
-      : "Resume to finish restoring the previous release.";
-  return restart
-    ? "If the restarted node fails its health check on resume, Alloco restores the database as it was before the restart. Changes made since the restart began may be lost."
-    : `If ${record.targetVersion} fails its health check on resume, Alloco restores the previous release and database. Changes made since the update began may be lost.`;
-};
-
-const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) =>
-  Callout(h, {
+const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) => {
+  const kind = kindOf(record);
+  const before = kind === "restart" ? "how it ran before" : "the previous release";
+  return Callout(h, {
     tone: "warning",
-    title: `The ${kindOf(record)} was interrupted`,
+    title: `The ${kind} was interrupted`,
     children: [
-      h.p("Scheduled backups are paused until it finishes or rolls back."),
-      h.p(recoveryAdvice(record)),
-      ...hostCommand(h, "Run this as root on the host.", hostCommands?.resume, "Resume command"),
+      ...hostCommand(
+        h,
+        "Alloco takes no changes until you run this as root on the host.",
+        hostCommands?.resume,
+        "Resume command",
+      ),
+      ...hostCommand(h, `Or go back to ${before}.`, hostCommands?.resumeBack, "Go back command"),
     ],
   });
+};
 
 const Followed = (h: Html.H<Message>, progress: UpdateProgress, status: Status) => {
   switch (progress._tag) {

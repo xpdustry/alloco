@@ -57,7 +57,7 @@ const SETTLE_SECONDS = 2;
 /**
  * This checkout's image stamped as `versionOf(minor)`, run as it ships; v3 migrates, then exits without
  * serving, and v4 serves with an engine socket that is not there: alive, never ready. v5 is v4, but
- * has the store locked for longer than any boot before it boots.
+ * has the store locked for longer than any boot before it boots. v6 is as it ships.
  */
 const buildNode = Effect.fn("buildNode")(function* (minor: number) {
   const { nodeImage } = yield* Lab.settings;
@@ -67,7 +67,7 @@ const buildNode = Effect.fn("buildNode")(function* (minor: number) {
     version: versionOf(minor),
   });
   const shipped = yield* Lab.imageId(tag);
-  if (minor < 3) return yield* decodeImageId(shipped);
+  if (minor < 3 || minor > 5) return yield* decodeImageId(shipped);
   const serve = "ALLOCO_CONTAINERD_SOCKET=/nowhere/containerd.sock exec alloco serve";
   const entry =
     minor === 3
@@ -315,7 +315,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         updateId: "lab-v1-v2",
         // Only the builder: a gateway image would make these nodes bind 80 and 443.
         target: { image: v2, version: versionOf(2), digest: v2, builderImage: worker },
-        settingsFile,
+        version: versionOf(1),
         deadlineSeconds: 60,
         settleSeconds: SETTLE_SECONDS,
         container: NAME,
@@ -342,7 +342,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         dataDir: data,
         updateId: "lab-v2-v3",
         target: { image: v3, version: versionOf(3), digest: v3, builderImage: v1 },
-        settingsFile,
+        version: versionOf(2),
         deadlineSeconds: 10,
         container: NAME,
       });
@@ -350,8 +350,8 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       assert.strictEqual(rolledBack.stage, "rolled_back", rolledBack.failure ?? "");
       assert.include(rolledBack.failure, `${versionOf(3)} failed to start`);
       // It exited, so the check failed at once, and only its log stays.
-      assert.include(rolledBack.failure, "during startup");
-      const failedLog = failedLogOf(launch, "lab-v2-v3");
+      assert.include(rolledBack.failure, "the container");
+      const failedLog = failedLogOf(launch);
       assert.include(rolledBack.failure, failedLog);
       const isKept = yield* fs.exists(failedLog);
       assert.isTrue(isKept);
@@ -397,16 +397,15 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
     () =>
       Effect.gen(function* () {
         const containers = yield* SelfContainers.SelfContainers;
-        const [v1, v2, v4] = yield* Effect.all([buildNode(1), buildNode(2), buildNode(4)], {
-          concurrency: "unbounded",
-        });
-        const { launch, data, settingsFile, layout } = yield* launchOf(
-          FIRE_NAME,
-          FIRE_PORT,
-          "fire",
+        const [v1, v2, v4, v6] = yield* Effect.all(
+          [buildNode(1), buildNode(2), buildNode(4), buildNode(6)],
+          { concurrency: "unbounded" },
         );
+        const { launch, data, layout } = yield* launchOf(FIRE_NAME, FIRE_PORT, "fire");
         yield* HostBinary.place(layout.binDir, v1);
         const ready = (version: string) => readyAt(FIRE_PORT, FIRE_NAME, version);
+        /** The release that the node runs, whose alloco updates it. */
+        let own = versionOf(1);
         const update = (
           updateId: string,
           image: string,
@@ -417,7 +416,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
             dataDir: data,
             updateId,
             target: { image, version, digest: image },
-            settingsFile,
+            version: own,
             deadlineSeconds: 30,
             settleSeconds,
             container: FIRE_NAME,
@@ -449,7 +448,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         // The updater's own process killed once the candidate exists: the next run finishes it.
         const updater = "alloco-lab-fire-updater";
         yield* Effect.addFinalizer(() => Effect.ignore(Lab.removeByHand(updater)));
-        const v2Name = yield* Lab.imageName(v2);
+        const ownName = yield* Lab.imageName(v1);
         /** `alloco …` in a container of its own, as the node starts its updater. */
         const tool = (name: string, options: ReadonlyArray<string>, args: ReadonlyArray<string>) =>
           Lab.ctr([
@@ -467,7 +466,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
                 `--mount=type=bind,src=${source},dst=${target},options=rbind:rslave:${readOnly ? "ro" : "rw"}`,
             ),
             ...Arr.map(Object.entries(launch.env), ([key, value]) => `--env=${key}=${value}`),
-            v2Name,
+            ownName,
             name,
             "alloco",
             ...args,
@@ -480,8 +479,6 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
             "run",
             "--data-dir",
             data,
-            "--settings-file",
-            settingsFile,
             "--container",
             FIRE_NAME,
             "--update-id",
@@ -498,7 +495,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
           Effect.gen(function* () {
             const record = yield* recorded;
             const ticket = yield* ticketAtName;
-            if (record.backup !== null && ticket === "fire-killed-updater") return;
+            if (record.next === "either" && ticket === "fire-killed-updater") return;
             return yield* NotYet.make({ detail: `${record.stage}, ${String(ticket)} at the name` });
           }),
         );
@@ -515,9 +512,10 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         yield* ready(versionOf(2));
         yield* fenced;
 
-        // The candidate killed while it is checked: the update rolls back to v2, made again.
+        own = versionOf(2);
+        // The candidate killed while it is checked: the update rolls back to v2.
         const candidateKilled = yield* Effect.forkChild(
-          update("fire-killed-candidate", v1, versionOf(1), 60),
+          update("fire-killed-candidate", v6, versionOf(6), 60),
         );
         yield* Lab.eventually(
           Effect.gen(function* () {
@@ -565,7 +563,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       const [v1, v5] = yield* Effect.all([buildNode(1), buildNode(5)], {
         concurrency: "unbounded",
       });
-      const { launch, data, settingsFile, layout } = yield* launchOf(LATE_NAME, LATE_PORT, "late");
+      const { launch, data, layout } = yield* launchOf(LATE_NAME, LATE_PORT, "late");
       yield* HostBinary.place(layout.binDir, v1);
       const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
       yield* containers.start(first);
@@ -622,7 +620,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
           dataDir: data,
           updateId,
           target: { image: v5, version: versionOf(5), digest: v5 },
-          settingsFile,
+          version: versionOf(1),
           deadlineSeconds: 30,
           stopTimeoutSeconds: 1,
           container: LATE_NAME,

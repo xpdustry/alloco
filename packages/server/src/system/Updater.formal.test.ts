@@ -15,15 +15,14 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
 
 import {
   finishes,
+  goesOn,
   layerFrom,
-  restored,
   rollsBack,
   runOnce,
   swapped,
@@ -33,7 +32,6 @@ import {
   USERS_CHANGE,
 } from "./TestUpdater.ts";
 import { UPDATE_LABEL } from "./UpdateParts.ts";
-import * as UpdateRecord from "./UpdateRecord.ts";
 
 type Script = (typeof UpdateWorld.Service)["script"];
 const CHANGE = { deadlineSeconds: 3, settleSeconds: 1 };
@@ -90,7 +88,7 @@ it.effect.each([1, Number.POSITIVE_INFINITY])(
         const first = yield* runOnce(CHANGE);
         const isStarted = containers.all().some(({ labels }) => labels[UPDATE_LABEL] === UPDATE_ID);
         node.script.blind = undefined;
-        const exit = yield* runOnce(CHANGE);
+        const exit = yield* goesOn(CHANGE);
         if (!isStarted) return;
         if (looks === 1) assert.isTrue(Exit.isSuccess(first), "it asks again");
         yield* finishes(Effect.succeed(exit), "done");
@@ -114,73 +112,32 @@ it.effect("never calls a release done that restarted, whether or not containerd 
   ).pipe(Effect.provide(TestStore.platform)),
 );
 
-it.effect.each(["ready", "down"] as const)(
-  "never takes back a final record that the disk did not confirm, with a release that is %s",
-  (newNode) =>
-    atEachCall(
-      (script) => {
-        script.newNode = newNode;
-      },
-      Effect.fnUntraced(function* (atCall) {
-        const node = yield* UpdateWorld;
-        node.script.unsyncedAtCall = atCall;
-        const exit = yield* runOnce(CHANGE);
-        const seen = node.recorded().find(UpdateRecord.isFinal);
-        if (seen === "done" && Exit.isFailure(exit)) {
-          // After a power loss it may be unfinished again, and still need its copy to roll back.
-          assert.include(String(exit), "the disk may lose the record of it");
-          const fs = yield* FileSystem.FileSystem;
-          const isKept = yield* fs.exists(`${node.dataDir}/${UpdateRecord.DATABASE_COPY}`);
-          assert.isTrue(isKept);
-        }
-        yield* runOnce(CHANGE);
-        const stages = node.recorded();
-        const final = stages.findIndex(UpdateRecord.isFinal);
-        assert.strictEqual(new Set(stages.slice(final)).size, 1, `${atCall}: ${stages.join()}`);
-        if (seen !== undefined && Exit.isFailure(exit)) {
-          assert.isAbove(
-            stages.length - final,
-            1,
-            "it is written again before anything is dropped",
-          );
-        }
-        const stage = stages.at(-1);
-        if (seen !== undefined) assert.strictEqual(stage, seen);
-        // The run after the failed one wrote it anew, so it is on disk now.
-        yield* node.powerCut;
-        const kept = yield* UpdateRecord.read(node.dataDir);
-        assert.strictEqual(Option.getOrUndefined(kept)?.stage, stage, `lost: ${atCall}`);
-        if (stage === "done") yield* swapped;
-        else yield* Effect.flatMap(finishes(runOnce(CHANGE), "rolled_back"), restored);
-      }),
-    ).pipe(Effect.provide(TestStore.platform)),
-);
-
-it.effect.each(["ready", "down"] as const)(
-  "never rolls back what users changed once an end was read, with a release that is %s",
-  (newNode) =>
-    atEachCall(
-      (script) => {
-        script.newNode = newNode;
-      },
-      Effect.fnUntraced(function* (atCall) {
-        const node = yield* UpdateWorld;
-        const fs = yield* FileSystem.FileSystem;
-        node.script.unsyncedAtCall = atCall;
-        const exit = yield* runOnce(CHANGE);
-        const seen = node.recorded().at(-1);
-        if (seen === undefined) return;
-        const isTaken = yield* node.takesChange;
-        // A rollback restores nothing any more once it waits for the previous node.
-        const takes = seen === "rolled_back" || (seen === "done" && Exit.isSuccess(exit));
-        assert.strictEqual(isTaken, takes, `${seen}, not synced at call ${atCall}`);
-        yield* node.powerCut;
-        node.script.newNode = "down";
-        yield* runOnce(CHANGE);
-        const database = yield* fs.readFileString(`${node.dataDir}/alloco.db`);
-        assert.strictEqual(database.includes(USERS_CHANGE), isTaken, `not synced at ${atCall}`);
-        const isOver = yield* node.takesChange;
-        assert.isTrue(isOver, "one more run ends it");
-      }),
-    ).pipe(Effect.provide(TestStore.platform)),
+it.effect.each([
+  { newNode: "ready", fault: "unsyncedAtCall" },
+  { newNode: "down", fault: "unsyncedAtCall" },
+  { newNode: "ready", fault: "dieAtCall" },
+  { newNode: "down", fault: "dieAtCall" },
+] as const)("loses no change of a user to a power cut, and always ends: %j", ({ newNode, fault }) =>
+  atEachCall(
+    (script) => {
+      script.newNode = newNode;
+    },
+    Effect.fnUntraced(function* (atCall) {
+      const node = yield* UpdateWorld;
+      const fs = yield* FileSystem.FileSystem;
+      node.script[fault] = atCall;
+      yield* runOnce(CHANGE);
+      node.script[fault] = undefined;
+      const isTaken = yield* node.takesChange;
+      yield* node.powerCut;
+      const left = yield* node.recordNow;
+      // Whoever goes on finds a release that is down now: whatever still can go back does.
+      node.script.newNode = "down";
+      if (left !== undefined) yield* goesOn(CHANGE);
+      const database = yield* fs.readFileString(`${node.dataDir}/alloco.db`);
+      assert.strictEqual(database.includes(USERS_CHANGE), isTaken, `call ${atCall}`);
+      const isOver = yield* node.takesChange;
+      assert.isTrue(isOver, `one more run ends it: ${atCall}`);
+    }),
+  ).pipe(Effect.provide(TestStore.platform)),
 );

@@ -37,14 +37,12 @@ const STAGES: Readonly<Record<FollowedUpdate["kind"], Readonly<Record<Stage, str
   update: {
     running: "Swapping in the new release",
     rolling_back: "The new release failed; rolling back",
-    awaiting_previous: "Bringing the previous release back",
     done: "Updated",
     rolled_back: "Rolled back",
   },
   restart: {
     running: "Restarting Alloco and checking it stays ready",
     rolling_back: "The restarted node failed; rolling back",
-    awaiting_previous: "Bringing Alloco back as it ran before",
     done: "Restarted",
     rolled_back: "Rolled back",
   },

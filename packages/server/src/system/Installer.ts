@@ -43,6 +43,7 @@ import {
   monotonicMillis,
   nodeSpec,
   probeReady,
+  VERSION_LABEL,
 } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -99,7 +100,6 @@ const READABLE_DIRECTORY = FileMode.of({
 });
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const TITLE_LABEL = "org.opencontainers.image.title";
-const VERSION_LABEL = "org.opencontainers.image.version";
 const MAX_LAUNCH_BYTES = 1024 * 1024;
 const MAX_BOOTSTRAP_BYTES = 1024;
 const HEALTH_DEADLINE = Duration.seconds(90);
@@ -168,24 +168,16 @@ const currentLaunch = Effect.fn("Installer.currentLaunch")(function* ({
   });
 });
 
-/** Refuses to proceed while an update is in progress or `update.json` is unreadable. */
+/** Refuses to proceed while an update is not over, or cannot be read. */
 const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (dataDir: string) {
-  const file = `${dataDir}/update.json`;
   const found = yield* UpdateRecord.read(dataDir).pipe(
-    Effect.catchTags({
-      UpdateRecordUnreadable: (error) =>
-        refuse(
-          error.isDiskError
-            ? error.message
-            : `Cannot read the update record ${file}. Repair or remove it first.`,
-        ),
-    }),
+    Effect.catchTags({ UpdateRecordUnreadable: (error) => refuse(error.message) }),
   );
   if (Option.isNone(found)) return;
-  const { stage } = found.value;
-  if (!(yield* UpdateRecord.isSettled(dataDir, found.value))) {
+  const { stage, next } = found.value;
+  if (next !== "none") {
     return yield* refuse(
-      `Update stage is ${stage} in ${file}. Run \`alloco update resume\` to finish it first.`,
+      `The update in ${dataDir} is ${stage}. Run \`alloco update resume\` to finish it first.`,
     );
   }
   yield* say(`update record: ${stage}`);

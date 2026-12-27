@@ -9,9 +9,10 @@ import * as NodeURL from "node:url";
 import { ReadinessCheck, VERSION } from "@alloco/contract";
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import { freePort } from "@alloco/core/http/TestPorts.ts";
-import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
+import * as Host from "@alloco/runtime/host/Host.ts";
 import * as Build from "@alloco/scripts/Build.ts";
+import * as TestUpdateRecord from "@alloco/server/system/TestUpdateRecord.ts";
 import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -52,29 +53,6 @@ const decodeRefusal = Schema.decodeEffect(
   ),
 );
 
-const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(UpdateRecord.UpdateRecord));
-
-/** An `update.json` for update `upd-boot`, at `stage`. */
-const recordAt = (stage: UpdateRecord.Stage) =>
-  encodeRecord({
-    updateId: "upd-boot",
-    stage,
-    from: {
-      containerId: ContainerId.make("old"),
-      name: "alloco",
-      image: "img@sha256:old",
-      imageId: ImageId.make(`sha256:${"0".repeat(64)}`),
-      digest: null,
-    },
-    to: { image: "img@sha256:new", version: "0.1.0", digest: "sha256:new" },
-    imageId: IMAGE,
-    settingsFile: "/data/launch.json",
-    backup: null,
-    failure: "check: 0.1.0 is not ready",
-    startedAt: 1,
-    updatedAt: 1,
-  });
-
 /**
  * `alloco serve` in a process of its own over a fresh data directory holding a record at `stage`, if
  * given: once it listens or exits, whichever comes first, with all it printed by then.
@@ -90,8 +68,8 @@ const boot = Effect.fn("boot")(function* (
   const dataDir = `${root}/data`;
   if (again === undefined) yield* fs.makeDirectory(dataDir, { mode: 0o700 });
   if (stage !== undefined) {
-    const record = yield* recordAt(stage);
-    yield* fs.writeFileString(`${dataDir}/update.json`, record, { mode: 0o600 });
+    const failure = "check: 0.1.0 is not ready";
+    yield* TestUpdateRecord.put(dataDir, stage, { updateId: "upd-boot", failure });
   }
   const port = yield* freePort;
   const path = yield* Config.String("PATH").pipe(Config.withDefault(""));
@@ -256,7 +234,7 @@ const decodeChecks = Schema.decodeUnknownEffect(
   Schema.Struct({ checks: Schema.Array(ReadinessCheck) }),
 );
 
-const platform = Layer.mergeAll(BunServices.layer, Client.layer);
+const platform = Layer.mergeAll(BunServices.layer, Client.layer, Host.layer());
 
 /** `alloco` run to its end, with all it printed. */
 const runBinary = (binary: string, args: ReadonlyArray<string>) =>
@@ -278,11 +256,11 @@ describe("the compiled node, run as the image runs it", () => {
       assert.isFalse(rolling.up, rolling.output());
       const code = yield* rolling.ended;
       assert.notStrictEqual(code, 0);
-      assert.include(rolling.output(), "update upd-boot is rolling back");
+      assert.include(rolling.output(), "update upd-boot to 1.0.0 is rolling back");
       // The reason is the last line, whole, with no stack after it.
       const last = rolling.output().trimEnd().split("\n").at(-1) ?? "";
       const refused = yield* decodeRefusal(last);
-      assert.include(refused.annotations.reason, "update upd-boot is rolling back");
+      assert.include(refused.annotations.reason, "update upd-boot to 1.0.0 is rolling back");
       assert.include(refused.annotations.reason, "alloco update resume");
       const kept = yield* fs.readFileString(`${rolling.dataDir}/log/alloco.log`);
       assert.include(kept, last, "the refusal is in the node's own log too");
@@ -321,9 +299,9 @@ describe("the compiled node, run as the image runs it", () => {
 
   it.live("refuses to boot as the candidate while the previous node is awaited", () =>
     Effect.gen(function* () {
-      const candidate = yield* boot("awaiting_previous", { ALLOCO_UPDATE_ID: "upd-boot" });
+      const candidate = yield* boot("rolling_back", { ALLOCO_UPDATE_ID: "upd-boot" });
       assert.isFalse(candidate.up, candidate.output());
-      assert.include(candidate.output(), "this container is not it");
+      assert.include(candidate.output(), "this container is not the one it started");
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
@@ -333,7 +311,7 @@ describe("the compiled node, run as the image runs it", () => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         // The node the rollback starts again boots before the record turns `rolled_back`.
-        const node = yield* boot("awaiting_previous", {
+        const node = yield* boot("rolling_back", {
           ALLOCO_UPDATE_ID: UpdateRecord.ticketOf("upd-boot", "previous"),
         });
         assert.isTrue(node.up, node.output());

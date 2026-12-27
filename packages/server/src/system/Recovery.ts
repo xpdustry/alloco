@@ -84,16 +84,15 @@ export const exclusively = (dataDir: string) =>
 const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
   dataDir: string,
 ) {
-  const file = `${dataDir}/update.json`;
   const found = yield* UpdateRecord.read(dataDir).pipe(
     Effect.catchTags({
       UpdateRecordUnreadable: (error) => refuse(error.message),
     }),
   );
-  if (Option.isSome(found) && !(yield* UpdateRecord.isSettled(dataDir, found.value))) {
-    // Boot and the updater both read a missing update.json as no update: nothing rolls back then.
+  if (Option.isSome(found) && found.value.next !== "none") {
+    // Boot and the updater take missing files for no update: nothing rolls back then.
     return yield* refuse(
-      `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco update resume\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then, if the node container is not of the release this command runs from, or there is none (\`alloco node list\` shows it), remove it with \`alloco node remove <name>\` and run \`alloco install\` with the options of this node.`,
+      `Update ${found.value.updateId} is ${found.value.stage}, and finishing it may put the pre-update database back over this. Run \`alloco update resume\` to finish it first. If it cannot finish, give the update up by hand: move update.running.json and update.json out of ${dataDir} and run this again. Then, if the node container is not of the release this command runs from, or there is none (\`alloco node list\` shows it), remove it with \`alloco node remove <name>\` and run \`alloco install\` with the options of this node.`,
     );
   }
 });

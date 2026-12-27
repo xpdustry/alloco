@@ -30,7 +30,7 @@ export interface Container {
 export interface LastUpdate {
   /** A restart recreates the node with the image it runs; `update` when the record predates it. */
   readonly kind?: "update" | "restart" | undefined;
-  readonly stage: "running" | "rolling_back" | "awaiting_previous" | "done" | "rolled_back";
+  readonly stage: "running" | "rolling_back" | "done" | "rolled_back";
   readonly version: string;
   readonly failure: string | null;
   readonly at: number;
@@ -121,7 +121,6 @@ const iso = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
 const STAGES = {
   running: "is running",
   rolling_back: "is rolling back",
-  awaiting_previous: "waits for the previous release",
 } as const;
 
 const UPDATE = { id: "last-update", title: "Last update or restart" } as const;
@@ -169,7 +168,6 @@ export const lastUpdateCheck = (
         };
       case "running":
       case "rolling_back":
-      case "awaiting_previous":
         return {
           ...UPDATE,
           status: "report",
@@ -208,7 +206,6 @@ const restartCheck = (restart: LastUpdate, alloco: string): Check => {
       };
     case "running":
     case "rolling_back":
-    case "awaiting_previous":
       return {
         ...UPDATE,
         status: "report",

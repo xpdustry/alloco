@@ -235,7 +235,7 @@ describe("alloco self-update", () => {
         const resume = yield* cli.run(
           Cli.run(["update", "resume", "--data-dir", data]).pipe(Effect.provide(settings)),
         );
-        assert.include(resume.err, `Nothing to resume: ${data} records no update`);
+        assert.include(resume.err, `Nothing to resume: ${data} has no update`);
         yield* cli.fs.remove(marker, { recursive: true });
       }
       assert.deepStrictEqual(cli.asked, []);

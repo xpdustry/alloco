@@ -1,4 +1,3 @@
-import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
@@ -8,6 +7,7 @@ import type * as Manifest from "@alloco/server/system/Manifest.ts";
 import * as NodeSettings from "@alloco/server/system/NodeSettings.ts";
 import { UPDATER_LABEL, UPDATER_NAME } from "@alloco/server/system/SelfUpdate.ts";
 import * as TestSystem from "@alloco/server/system/TestSystem.ts";
+import * as TestUpdateRecord from "@alloco/server/system/TestUpdateRecord.ts";
 import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -53,31 +53,6 @@ const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
 /** The release feed: every request answers `RELEASE`. */
 export const releases = TestSystem.releaseFeed(RELEASE);
 
-const recordOf = (
-  updateId: string,
-  stage: UpdateRecord.Stage,
-  at: number,
-  restart: boolean,
-): UpdateRecord.UpdateRecord => ({
-  updateId,
-  ...(restart ? { kind: "restart" as const } : {}),
-  stage,
-  from: {
-    containerId: ContainerId.make(NODE_ID),
-    name: NODE_NAME,
-    image: "ghcr.io/xpdustry/alloco:fake",
-    imageId: RUNNING_IMAGE,
-    digest: null,
-  },
-  to: { image: RELEASE.images.alloco, version: RELEASE.version, digest: RELEASE_DIGEST },
-  imageId: RELEASE_IMAGE,
-  settingsFile: "/srv/alloco/data/launch.json",
-  backup: null,
-  failure: null,
-  startedAt: at,
-  updatedAt: at,
-});
-
 /**
  * Alloco's own containers, with the node container running and the release's image in the registry.
  * Starting the updater records the update or restart `running`, then `done` once `settle` passes.
@@ -114,15 +89,17 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
         repoDigests: [RELEASE.images.alloco],
         labels: { "org.opencontainers.image.version": RELEASE.version },
       });
-      const write = (record: UpdateRecord.UpdateRecord) =>
-        UpdateRecord.write(dataDir, record).pipe(Effect.provideService(Host, host), Effect.orDie);
+      const write = (...put: Parameters<typeof TestUpdateRecord.put>) =>
+        TestUpdateRecord.put(...put).pipe(Effect.provideService(Host, host), Effect.orDie);
       control.onStart((container) => {
         const updateId = container.labels[UPDATER_LABEL];
         if (container.name !== UPDATER_NAME || updateId === undefined) return Effect.void;
         const restart = container.cmd?.includes("--restart") === true;
         return Effect.gen(function* () {
           const at = yield* Clock.currentTimeMillis;
-          yield* write(recordOf(updateId, "running", at, restart));
+          const kind = restart ? "restart" : "update";
+          const update = { updateId, kind, version: RELEASE.version } as const;
+          yield* write(dataDir, "running", { ...update, updatedAt: at });
           yield* Effect.gen(function* () {
             yield* Effect.sleep(settle);
             const done = yield* Clock.currentTimeMillis;
@@ -130,14 +107,14 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
             // A gateway under Caddy's own needs never comes up: the restart rolls back.
             const fails = restart && saved.gatewayMemoryMib < FAILING_BELOW_MIB;
             if (fails) {
-              yield* write({
-                ...recordOf(updateId, "rolled_back", at, restart),
-                failure: `check: The restarted node failed to start: its gateway never ran with ${saved.gatewayMemoryMib} MiB. Read its log: /srv/alloco/logs/node/alloco-failed-${updateId}.log`,
+              yield* write(dataDir, "rolled_back", {
+                ...update,
+                failure: `check: The restarted node failed to start: its gateway never ran with ${saved.gatewayMemoryMib} MiB. Read its log: /srv/alloco/logs/node/alloco-failed.log`,
                 updatedAt: done,
               });
             } else {
               if (restart) yield* settings.restartInPlace;
-              yield* write({ ...recordOf(updateId, "done", at, restart), updatedAt: done });
+              yield* write(dataDir, "done", { ...update, updatedAt: done });
             }
             yield* containers.stop(container.id, { timeoutSeconds: 0 }).pipe(Effect.ignore);
           }).pipe(Effect.forkIn(scope));
