@@ -259,7 +259,9 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           observedAt: null,
           ready: false,
           readyAt: null,
+          readyLate: false,
           readinessProbe: null,
+          deployId: null,
         });
 
         const volume = yield* makeVolume(send, cookie, project.id, "world");

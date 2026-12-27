@@ -292,7 +292,7 @@ export const StartSettings = Schema.Struct({
   }),
   readyTimeoutSeconds: bounded(5, 3600).annotate({
     description:
-      "Default seconds a server has to become ready once its start slot begins. After timeout, the slot moves on, dependent servers start anyway, and alloco raises an alert.",
+      "Default seconds a server has to become ready once its start slot begins. After timeout, alloco raises an alert, the slot moves on and dependent servers start anyway.",
   }),
 }).annotate({
   identifier: "StartSettings",

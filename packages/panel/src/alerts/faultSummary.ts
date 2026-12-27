@@ -29,6 +29,7 @@ const LOOKS: Readonly<Record<Alerts.AlertKind, FaultLook>> = {
   backup_failed: { group: "failed", icon: "storage" },
   certificate_failed: { group: "failed", icon: "shield" },
   volume_near_full: { group: "full", icon: "storage" },
+  ready_timeout: { group: "timeout", icon: "clock" },
   dependency_ready_timeout: { group: "timeout", icon: "clock" },
   token_expiring: { group: "tokens", icon: "key" },
   token_expired: { group: "tokens", icon: "key" },
@@ -81,6 +82,7 @@ const subjectOf = (alert: Alert, places: Places): string => {
     case "token_expired":
       return text(alert.detail["token"]) ?? "An API token";
     case "crash_loop_halted":
+    case "ready_timeout":
     case "dependency_ready_timeout": {
       const unit = unitOf(alert);
       const known = unit === null ? null : placeById(places, unit);
@@ -99,6 +101,8 @@ const whatOf = (alert: Alert): string => {
       return "certificate failed";
     case "volume_near_full":
       return "nearly full";
+    case "ready_timeout":
+      return "not ready in time";
     case "dependency_ready_timeout":
       return `started without ${startedWithout(alert)}`;
     case "token_expiring":

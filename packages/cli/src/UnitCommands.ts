@@ -509,13 +509,20 @@ const deployed = Effect.fn("Units.deployed")(function* (
     return { outcome, ended: "deployed" } as const;
   }
   const after = yield* bounded(Calls.call(Power.restartable(api, unit)));
-  if (before.value !== null && Option.getOrNull(after) === before.value) {
-    return { outcome, ended: "unchanged" } as const;
-  }
-  yield* Power.readyAfter(api, unit, before.value).pipe(
-    Effect.provideServiceEffect(Settings.Timeout, left),
-  );
-  return { outcome, ended: "ready" } as const;
+  const kept = before.value !== null && Option.getOrNull(after) === before.value;
+  const { operationId } = answer;
+  yield* Power.readyAfter(
+    api,
+    unit,
+    { operationId, previous: kept ? null : before.value },
+    payload.undo === true
+      ? []
+      : [
+          `  go back with: alloco unit deploy ${unit} --undo`,
+          "  An undo changes the image, not the volumes: check that the older image can read them.",
+        ],
+  ).pipe(Effect.provideServiceEffect(Settings.Timeout, left));
+  return { outcome, ended: kept ? "unchanged" : "ready" } as const;
 });
 
 const releaseLine = (release: Sources.UnitRelease | null) => {
@@ -599,7 +606,9 @@ const unitDeploy = Command.make(
   {
     unit: Args.unit,
     undo: Flag.Boolean("undo").pipe(
-      Flag.withDescription("Go back one step, to the image the server had before"),
+      Flag.withDescription(
+        "Go back to the image before, without those that never became ready. Volumes stay as they are",
+      ),
       Flag.withDefault(false),
     ),
     image: Args.flag("image", Catalog.ImageName, "Switch to this registry image").pipe(
@@ -632,7 +641,7 @@ const unitDeploy = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Deploy the latest version of the server's source: build its Git ref or check its image tag, then restart on the result. Flags change the source; --undo goes back one step",
+    "Deploy the latest version of the server's source: build its Git ref or check its image tag, then restart on the result. Flags change the source; --undo goes back to the image before",
   ),
 );
 

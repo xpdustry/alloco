@@ -796,7 +796,23 @@ const notesOf = ({ plan, read }: Recording) =>
       : [],
   ]);
 
-export const record = Effect.fn("ReconcileRows.record")(function* (recording: Recording) {
+/** Whether the run is late for the first time: a node that restarted finds the same run late again. */
+const firstLate = ({ plan, read, at }: Recording) =>
+  !plan.readyLate || read.rows.openRun === null
+    ? Effect.succeed(false)
+    : WriteSql.use((sql) =>
+        Effect.map(
+          sql`
+            UPDATE run SET ready_late_at = ${at}
+            WHERE id = ${read.rows.openRun?.runId ?? null} AND ready_late_at IS NULL RETURNING id
+          `,
+          (rows) => rows.length > 0,
+        ),
+      );
+
+export const record = Effect.fn("ReconcileRows.record")(function* (found: Recording) {
+  const readyLate = yield* firstLate(found);
+  const recording: Recording = { ...found, plan: { ...found.plan, readyLate } };
   const { read: before, plan, at } = recording;
   const unitId = before.rows.unitId;
   if (plan.close !== null) {
@@ -866,7 +882,7 @@ const nameOf = (unitId: Ids.UnitId) =>
     ),
   );
 
-/** `dependency_ready_timeout` and `crash_loop_halted`, about the unit itself, on its own scope. */
+/** `dependency_ready_timeout`, `ready_timeout` and `crash_loop_halted`, about the unit itself, on its own scope. */
 const alertsOf = Effect.fn("ReconcileRows.alertsOf")(function* ({ plan, read, at }: Recording) {
   const unitId = read.rows.unitId;
   const scope = Access.unitScope(unitId);
@@ -889,6 +905,18 @@ const alertsOf = Effect.fn("ReconcileRows.alertsOf")(function* ({ plan, read, at
   }
   // Whatever this pass changed may be what an earlier alert's unit was still held back by.
   events.push(...(yield* Alerts.settleWaits(at)));
+  if (plan.readyLate) {
+    const raised = yield* Alerts.raise({
+      kind: "ready_timeout",
+      severity: "warning",
+      scope,
+      subject: scope,
+      summary: `${about} runs, but is not ready after its readiness timeout.`,
+      detail: { unit: about, probe: read.rows.openRun?.probe?.detail ?? null },
+      at,
+    });
+    events.push(raised);
+  }
   if (plan.state?.state === "halted" && read.rows.state !== "halted") {
     const raised = yield* Alerts.raise({
       kind: "crash_loop_halted",

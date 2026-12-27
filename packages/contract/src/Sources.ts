@@ -81,7 +81,8 @@ export const UnitSourceView = Schema.Struct({
       "The image the server still runs when it waits for a restart to `current`. Otherwise `null`.",
   }),
   previous: Schema.NullOr(UnitRelease).annotate({
-    description: "The image a deploy with `undo` goes back to, or `null` when there is none.",
+    description:
+      "The image a deploy with `undo` goes back to, or `null` when there is none. An image that never became ready does not take the place of an earlier one.",
   }),
   deploy: Schema.NullOr(UnitDeploy).annotate({ description: "The server's latest deploy." }),
 }).annotate({ identifier: "UnitSourceView" });
@@ -119,7 +120,8 @@ export const DeployRequest = Schema.Struct({
   source: Schema.optionalKey(DeploySource),
   undo: Schema.optionalKey(
     Schema.Literal(true).annotate({
-      description: "Go back one step, to the image the server had before its current one.",
+      description:
+        "Go back to `previous`: the image before the current one, without those that never became ready. Volumes stay as they are.",
     }),
   ),
 })

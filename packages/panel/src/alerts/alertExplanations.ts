@@ -35,6 +35,10 @@ export const explanationOf = (alert: Alerts.Alert, subject: string): string => {
     }
     case "volume_near_full":
       return "Close to its disk or file limit. Once it is full, servers using it can fail to save or stop. Delete files or raise the limit, and this clears within a few minutes.";
+    case "ready_timeout": {
+      const probe = text(alert.detail["probe"]);
+      return `Runs, but did not become ready in time.${probe === null ? "" : ` ${probe}`} Read its logs. If a deploy caused this, you can undo it.`;
+    }
     case "dependency_ready_timeout": {
       const who = startedWithout(alert);
       const count = alert.detail["dependencies"];

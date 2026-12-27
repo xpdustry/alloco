@@ -60,7 +60,7 @@ export const flags = {
   ),
   readyTimeout: Seconds.flag(
     "ready-timeout",
-    "Time allowed for readiness once startup begins (default from node settings). On timeout, dependent servers start anyway and alloco raises an alert. Requires a check other than running",
+    "Time allowed for readiness once startup begins (default from node settings). On timeout, alloco raises an alert, dependent servers start anyway and a waiting deploy fails. Requires a check other than running",
     { min, max },
   ).pipe(Flag.optional),
 };

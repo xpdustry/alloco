@@ -43,7 +43,11 @@ export const localSentence = (reading: Reading) =>
 type Detail = Readonly<Record<string, string | number | boolean | null>>;
 
 const minutes = (ms: unknown) =>
-  typeof ms === "number" ? ` (${Math.round(ms / 60_000)} min)` : "";
+  typeof ms !== "number"
+    ? ""
+    : ms < 60_000
+      ? ` (${Math.round(ms / 1000)} s)`
+      : ` (${Math.round(ms / 60_000)} min)`;
 
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
 
