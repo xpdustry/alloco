@@ -43,7 +43,7 @@ const ending = {
   Blocked: { to: "blocked", data: ({ failed }: { readonly failed: boolean }) => ({ failed }) },
 } as const;
 
-export const Operation = Machine.define({
+const lifecycle = Machine.define({
   id: "Operation",
   initial: "running",
   states: {
@@ -153,6 +153,23 @@ export const Operation = Machine.define({
   },
 });
 
+export const Operation = Machine.sequence(lifecycle, {
+  modes: {
+    running: "run",
+    abandoning: "unwind",
+    ending: "unwind",
+    blocked: "unwind",
+    attention: "wait",
+    done: "wait",
+    cancelled: "wait",
+    failed: "wait",
+  },
+  done: (step: Journal.StepRecord) => step.state === "done",
+  active: (step) => step.state === "running" || step.state === "needs_attention",
+  needsCleanup: (step) =>
+    step.writers.length > 0 || step.state === "failed" || step.state === "cancelled",
+});
+
 export type Event = Machine.Signal<typeof Operation>;
 export type State = Machine.State<typeof Operation>;
 
@@ -165,54 +182,15 @@ const stateOf = (operation: Journal.OperationRecord): State => {
   if (failed || Arr.some(steps, (step) => step.state === "cancelled")) {
     return { _tag: state === "running" ? "ending" : "blocked", failed };
   }
-  if (operation.abandoning === true) return { _tag: "abandoning" };
+  if (operation.abandoning) return { _tag: "abandoning" };
   return { _tag: state === "running" ? "running" : "attention" };
 };
 
-const modes = {
-  running: "run",
-  abandoning: "unwind",
-  ending: "unwind",
-  blocked: "unwind",
-  attention: "wait",
-  done: "wait",
-  cancelled: "wait",
-  failed: "wait",
-} as const satisfies Record<State["_tag"], "run" | "unwind" | "wait">;
-
 export const endingOf = (operation: Journal.OperationRecord) =>
-  modes[stateOf(operation)._tag] === "unwind";
+  Operation.modes[stateOf(operation)._tag] === "unwind";
 
-const active = (step: Journal.StepRecord) =>
-  step.state === "running" || step.state === "needs_attention";
-
-export const next = (operation: Journal.OperationRecord, verified: boolean) => {
-  const { steps } = operation;
-  switch (modes[stateOf(operation)._tag]) {
-    case "wait":
-      return { _tag: "Wait" } as const;
-    case "run": {
-      if (!verified) return { _tag: "Verify" } as const;
-      const step = steps.find((step) => step.state !== "done");
-      return step === undefined
-        ? ({ _tag: "Complete" } as const)
-        : ({ _tag: "RunStep", step } as const);
-    }
-    case "unwind":
-      return {
-        _tag: "Unwind",
-        stop: steps,
-        cancel: steps.filter(active),
-        clean: steps.filter(
-          (step) =>
-            active(step) ||
-            step.writers.length > 0 ||
-            step.state === "failed" ||
-            step.state === "cancelled",
-        ),
-      } as const;
-  }
-};
+export const next = (operation: Journal.OperationRecord, progress: Machine.Progress) =>
+  Operation.next(stateOf(operation), operation.steps, progress);
 
 const isState = (state: Machine.Tagged): state is State =>
   Object.hasOwn(Operation.table.states, state._tag);

@@ -231,8 +231,11 @@ interface Table {
   readonly on: Readonly<Record<string, Readonly<Record<string, Branch | ReadonlyArray<Branch>>>>>;
 }
 
+type Mode = "run" | "unwind" | "wait";
+
 /** A machine without the types of its states: what runs. */
 export interface Untyped {
+  readonly modes?: Readonly<Record<string, Mode>>;
   readonly id: string;
   readonly table: Table;
   /** Every event by the name `describe` gives it, with the fields it carries. */
@@ -454,11 +457,71 @@ export const decode = <M extends Untyped>(
   // oxlint-disable-next-line typescript/consistent-type-assertions -- the machine's own schema decoded it: it is one of the states its table was typed with.
   machine.decode(stored) as unknown as Effect.Effect<State<M>, Schema.SchemaError | OtherFormat>;
 
+/** Progress within one drive. A restart always starts fresh. */
+export type Progress = "fresh" | "verified" | "stopped" | "cleaned";
+
+/** Attach an ordered plan to a machine. Each pass reads the caller's current steps.
+ * A restart or failed attempt requires verification before any step can run.
+ * Only plan cleanup after workers stop and cancellation is visible in the steps. */
+export const sequence = <M extends Untyped, Step extends object>(
+  machine: M,
+  options: {
+    readonly modes: string extends keyof StatesOf<M>
+      ? never
+      : {
+          readonly [K in keyof StatesOf<M>]: StatesOf<M>[K] extends { readonly final: true }
+            ? "wait"
+            : Mode;
+        };
+    readonly done: (step: Step) => boolean;
+    readonly active: (step: Step) => boolean;
+    readonly needsCleanup: (step: Step) => boolean;
+  },
+) => {
+  const { done, active, needsCleanup } = options;
+  const modes = Object.freeze({ ...options.modes });
+  const states = machine.table.states;
+  for (const [name, state] of Object.entries(states)) {
+    const mode = modes[name];
+    if (mode !== "wait" && (state.final === true || (mode !== "run" && mode !== "unwind"))) {
+      throw new Error(`Invalid sequence mode for ${machine.id} in ${name}`);
+    }
+  }
+  for (const name of Object.keys(modes)) {
+    if (!Object.hasOwn(states, name)) throw new Error(`Unknown state ${name} in ${machine.id}`);
+  }
+  const next = (state: State<M>, steps: ReadonlyArray<Step>, progress: Progress) => {
+    const mode = modes[state._tag];
+    if (mode === undefined) throw new Error(`No sequence mode for ${machine.id} in ${state._tag}`);
+    switch (mode) {
+      case "wait":
+        return { _tag: "Wait" } as const;
+      case "run": {
+        if (progress !== "verified") return { _tag: "Verify" } as const;
+        const step = steps.find((step) => !done(step));
+        return step === undefined
+          ? ({ _tag: "Complete" } as const)
+          : ({ _tag: "RunStep", step } as const);
+      }
+      case "unwind": {
+        const cancel = steps.filter(active);
+        if (cancel.length > 0 || (progress !== "stopped" && progress !== "cleaned")) {
+          return { _tag: "StopWorkers", steps, cancel } as const;
+        }
+        return progress === "stopped"
+          ? ({ _tag: "Cleanup", steps: steps.filter(needsCleanup) } as const)
+          : ({ _tag: "Finish" } as const);
+      }
+    }
+  };
+  return { ...machine, modes, next };
+};
+
 const kindOf = (state: StateSpec) =>
   state.asks !== undefined ? "asks" : state.waits !== undefined ? "waits" : "final";
 
 /** A machine as plain data, for a tool that draws it. */
-export const describe = ({ table, version }: Untyped) => {
+export const describe = ({ table, version, modes }: Untyped) => {
   const questions = new Map<string, Question>();
   for (const state of Object.values(table.states)) {
     if (state.asks !== undefined) questions.set(state.asks.name, state.asks);
@@ -476,6 +539,7 @@ export const describe = ({ table, version }: Untyped) => {
     states: Object.entries(table.states).map(([name, state]) => ({
       name,
       about: state.about,
+      ...(modes === undefined ? {} : { mode: modes[name] ?? null }),
       data: Object.keys(state.data),
       kind: kindOf(state),
       asks: state.asks?.name ?? null,

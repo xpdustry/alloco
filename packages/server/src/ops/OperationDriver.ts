@@ -1,5 +1,6 @@
 import { Ids, OperationSteps, Printable } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
+import type * as Machine from "@alloco/core/machines/Machine.ts";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -52,59 +53,23 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
 
   const fibers = yield* FiberMap.make<Ids.OperationId>();
 
-  /**
-   * Stops every step's worker and runs every cleanup, then releases the locks and ends the
-   * operation `cancelled` (or `failed`, for a step failure). If anything fails, the operation
-   * waits on a person with the reason and keeps everything held. Before its steps are cancelled a
-   * retry is still possible; after that, the next `resumeAll` retries the abandon.
-   */
-  const abandon = Effect.fn("OperationRunner.abandon")(function* (
+  const failAbandon = (operation: Journal.OperationRecord, reason: string) => {
+    const failure = Option.getOrUndefined(failureOf(operation));
+    return transition(operation.id, { _tag: "Blocked" }, (now) =>
+      Journal.setOperationState(
+        operation.id,
+        "needs_attention",
+        Arr.join([...(failure === undefined ? [] : [failure]), Printable.line(reason)], "\n"),
+        now,
+      ),
+    );
+  };
+
+  const finish = Effect.fn("OperationRunner.finish")(function* (
     operation: Journal.OperationRecord,
-    work: Extract<ReturnType<typeof next>, { _tag: "Unwind" }>,
   ) {
     const id = operation.id;
     const failure = Option.getOrUndefined(failureOf(operation));
-    const failAbandon = (reason: string) =>
-      transition(id, { _tag: "Blocked" }, (now) =>
-        Journal.setOperationState(
-          id,
-          "needs_attention",
-          Arr.join([...(failure === undefined ? [] : [failure]), Printable.line(reason)], "\n"),
-          now,
-        ),
-      );
-    for (const step of work.stop) {
-      const stopped = yield* Effect.result(stopStepWorker(id, step, false));
-      if (Result.isFailure(stopped)) {
-        yield* failAbandon(`abandon could not stop worker: ${stopped.failure.message}`);
-        return;
-      }
-      if (!stopped.success) {
-        yield* failAbandon("abandon could not confirm worker exit");
-        return;
-      }
-    }
-    if (work.cancel.length > 0) {
-      // Point of no return: mark active steps cancelled before cleanup discards anything, so a
-      // crash or cleanup failure can never allow a retry after its inputs are gone.
-      yield* transition(id, { _tag: "WorkersStopped" }, (now) =>
-        Effect.forEach(
-          work.cancel,
-          (step) => Journal.setStepState(id, step.idx, "cancelled", now),
-          {
-            concurrency: 1,
-            discard: true,
-          },
-        ),
-      );
-    }
-    for (const step of work.clean) {
-      const cleaned = yield* cleanup(id, step.idx, "abandon");
-      if (!cleaned) {
-        yield* failAbandon(`abandon cleanup failed for step ${step.tag}`);
-        return;
-      }
-    }
     const copies = Arr.flatMap(operation.steps, ({ tag, state, checkpoint: { input } }) =>
       tag === OperationSteps.BACKUP.store && state === "done" && isSafety(input)
         ? [input.backupId]
@@ -129,26 +94,77 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
     );
   });
 
+  const stopWorkers = Effect.fn("OperationRunner.stopWorkers")(function* (
+    operation: Journal.OperationRecord,
+    action: Extract<ReturnType<typeof next>, { _tag: "StopWorkers" }>,
+  ) {
+    const operationId = operation.id;
+    for (const step of action.steps) {
+      const stopped = yield* Effect.result(stopStepWorker(operationId, step, false));
+      if (Result.isFailure(stopped)) {
+        yield* failAbandon(operation, `abandon could not stop worker: ${stopped.failure.message}`);
+        return false;
+      }
+      if (!stopped.success) {
+        yield* failAbandon(operation, "abandon could not confirm worker exit");
+        return false;
+      }
+    }
+    if (action.cancel.length > 0) {
+      // Point of no return: mark active steps cancelled before cleanup discards anything, so a
+      // crash or cleanup failure can never allow a retry after its inputs are gone.
+      yield* transition(operationId, { _tag: "WorkersStopped" }, (now) =>
+        Effect.forEach(
+          action.cancel,
+          (step) => Journal.setStepState(operationId, step.idx, "cancelled", now),
+          {
+            concurrency: 1,
+            discard: true,
+          },
+        ),
+      );
+    }
+
+    return true;
+  });
+
   const drive = Effect.fn("OperationRunner.drive")(function* (operationId: Ids.OperationId) {
-    // False again after a step that did not finish: a retry may have landed during its cleanup.
-    let verified = false;
+    let progress: Machine.Progress = "fresh";
     // oxlint-disable-next-line alloco/no-span-around-loop -- a pass per step of one operation, which ends: this span is that operation's trace.
     while (true) {
       const found = yield* readDb.read(Journal.readOperation(operationId));
       if (Option.isNone(found)) return;
       const operation = found.value;
-      const action = next(operation, verified);
+      const action = next(operation, progress);
       switch (action._tag) {
         case "Wait":
           return;
-        case "Unwind":
-          return yield* abandon(operation, action);
+        case "StopWorkers": {
+          const stopped = yield* stopWorkers(operation, action);
+          if (!stopped) return;
+          progress = "stopped";
+          continue;
+        }
+        case "Cleanup": {
+          for (const step of action.steps) {
+            const cleaned = yield* cleanup(operationId, step.idx, "abandon");
+            if (!cleaned) {
+              yield* failAbandon(operation, `abandon cleanup failed for step ${step.tag}`);
+              return;
+            }
+          }
+
+          progress = "cleaned";
+          continue;
+        }
+        case "Finish":
+          return yield* finish(operation);
         case "Verify":
           yield* reverify(operation);
-          verified = true;
+          progress = "verified";
           continue;
         case "RunStep":
-          verified = yield* runStep(operationId, action.step);
+          progress = (yield* runStep(operationId, action.step)) ? "verified" : "fresh";
           continue;
         case "Complete":
           yield* transition(
@@ -221,7 +237,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
       function* (cause: Cause.Cause<Effect.Error<ReturnType<typeof drive>>>) {
         yield* Effect.logError("operation driver failed", cause);
         const operation = yield* readDb.read(readOrDie(operationId));
-        if (operation.state !== "running" && operation.abandoning !== true) return;
+        if (operation.state !== "running" && !endingOf(operation)) return;
         const reason = Arr.join(
           Arr.map(Cause.prettyErrors(cause), (error) => error.message),
           "; ",
