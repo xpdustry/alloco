@@ -6,7 +6,7 @@ import { Command, UiHttpApi } from "effect/ui";
 
 import { Problem, problemOf } from "../ui/problem.ts";
 import { lasting, type Outcome } from "./Mutations.ts";
-import { GetUnit, ListUnits } from "./queries.ts";
+import { GetFleet, GetUnit, ListUnits } from "./queries.ts";
 import { ServerApi, ServerClient } from "./ServerApi.ts";
 
 const contract = { api: ServerApi, client: ServerClient } as const;
@@ -19,6 +19,7 @@ interface UnitRef {
 }
 
 const entriesOf = ({ unitId, projectId }: UnitRef) => [
+  GetFleet,
   GetUnit.entry({ params: { unitId } }),
   ListUnits.entry({ params: { projectId } }),
 ];
@@ -31,6 +32,7 @@ export class RenameUnit extends UiHttpApi.CommandService<RenameUnit>()("panel/Re
   endpoint: "updateUnit",
   args: { ...UnitRef, name: Schema.String, revision: Catalog.Unit.fields.revision },
   request: ({ unitId, name, revision }) => ({ params: { unitId }, payload: { name, revision } }),
+  invalidates: () => [GetFleet],
   optimistic: ({ unitId, projectId, name }) => [
     GetUnit.patch({ params: { unitId } }, (snapshot) => ({
       ...snapshot,

@@ -4,7 +4,9 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { Sse } from "effect/encoding";
+import * as FiberSet from "effect/FiberSet";
 import { HttpClient } from "effect/http";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -17,7 +19,7 @@ import { Query } from "effect/ui";
 import { PageBuild, reloadFor } from "../browser/pageBuild.ts";
 import { notice, Notices } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
-import { changeOf } from "./changes.ts";
+import { changeOf, FleetTag } from "./changes.ts";
 import { CursorSync } from "./CursorSync.ts";
 import { jittered } from "./jittered.ts";
 import { eyesOf, GetMe } from "./session.ts";
@@ -91,6 +93,7 @@ export class LiveEvents extends Context.Service<
   LiveEvents,
   {
     readonly follow: Stream.Stream<Liveness>;
+    readonly fleetReads: FiberSet.FiberSet;
     readonly readings: Stream.Stream<Reading>;
   }
 >()("panel/LiveEvents") {
@@ -101,6 +104,17 @@ export class LiveEvents extends Context.Service<
       const client = yield* SessionClient;
       const cache = yield* Query.Cache;
       const sync = yield* CursorSync;
+      // Effect UI restarts in-flight queries on invalidation. Let the current snapshot land
+      // before refreshing it once for all the events that arrived during the read.
+      const fleetReads = yield* FiberSet.make();
+      const refreshFleet = yield* Latch.make();
+      yield* Effect.gen(function* () {
+        yield* refreshFleet.await;
+        yield* Effect.sleep("200 millis");
+        yield* FiberSet.awaitEmpty(fleetReads);
+        yield* refreshFleet.close;
+        yield* cache.invalidate(FleetTag);
+      }).pipe(Effect.forever, Effect.forkScoped);
       const readings = yield* PubSub.sliding<Reading>(1024);
       const notices = yield* Notices;
       const build = yield* Effect.flatMap(PageBuild, Ref.make);
@@ -141,7 +155,18 @@ export class LiveEvents extends Context.Service<
         if (event.type === "reset") return yield* startOver(event.data.buildId);
         if (event.type === "unit.metrics")
           return yield* PubSub.publish(readings, { ...event.data, unitId: event.resourceId });
-        yield* sync.advance(event.id, changeOf(event));
+        const change = changeOf(event);
+        if (change.topic === "everything" || change.topic === "access")
+          yield* cache.invalidate(FleetTag);
+        else if (
+          change.topic === "project" ||
+          change.topic === "unit" ||
+          change.topic === "recipe" ||
+          change.topic === "organisation" ||
+          (change.topic === "operation" && event.scope.startsWith("unit:"))
+        )
+          yield* refreshFleet.open;
+        yield* sync.advance(event.id, change);
         return yield* Ref.set(cursor, event.id);
       });
 
@@ -162,6 +187,8 @@ export class LiveEvents extends Context.Service<
           .pipe(Effect.timeout(CONNECT));
         yield* Ref.set(announced, null);
         yield* Ref.set(cutAt, null);
+        // The first read may have finished before the stream subscribed, including after a reset.
+        yield* cache.invalidate(FleetTag);
         yield* tell(LIVE);
         yield* sync.retryUnread;
         yield* response.stream.pipe(
@@ -179,7 +206,9 @@ export class LiveEvents extends Context.Service<
       });
 
       const refused = (status: number) =>
-        status === 401 ? cache.invalidate(GetMe) : sync.retryAll;
+        status === 401
+          ? cache.invalidate(GetMe)
+          : Effect.andThen(sync.retryAll, cache.invalidate(FleetTag));
 
       const cut = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -232,6 +261,7 @@ export class LiveEvents extends Context.Service<
 
       return LiveEvents.of({
         follow: Stream.callback((states) => follow((state) => Queue.offer(states, state))),
+        fleetReads,
         readings: Stream.fromPubSub(readings),
       });
     }),

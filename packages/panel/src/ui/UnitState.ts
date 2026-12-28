@@ -59,7 +59,7 @@ const PILLS: Readonly<Record<Tone, string>> = {
 
 export const StatePill = <M>(
   h: Html.H<M>,
-  unit: Catalog.Unit,
+  unit: Catalog.Unit | Catalog.FleetUnit,
   { uptime = false }: StateOptions = {},
 ) => {
   const view = viewOf(unit);
@@ -72,6 +72,6 @@ export const StatePill = <M>(
     .children(
       StatusDot(h, view.tone, "size-1.5"),
       h.span(view.label),
-      uptime ? UpFor(h, unit) : null,
+      uptime && "config" in unit ? UpFor(h, unit) : null,
     );
 };

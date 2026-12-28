@@ -1,5 +1,8 @@
 import type { Events, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
+import { Query } from "effect/ui";
+
+export const FleetTag = Query.Tag("fleet");
 
 export type Topic =
   | Events.ResourceKind

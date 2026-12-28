@@ -1,8 +1,12 @@
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import { UiHttpApi } from "effect/ui";
 
+import { problemOf } from "../ui/problem.ts";
 import { AllocoClient } from "./AllocoClient.ts";
-import type { Topic } from "./changes.ts";
+import { FleetTag, type Topic } from "./changes.ts";
+import { LiveEvents } from "./LiveEvents.ts";
 import { PanelApi } from "./PanelApi.ts";
 import { live, tracked } from "./tracked.ts";
 
@@ -22,6 +26,32 @@ export class ListOrganisations extends UiHttpApi.QueryService<ListOrganisations>
     ids: ({ organisations }) => idsOf(organisations),
     cursor: ({ cursor }) => cursor,
   }).pipe(Layer.provide(ListOrganisations.layer));
+}
+
+export class GetFleet extends UiHttpApi.QueryService<GetFleet>()("panel/GetFleet", {
+  ...contract,
+  group: "catalog",
+  endpoint: "getFleet",
+  tags: [FleetTag],
+  refetchInterval: (result) => {
+    if (result._tag !== "Failure") return undefined;
+    const { status } = problemOf(result.cause);
+    return status === null || status >= 500 || status === 408 || status === 429
+      ? "5 seconds"
+      : undefined;
+  },
+}) {
+  static readonly layerLive = GetFleet.toLayer(
+    Effect.gen(function* () {
+      const fetch = yield* GetFleet;
+      const { fleetReads } = yield* LiveEvents;
+      return Effect.fnUntraced(function* (args) {
+        const reader = yield* Effect.fiber;
+        yield* FiberSet.add(fleetReads, reader);
+        return yield* fetch(args);
+      });
+    }),
+  ).pipe(Layer.provide(GetFleet.layer));
 }
 
 export class ListProjects extends UiHttpApi.QueryService<ListProjects>()("panel/ListProjects", {
@@ -77,6 +107,7 @@ export class ListRecipes extends UiHttpApi.QueryService<ListRecipes>()("panel/Li
 }
 
 export const QueriesLive = Layer.mergeAll(
+  GetFleet.layerLive,
   ListOrganisations.layerLive,
   ListProjects.layerLive,
   ListUnits.layerLive,

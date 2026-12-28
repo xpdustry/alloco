@@ -250,7 +250,7 @@ export const PhoneReadings = <M>(
 
 export const PhoneServerReadings = Html.component({
   name: "PhoneServerReadings",
-  props: Schema.Struct(UnitProps),
+  props: Schema.Struct({ unit: Schema.toType(Schema.Union([Catalog.Unit, Catalog.FleetUnit])) }),
   model: Schema.Struct({}),
   message: Schema.Never,
   queries: readingQueries,

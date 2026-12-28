@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
   boxOf,
+  holdRoute,
   manageKeys,
   openChangedFile,
   patchJson,
@@ -508,7 +509,6 @@ const cardsOn = (page: Page) =>
   );
 
 for (const [name, late, path] of [
-  ["the fleet", "**/v1/projects/*/units", (node: WorkerNode) => node.orgPath],
   ["the settings", "**/v1/checks", () => "/settings"],
   ["the recipes", "**/v1/checks", () => "/recipes"],
   ["a server", "**/v1/checks", (node: WorkerNode) => node.paperPath],
@@ -534,6 +534,18 @@ for (const [name, late, path] of [
     await waitUntilSettled(page);
     expect(await cardsOn(page)).toEqual(expect.arrayContaining(loading));
   });
+
+test("loads the fleet where it stays", { tag: "@phone" }, async ({ page, node }) => {
+  const answer = await holdRoute(page, "**/v1/orgs/*/fleet");
+  const top = async () => (await cardsOn(page))[0]?.[0];
+  await page.goto(node.orgPath);
+  await expect(page.locator('main [data-slot="skeleton"]')).toBeVisible();
+  const loading = await top();
+  expect(loading).toBeDefined();
+  answer();
+  await waitUntilSettled(page);
+  expect(await top()).toBe(loading);
+});
 
 /** Pages that stack sections which each load by themselves. */
 for (const [name, path] of [

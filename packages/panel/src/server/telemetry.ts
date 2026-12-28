@@ -6,6 +6,7 @@ import type { Rate, Readings, Sample } from "../api/LiveReadings.ts";
 import { isActive, isRunning } from "./unitView.ts";
 
 type Unit = Catalog.Unit;
+type ReadingUnit = Catalog.Unit | Catalog.FleetUnit;
 
 export const totalRate = (rate: Rate) => rate.rxBytesPerSec + rate.txBytesPerSec;
 
@@ -24,8 +25,8 @@ export const formatPair = (used: string, cap: string) => {
   return used.endsWith(unit) ? `${used.slice(0, -unit.length)} / ${cap}` : `${used} / ${cap}`;
 };
 
-export const cpuCap = (unit: Unit) => unit.limits.cpuMillis / 1000;
-export const memoryCap = (unit: Unit) => unit.limits.memoryMiB * Bytes.MiB;
+export const cpuCap = (unit: ReadingUnit) => unit.limits.cpuMillis / 1000;
+export const memoryCap = (unit: ReadingUnit) => unit.limits.memoryMiB * Bytes.MiB;
 
 export interface Live {
   readonly sample: Sample | undefined;
@@ -34,7 +35,7 @@ export interface Live {
   readonly rate: Rate | null;
 }
 
-export const liveOf = (unit: Unit, readings: Readings): Live => {
+export const liveOf = (unit: ReadingUnit, readings: Readings): Live => {
   const read = readings.get(unit.id);
   const sample =
     isActive(unit) && read !== undefined && read.runId === unit.runtime.runId ? read : undefined;
@@ -64,7 +65,7 @@ export const shareOf = ({ used, held }: Share) => (held > 0 ? used / held : 0);
 
 const sum = (values: ReadonlyArray<number>) => values.reduce((total, value) => total + value, 0);
 
-export const pulseOf = (units: ReadonlyArray<Unit>, readings: Readings): Pulse => {
+export const pulseOf = (units: ReadonlyArray<ReadingUnit>, readings: Readings): Pulse => {
   const on = units.filter(isActive);
   const read = on.flatMap((unit) => {
     const { sample, rate } = liveOf(unit, readings);

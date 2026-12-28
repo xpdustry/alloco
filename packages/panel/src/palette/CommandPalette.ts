@@ -14,6 +14,7 @@ const CommandPaletteMessage = UiSchema.TaggedEnum({
   PressedShortcut: {},
   HeldShortcut: {},
   RequestedClose: {},
+  Closed: {},
   Picked: { id: Schema.String },
   Retried: {},
 });
@@ -21,6 +22,7 @@ const CommandPaletteMessage = UiSchema.TaggedEnum({
 const CommandPaletteEvents = UiSchema.TaggedEnum({
   RequestedOpen: {},
   RequestedClose: {},
+  Closed: {},
   Picked: { id: Schema.String },
   Retried: {},
 });
@@ -53,6 +55,7 @@ export const CommandPalette = Html.component({
       ),
     HeldShortcut: ($) => $.model,
     RequestedClose: ($) => $.emit(CommandPaletteEvents.RequestedClose()),
+    Closed: ($) => $.emit(CommandPaletteEvents.Closed()),
     Picked: ($, { id }) => $.emit(CommandPaletteEvents.Picked({ id })),
     Retried: ($) => $.emit(CommandPaletteEvents.Retried()),
   },
@@ -73,6 +76,7 @@ export const CommandPalette = Html.component({
             props: h.props,
             onEmit: {
               RequestedClose: () => CommandPaletteMessage.RequestedClose(),
+              Closed: () => CommandPaletteMessage.Closed(),
               Picked: ({ id }) => CommandPaletteMessage.Picked({ id }),
               Retried: () => CommandPaletteMessage.Retried(),
             },

@@ -116,6 +116,7 @@ export const VariablePicker = Html.component({
             onEmit: {
               Picked: ({ id }) => PickerMessage.Picked({ id }),
               RequestedClose: () => PickerMessage.ClickedClose(),
+              Closed: () => undefined,
               Retried: () => PickerMessage.ClickedRetry(),
             },
           })

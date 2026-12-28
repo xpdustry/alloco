@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { IconName } from "../ui/Icons.ts";
 
 const ItemMark = Schema.Union([
-  Schema.Struct({ unit: Catalog.Unit, icon: Schema.NullOr(Schema.String) }),
+  Schema.Struct({ unit: Catalog.FleetUnit }),
   Schema.Struct({ project: Catalog.Project }),
 ]);
 

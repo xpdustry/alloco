@@ -1,37 +1,21 @@
 import type { Access, Catalog, Runtime } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 
-import { ListOrganisations, ListProjects, ListUnits } from "../api/queries.ts";
+import { GetFleet, ListOrganisations } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 
 type Read<A> = AsyncResult.AsyncResult<A, unknown>;
 type OrganisationsRead = Read<{ readonly organisations: ReadonlyArray<Access.Organisation> }>;
-type ProjectsRead = ReadonlyArray<{
-  readonly result: Read<{ readonly projects: ReadonlyArray<Catalog.Project> }>;
-}>;
-type UnitsRead = ReadonlyArray<{
-  readonly result: Read<{ readonly units: ReadonlyArray<Catalog.Unit> }>;
-}>;
-
 export const placeQueries = {
   me: { query: GetMe, args: () => ({}) },
   orgs: { query: ListOrganisations, args: () => ({}) },
-  projects: {
-    queryMany: ListProjects,
+  fleets: {
+    queryMany: GetFleet,
     args: ({ queries }: { readonly queries: { readonly orgs: OrganisationsRead } }) =>
       retainedQueryValue(queries.orgs)?.organisations.map(({ id }) => ({
         params: { orgId: id },
       })) ?? [],
-  },
-  units: {
-    queryMany: ListUnits,
-    args: ({ queries }: { readonly queries: { readonly projects: ProjectsRead } }) =>
-      queries.projects.flatMap(
-        ({ result }) =>
-          retainedQueryValue(result)?.projects.map(({ id }) => ({ params: { projectId: id } })) ??
-          [],
-      ),
   },
 } as const;
 
@@ -53,8 +37,7 @@ export interface Places {
 export const placesOf = (reads: {
   readonly me: Read<Pick<typeof Access.Me.Type, "node">>;
   readonly orgs: OrganisationsRead;
-  readonly projects: ProjectsRead;
-  readonly units: UnitsRead;
+  readonly fleets: ReadonlyArray<{ readonly result: Read<Catalog.Fleet> }>;
 }): Places => {
   const orgs = (retainedQueryValue(reads.orgs)?.organisations ?? []).map(
     ({ id, name }): KnownPlace => ({
@@ -66,30 +49,29 @@ export const placesOf = (reads: {
       org: id,
     }),
   );
-  const projects = reads.projects
-    .flatMap(({ result }) => retainedQueryValue(result)?.projects ?? [])
-    .map(({ id, name, organisationId }): KnownPlace => ({
-      place: `project:${id}`,
+  const projects = reads.fleets.flatMap(({ result }) => retainedQueryValue(result)?.projects ?? []);
+  const known = projects.flatMap(({ project, units }): KnownPlace[] => [
+    {
+      place: `project:${project.id}`,
       kind: "Project",
-      id,
-      name,
-      project: id,
-      org: organisationId,
-    }));
-  const units = reads.units
-    .flatMap(({ result }) => retainedQueryValue(result)?.units ?? [])
-    .map(({ id, name, projectId }): KnownPlace => ({
+      id: project.id,
+      name: project.name,
+      project: project.id,
+      org: project.organisationId,
+    },
+    ...units.map(({ id, name }): KnownPlace => ({
       place: `unit:${id}`,
       kind: "Server",
       id,
       name,
-      project: projectId,
-      org: projects.find((project) => project.id === projectId)?.org ?? null,
-    }));
+      project: project.id,
+      org: project.organisationId,
+    })),
+  ]);
   return {
     node: (retainedQueryValue(reads.me)?.node.length ?? 0) > 0,
     organisationsAnswered: !AsyncResult.isInitial(reads.orgs),
-    known: [...orgs, ...projects, ...units],
+    known: [...orgs, ...known],
   };
 };
 

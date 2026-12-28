@@ -4,7 +4,7 @@ import type { Verb } from "../api/serverCommands.ts";
 import type { Tone } from "../ui/Badge.ts";
 import type { IconName } from "../ui/Icons.ts";
 
-type Unit = Catalog.Unit;
+type Unit = Catalog.Unit | Catalog.FleetUnit;
 
 export interface UnitView {
   readonly label: string;

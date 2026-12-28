@@ -1,19 +1,16 @@
-import { Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { ListOrganisations, ListProjects } from "../api/queries.ts";
+import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { restoreTargetOf } from "../navigation/routes.ts";
 import { ChoiceField } from "../operations/ChoiceField.ts";
-import { placeQueries, placesOf } from "../operations/placeChoices.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Page } from "../ui/Page.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { BackupPoliciesTab } from "./BackupPoliciesTab.ts";
 import { VolumeBackupsPanel } from "./VolumeBackupsPanel.ts";
-
-const isOrgId = Schema.is(Ids.OrgId);
-const isProjectId = Schema.is(Ids.ProjectId);
 
 const BackupsScreenMessage = UiSchema.TaggedEnum({
   PickedProject: { projectId: Schema.String },
@@ -25,21 +22,22 @@ export const BackupsScreen = Html.component({
   model: Schema.Struct({ projectId: Schema.String }),
   message: BackupsScreenMessage,
   reads: { viewport: Viewport },
-  queries: { me: placeQueries.me, orgs: placeQueries.orgs, projects: placeQueries.projects },
+  queries: {
+    orgs: { query: ListOrganisations, args: () => ({}) },
+    projects: {
+      queryMany: ListProjects,
+      args: ({ queries }) =>
+        retainedQueryValue(queries.orgs)?.organisations.map(({ id }) => ({
+          params: { orgId: id },
+        })) ?? [],
+    },
+  },
 }).make({
   init: () => ({ projectId: "" }),
   update: { PickedProject: (_, { projectId }) => ({ projectId }) },
   view: (h, model) => {
-    const { known } = placesOf({
-      me: h.queries.me,
-      orgs: h.queries.orgs,
-      projects: h.queries.projects,
-      units: [],
-    });
-    const projects = known.flatMap(({ kind, id, name, org }) =>
-      kind === "Project" && isProjectId(id) && isOrgId(org)
-        ? [{ id, organisationId: org, name }]
-        : [],
+    const projects = h.queries.projects.flatMap(
+      ({ result }) => retainedQueryValue(result)?.projects ?? [],
     );
     const target = restoreTargetOf(h.props.search);
     const picked = model.projectId === "" ? target?.projectId : model.projectId;
