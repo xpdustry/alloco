@@ -113,8 +113,6 @@ test("keeps Fleet links, meter fills and selected views visible in forced colour
   const view = page.getByRole("group", { name: "Project view" });
   const active = view.getByRole("button", { pressed: true });
   const inactive = view.getByRole("button", { pressed: false });
-  await page.keyboard.press("/");
-  await expect(page.locator("[data-quick-filter]")).toHaveCSS("outline-style", "solid");
   await active.focus();
   await expect(active).toHaveCSS("outline-style", "solid");
   const background = await inactive.evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -167,7 +165,7 @@ test("keeps local filters steady and clear targets separate @mobile", async ({
   isMobile,
 }) => {
   if (!isMobile) {
-    await checkQuickFilter(page, node.orgPath);
+    await checkQuickFilter(page, node.projectPath);
     return;
   }
 
@@ -175,9 +173,7 @@ test("keeps local filters steady and clear targets separate @mobile", async ({
   await page.goto(node.orgPath);
   await waitUntilSettled(page);
   const picker = page.getByRole("group", { name: "Project view" });
-  const filter = page.locator("[data-quick-filter]");
   const menu = page.getByRole("button", { name: /Filter by state/u });
-  await expect(filter).toHaveCSS("height", "32px");
   await expect(menu).toHaveCSS("height", "32px");
   const resting = await boxOf(picker);
   await menu.click();

@@ -68,6 +68,7 @@ export const FocusOnClick = Mount.make(
               queueMicrotask(() =>
                 (
                   room?.querySelector<HTMLElement>(target) ??
+                  room?.querySelector<HTMLElement>("h2[tabindex]") ??
                   document.querySelector<HTMLElement>("[data-page-heading]")
                 )?.focus(),
               );

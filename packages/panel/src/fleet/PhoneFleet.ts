@@ -296,7 +296,7 @@ export const FleetPlaceholder = <M>(h: Html.H<M>) =>
     .children(
       h.span.class("sr-only").children("Loading servers…"),
       h.div
-        .class("flex h-9 items-center gap-3")
+        .class("flex h-8 items-center gap-3 pointer-coarse:h-9")
         .attr("data-slot", "skeleton")
         .children(h.div.class(skeleton("size-8 rounded-lg")), h.div.class(skeleton("h-4 w-20"))),
       Card(h).children(

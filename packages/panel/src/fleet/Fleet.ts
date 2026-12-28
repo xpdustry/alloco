@@ -79,7 +79,13 @@ const NewServer = (
   canCreateProject: boolean,
   phone: boolean,
 ) => {
-  const children = [Icon(h, "plus"), "New server"];
+  // Beside the other buttons, a phone has room for the words, and the narrowest only for the icon.
+  const children = phone
+    ? [
+        Icon(h, "plus", "min-[23rem]:hidden"),
+        h.span.class("max-[23rem]:sr-only").children("New server"),
+      ]
+    : [Icon(h, "plus"), "New server"];
   if (summaries.length === 0)
     return canCreateProject
       ? Button(h, {
