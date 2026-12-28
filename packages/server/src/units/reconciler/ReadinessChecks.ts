@@ -10,6 +10,7 @@ import type { Options } from "../UnitReconciler.ts";
 import * as Decisions from "./Decisions.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
 import { now, type ReconcilerState } from "./ReconcilerState.ts";
+import { released } from "./StartSlot.ts";
 
 const NOT_CAPTURED: Decisions.ProbeAnswer = {
   ok: false,
@@ -118,7 +119,13 @@ export const makeReadinessChecks = Effect.fnUntraced(function* ({
       ),
     );
     if (!answer.ok) return;
-    memories.set(unitId, { ...memoryOf(unitId), slot: "none", probedAt: null, probeSeq: null });
+    const memory = memoryOf(unitId);
+    memories.set(unitId, {
+      ...memory,
+      slot: released(memory.slot, clock.mono),
+      probedAt: null,
+      probeSeq: null,
+    });
     yield* wakeWaiting;
     yield* wake(unitId);
   });

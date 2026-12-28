@@ -420,7 +420,7 @@ const TABLE: ReadonlyArray<Situation> = [
     given: {
       rows: { openRun: null, state: "starting", cause: null },
       inspect: running({ running: false, startedAt: null }),
-      memory: { slot: "held", readyBy: NOW.mono + 300_000 },
+      memory: { slot: { _tag: "held", readyBy: NOW.mono + 300_000 } },
     },
     expect:
       "nothing ended | wanted running | starting (unchanged) | 0 in a row, 0 in the window | start, start:fresh",

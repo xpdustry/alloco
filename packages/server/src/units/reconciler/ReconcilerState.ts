@@ -92,7 +92,7 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
   const memoryOf = (unitId: Ids.UnitId) => memories.get(unitId) ?? Supervision.EMPTY;
 
   const startOf: ReconcileRows.StartOf = (unitId) => ({
-    readyBy: memoryOf(unitId).readyBy,
+    readyBy: memoryOf(unitId).slot.readyBy,
     pausedSince: pauses.get(unitId)?.since ?? null,
   });
 

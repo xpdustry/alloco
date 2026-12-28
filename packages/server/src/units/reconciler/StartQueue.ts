@@ -24,6 +24,7 @@ import * as Rows from "#store/Rows.ts";
 
 import * as StartOrder from "../StartOrder.ts";
 import * as StartSettings from "../StartSettings.ts";
+import { released } from "./StartSlot.ts";
 import * as Supervision from "./Supervision.ts";
 
 /**
@@ -53,9 +54,9 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
   const awaited = new Set<Ids.UnitId>();
   let gathering = false;
 
-  const slotted = (slot: Supervision.Memory["slot"]) =>
+  const slotted = (slot: Supervision.Memory["slot"]["_tag"]) =>
     Arr.filterMap(Array.from(hooks.memories), ([unitId, memory]) =>
-      memory.slot === slot ? Result.succeed(unitId) : Result.failVoid,
+      memory.slot._tag === slot ? Result.succeed(unitId) : Result.failVoid,
     );
 
   const holders = (at: number) =>
@@ -93,7 +94,7 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
     // Counted and granted without yielding in between: no other grant can hand out the same slot.
     const free = Math.max(0, settings.maxConcurrentStarts - holders(at).length);
     const granted = Arr.take(
-      Arr.filter(order, (unitId) => hooks.memories.get(unitId)?.slot === "queued"),
+      Arr.filter(order, (unitId) => hooks.memories.get(unitId)?.slot._tag === "queued"),
       free,
     );
     for (const unitId of granted) {
@@ -116,7 +117,8 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
     const overdue = Arr.filter(slotted("held"), (unitId) => !holding.has(unitId));
     for (const unitId of overdue) {
       const memory = hooks.memories.get(unitId);
-      if (memory !== undefined) hooks.memories.set(unitId, { ...memory, slot: "none" });
+      if (memory !== undefined)
+        hooks.memories.set(unitId, { ...memory, slot: released(memory.slot, at) });
     }
     yield* Effect.forEach(overdue, hooks.wake, { concurrency: 1, discard: true });
   }).pipe(Effect.uninterruptible);
@@ -124,7 +126,7 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
   /** Sleeps to each held slot's deadline in turn, until no slot is held. */
   const expiring = Effect.gen(function* () {
     const deadlines = Arr.filterMap(slotted("held"), (unitId) =>
-      Result.fromNullishOr(hooks.memories.get(unitId)?.readyBy, () => undefined),
+      Result.fromNullishOr(hooks.memories.get(unitId)?.slot.readyBy, () => undefined),
     );
     if (deadlines.length === 0) return true;
     const left = Math.min(...deadlines) - (yield* hooks.mono);

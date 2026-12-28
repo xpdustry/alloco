@@ -205,7 +205,11 @@ const checkPaused = ({ rows, seen, at, memory, resumedAt }: State, plan: Decisio
   if (rows.held && seen?.paused === true && plan.adopt === null && plan.close === null) {
     assert.strictEqual(plan.action._tag, "none", "a paused run is not probed");
     assert.isFalse(plan.readyLate, "a paused run is not late");
-    assert.strictEqual(plan.memory.readyBy, memory.readyBy, "a pause leaves the deadline alone");
+    assert.strictEqual(
+      plan.memory.slot.readyBy,
+      memory.slot.readyBy,
+      "a pause leaves the deadline alone",
+    );
   }
   if (plan.readyLate && resumedAt !== null)
     assert.isAtLeast(at, resumedAt + 20, "a resumed run gets the rest of its wait");
@@ -268,7 +272,7 @@ const checkRecovering = ({ rows, memory, recovering }: State, plan: Decisions.Pl
   assert.strictEqual(plan.action._tag, "none");
   assert.strictEqual(plan.state?.state ?? rows.state, "waiting");
   assert.strictEqual(plan.state?.cause ?? rows.cause, RECOVERING_CAUSE);
-  assert.strictEqual(plan.memory.slot, "none", "a recovering engine gives no start slot");
+  assert.strictEqual(plan.memory.slot._tag, "none", "a recovering engine gives no start slot");
   if (plan.close === null) {
     assert.deepStrictEqual(plan.memory.crashes, memory.crashes, "waiting is not a crash");
     assert.strictEqual(plan.memory.due, memory.due, "waiting is not a failed start");
@@ -327,7 +331,7 @@ const openRun = (
   const generation = rows.generation + 1;
   const startedAt = adopt?.engineStartedAt ?? nanos(at);
   const ready = adopt?.ready ?? readiness.kind === "running";
-  if (action._tag === "start") assert.strictEqual(memory.readyBy, at + readiness.timeoutMs);
+  if (action._tag === "start") assert.strictEqual(memory.slot.readyBy, at + readiness.timeoutMs);
   const containerId = adopt?.containerId ?? live.containerId;
   const run = {
     runId,
@@ -336,7 +340,7 @@ const openRun = (
     engineStartedAt: startedAt,
     startedAt: at,
     readyAt: ready ? at : null,
-    readyBy: ready ? null : memory.readyBy,
+    readyBy: ready ? null : memory.slot.readyBy,
     probe: null,
   };
   const started =
@@ -354,7 +358,9 @@ const openRun = (
         cause: null,
       },
       seen: adopt === null ? { ...live, startedAt } : seen,
-      memory: ready ? { ...started, slot: "none" } : started,
+      memory: ready
+        ? { ...started, slot: { _tag: "none", readyBy: started.slot.readyBy } }
+        : started,
       recovering,
       pausedAt,
       resumedAt,
@@ -388,6 +394,16 @@ const stopped = (state: State, containerId: string) => {
   return exited(rows.openRun === null ? state : { ...state, rows: { ...rows, intent } }, "stop");
 };
 
+const grant = (state: State): State[] => {
+  assert.strictEqual(state.memory.slot._tag, "queued");
+  const memory = Supervision.granted(state.memory, state.at);
+  assert.strictEqual(memory.slot._tag, "held");
+  const awake = { ...state, memory };
+  return state.at === now && memory.slot._tag === "held"
+    ? [awake, { ...awake, at: memory.slot.readyBy }]
+    : [awake];
+};
+
 const advance = (state: State, plan: Decisions.Plan): State[] => {
   const { rows, seen, at } = state;
   const { action, memory, adopt, close } = plan;
@@ -409,10 +425,7 @@ const advance = (state: State, plan: Decisions.Plan): State[] => {
   if (action._tag === "stop") return [stopped(next, action.containerId)];
   if (action._tag === "unpause" && seen !== null)
     return [{ ...next, seen: { ...seen, paused: false } }];
-  if (plan.row === "queued") {
-    assert.strictEqual(memory.slot, "queued");
-    return [{ ...next, memory: Supervision.granted(memory, at) }];
-  }
+  if (plan.row === "queued") return grant(next);
   if (plan.row === "recovering") {
     assert.isNull(plan.wakeAt, "the engine's recovery wakes every unit once it ends");
     return [{ ...next, recovering: false }];
@@ -426,7 +439,7 @@ const advance = (state: State, plan: Decisions.Plan): State[] => {
       {
         ...next,
         rows: { ...after, openRun: { ...open, readyAt: at } },
-        memory: { ...memory, slot: "none", probedAt: null },
+        memory: { ...memory, slot: { _tag: "none", readyBy: memory.slot.readyBy }, probedAt: null },
       },
     ];
   }
@@ -442,7 +455,7 @@ const wake = (next: State, plan: Decisions.Plan): State[] => {
     );
     assert.isNull(rows.intent);
     assert.ok(open.containerId === seen.containerId && open.engineStartedAt === seen.startedAt);
-    assert.strictEqual(memory.slot, "none");
+    assert.strictEqual(memory.slot._tag, "none");
     return [exited(next, "crash"), exited(next, "oom")];
   }
   if (plan.ready) return [next];
