@@ -5,12 +5,12 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { ReadState } from "../account/shared/ReadState.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ReadRunLogs } from "../api/unitRuns.ts";
 import { logsNotice } from "../server/runs.ts";
 import { copiedNotice, CopyText } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { LogBar } from "./LogBar.ts";
 import { keyOf, LogLines, type LogRow } from "./LogLines.ts";
 import { logsText } from "./logSearch.ts";

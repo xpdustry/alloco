@@ -19,7 +19,7 @@ import { Query } from "effect/ui";
 import { PageBuild, reloadFor } from "../browser/pageBuild.ts";
 import { notice, Notices } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
-import { EVERYTHING, keysOf } from "./changes.ts";
+import { EVERYTHING, keysOf } from "./eventTopics.ts";
 import { jittered } from "./jittered.ts";
 import { ReadsInFlight } from "./ReadsInFlight.ts";
 import { eyesOf, GetMe } from "./session.ts";

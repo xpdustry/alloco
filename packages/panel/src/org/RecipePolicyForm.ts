@@ -1,26 +1,56 @@
 import { Access, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ReadState } from "../account/shared/ReadState.ts";
-import { settingsForm, thenRefetched } from "../account/shared/settingsForm.ts";
 import { ListRecipes } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { SetRecipePolicy } from "../api/sharedQueries.ts";
 import { Callout } from "../ui/Callout.ts";
 import { FoldPanel } from "../ui/Fold.ts";
 import { CheckboxControl, MORE_ROWS, Pills, SwitchRow, ValueRow, WideRow } from "../ui/FormRows.ts";
-import {
-  allowedCount,
-  allowedWords,
-  ONLY_RECIPES,
-  policyDraftOf,
-  withChosenRecipes,
-  withRecipeToggled,
-} from "./recipePolicyDraft.ts";
+import { ReadState } from "../ui/ReadState.ts";
+import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
+
+type Policy = Access.RecipePolicy;
+
+const sorted = (ids: ReadonlyArray<Ids.RecipeId>) => ids.toSorted((a, b) => (a < b ? -1 : 1));
+
+const policyDraftOf = ({ recipesOnly, allowedRecipeIds }: Policy): Policy => ({
+  recipesOnly,
+  allowedRecipeIds: allowedRecipeIds === null ? null : sorted(allowedRecipeIds),
+});
+
+const withChosenRecipes = (policy: Policy, every: ReadonlyArray<Ids.RecipeId>): Policy => ({
+  ...policy,
+  allowedRecipeIds: policy.allowedRecipeIds ?? sorted(every),
+});
+
+const withRecipeToggled = (policy: Policy, recipe: Ids.RecipeId): Policy => {
+  const chosen = policy.allowedRecipeIds ?? [];
+  return {
+    ...policy,
+    allowedRecipeIds: chosen.includes(recipe)
+      ? chosen.filter((each) => each !== recipe)
+      : sorted([...chosen, recipe]),
+  };
+};
+
+const ONLY_RECIPES =
+  "Blocks custom images and Git builds for everyone here, node admins included. Servers already running one keep running and can still be deleted.";
+
+const allowedCount = ({ allowedRecipeIds: chosen }: Policy) => {
+  if (chosen === null) return "All";
+  if (chosen.length === 0) return "None";
+  return chosen.length === 1 ? "1 recipe" : `${chosen.length} recipes`;
+};
+
+const allowedWords = ({ allowedRecipeIds: chosen }: Policy, names: ReadonlyMap<string, string>) => {
+  if (chosen === null) return "Every recipe on this node, including ones added later.";
+  if (chosen.length === 0) return "None: nobody can create a server from a recipe here.";
+  return chosen.map((id) => names.get(id) ?? "A recipe you cannot see").join(", ");
+};
 
 const ONLY_LABEL = "Only run recipes";
 const ALLOWED_LABEL = "Allowed recipes";
@@ -28,7 +58,6 @@ const ALLOWED_LABEL = "Allowed recipes";
 const ChoicesMessage = UiSchema.TaggedEnum({
   PickedAllowed: { chosen: Schema.Boolean, every: Schema.Array(Ids.RecipeId) },
   ToggledRecipe: { recipe: Ids.RecipeId },
-  ClickedRetry: {},
 });
 
 const ChoicesEvents = UiSchema.TaggedEnum({ Changed: { policy: Access.RecipePolicy } });
@@ -53,7 +82,6 @@ const RecipeChoices = Html.component({
       ),
     ToggledRecipe: ($, { recipe }) =>
       $.emit(ChoicesEvents.Changed({ policy: withRecipeToggled($.props.policy, recipe) })),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h) => {
     const { policy, disabled } = h.props;
@@ -94,7 +122,6 @@ const RecipeChoices = Html.component({
                 ReadState(h, {
                   result: h.queries.recipes,
                   what: "the recipes",
-                  onRetry: ChoicesMessage.ClickedRetry(),
                   children: ({ recipes }) => [
                     Arr.isReadonlyArrayNonEmpty(recipes)
                       ? h.ul

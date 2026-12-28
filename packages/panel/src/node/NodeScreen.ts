@@ -4,8 +4,8 @@ import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { AccessCommandsLive } from "../account/shared/accessCommands.ts";
-import { NODE_HOME } from "../account/shared/accessRoles.ts";
+import { AccessLive } from "../access/accessCommands.ts";
+import { NODE_HOME } from "../access/accessRoles.ts";
 import {
   AccountOrgNodeClient,
   GetBuildSettings,
@@ -19,14 +19,11 @@ import {
   GetOffsiteBackups,
   GetStartSettings,
   GetSystem,
-  ListPeople,
-  ListRoles,
   ListSystemBackups,
   ReadSystemLogs,
-} from "../account/shared/accountOrgNodeApi.ts";
-import { ScopedPage } from "../account/shared/ScopedPage.ts";
+} from "../access/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { GetNodeIdentity, ListIntegrations, ListMemberships } from "../api/sharedQueries.ts";
+import { GetNodeIdentity, ListIntegrations } from "../api/sharedQueries.ts";
 import { OpenPath, ReplaceView } from "../navigation/Navigation.ts";
 import { NODE_TAB_LABELS, NodeTab, nodeTabsOf, paths } from "../navigation/routes.ts";
 import { InvitesSection } from "../org/InvitesSection.ts";
@@ -34,6 +31,7 @@ import { ROLES_NOTE, RolesSection } from "../org/RolesSection.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { ScopedPage } from "../ui/ScopedPage.ts";
 import { Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { BuildAndStartSettings } from "./BuildAndStartSettings.ts";
@@ -181,15 +179,13 @@ const NodeScreenNoDeps = Html.component({
 export const NodeScreen = NodeScreenNoDeps.pipe(
   Component.provide([
     Layer.mergeAll(
+      AccessLive,
       GetNodeHealth.layer,
       GetNodeStatus.layer,
       GetGateway.layer,
       GetDomainSettings.layer,
       GetSystem.layer,
       ListIntegrations.layerLive,
-      ListMemberships.layerLive,
-      ListPeople.layer,
-      ListRoles.layer,
       GetBuildSettings.layer,
       GetDockerHubCredential.layer,
       GetNodeSettings.layer,
@@ -198,7 +194,6 @@ export const NodeScreen = NodeScreenNoDeps.pipe(
       GetOffsiteBackups.layer,
       GetMasterKey.layer,
       ReadSystemLogs.layer,
-      AccessCommandsLive,
       NodeCommandsLive,
     ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
     FollowSystemUpdateLive,

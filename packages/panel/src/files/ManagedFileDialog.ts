@@ -11,6 +11,7 @@ import { ToastProvider } from "effect/ui/kit";
 import { expecting, withReceipts } from "../api/Receipts.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { AskToLeave } from "../navigation/Navigation.ts";
+import { UnitCheckbox } from "../server/settings/unitFormFields.ts";
 import { Button } from "../ui/Button.ts";
 import { Callout, InlineCallout, ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
@@ -21,7 +22,8 @@ import { notice } from "../ui/notices.ts";
 import { CodedProblem } from "../ui/problem.ts";
 import { FIELD_LABEL, TextField } from "../ui/TextField.ts";
 import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
-import { UnitCheckbox } from "../unit-sections/unitFormFields.ts";
+import { EditorStep } from "./editorProtocol.ts";
+import { isShellScript } from "./filePaths.ts";
 import {
   FILE_WORDS,
   fileChangeOf,
@@ -29,10 +31,8 @@ import {
   ManagedFileDraft,
   targetProblem,
   TEMPLATE_HINT,
-} from "../unit-sections/unitManagedFileDraft.ts";
-import { ChangeManagedFile, PreviewManagedFile } from "../unit-sections/unitManagedFilesApi.ts";
-import { EditorStep } from "./editorProtocol.ts";
-import { isShellScript } from "./shellScript.ts";
+} from "./unitManagedFileDraft.ts";
+import { ChangeManagedFile, PreviewManagedFile } from "./unitManagedFilesApi.ts";
 import { VariablePicker } from "./VariablePicker.ts";
 
 const FileTextEditor = Component.lazy("FileTextEditor", () =>

@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetOperation } from "../api/sharedQueries.ts";
 import { ListUnitRuns } from "../api/unitRuns.ts";
@@ -17,7 +17,7 @@ import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { Link } from "../ui/Link.ts";
 import { Moment, RelativeTime } from "../ui/RelativeTime.ts";
-import { stoppedRestore } from "../volumes/stoppedRestore.ts";
+import { stoppedRestore } from "../volumes/incompleteRestore.ts";
 import { outOfMemory } from "./runs.ts";
 import { isActive, viewOf } from "./unitView.ts";
 

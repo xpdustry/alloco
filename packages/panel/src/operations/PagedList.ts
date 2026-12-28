@@ -17,7 +17,7 @@ export const PagedList = <M, Item, E, const C extends View.Children<M>>(
   options: {
     readonly read: AsyncResult.AsyncResult<Paged<Item, E>, E>;
     readonly what: string;
-    readonly onRetry: M;
+    readonly onRetry?: M;
     readonly onLoadMore: M;
     readonly children: (items: ReadonlyArray<Item>) => C;
   },
@@ -30,7 +30,10 @@ export const PagedList = <M, Item, E, const C extends View.Children<M>>(
           ProblemBanner(h, {
             title: `Could not ${list === null ? "load" : "refresh"} ${what}`,
             error: read.cause,
-            retry: { onPress: options.onRetry, pending: read.waiting },
+            retry: {
+              ...(options.onRetry === undefined ? {} : { onPress: options.onRetry }),
+              pending: read.waiting,
+            },
           }),
         )
       : null,

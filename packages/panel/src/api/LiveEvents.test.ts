@@ -7,7 +7,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
-import { bodyOf, testMe } from "../account/shared/TestAccount.ts";
+import { bodyOf, testMe } from "../access/TestAccount.ts";
 import { Notices } from "../ui/notices.ts";
 import { LiveEvents } from "./LiveEvents.ts";
 import { SessionLive } from "./SessionLive.ts";

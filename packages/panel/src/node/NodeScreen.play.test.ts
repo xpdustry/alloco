@@ -6,22 +6,15 @@ import { HtmlMount } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import {
-  at,
-  bodyOf,
-  createdBody,
-  cursor,
-  personId,
-  testMe,
-} from "../account/shared/TestAccount.ts";
-import { answerReads, refuseRefresh, stageOf } from "../account/shared/TestStage.ts";
+import { at, bodyOf, createdBody, cursor, personId, testMe } from "../access/TestAccount.ts";
+import { answerReads, refuseRefresh, stageOf } from "../access/TestStage.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { Navigation } from "../navigation/Navigation.ts";
 import { type NodeTab } from "../navigation/routes.ts";
-import { AskedDialogs } from "../shell/AskedDialogs.ts";
+import { replyJson, staleRevision } from "../server/settings/TestUnitSections.ts";
+import { AskedDialogs } from "../shell/GlobalDialogs.ts";
 import { ShellDialogs } from "../shell/ShellDialogs.ts";
 import { UnsavedForms } from "../ui/UnsavedForms.ts";
-import { replyJson, staleRevision } from "../unit-sections/TestUnitSections.ts";
 import { NodeScreen } from "./NodeScreen.ts";
 import { testNodeSettings } from "./TestNodeSettings.ts";
 

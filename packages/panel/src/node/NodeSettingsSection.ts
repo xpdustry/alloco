@@ -1,15 +1,10 @@
 import { type Access, Bytes, System } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
-import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { GetNodeSettings } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { settingsForm, thenRefetched } from "../account/shared/settingsForm.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetNodeSettings } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
@@ -17,8 +12,11 @@ import { cores } from "../ui/format.ts";
 import { SelectRow, TextRow, ValueRow, WideRow } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
 import { FocusFirstInput } from "../ui/keepsFocus.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
+import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
 import { parseAmount } from "../ui/sliderStops.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { Awaited } from "../ui/Together.ts";
 import { firstOf } from "../ui/valueRows.ts";
 import { UpdateNodeSettings } from "./nodeCommands.ts";
@@ -302,14 +300,12 @@ const NodeSettingsForm = settingsForm({
   },
 });
 
-const Message = UiSchema.TaggedEnum({ ClickedRetry: {} });
-
 const EDIT: Access.Check = { action: "node.settings.update", targets: {} };
 
 export const NodeSettingsSection = Html.component({
   name: "NodeSettingsSection",
   model: Schema.Struct({}),
-  message: Message,
+  message: Schema.Never,
   queries: {
     gates: { query: CheckAccess, args: () => ({ checks: [EDIT] }) },
     settings: {
@@ -319,7 +315,7 @@ export const NodeSettingsSection = Html.component({
   },
 }).make({
   init: () => ({}),
-  update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+  update: ($) => $.model,
   view: (h) =>
     h.div.class("contents").children(
       gateOf(h.queries.gates, EDIT).allowed
@@ -332,7 +328,6 @@ export const NodeSettingsSection = Html.component({
               result: h.queries.settings,
               what: "the node settings",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: (settings) => [
                 NodeSettingsForm(h, { key: "form", props: { saved: settings, locked: false } }),
               ],

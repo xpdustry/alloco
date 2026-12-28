@@ -1,0 +1,129 @@
+import {
+  AccessGroup,
+  Catalog,
+  CatalogGroup,
+  Ids,
+  OperationsGroup,
+  RuntimeGroup,
+} from "@alloco/contract";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import { HttpApi, HttpApiClient } from "effect/http-api";
+import * as Layer from "effect/Layer";
+import * as Record from "effect/Record";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { Command } from "effect/ui";
+
+import { lastingLayer, panelApi } from "../../api/apiBundle.ts";
+import { GetFleet, GetUnit, ListUnits } from "../../api/queries.ts";
+import { CheckAccess, GetProject, ListShares } from "../../api/sharedQueries.ts";
+import { followOperation } from "../../files/fileOperationFollower.ts";
+import { CodedProblem, codedProblemOf, sentenceOf } from "../../ui/problem.ts";
+
+class UnitSectionsApi extends panelApi(
+  HttpApi.make("alloco").add(CatalogGroup).add(AccessGroup).add(RuntimeGroup).add(OperationsGroup),
+) {}
+
+export class UnitSectionsClient extends Context.Service<
+  UnitSectionsClient,
+  HttpApiClient.ForApi<typeof UnitSectionsApi>
+>()("panel/UnitSectionsClient") {
+  static readonly layer = Layer.effect(UnitSectionsClient, HttpApiClient.make(UnitSectionsApi));
+}
+
+export const unitSectionsContract = { api: UnitSectionsApi, client: UnitSectionsClient } as const;
+
+export const UnitRef = {
+  unitId: Ids.UnitId,
+  projectId: Ids.ProjectId,
+  name: Schema.String,
+};
+
+export const unitEntries = ({
+  unitId,
+  projectId,
+}: {
+  readonly unitId: Ids.UnitId;
+  readonly projectId: Ids.ProjectId;
+}) => [GetFleet, GetUnit.entry({ params: { unitId } }), ListUnits.entry({ params: { projectId } })];
+
+const UnitPatch = Schema.Struct({
+  limits: Catalog.UnitUpdate.fields.limits,
+  process: Catalog.UnitUpdate.fields.process,
+  startsAfter: Catalog.UnitUpdate.fields.startsAfter,
+  mounts: Catalog.UnitUpdate.fields.mounts,
+  recipeRevisionId: Catalog.UnitUpdate.fields.recipeRevisionId,
+  values: Schema.Record(Schema.String, Schema.Redacted(Schema.String)).pipe(Schema.optionalKey),
+});
+export type UnitPatch = typeof UnitPatch.Type;
+
+export const SaveStep = Schema.Literals(["save", "restart"]);
+export type SaveStep = typeof SaveStep.Type;
+
+const RESTART_FAILED = "restart_failed";
+
+export const isSaved = ({ code }: CodedProblem) => code === RESTART_FAILED;
+
+export class SaveUnit extends Command.Service<SaveUnit>()("panel/SaveUnit", {
+  args: {
+    ...UnitRef,
+    revision: Catalog.Unit.fields.revision,
+    patch: UnitPatch,
+    step: SaveStep,
+  },
+  success: Schema.Void,
+  error: CodedProblem,
+  invalidates: unitEntries,
+}) {
+  static readonly layer = SaveUnit.toLayer(
+    Effect.gen(function* () {
+      const client = yield* UnitSectionsClient;
+      const { catalog, runtime } = client;
+      return Effect.fnUntraced(function* ({ unitId, revision, patch, step }) {
+        const { values, ...rest } = patch;
+        const payload = {
+          ...rest,
+          revision,
+          ...(values === undefined
+            ? {}
+            : { values: Record.map(values, (value) => Redacted.value(value)) }),
+        };
+        const { operationId } = yield* catalog
+          .updateUnit({ params: { unitId }, payload })
+          .pipe(Effect.mapError(codedProblemOf));
+        if (operationId !== null)
+          yield* followOperation(client, operationId).pipe(Effect.mapError(codedProblemOf));
+        if (step === "restart")
+          yield* runtime.restartUnit({ params: { unitId } }).pipe(
+            Effect.mapError((error) => {
+              const problem = codedProblemOf(error);
+              if (problem.unconfirmed === true)
+                return {
+                  ...problem,
+                  title: "Saved, but the node did not say whether the server restarts",
+                  detail: "Check the server before you restart it again.",
+                  code: RESTART_FAILED,
+                };
+              return {
+                ...problem,
+                title: "Saved, but the server did not restart",
+                detail: sentenceOf(problem),
+                code: RESTART_FAILED,
+              };
+            }),
+          );
+      });
+    }),
+  );
+  static readonly layerLasting = lastingLayer(SaveUnit, SaveUnit.layer, ({ name, step }) => ({
+    done: step === "restart" ? `${name} saved and restarting` : `${name} saved`,
+    refused: step === "restart" ? `Could not save and restart ${name}` : `Could not save ${name}`,
+  }));
+}
+
+export const UnitContextLive = Layer.mergeAll(
+  GetProject.layerLive,
+  ListShares.layerLive,
+  CheckAccess.layerLive,
+);

@@ -5,7 +5,6 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { GetFleet } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GoTo } from "../navigation/Navigation.ts";
 import { paths, Route } from "../navigation/routes.ts";
@@ -26,7 +25,6 @@ const ServerJumpMessage = UiSchema.TaggedEnum({
   PressedEnter: {},
   ClickedServer: {},
   ClickedSearchAll: {},
-  ClickedRetry: {},
   RequestedClose: {},
   Closed: {},
 });
@@ -81,7 +79,6 @@ export const ServerJump = Html.component({
       $.set($.model)
         .emit(ServerJumpEvents.SearchedAll())
         .send(ShellDialogs, ShellDialogsMessage.Closed()),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
     Closed: ($) => $.evolve({ shown: $.props.open }),
     RequestedClose: ($) =>
       $.emit(ServerJumpEvents.Closed()).send(ShellDialogs, ShellDialogsMessage.Closed()),
@@ -120,7 +117,7 @@ export const ServerJump = Html.component({
                   ProblemBanner(h, {
                     title: "Could not load servers",
                     error: failed.cause,
-                    retry: { onPress: ServerJumpMessage.ClickedRetry(), pending: failed.waiting },
+                    retry: { pending: failed.waiting },
                   }),
                 ),
             h.ul.class("divide-y").children(

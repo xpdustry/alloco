@@ -1,29 +1,24 @@
 import { Access, Ids } from "@alloco/contract";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
-import { TEXT_LINK } from "../account/shared/linkLooks.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListShares } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Link } from "../ui/Link.ts";
-import { CreateShare, RevokeShare } from "./orgCommands.ts";
+import { ReadState } from "../ui/ReadState.ts";
+import { TEXT_LINK } from "../ui/ScopedPage.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { sharesOf } from "./shareChoices.ts";
 import { ShareRows } from "./ShareRows.ts";
 import { ShareServerDialog } from "./ShareServerDialog.ts";
 
 const ServerSharesMessage = UiSchema.TaggedEnum({
   ToggledSharing: { open: Schema.Boolean },
-  ClickedRetry: {},
 });
 const Message = ServerSharesMessage;
 
@@ -37,7 +32,7 @@ const shareCheck = (unitId: Ids.UnitId): Access.Check => ({
   targets: { scope: Access.unitScope(unitId) },
 });
 
-const ServerSharesSectionNoDeps = Html.component({
+export const ServerSharesSection = Html.component({
   name: "ServerSharesSection",
   props: Schema.Struct({ orgId: Ids.OrgId, unitId: Ids.UnitId }),
   model: Schema.Struct({ sharing: Schema.Boolean }),
@@ -58,7 +53,6 @@ const ServerSharesSectionNoDeps = Html.component({
   init: () => ({ sharing: false }),
   update: {
     ToggledSharing: ($, { open }) => $.evolve({ sharing: open }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, { sharing }) => {
     const { orgId, unitId } = h.props;
@@ -98,7 +92,6 @@ const ServerSharesSectionNoDeps = Html.component({
               result: read,
               what: "the shares",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: () => [
                 shares.length === 0
                   ? h.p
@@ -125,14 +118,3 @@ const ServerSharesSectionNoDeps = Html.component({
     );
   },
 });
-
-export const ServerSharesSection = ServerSharesSectionNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(
-      CheckAccess.layerLive,
-      ListShares.layerLive,
-      CreateShare.layerLasting,
-      RevokeShare.layerLasting,
-    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
-  ),
-);

@@ -1,18 +1,23 @@
 import { Access, Ids, Permissions } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
-import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { Command, Component, type Query, UiSchema } from "effect/ui";
+import { Command, type Query, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { RetryReads } from "../api/refetch.ts";
+import { BUILT_IN_ROLES, roleOptions, roleSummaryOf } from "../access/accessRoles.ts";
+import { ListTokens } from "../access/accountOrgNodeApi.ts";
+import { NODE_SCOPE, placeLabel, sameGrants, scopeOptions } from "../access/grantScopes.ts";
+import { listed, LockedBecause, rowReason } from "../access/LockedBecause.ts";
+import { PermissionOutline } from "../access/PermissionOutline.ts";
+import { type AccessAnswers, CHECKING, FAILED, type Gate, gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
+import { panelOrigin } from "../navigation/pageAddress.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
-import { Callout, InlineCallout, ProblemBanner } from "../ui/Callout.ts";
+import { Callout, InlineCallout, ProblemBanner, RetryButton } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { Dialog, DialogCancel, type DialogParts } from "../ui/Dialog.ts";
@@ -58,14 +63,7 @@ import {
   withScope,
   withScopeAdded,
 } from "./agentTokenForm.ts";
-import { type AccessAnswers, CHECKING, FAILED, type Gate, gateOf } from "./shared/accessGates.ts";
-import { BUILT_IN_ROLES, roleOptions, roleSummaryOf } from "./shared/accessRoles.ts";
-import { AccountOrgNodeClient, ListTokens } from "./shared/accountOrgNodeApi.ts";
-import { GrantDirectory, roleNameOn, rolesOn } from "./shared/grantDirectory.ts";
-import { NODE_SCOPE, placeLabel, sameGrants, scopeOptions } from "./shared/grantPlaces.ts";
-import { listed, LockedBecause, rowReason } from "./shared/LockedBecause.ts";
-import { panelOrigin } from "./shared/panelOrigin.ts";
-import { PermissionOutline } from "./shared/PermissionOutline.ts";
+import { GrantDirectory, roleNameOn, rolesOn } from "./grantDirectory.ts";
 import {
   EXPIRIES,
   Expiry,
@@ -78,7 +76,7 @@ import {
   type ShownScope,
   topmostOf,
   withPermissions,
-} from "./shared/tokenGrantDraft.ts";
+} from "./tokenGrantDraft.ts";
 
 const PermissionIds = Schema.Array(Access.Permission);
 
@@ -98,7 +96,6 @@ export const AgentTokenDialogMessage = UiSchema.TaggedEnum({
   PickedRole: { scope: Access.Scope, role: Ids.RoleId },
   ToggledCustom: { scope: Access.Scope, open: Schema.Boolean },
   ChangedPermissions: { scope: Access.Scope, held: PermissionIds, along: PermissionIds },
-  ClickedRetry: {},
   ClickedSave: {},
   ReadTime: { now: Schema.DateTimeUtc, grants: Schema.Array(Access.TokenGrant) },
   ClickedDeny: {},
@@ -222,7 +219,7 @@ const Unchecked = (h: H) =>
   InlineCallout(h, {
     tone: "danger",
     text: "Alloco couldn’t check your permissions.",
-    actions: [Button(h, { size: "sm", onPress: Message.ClickedRetry(), children: ["Try again"] })],
+    actions: [RetryButton(h, { key: "retry-permissions", props: { pending: false } })],
   });
 
 const Refusal = (h: H, { directory, whole: { missing, reason } }: FormView) => {
@@ -715,7 +712,7 @@ const decidedOf = (
   return { giving, grants, whole, current, status };
 };
 
-export const AgentTokenDialogNoDeps = Html.component({
+export const AgentTokenDialog = Html.component({
   name: "AgentTokenDialog",
   props: Schema.Struct({
     request: Schema.NullOr(TokenRequest),
@@ -850,7 +847,6 @@ export const AgentTokenDialogNoDeps = Html.component({
             withPermissions(shown, new Set(held), new Set(along)),
           ),
         ),
-      ClickedRetry: () => $.run(RetryReads.make().pipe(Command.asNoop)),
       ClickedSave: () => {
         if (request === null || form === null || $.model.saving) return $.model;
         const { grants, status } = decidedOf(request, form, directory, $.queries);
@@ -1009,16 +1005,3 @@ export const AgentTokenDialogNoDeps = Html.component({
     });
   },
 });
-
-export const AgentTokenDialog = AgentTokenDialogNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(
-      MintToken.layerLasting,
-      UpdateToken.layerLasting,
-      ApprovePairing.layerLasting,
-      DenyPairing.layerLasting,
-      CheckAccess.layerLive,
-      ListTokens.layer,
-    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
-  ),
-);

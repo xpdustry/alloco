@@ -7,7 +7,6 @@ import { Command, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Progress, ToastProvider } from "effect/ui/kit";
 
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, decisionsOf, GetOperation } from "../api/sharedQueries.ts";
 import { OutputLine } from "../console/LogLines.ts";
@@ -73,7 +72,6 @@ export const OperationDetailMessage = UiSchema.TaggedEnum({
   },
   SucceededStop: {},
   FailedAction: { action: Pending, problem: Problem, cleanup: Schema.Boolean },
-  ClickedReload: {},
   ActedLog: { action: LogAction },
   ClickedCopy: { output: Schema.String },
   SettledCopy: { copied: Schema.Boolean },
@@ -240,7 +238,6 @@ export const OperationDetail = Html.component({
               ToastProvider,
               failureNotice(cleanup ? "Could not resume cleanup" : FAILURES[action], problem),
             ),
-      ClickedReload: () => $.run(RetryReads.make().pipe(Command.asNoop)),
       ActedLog: ({ action }) => {
         const look = applyLog($.model.look, action, []);
         const keep = keepLogLook(look, action);
@@ -263,7 +260,7 @@ export const OperationDetail = Html.component({
       ? ProblemBanner(h, {
           title: `Could not ${operation === null ? "load" : "refresh"} this operation`,
           error: read.cause,
-          retry: { onPress: OperationDetailMessage.ClickedReload(), pending: read.waiting },
+          retry: { pending: read.waiting },
         })
       : null;
     if (operation === null)
@@ -627,7 +624,7 @@ const StepLog = (
       ? ProblemBanner(h, {
           title: "Could not load the log",
           error: read.cause,
-          retry: { onPress: OperationDetailMessage.ClickedReload(), pending: read.waiting },
+          retry: { pending: read.waiting },
         })
       : h.div.class("text-muted-foreground").attr("data-slot", "waiting").children(Spinner(h));
   const entry = log.entries.find(

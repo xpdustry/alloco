@@ -3,18 +3,18 @@ import * as Effect from "effect/Effect";
 import { ToastProvider } from "effect/ui/kit";
 import { Story } from "effect/ui/testing";
 
-import { notice } from "../ui/notices.ts";
 import {
   configuredUnit,
   staleRevision,
   testManagedFile,
-} from "../unit-sections/TestUnitSections.ts";
-import { ChangeManagedFile } from "../unit-sections/unitManagedFilesApi.ts";
+} from "../server/settings/TestUnitSections.ts";
+import { notice } from "../ui/notices.ts";
 import {
   ManagedFileDialog,
   ManagedFileDialogEvents,
   ManagedFileDialogMessage,
 } from "./ManagedFileDialog.ts";
+import { ChangeManagedFile } from "./unitManagedFilesApi.ts";
 
 const unitId = configuredUnit().id;
 const file = testManagedFile();

@@ -2,6 +2,21 @@ import { Access, BuiltInRoles, Ids, Permissions, PermissionScopes } from "@alloc
 import { assert, describe, it } from "@effect/vitest";
 import * as FastCheck from "fast-check";
 
+import { testToken } from "../access/TestAccount.ts";
+import {
+  acme,
+  beta,
+  closed,
+  CREW,
+  directory,
+  giving,
+  night,
+  permissionsOf,
+  unanswered,
+  UNREADABLE,
+  web,
+} from "../access/TestDirectory.ts";
+import { ALLOWED } from "../api/accessGates.ts";
 import {
   editedOn,
   EverywhereRole,
@@ -21,22 +36,7 @@ import {
   withScope,
   withScopeAdded,
 } from "./agentTokenForm.ts";
-import { ALLOWED } from "./shared/accessGates.ts";
-import { testToken } from "./shared/TestAccount.ts";
-import {
-  acme,
-  beta,
-  closed,
-  CREW,
-  directory,
-  giving,
-  night,
-  permissionsOf,
-  unanswered,
-  UNREADABLE,
-  web,
-} from "./shared/TestDirectory.ts";
-import { refilledWith, withPermissions } from "./shared/tokenGrantDraft.ts";
+import { refilledWith, withPermissions } from "./tokenGrantDraft.ts";
 
 type Permission = Permissions.PermissionId;
 

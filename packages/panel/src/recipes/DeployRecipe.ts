@@ -4,9 +4,8 @@ import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ALLOWED, deniedBecause } from "../account/shared/accessGates.ts";
+import { ALLOWED, deniedBecause } from "../api/accessGates.ts";
 import { ListProjects, ListRecipes } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
@@ -163,7 +162,7 @@ export const DeployRecipe = Html.component({
   },
 });
 
-const NoticeMessage = UiSchema.TaggedEnum({ ClickedRetry: {} });
+const NoticeMessage = UiSchema.TaggedEnum({});
 
 /** Why a recipe has no Deploy button here. */
 export const DeployNotice = Html.component({
@@ -184,7 +183,7 @@ export const DeployNotice = Html.component({
   },
 }).make({
   init: () => ({}),
-  update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+  update: {},
   view: (h) => {
     const { orgId, recipeId } = h.props;
     const { organisations, offered, projects, access } = h.queries;
@@ -207,7 +206,7 @@ export const DeployNotice = Html.component({
         ProblemBanner(h, {
           title: "Could not check deployment access",
           error: failed.cause,
-          retry: { onPress: NoticeMessage.ClickedRetry(), pending: failed.waiting },
+          retry: { pending: failed.waiting },
         }),
       );
     const recipes = retainedQueryValue(offered)?.recipes;

@@ -6,21 +6,20 @@ import { Command, type Component, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { ALLOWED, deniedBecause, gateOf } from "../account/shared/accessGates.ts";
-import { thenRefetched, UnsavedForm } from "../account/shared/settingsForm.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
+import { ALLOWED, deniedBecause, gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListPorts } from "../api/sharedQueries.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
+import { thenRefetched, UnsavedForm } from "../ui/settingsForm.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { FormOrder, holdUnsaved, SaveUnsaved, SettleUnsaved } from "../ui/UnsavedForms.ts";
 import { AddPortsDialog } from "./AddPortsDialog.ts";
 import { ReleasePortRange, SetPortRanges } from "./orgCommands.ts";
@@ -39,11 +38,23 @@ import { rangeLabel, rangesOf, rangeWords, sizeOf, usedIn } from "./portRanges.t
 const LaneModel = Schema.Struct({ key: Schema.Int, start: Schema.String, size: Schema.String });
 const ToldModel = Schema.Struct({ key: Schema.Int, up: Schema.Boolean });
 
+const { definition: ReleasePortRangeDialog } = makeConfirmAction({
+  name: "ReleasePortRangeDialog",
+  target: Schema.Struct({ orgId: Ids.OrgId, range: Access.PortRange }),
+  describe: ({ range }) => ({
+    title: `Release ${rangeWords(range)}?`,
+    description:
+      "Servers in this organisation will no longer be able to publish ports in this range. Release is blocked if any port is currently in use.",
+    confirmLabel: "Release",
+  }),
+  run: ({ orgId, range }) => ReleasePortRange.make({ params: { orgId, rangeId: range.id } }),
+  done: ({ range }) => `Released ${rangeWords(range)}`,
+});
+
 const PortRangesMessage = UiSchema.TaggedEnum({
   ClickedAdd: {},
   ClosedAdd: {},
   ClickedRelease: { range: Access.PortRange },
-  ConfirmedRelease: {},
   ClosedRelease: {},
   ClickedEdit: {},
   ClickedDone: {},
@@ -53,7 +64,6 @@ const PortRangesMessage = UiSchema.TaggedEnum({
   Ordered: { order: FormOrder },
   Succeeded: { done: Schema.String },
   Failed: { problem: Problem },
-  ClickedRetry: {},
 });
 const Message = PortRangesMessage;
 
@@ -173,23 +183,8 @@ export const PortRangesCard = Html.component({
   update: {
     ClickedAdd: ($) => $.evolve({ adding: true }),
     ClosedAdd: ($) => $.evolve({ adding: false }),
-    ClickedRelease: ($, { range }) => $.evolve({ releasing: range, problem: null }),
-    ConfirmedRelease: ($) => {
-      const { releasing, saving } = $.model;
-      return releasing === null || saving
-        ? $.model
-        : $.evolve({ saving: true, problem: null }).run(
-            ReleasePortRange.make({
-              params: { orgId: $.props.organisation.id, rangeId: releasing.id },
-            }).pipe(
-              Command.match({
-                onSuccess: () => Message.Succeeded({ done: `Released ${rangeWords(releasing)}` }),
-                onFailure: (error) => Message.Failed({ problem: problemOf(error) }),
-              }),
-            ),
-          );
-    },
-    ClosedRelease: ($) => $.evolve({ releasing: null, problem: null }),
+    ClickedRelease: ($, { range }) => $.evolve({ releasing: range }),
+    ClosedRelease: ($) => $.evolve({ releasing: null }),
     ClickedEdit: ($) => {
       const { organisation } = $.props;
       return $.evolve({
@@ -255,7 +250,6 @@ export const PortRangesCard = Html.component({
         .send(ToastProvider, notice("success", done))
         .run(settled),
     Failed: ($, { problem }) => $.evolve({ saving: false, problem }).run(settled),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   subscriptions: ({ model, props, queries }) => {
     const { dirty, moved, next } = editOf(model.editing, props.organisation, queries);
@@ -358,7 +352,7 @@ export const PortRangesCard = Html.component({
                   title: "Could not load all server ports",
                   error: failed.cause,
                   raised: false,
-                  retry: { onPress: Message.ClickedRetry(), pending: failed.waiting },
+                  retry: { pending: failed.waiting },
                 }),
                 h.p
                   .class("text-xs text-muted-foreground")
@@ -467,21 +461,12 @@ export const PortRangesCard = Html.component({
             onEmit: { Closed: () => Message.ClosedAdd() },
           })
         : null,
-      ConfirmDialog(h, {
+      ReleasePortRangeDialog(h, {
         key: "release",
         props: {
-          open: releasing !== null,
-          title: `Release ${releasing === null ? "these ports" : rangeWords(releasing)}?`,
-          description:
-            "Servers in this organisation will no longer be able to publish ports in this range. Release is blocked if any port is currently in use.",
-          confirmLabel: "Release",
-          pending: saving,
-          problem,
+          target: releasing === null ? null : { orgId: organisation.id, range: releasing },
         },
-        onEmit: {
-          Confirmed: () => Message.ConfirmedRelease(),
-          Closed: () => Message.ClosedRelease(),
-        },
+        onEmit: { Closed: () => Message.ClosedRelease() },
       }),
     );
   },

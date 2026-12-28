@@ -11,7 +11,7 @@ import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { testMe } from "../account/shared/TestAccount.ts";
+import { testMe } from "../access/TestAccount.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
 import { followsEvents, PanelLive, PanelTest, pass } from "../api/TestPanel.ts";
 import { accessLayer } from "../operations/accessChecks.ts";

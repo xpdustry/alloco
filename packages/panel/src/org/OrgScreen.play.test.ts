@@ -12,8 +12,8 @@ import {
   orgId,
   personId,
   testOrg,
-} from "../account/shared/TestAccount.ts";
-import { answerReads, refuseRefresh, stageOf, testRole } from "../account/shared/TestStage.ts";
+} from "../access/TestAccount.ts";
+import { answerReads, refuseRefresh, stageOf, testRole } from "../access/TestStage.ts";
 import { refusal } from "../api/TestNode.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { type OrgTab } from "../navigation/routes.ts";

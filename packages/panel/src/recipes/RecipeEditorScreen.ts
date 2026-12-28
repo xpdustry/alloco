@@ -6,7 +6,6 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { expecting, withReceipts } from "../api/Receipts.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, GetRecipe } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
@@ -46,7 +45,6 @@ const RecipeEditorMessage = UiSchema.TaggedEnum({
   Created: { recipe: Schema.toType(Catalog.Recipe) },
   Failed: { problem: Problem },
   ToggledLeftOut: { open: Schema.Boolean },
-  ClickedRetry: {},
 });
 
 const groupsText = (groups: ReadonlyArray<Catalog.ShareGroup>) =>
@@ -72,11 +70,7 @@ const Unread = (h: H, reads: ReadonlyArray<AsyncResult.AsyncResult<unknown, unkn
     ? PendingBlock(h, "Loading the recipe draft")
     : ProblemBanner(h, {
         error: failure.cause,
-        retry: {
-          onPress: RecipeEditorMessage.ClickedRetry(),
-          pending: failure.waiting,
-          untracked: true,
-        },
+        retry: { pending: failure.waiting, untracked: true },
       });
 };
 
@@ -187,7 +181,6 @@ const RecipeEditorScreenNoDeps = Html.component({
         .run(OpenPath.make({ to: paths.recipe(recipe.id), replace: true }).pipe(Command.asNoop)),
     Failed: ($, { problem }) => $.evolve({ saving: false, problem }),
     ToggledLeftOut: ($, { open }) => $.evolve({ leftOutOpen: open }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   subscriptions: ({ model }) => expecting([model.saving], () => model.saving),
   view: (h, model) => {

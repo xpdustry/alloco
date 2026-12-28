@@ -4,7 +4,6 @@ import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
@@ -57,7 +56,6 @@ const AuditHistoryMessage = UiSchema.TaggedEnum({
   ToggledExtra: {},
   ClickedClear: {},
   ClickedLoadMore: {},
-  ClickedRetry: {},
 });
 type AuditHistoryMessage = typeof AuditHistoryMessage.Type;
 type H = Html.H<AuditHistoryMessage>;
@@ -210,7 +208,6 @@ export const AuditHistory = Html.component({
     ToggledExtra: ($) => $.evolve({ showsExtra: (shown) => !shown }),
     ClickedClear: ($) => $.evolve({ filters: NO_FILTERS, input: "", search: "" }),
     ClickedLoadMore: ($) => $.loadMore("history"),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { queries } = h;
@@ -379,7 +376,6 @@ export const AuditHistory = Html.component({
     const feed = PagedList(h, {
       read: queries.history,
       what: "activity",
-      onRetry: AuditHistoryMessage.ClickedRetry(),
       onLoadMore: AuditHistoryMessage.ClickedLoadMore(),
       children: (entries) => {
         if (entries.length === 0) {

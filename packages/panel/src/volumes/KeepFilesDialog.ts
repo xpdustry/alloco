@@ -10,18 +10,12 @@ import { ToastProvider } from "effect/ui/kit";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { AcceptVolumeFiles, PreviewVolumeFiles } from "../backups/backupsApi.ts";
 import { theServers } from "../backups/backupWording.ts";
-import {
-  CHANGED_MEANWHILE,
-  Episode,
-  episodeOf,
-  isOver,
-  startsAt,
-} from "../backups/volumeEpisode.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { plural } from "../ui/format.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { formatRelative, nowStream } from "../ui/RelativeTime.ts";
+import { CHANGED_MEANWHILE, Episode, episodeOf, isOver, startsAt } from "./restoreSnapshot.ts";
 
 const KeepFilesMessage = UiSchema.TaggedEnum({
   Opened: {},

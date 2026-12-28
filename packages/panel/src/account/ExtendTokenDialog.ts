@@ -1,7 +1,6 @@
 import { Access } from "@alloco/contract";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
@@ -14,8 +13,7 @@ import { Problem, problemOf } from "../ui/problem.ts";
 import { formatDate, ReadClock } from "../ui/RelativeTime.ts";
 import { UpdateToken } from "./accountCommands.ts";
 import { laterExpiries } from "./agentTokenForm.ts";
-import { AccountOrgNodeClient } from "./shared/accountOrgNodeApi.ts";
-import { EXPIRIES, Expiry, expiresAtOf } from "./shared/tokenGrantDraft.ts";
+import { EXPIRIES, Expiry, expiresAtOf } from "./tokenGrantDraft.ts";
 
 const ExtendTokenMessage = UiSchema.TaggedEnum({
   Opened: { token: Access.AgentToken },
@@ -30,7 +28,7 @@ const Message = ExtendTokenMessage;
 
 const ExtendTokenEvents = UiSchema.TaggedEnum({ Closed: {} });
 
-const ExtendTokenDialogNoDeps = Html.component({
+export const ExtendTokenDialog = Html.component({
   name: "ExtendTokenDialog",
   props: Schema.Struct({ open: Schema.Boolean, token: Access.AgentToken }),
   model: Schema.Struct({
@@ -140,7 +138,3 @@ const ExtendTokenDialogNoDeps = Html.component({
     });
   },
 });
-
-export const ExtendTokenDialog = ExtendTokenDialogNoDeps.pipe(
-  Component.provide(UpdateToken.layerLasting.pipe(Layer.provide(AccountOrgNodeClient.layer))),
-);

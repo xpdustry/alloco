@@ -5,7 +5,7 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";

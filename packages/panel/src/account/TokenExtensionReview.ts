@@ -6,7 +6,9 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { RetryReads } from "../api/refetch.ts";
+import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
+import { placeLabel, sortGrants } from "../access/grantScopes.ts";
+import { type AccessAnswers, gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
@@ -19,15 +21,12 @@ import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { formatDate } from "../ui/RelativeTime.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { UpdateToken } from "./accountCommands.ts";
-import { type AccessAnswers, gateOf } from "./shared/accessGates.ts";
-import { AccountOrgNodeClient } from "./shared/accountOrgNodeApi.ts";
-import { GrantDirectory, isPlaced, permissionsOfRoleIn } from "./shared/grantDirectory.ts";
-import { placeLabel, sortGrants } from "./shared/grantPlaces.ts";
-import { GrantList } from "./shared/GrantSummary.ts";
-import { TitledGroup } from "./shared/TitledGroup.ts";
+import { GrantDirectory, isPlaced, permissionsOfRoleIn } from "./grantDirectory.ts";
+import { GrantList } from "./GrantSummary.ts";
 import {
   type Bringer,
   changesOf,
@@ -39,7 +38,7 @@ import {
   type Row,
   rowsOf,
   slotOf,
-} from "./shared/tokenExtensionRows.ts";
+} from "./tokenExtensionRows.ts";
 
 const Addition = Schema.Struct({ permission: Access.Permission, scope: Access.Scope });
 
@@ -52,7 +51,6 @@ const TokenExtensionMessage = UiSchema.TaggedEnum({
   SucceededAdd: {},
   FailedAdd: { problem: Problem },
   ClickedCancel: {},
-  ClickedRetry: {},
 });
 const Message = TokenExtensionMessage;
 type Message = typeof Message.Type;
@@ -310,13 +308,12 @@ const TokenExtensionReviewNoDeps = Html.component({
         .emit(TokenExtensionEvents.Finished()),
     FailedAdd: ($, { problem }) => $.evolve({ saving: false, problem }),
     ClickedCancel: ($) => $.emit(TokenExtensionEvents.Finished()),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { token, owner, reason, directory } = h.props;
     const { saving, folds, problem } = model;
     const { rows, picked, checking, placed } = reviewOf(h.props, h.queries.gates, model.unpicked);
-    const retry = { onPress: Message.ClickedRetry(), pending: h.queries.gates.waiting };
+    const retry = { pending: h.queries.gates.waiting };
     const failedChecks = checksOf(h.props).some(
       (check) => gateOf(h.queries.gates, check).state === "failed",
     );

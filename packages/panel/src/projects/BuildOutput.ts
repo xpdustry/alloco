@@ -5,7 +5,6 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { ReadState } from "../account/shared/ReadState.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { LogBar } from "../console/LogBar.ts";
 import { keyOf, LogLines, type LogRow } from "../console/LogLines.ts";
@@ -22,6 +21,7 @@ import {
 import { copiedNotice, CopyText } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Icon } from "../ui/Icons.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { EMPTY_BUILD_LOG } from "./buildLogBuffer.ts";
 import { WatchBuildLog } from "./projectsRecipesApi.ts";
 

@@ -1,18 +1,20 @@
-import type { Files } from "@alloco/contract";
+import { Files, Ids } from "@alloco/contract";
+import * as Schema from "effect/Schema";
 import type { Html } from "effect/ui/html";
 
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { plural } from "../ui/format.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { CompressFilesDialog } from "./CompressFilesDialog.ts";
+import { DeleteFiles } from "./fileCommands.ts";
 import { FileNameDialog } from "./FileNameDialog.ts";
 import { joinPath } from "./filePaths.ts";
-import { type FileProblem, isBlockedByPermissions } from "./fileProblem.ts";
 import { FolderMessage, type FolderModel, type FolderProps } from "./folderProtocol.ts";
 import { MoveFilesDialog } from "./MoveFilesDialog.ts";
 
 type Entry = Files.FileEntry;
 
-export const itemOf = (entries: ReadonlyArray<Entry>) =>
+const itemOf = (entries: ReadonlyArray<Entry>) =>
   entries.length === 1 ? (entries[0]?.name ?? "") : plural(entries.length, "item");
 
 const DELETES: Readonly<Record<Entry["type"], { readonly title: string; readonly note: string }>> =
@@ -35,44 +37,46 @@ const DELETES: Readonly<Record<Entry["type"], { readonly title: string; readonly
     },
   };
 
-const BLOCKED_SHOWN = 3;
+const DeleteTarget = Schema.Struct({
+  unitId: Ids.UnitId,
+  folder: Schema.String,
+  entries: Schema.Array(Files.FileEntry),
+});
 
-/** The node names each path that it could not delete. */
-const blockedLines = (detail: string) => {
-  const lines = detail.split("\n").filter((line) => line.trim() !== "");
-  const more = lines.length - BLOCKED_SHOWN;
-  return [...lines.slice(0, BLOCKED_SHOWN), ...(more > 0 ? [`And ${more} more`] : [])];
-};
+const singleOf = (entries: ReadonlyArray<Entry>) => (entries.length === 1 ? entries[0] : undefined);
 
-const explainBlocked = (problem: FileProblem): FileProblem =>
-  isBlockedByPermissions(problem)
-    ? {
-        ...problem,
-        title: "Permissions blocked some deletions",
-        detail:
-          "The owner needs write and execute permission on these folders. Change that in the server's shell, then try again.",
-        points: blockedLines(problem.detail ?? ""),
-      }
-    : problem;
+const deleteAction = makeConfirmAction({
+  name: "DeleteFilesConfirm",
+  target: DeleteTarget,
+  describe: ({ entries, folder }, { problem }) => {
+    const only = singleOf(entries);
+    const folders = entries.some(({ type }) => type === "directory");
+    return {
+      title:
+        only === undefined ? `Delete ${plural(entries.length, "item")}?` : DELETES[only.type].title,
+      ...(only === undefined
+        ? {
+            items: {
+              label: "Items to delete",
+              names: entries.map(({ name, type }) => (type === "directory" ? `${name}/` : name)),
+            },
+          }
+        : { target: joinPath(folder, only.name) }),
+      notes:
+        only !== undefined
+          ? [DELETES[only.type].note]
+          : [
+              `${folders ? "Folders are deleted with their contents. " : ""}Recovery requires a backup.`,
+            ],
+      confirmLabel: problem !== null ? "Try again" : "Delete",
+    };
+  },
+  run: ({ unitId, folder, entries }) => DeleteFiles.make({ unitId, folder, entries }),
+  done: ({ entries }) => (entries.length === 1 ? null : `Deleted ${itemOf(entries)}`),
+});
 
-const deletion = (entries: ReadonlyArray<Entry>, folder: string) => {
-  const [only, ...others] = entries;
-  if (only !== undefined && others.length === 0) {
-    const { title, note } = DELETES[only.type];
-    return { title, target: joinPath(folder, only.name), notes: [note] };
-  }
-  const folders = entries.some(({ type }) => type === "directory");
-  return {
-    title: `Delete ${plural(entries.length, "item")}?`,
-    items: {
-      label: "Items to delete",
-      names: entries.map(({ name, type }) => (type === "directory" ? `${name}/` : name)),
-    },
-    notes: [
-      `${folders ? "Folders are deleted with their contents. " : ""}Recovery requires a backup.`,
-    ],
-  };
-};
+export const DeleteFilesConfirm = deleteAction.definition;
+export const DeleteFilesConfirmMessage = deleteAction.Message;
 
 type Naming = Extract<NonNullable<FolderModel["asking"]>, { readonly _tag: "Create" | "Rename" }>;
 
@@ -146,16 +150,12 @@ export const FolderDialogs = (
             },
           });
     case "Delete":
-      return ConfirmDialog(h, {
+      return DeleteFilesConfirm(h, {
         key: "delete",
-        props: {
-          open,
-          ...deletion(asking.entries, asked),
-          confirmLabel: problem === null ? "Delete" : "Try again",
-          pending,
-          problem: problem === null ? null : explainBlocked(problem),
+        props: { target: open ? { unitId, folder: asked, entries: asking.entries } : null },
+        onEmit: {
+          Closed: ({ confirmed }) => FolderMessage.ClosedDelete({ confirmed }),
         },
-        onEmit: { Confirmed: () => FolderMessage.ConfirmedDelete(), ...closed },
       });
     case "Replace": {
       const items = plural(asking.count, "item");

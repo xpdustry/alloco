@@ -3,7 +3,7 @@ import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Button as KitButton, Tooltip } from "effect/ui/kit";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { ButtonShape } from "./Button.ts";
 import { cn } from "./cn.ts";
 import { Icon, IconName, Spinner } from "./Icons.ts";

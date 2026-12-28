@@ -5,12 +5,14 @@ import * as Effect from "effect/Effect";
 import { ToastProvider } from "effect/ui/kit";
 import { Story } from "effect/ui/testing";
 
-import { ALLOWED } from "../account/shared/accessGates.ts";
+import { ALLOWED } from "../api/accessGates.ts";
 import { unitWith } from "../api/TestUnits.ts";
+import { ConfirmActionEvents } from "../ui/makeConfirmAction.ts";
 import { notice } from "../ui/notices.ts";
 import { DeleteFiles, ExtractArchive, MoveFiles } from "./fileCommands.ts";
 import { fileProblem } from "./fileProblem.ts";
 import { FocusList, FolderBrowser } from "./FolderBrowser.ts";
+import { DeleteFilesConfirm, DeleteFilesConfirmMessage } from "./folderDialogs.ts";
 import { FolderMessage } from "./folderProtocol.ts";
 
 const entry = (name: string, type: Files.FileEntry["type"] = "file") =>
@@ -80,15 +82,16 @@ describe("FolderBrowser", () => {
 
   it.effect("keeps a refused delete open with its reason, and clears it once it lands", () =>
     Effect.gen(function* () {
-      const story = yield* folder;
       const refused = fileProblem("Busy", null, { status: 409 });
+      const story = yield* Story.make(DeleteFilesConfirm, {
+        target: { unitId, folder: "/data", entries: [entry("a.txt")] },
+      });
+      story.send(DeleteFilesConfirmMessage.Confirmed()).fail(DeleteFiles, refused);
+      assert.deepInclude(story.model, { pending: false, problem: { ...refused, code: null } });
       story
-        .send(pick("delete", "a.txt"))
-        .send(FolderMessage.ConfirmedDelete())
-        .fail(DeleteFiles, refused);
-      assert.deepInclude(story.model, { open: true, pending: false, problem: refused });
-      story.send(FolderMessage.ConfirmedDelete()).resolve(DeleteFiles, undefined);
-      assert.isFalse(story.model.open);
+        .send(DeleteFilesConfirmMessage.Confirmed())
+        .resolve(DeleteFiles, undefined)
+        .emitted(ConfirmActionEvents.Closed({ confirmed: true }));
     }),
   );
 

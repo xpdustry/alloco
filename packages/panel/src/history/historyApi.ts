@@ -1,23 +1,17 @@
-import { History, HistoryGroup, Ids, Runtime, SystemGroup, Undeclared } from "@alloco/contract";
+import { History, HistoryGroup, Ids, Runtime, SystemGroup } from "@alloco/contract";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import { HttpApi, HttpApiClient, HttpApiMiddleware } from "effect/http-api";
+import { HttpApi, HttpApiClient } from "effect/http-api";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Query, UiHttpApi } from "effect/ui";
 
+import { panelApi } from "../api/apiBundle.ts";
 import { follows } from "../api/follows.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 
-class HistoryApi extends HttpApi.make("alloco")
-  .add(HistoryGroup)
-  .add(SystemGroup)
-  .prefix("/v1")
-  .middleware(HttpApiMiddleware.ProblemDetails)
-  .middleware(Undeclared)
-  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-  .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" }) {}
+class HistoryApi extends panelApi(HttpApi.make("alloco").add(HistoryGroup).add(SystemGroup)) {}
 
 class HistoryClient extends Context.Service<
   HistoryClient,

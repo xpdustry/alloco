@@ -7,10 +7,10 @@ import type { Places } from "../operations/placeChoices.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
 import { Fold } from "../ui/Fold.ts";
-import { FoldedNote, NOTE } from "../ui/FoldedNote.ts";
 import { Hint } from "../ui/Hint.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
+import { ActivityNote, NOTE } from "./ActivityNote.ts";
 import {
   ACTIVITY_ICONS,
   ACTIVITY_TONES,
@@ -25,7 +25,7 @@ import {
   spanOf,
   spansDays,
   unknownServer,
-} from "./activityWords.ts";
+} from "./activityWording.ts";
 import { actorDisplay, type ActorView } from "./historyActor.ts";
 import {
   type EventRow,
@@ -217,7 +217,7 @@ const Line = <M>(
               ? null
               : note.split("\n").length <= NOTE_LINES
                 ? h.p.class(NOTE).children(note)
-                : FoldedNote(h, { key: "note", props: { text: note, search: place.search } }),
+                : ActivityNote(h, { key: "note", props: { text: note, search: place.search } }),
         ),
       Facts(h, entry),
       cue === null

@@ -5,7 +5,7 @@ import { UiSchema } from "effect/ui";
 import { Artwork } from "../ui/Imprime.ts";
 import { Problem } from "../ui/problem.ts";
 import { DragSignal } from "./fileDragging.ts";
-import { FileFilter } from "./fileNotables.ts";
+import { FileFilter } from "./fileFilters.ts";
 import { FileProblem } from "./fileProblem.ts";
 import { PickedUploads } from "./FileTransferBar.ts";
 import { HeldFile } from "./fileUploads.ts";
@@ -56,7 +56,6 @@ export const FilesMessage = UiSchema.TaggedEnum({
   ToggledPin: { path: Schema.String },
   SettledPin: {},
   FailedPin: { path: Schema.String, pinned: Schema.Boolean, problem: Problem },
-  ClickedRetry: {},
 });
 export type FilesMessage = typeof FilesMessage.Type;
 

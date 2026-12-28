@@ -13,12 +13,12 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import { UiSchema } from "effect/ui";
 
+import { sameGrants, type TokenGrant } from "../access/grantScopes.ts";
+import type { Permission } from "../access/permissionCatalogTree.ts";
+import type { AccessAnswers, Gate } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { plural } from "../ui/format.ts";
-import type { AccessAnswers, Gate } from "./shared/accessGates.ts";
-import { type GrantDirectory, permissionsOfRoleIn, rolesOn } from "./shared/grantDirectory.ts";
-import { sameGrants, type TokenGrant } from "./shared/grantPlaces.ts";
-import type { Permission } from "./shared/permissionCatalogTree.ts";
+import { type GrantDirectory, permissionsOfRoleIn, rolesOn } from "./grantDirectory.ts";
 import {
   countOn,
   draftsOfGrants,
@@ -34,7 +34,7 @@ import {
   shownOf,
   startDrafts,
   widestScopes,
-} from "./shared/tokenGrantDraft.ts";
+} from "./tokenGrantDraft.ts";
 
 export const TokenRequest = UiSchema.TaggedEnum({
   Mint: {},

@@ -1,13 +1,12 @@
 import { Ids, SessionEndpoints } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, Component, type Query, UiSchema } from "effect/ui";
+import { Command, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { AlertsBell } from "../alerts/AlertsBell.ts";
-import { pinnedFirst } from "../api/pinnedPlaces.ts";
+import { pinnedFirst } from "../api/pinnedFirst.ts";
 import { GetFleet } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { KeepChoice, ReadChoice } from "../browser/localChoices.ts";
 import { GoTo } from "../navigation/Navigation.ts";
@@ -46,7 +45,6 @@ const FleetMessage = UiSchema.TaggedEnum({
   ClickedClear: {},
   ClickedNewProject: { forServer: Schema.Boolean },
   PickedProject: { projectId: Ids.ProjectId },
-  ClickedRetry: {},
 });
 type FleetMessage = typeof FleetMessage.Type;
 
@@ -274,7 +272,7 @@ const Projects = (h: H, { model, read, summaries, entries, phone }: Section) => 
             ProblemBanner(h, {
               title: fleet === null ? "Could not load projects" : "Could not refresh projects",
               error: read.cause,
-              retry: { onPress: FleetMessage.ClickedRetry(), pending: read.waiting },
+              retry: { pending: read.waiting },
             }),
           )
         : null,
@@ -282,7 +280,7 @@ const Projects = (h: H, { model, read, summaries, entries, phone }: Section) => 
     );
 };
 
-export const FleetNoDeps = Html.component({
+export const Fleet = Html.component({
   name: "Fleet",
   props: Schema.Struct({
     orgId: Schema.NullOr(Ids.OrgId),
@@ -346,7 +344,6 @@ export const FleetNoDeps = Html.component({
           Command.asNoop,
         ),
       ),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { orgId, waiting, me } = h.props;
@@ -412,5 +409,3 @@ export const FleetNoDeps = Html.component({
     });
   },
 });
-
-export const Fleet = FleetNoDeps.pipe(Component.provide(GoTo.layer));

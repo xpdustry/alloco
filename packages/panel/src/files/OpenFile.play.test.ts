@@ -9,7 +9,7 @@ import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { ALLOWED } from "../account/shared/accessGates.ts";
+import { ALLOWED } from "../api/accessGates.ts";
 import { PanelLive, PanelTest, pass, slowly } from "../api/TestPanel.ts";
 import { unitWith } from "../api/TestUnits.ts";
 import { LocalChoices } from "../browser/localChoices.ts";

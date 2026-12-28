@@ -3,9 +3,9 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { Story } from "effect/ui/testing";
 
+import { DropHash } from "../navigation/pageAddress.ts";
 import { BootstrapNode } from "./accountCommands.ts";
 import { NodeSetupMessage as Message, NodeSetupScreenNoDeps } from "./NodeSetupScreen.ts";
-import { DropHash } from "./shared/pageAddress.ts";
 
 const fill = (field: "username" | "password" | "confirm" | "organisation", value: string) =>
   Message.UpdatedField({ field, value });

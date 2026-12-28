@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { bodyOf, testMe, testOrg } from "./account/shared/TestAccount.ts";
+import { bodyOf, testMe, testOrg } from "./access/TestAccount.ts";
 import { refusal, TestNode } from "./api/TestNode.ts";
 import { PanelTest, pass } from "./api/TestPanel.ts";
 import { App } from "./App.ts";

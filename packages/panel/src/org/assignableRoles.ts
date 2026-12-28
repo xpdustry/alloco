@@ -1,9 +1,9 @@
 import type { Access } from "@alloco/contract";
 import type { Query } from "effect/ui";
 
-import { type AccessAnswers, gateOf } from "../account/shared/accessGates.ts";
-import { BUILT_IN_ROLES, homeTargets, type NamedRole } from "../account/shared/accessRoles.ts";
-import type { AccessHome, ListRoles } from "../account/shared/accountOrgNodeApi.ts";
+import { BUILT_IN_ROLES, homeTargets, type NamedRole } from "../access/accessRoles.ts";
+import type { AccessHome, ListRoles } from "../access/accountOrgNodeApi.ts";
+import { type AccessAnswers, gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 
 export const roleListCheck = (home: AccessHome): Access.Check => ({

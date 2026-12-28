@@ -1,7 +1,7 @@
 import type { Files } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
-import { type Gate } from "../account/shared/accessGates.ts";
+import { type Gate } from "../api/accessGates.ts";
 import { jsonText } from "../browser/jsonText.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
@@ -253,7 +253,7 @@ const EntryRow = (
           hasSize(entry)
             ? h.span
                 .class("relative pointer-coarse:[&_button]:no-underline")
-                .children(DataSize(h, { key: "size", props: { bytes: entry.size } }))
+                .children(DataSize(h, { key: "size", bytes: entry.size }))
             : null,
         ),
       h.td

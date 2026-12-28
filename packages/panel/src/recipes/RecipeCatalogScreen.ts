@@ -5,7 +5,6 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { ListRecipes } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
@@ -48,7 +47,6 @@ const RecipeCatalogMessage = UiSchema.TaggedEnum({
   ClickedNew: {},
   PickedAction: { action: Schema.String, recipe: RecipeRef },
   ClosedDialog: {},
-  ClickedRetry: {},
 });
 type RecipeCatalogMessage = typeof RecipeCatalogMessage.Type;
 
@@ -235,7 +233,6 @@ export const RecipeCatalogScreen = Html.component({
             ),
           ),
     ClosedDialog: ($) => $.evolve({ deleting: null }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { orgId } = h.props;
@@ -302,21 +299,16 @@ export const RecipeCatalogScreen = Html.component({
               ProblemBanner(h, {
                 raised: false,
                 error: read.cause,
-                retry: { onPress: RecipeCatalogMessage.ClickedRetry(), pending: read.waiting },
+                retry: { pending: read.waiting },
               }),
             )
           : null,
         content(),
-        model.deleting === null
-          ? null
-          : DeleteRecipeDialog(h, {
-              key: `delete:${model.deleting.recipeId}`,
-              props: model.deleting,
-              onEmit: {
-                Deleted: () => RecipeCatalogMessage.ClosedDialog(),
-                Closed: () => RecipeCatalogMessage.ClosedDialog(),
-              },
-            }),
+        DeleteRecipeDialog(h, {
+          key: "delete",
+          props: { target: model.deleting },
+          onEmit: { Closed: () => RecipeCatalogMessage.ClosedDialog() },
+        }),
       ],
     });
   },

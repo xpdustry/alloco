@@ -1,17 +1,12 @@
 import { Bytes } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { GetNodeStatus } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetNodeStatus } from "../access/accountOrgNodeApi.ts";
 import { cores } from "../ui/format.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
-
-const Message = UiSchema.TaggedEnum({ ClickedRetry: {} });
-type Message = typeof Message.Type;
+import { ReadState } from "../ui/ReadState.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 
 const roomLeft = (amount: number | null, format: (amount: number) => string, first: number) => {
   if (amount === null) return { value: "Unknown", note: "The node cannot tell right now." };
@@ -23,8 +18,8 @@ const roomLeft = (amount: number | null, format: (amount: number) => string, fir
 const mebibytes = (amount: number) => Bytes.format(amount * Bytes.MiB);
 const millicores = (amount: number) => cores(amount / 1000);
 
-const Room = (
-  h: Html.H<Message>,
+const Room = <M>(
+  h: Html.H<M>,
   icon: IconName,
   label: string,
   { value, note, full = false }: ReturnType<typeof roomLeft>,
@@ -51,11 +46,11 @@ const Room = (
 export const NodeCapacitySection = Html.component({
   name: "NodeCapacitySection",
   model: Schema.Struct({}),
-  message: Message,
+  message: Schema.Never,
   queries: { status: { query: GetNodeStatus, args: () => ({}) } },
 }).make({
   init: () => ({}),
-  update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+  update: ($) => $.model,
   view: (h) =>
     TitledGroup(h, {
       id: h.id("capacity"),
@@ -67,7 +62,6 @@ export const NodeCapacitySection = Html.component({
         result: h.queries.status,
         what: "the room left",
         className: "p-4",
-        onRetry: Message.ClickedRetry(),
         children: ({ status: { headroom } }) => [
           h.dl
             .class("grid @lg/group:grid-cols-3")

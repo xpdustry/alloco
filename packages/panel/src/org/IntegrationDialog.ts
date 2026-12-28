@@ -4,18 +4,18 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { Gate } from "../account/shared/accessGates.ts";
-import { FormDialog } from "../account/shared/FormDialog.ts";
-import { PasswordField } from "../account/shared/PasswordField.ts";
-import { thenRefetched } from "../account/shared/settingsForm.ts";
+import { Gate } from "../api/accessGates.ts";
 import type { DialogParts } from "../ui/Dialog.ts";
 import { formDraft, heldOf, openProblem } from "../ui/formDraft.ts";
 import { FormField } from "../ui/FormField.ts";
 import { LabelledCheckbox } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
+import { FormDialog } from "../ui/makeFormDialog.ts";
 import { notice } from "../ui/notices.ts";
+import { PasswordField } from "../ui/PasswordField.ts";
 import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { SelectField } from "../ui/SelectField.ts";
+import { thenRefetched } from "../ui/settingsForm.ts";
 import { ValueList } from "../ui/ValueList.ts";
 import { INTEGRATION_COPY, INTEGRATION_PROVIDERS } from "./integrationCopy.ts";
 import {
@@ -358,10 +358,8 @@ export const IntegrationDialog = Html.component({
       blocked: firstIntegrationProblem(draft, copy.secret.label) ?? blocked,
       problem: openProblem(problem, said !== null),
       notice: said,
-      on: {
-        submit: Message.Submitted(),
-        close: Message.ClickedClose(),
-      },
+      onSubmit: Message.Submitted(),
+      onClose: Message.ClickedClose(),
       body: (dialog) => [
         base === null
           ? SelectField(h, {

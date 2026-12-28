@@ -5,7 +5,6 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { ListUnits } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import {
@@ -24,10 +23,10 @@ import { accentOf } from "../ui/accent.ts";
 import { Button, ROUND } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
-import { Gone } from "../ui/Gone.ts";
 import { Hint } from "../ui/Hint.ts";
 import { Icon } from "../ui/Icons.ts";
 import { LazyPending, preloadAll } from "../ui/LazyPending.ts";
+import { Gone } from "../ui/NotFound.ts";
 import { Page } from "../ui/Page.ts";
 import { problemOf } from "../ui/problem.ts";
 import { SectionNav } from "../ui/SectionNav.ts";
@@ -49,7 +48,7 @@ const ProjectNetworkPanel = Component.lazy("ProjectNetworkPanel", () =>
   import("./ProjectNetworkPanel.ts").then((module) => module.ProjectNetworkPanel),
 );
 const UnitVariablesPanel = Component.lazy("ProjectVariables", () =>
-  import("../unit-sections/UnitVariablesPanel.ts").then((module) => module.UnitVariablesPanel),
+  import("../variables/VariablesPanel.ts").then((module) => module.UnitVariablesPanel),
 );
 const VolumesPanel = Component.lazy("ProjectVolumes", () =>
   import("../volumes/VolumesPanel.ts").then((module) => module.VolumesPanel),
@@ -102,7 +101,6 @@ const projectChecks = (project: Ids.ProjectId): ReadonlyArray<Access.Check> => {
 const ProjectOverviewMessage = UiSchema.TaggedEnum({
   ClickedCustomize: {},
   ClickedNewServer: { orgId: Ids.OrgId },
-  ClickedRetry: {},
 });
 
 export const ProjectOverviewScreen = Html.component({
@@ -160,7 +158,6 @@ export const ProjectOverviewScreen = Html.component({
           Command.asNoop,
         ),
       ),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h) => {
     const { projectId, tab, marked = tab } = h.props;
@@ -181,7 +178,7 @@ export const ProjectOverviewScreen = Html.component({
               ? ProblemBanner(h, {
                   title: "Could not load this project",
                   error: read.cause,
-                  retry: { onPress: ProjectOverviewMessage.ClickedRetry(), pending: read.waiting },
+                  retry: { pending: read.waiting },
                 })
               : PendingBlock(h, "Loading project"),
         ],
@@ -353,7 +350,7 @@ export const ProjectOverviewScreen = Html.component({
                 title: "Could not refresh this project",
                 raised: false,
                 error: read.cause,
-                retry: { onPress: ProjectOverviewMessage.ClickedRetry(), pending: read.waiting },
+                retry: { pending: read.waiting },
               }),
             )
           : null,

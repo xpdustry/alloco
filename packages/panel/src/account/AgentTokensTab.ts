@@ -1,23 +1,21 @@
 import { Access } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { RetryReads } from "../api/refetch.ts";
+import { ListTokens } from "../access/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GoTo } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { Button } from "../ui/Button.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
-import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { formatRelative, isPast, nowStream } from "../ui/RelativeTime.ts";
+import { RowMenu } from "../ui/RowMenu.ts";
 import {
   nextSort,
   Sort,
@@ -27,16 +25,25 @@ import {
   TABLE_CELL,
   TABLE_ROW,
 } from "../ui/SortedTable.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { RevokeToken } from "./accountCommands.ts";
 import { AgentTokenDialog } from "./AgentTokenDialog.ts";
 import { TokenRequest } from "./agentTokenForm.ts";
-import { AccountOrgNodeClient, ListTokens } from "./shared/accountOrgNodeApi.ts";
-import type { GrantDirectory } from "./shared/grantDirectory.ts";
-import { GrantDirectoryLive, GrantDirectoryReader } from "./shared/GrantDirectoryReader.ts";
-import { GrantSummary } from "./shared/GrantSummary.ts";
-import { ReadState } from "./shared/ReadState.ts";
-import { RowMenu } from "./shared/RowMenu.ts";
-import { TitledGroup } from "./shared/TitledGroup.ts";
+import type { GrantDirectory } from "./grantDirectory.ts";
+import { GrantDirectoryReader } from "./GrantDirectoryReader.ts";
+import { GrantSummary } from "./GrantSummary.ts";
+
+export const { definition: RevokeTokenDialog } = makeConfirmAction({
+  name: "RevokeTokenDialog",
+  target: Access.AgentToken,
+  describe: ({ name }) => ({
+    title: `Revoke ${name}?`,
+    description: "Clients using this token lose access immediately. This cannot be undone.",
+    confirmLabel: "Revoke token",
+  }),
+  run: ({ id }) => RevokeToken.make({ params: { tokenId: id } }),
+  done: ({ name }) => `${name} revoked`,
+});
 
 const AgentTokensMessage = UiSchema.TaggedEnum({
   Ticked: { now: Schema.DateTimeUtc },
@@ -44,12 +51,8 @@ const AgentTokensMessage = UiSchema.TaggedEnum({
   ClickedConnect: {},
   ClickedEdit: { token: Access.AgentToken },
   ClickedRevoke: { token: Access.AgentToken },
-  ConfirmedRevoke: {},
-  SucceededRevoke: { name: Schema.String },
-  FailedRevoke: { problem: Problem },
   ClosedDialog: {},
   ClickedSort: { by: Schema.String },
-  ClickedRetry: {},
 });
 const Message = AgentTokensMessage;
 type Message = typeof Message.Type;
@@ -141,14 +144,12 @@ const TokenRow = (
     );
 };
 
-const AgentTokensTabNoDeps = Html.component({
+export const AgentTokensTab = Html.component({
   name: "AgentTokensTab",
   model: Schema.Struct({
     now: Schema.NullOr(Schema.DateTimeUtc),
     request: Schema.NullOr(TokenRequest),
     revoking: Schema.NullOr(Access.AgentToken),
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
     sort: Sort,
   }),
   message: Message,
@@ -158,8 +159,6 @@ const AgentTokensTabNoDeps = Html.component({
     now: null,
     request: null,
     revoking: null,
-    pending: false,
-    problem: null,
     sort: null,
   }),
   update: {
@@ -167,28 +166,9 @@ const AgentTokensTabNoDeps = Html.component({
     ClickedConnect: ($) => $.run(GoTo.make({ to: paths.pairing }).pipe(Command.asNoop)),
     ClickedNew: ($) => $.evolve({ request: TokenRequest.Mint() }),
     ClickedEdit: ($, { token }) => $.evolve({ request: TokenRequest.Edit({ token }) }),
-    ClickedRevoke: ($, { token }) => $.evolve({ revoking: token, problem: null }),
-    ConfirmedRevoke: ($) => {
-      const { revoking, pending } = $.model;
-      if (revoking === null || pending) return $.model;
-      return $.evolve({ pending: true, problem: null }).run(
-        RevokeToken.make({ params: { tokenId: revoking.id } }).pipe(
-          Command.match({
-            onSuccess: () => Message.SucceededRevoke({ name: revoking.name }),
-            onFailure: (error) => Message.FailedRevoke({ problem: problemOf(error) }),
-          }),
-        ),
-      );
-    },
-    SucceededRevoke: ($, { name }) =>
-      $.evolve({ pending: false, revoking: null }).send(
-        ToastProvider,
-        notice("success", `${name} revoked`),
-      ),
-    FailedRevoke: ($, { problem }) => $.evolve({ pending: false, problem }),
-    ClosedDialog: ($) => $.evolve({ request: null, revoking: null, problem: null }),
+    ClickedRevoke: ($, { token }) => $.evolve({ revoking: token }),
+    ClosedDialog: ($) => $.evolve({ request: null, revoking: null }),
     ClickedSort: ($, { by }) => $.evolve({ sort: (sort) => nextSort(sort, by) }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   subscriptions: () => [nowStream((now) => Message.Ticked({ now }))],
   view: (h, model) => {
@@ -224,7 +204,6 @@ const AgentTokensTabNoDeps = Html.component({
             result: h.queries.tokens,
             what: "your agent tokens",
             className: "p-4",
-            onRetry: Message.ClickedRetry(),
             children: ({ tokens }) => [
               tokens.length === 0
                 ? EmptyState(h, {
@@ -254,32 +233,13 @@ const AgentTokensTabNoDeps = Html.component({
                 Paired: () => Message.ClosedDialog(),
               },
             }),
-            ConfirmDialog(h, {
+            RevokeTokenDialog(h, {
               key: "revoke",
-              props: {
-                open: model.revoking !== null,
-                title: `Revoke ${model.revoking?.name ?? "token"}?`,
-                description:
-                  "Clients using this token lose access immediately. This cannot be undone.",
-                confirmLabel: "Revoke token",
-                pending: model.pending,
-                problem: model.problem,
-              },
-              onEmit: {
-                Confirmed: () => Message.ConfirmedRevoke(),
-                Closed: () => Message.ClosedDialog(),
-              },
+              props: { target: model.revoking },
+              onEmit: { Closed: () => Message.ClosedDialog() },
             }),
           ],
         }),
     });
   },
 });
-
-export const AgentTokensTab = AgentTokensTabNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(GoTo.layer, GrantDirectoryLive, ListTokens.layer, RevokeToken.layerLasting).pipe(
-      Layer.provide(AccountOrgNodeClient.layer),
-    ),
-  ),
-);

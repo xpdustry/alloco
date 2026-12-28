@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { placeholdersOf } from "./codeTemplates.ts";
+import { placeholdersOf } from "./CodeEditor.ts";
 
 const shown = (text: string) => placeholdersOf(text).map(({ from, to }) => text.slice(from, to));
 

@@ -2,18 +2,16 @@ import { type Access, System } from "@alloco/contract";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
-import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { GetBuildSettings, GetStartSettings } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { settingsForm, thenRefetched } from "../account/shared/settingsForm.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetBuildSettings, GetStartSettings } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ValueRow } from "../ui/FormRows.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
+import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { Awaited } from "../ui/Together.ts";
 import { UpdateBuildSettings, UpdateStartSettings } from "./nodeCommands.ts";
 import {
@@ -105,15 +103,13 @@ const StartSettingsForm = settingsForm({
     }),
 });
 
-const Message = UiSchema.TaggedEnum({ ClickedRetry: {} });
-
 const BUILDS: Access.Check = { action: "system.builds.update", targets: {} };
 const STARTS: Access.Check = { action: "node.settings.update", targets: {} };
 
 export const BuildAndStartSettings = Html.component({
   name: "BuildAndStartSettings",
   model: Schema.Struct({}),
-  message: Message,
+  message: Schema.Never,
   queries: {
     gates: { query: CheckAccess, args: () => ({ checks: [BUILDS, STARTS] }) },
     builds: { query: GetBuildSettings, args: () => ({}) },
@@ -124,7 +120,7 @@ export const BuildAndStartSettings = Html.component({
   },
 }).make({
   init: () => ({}),
-  update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+  update: ($) => $.model,
   view: (h) => {
     const { gates, builds, starts } = h.queries;
     const building = gateOf(gates, BUILDS);
@@ -139,7 +135,6 @@ export const BuildAndStartSettings = Html.component({
           result: builds,
           what: "the build settings",
           className: "p-4",
-          onRetry: Message.ClickedRetry(),
           children: (settings) =>
             building.state === "denied"
               ? BUILD_FIELDS.map(({ key, label, unit, info }) =>
@@ -172,7 +167,6 @@ export const BuildAndStartSettings = Html.component({
               result: starts,
               what: "the start settings",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: (settings) => [
                 StartSettingsForm(h, {
                   key: "start-form",

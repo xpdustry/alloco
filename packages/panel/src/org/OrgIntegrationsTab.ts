@@ -1,25 +1,21 @@
 import { Access, Gateway, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { bothOf, type Gate, gateOf } from "../account/shared/accessGates.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { RowMenu } from "../account/shared/RowMenu.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { bothOf, type Gate, gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, ListIntegrations } from "../api/sharedQueries.ts";
 import { PlainButton } from "../ui/Button.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
-import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { RowMenu } from "../ui/RowMenu.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { BrandIcon, brandTitle } from "./BrandIcon.ts";
 import { DiscordStatus } from "./DiscordStatus.ts";
 import {
@@ -41,13 +37,27 @@ const Asking = UiSchema.TaggedEnum({
 const OrgIntegrationsMessage = UiSchema.TaggedEnum({
   Asked: { about: Asking },
   Closed: {},
-  ConfirmedRemove: { id: Ids.IntegrationId },
-  SucceededRemove: {},
-  FailedRemove: { problem: Problem, inUse: Schema.Boolean },
-  ClickedRetry: {},
 });
 const Message = OrgIntegrationsMessage;
 type Message = typeof Message.Type;
+
+const { definition: RemoveIntegrationConfirm } = makeConfirmAction({
+  name: "RemoveIntegrationConfirm",
+  target: Schema.Struct({ orgId: Ids.OrgId, integration: Gateway.Integration }),
+  describe: ({ integration }, { problem }) => {
+    const copy = INTEGRATION_COPY[integration.kind];
+    return {
+      title: `Remove ${integration.name}?`,
+      description: [copy.removed, problem?.code === "integration_in_use" ? copy.inUse : undefined]
+        .filter((each) => each !== undefined)
+        .join(" "),
+      confirmLabel: "Remove",
+    };
+  },
+  run: ({ orgId, integration }) =>
+    DeleteIntegration.make({ params: { orgId, integrationId: integration.id } }),
+  done: "Integration removed",
+});
 
 const writeCheck = (orgId: Ids.OrgId): Access.Check => ({
   action: "integration.write",
@@ -185,9 +195,6 @@ export const OrgIntegrationsTab = Html.component({
   props: Schema.Struct({ orgId: Ids.OrgId }),
   model: Schema.Struct({
     asking: Schema.NullOr(Asking),
-    removing: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
-    inUse: Schema.Boolean,
   }),
   message: Message,
   queries: {
@@ -201,36 +208,12 @@ export const OrgIntegrationsTab = Html.component({
     },
   },
 }).make({
-  init: () => ({ asking: null, removing: false, problem: null, inUse: false }),
+  init: () => ({ asking: null }),
   update: {
-    Asked: ($, { about }) => $.set({ asking: about, removing: false, problem: null, inUse: false }),
-    Closed: ($) => $.evolve({ asking: null }),
-    ConfirmedRemove: ($, { id }) =>
-      $.model.removing
-        ? $.model
-        : $.evolve({ removing: true, problem: null, inUse: false }).run(
-            DeleteIntegration.make({
-              params: { orgId: $.props.orgId, integrationId: id },
-            }).pipe(
-              Command.match({
-                onSuccess: () => Message.SucceededRemove(),
-                onFailure: (error) =>
-                  Message.FailedRemove({
-                    problem: problemOf(error),
-                    inUse: "code" in error && error.code === "integration_in_use",
-                  }),
-              }),
-            ),
-          ),
-    SucceededRemove: ($) =>
-      $.evolve({ asking: null, removing: false }).send(
-        ToastProvider,
-        notice("success", "Integration removed"),
-      ),
-    FailedRemove: ($, { problem, inUse }) => $.evolve({ removing: false, problem, inUse }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+    Asked: ($, { about }) => $.set({ asking: about }),
+    Closed: ($) => $.set({ asking: null }),
   },
-  view: (h, { asking, removing, problem, inUse }) => {
+  view: (h, { asking }) => {
     const { orgId } = h.props;
     const { integrations: read, gates } = h.queries;
     const list = retainedQueryValue(read)?.integrations ?? null;
@@ -239,7 +222,6 @@ export const OrgIntegrationsTab = Html.component({
     const find = (id: Ids.IntegrationId) => list?.find((each) => each.id === id) ?? null;
     const editing = asking?._tag === "Edit" ? find(asking.id) : null;
     const leaving = asking?._tag === "Remove" ? find(asking.id) : null;
-    const copy = leaving === null ? null : INTEGRATION_COPY[leaving.kind];
     return h.div.class("contents").children(
       TitledGroup(h, {
         id: h.id("add"),
@@ -251,14 +233,10 @@ export const OrgIntegrationsTab = Html.component({
               INTEGRATION_PROVIDERS.map((provider) =>
                 ProviderButton(h, {
                   key: provider.kind,
-                  props: {
-                    kind: provider.kind,
-                    gate: provider.kind === "discord" ? discord : write,
-                    state: list === null ? null : providerState(provider, list),
-                  },
-                  onEmit: {
-                    Pressed: () => Message.Asked({ about: Asking.Create({ kind: provider.kind }) }),
-                  },
+                  kind: provider.kind,
+                  gate: provider.kind === "discord" ? discord : write,
+                  state: list === null ? null : providerState(provider, list),
+                  onPress: Message.Asked({ about: Asking.Create({ kind: provider.kind }) }),
                 }),
               ),
             ),
@@ -276,7 +254,6 @@ export const OrgIntegrationsTab = Html.component({
               result: read,
               what: "the integrations",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: ({ integrations }) => [
                 integrations.length === 0
                   ? h.p
@@ -308,23 +285,10 @@ export const OrgIntegrationsTab = Html.component({
         },
         onEmit: { Closed: () => Message.Closed() },
       }),
-      ConfirmDialog(h, {
+      RemoveIntegrationConfirm(h, {
         key: "remove",
-        props: {
-          open: leaving !== null,
-          title: `Remove ${leaving?.name ?? "this integration"}?`,
-          description: [copy?.removed, inUse ? copy?.inUse : undefined]
-            .filter((each) => each !== undefined)
-            .join(" "),
-          confirmLabel: "Remove",
-          pending: removing,
-          problem,
-        },
-        onEmit: {
-          Confirmed: () =>
-            leaving === null ? Message.Closed() : Message.ConfirmedRemove({ id: leaving.id }),
-          Closed: () => Message.Closed(),
-        },
+        props: { target: leaving === null ? null : { orgId, integration: leaving } },
+        onEmit: { Closed: () => Message.Closed() },
       }),
     );
   },

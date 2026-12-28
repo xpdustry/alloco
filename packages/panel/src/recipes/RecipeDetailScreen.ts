@@ -5,7 +5,6 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, GetRecipe } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
@@ -14,8 +13,8 @@ import { accessGate, checksOf } from "../projects/decisionGates.ts";
 import { PendingBlock } from "../projects/formFields.ts";
 import { UpdateRecipe } from "../projects/projectsRecipesApi.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
-import { Gone } from "../ui/Gone.ts";
 import { Menu } from "../ui/Menu.ts";
+import { Gone } from "../ui/NotFound.ts";
 import { notice } from "../ui/notices.ts";
 import { Page } from "../ui/Page.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
@@ -46,7 +45,6 @@ const RecipeDetailMessage = UiSchema.TaggedEnum({
   UpdatedRecipe: { recipe: Schema.toType(Catalog.Recipe) },
   Reverted: { recipe: Schema.toType(Catalog.Recipe) },
   DeletedRecipe: {},
-  ClickedRetry: {},
 });
 
 /** A recipe imported by an older CLI may have another ID in its YAML, which then stays. */
@@ -137,7 +135,6 @@ export const RecipeDetailScreen = Html.component({
       $.evolve({ asking: null, dirty: false, reverts: (count) => count + 1 }).run(
         OpenPath.make({ to: paths.recipes, replace: true }).pipe(Command.asNoop),
       ),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { orgId, recipeId, tab, revisionId } = h.props;
@@ -161,7 +158,7 @@ export const RecipeDetailScreen = Html.component({
           failed
             ? ProblemBanner(h, {
                 error: read.cause,
-                retry: { onPress: RecipeDetailMessage.ClickedRetry(), pending: read.waiting },
+                retry: { pending: read.waiting },
               })
             : PendingBlock(h, "Loading recipe"),
         ],
@@ -297,16 +294,14 @@ export const RecipeDetailScreen = Html.component({
               },
             })
           : null,
-        model.asking === "delete"
-          ? DeleteRecipeDialog(h, {
-              key: "delete",
-              props: { recipeId, name: recipe.name },
-              onEmit: {
-                Deleted: () => RecipeDetailMessage.DeletedRecipe(),
-                Closed: () => RecipeDetailMessage.ClosedDialog(),
-              },
-            })
-          : null,
+        DeleteRecipeDialog(h, {
+          key: "delete",
+          props: { target: model.asking === "delete" ? { recipeId, name: recipe.name } : null },
+          onEmit: {
+            Closed: ({ confirmed }) =>
+              confirmed ? RecipeDetailMessage.DeletedRecipe() : RecipeDetailMessage.ClosedDialog(),
+          },
+        }),
       ],
     });
   },

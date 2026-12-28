@@ -21,14 +21,12 @@ const DialogMessage = UiSchema.TaggedEnum({
   Picked: { id: Schema.String },
   RequestedClose: {},
   Closed: {},
-  ClickedRetry: {},
 });
 
 const DialogEvents = UiSchema.TaggedEnum({
   RequestedClose: {},
   Closed: {},
   Picked: { id: Schema.String },
-  Retried: {},
 });
 
 const Row = Html.ref("CommandPalette.option", "div");
@@ -123,7 +121,6 @@ export const CommandPaletteDialog = Html.component({
     Picked: ($, { id }) => $.emit(DialogEvents.Picked({ id })),
     RequestedClose: ($) => $.emit(DialogEvents.RequestedClose()),
     Closed: ($) => $.emit(DialogEvents.Closed()),
-    ClickedRetry: ($) => $.emit(DialogEvents.Retried()),
   },
   view: (h, model) => {
     const { failed } = h.props;
@@ -197,7 +194,7 @@ export const CommandPaletteDialog = Html.component({
                 raised: false,
                 title: failed.title,
                 error: failed.error,
-                retry: { onPress: DialogMessage.ClickedRetry(), pending: failed.pending },
+                retry: { pending: failed.pending },
               }),
             ),
         h.div

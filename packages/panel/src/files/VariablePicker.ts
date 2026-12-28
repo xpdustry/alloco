@@ -1,19 +1,17 @@
 import { type Catalog, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CommandPaletteDialog } from "../palette/CommandPaletteDialog.ts";
 import type { CommandPaletteItem } from "../palette/CommandPaletteItem.ts";
-import { ListProjectVariables, ListUnitVariables } from "../unit-sections/unitVariablesApi.ts";
+import { ListProjectVariables, ListUnitVariables } from "../variables/unitVariablesApi.ts";
 
 const PickerMessage = UiSchema.TaggedEnum({
   Opened: {},
   Picked: { id: Schema.String },
   ClickedClose: {},
-  ClickedRetry: {},
 });
 
 const PickerEvents = UiSchema.TaggedEnum({ Picked: { key: Schema.String }, Closed: {} });
@@ -74,7 +72,6 @@ export const VariablePicker = Html.component({
   update: {
     Opened: ($) => $.set({ asked: true }),
     Picked: ($, { id }) => $.emit(PickerEvents.Picked({ key: id })),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
     ClickedClose: ($) => $.emit(PickerEvents.Closed()),
   },
   view: (h) => {
@@ -117,7 +114,6 @@ export const VariablePicker = Html.component({
               Picked: ({ id }) => PickerMessage.Picked({ id }),
               RequestedClose: () => PickerMessage.ClickedClose(),
               Closed: () => undefined,
-              Retried: () => PickerMessage.ClickedRetry(),
             },
           })
         : null,

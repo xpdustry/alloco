@@ -4,7 +4,7 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { gateOf } from "../account/shared/accessGates.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, GetOperation } from "../api/sharedQueries.ts";
 import { GatedButton } from "../ui/GatedButton.ts";

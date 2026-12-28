@@ -3,7 +3,7 @@ import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command } from "effect/ui";
 
-import { EVERYTHING } from "./changes.ts";
+import { EVERYTHING } from "./eventTopics.ts";
 
 export class RetryReads extends Command.Service<RetryReads>()("panel/RetryReads", {
   success: Schema.Void,

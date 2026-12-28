@@ -1,23 +1,21 @@
 import { Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { ListShares } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { Icon } from "../ui/Icons.ts";
+import { ReadState } from "../ui/ReadState.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { activeShares, sharesBySource } from "./shareChoices.ts";
 import { ShareRows } from "./ShareRows.ts";
 import { ShareServerDialog } from "./ShareServerDialog.ts";
 
 const OrgSharesMessage = UiSchema.TaggedEnum({
   ToggledSharing: { open: Schema.Boolean },
-  ClickedRetry: {},
 });
 const Message = OrgSharesMessage;
 
@@ -35,7 +33,6 @@ export const OrgSharesTab = Html.component({
   init: () => ({ sharing: false }),
   update: {
     ToggledSharing: ($, { open }) => $.evolve({ sharing: open }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, { sharing }) => {
     const { orgId } = h.props;
@@ -43,7 +40,6 @@ export const OrgSharesTab = Html.component({
       ReadState(h, {
         result: h.queries.shares,
         what: "the shares",
-        onRetry: Message.ClickedRetry(),
         children: ({ incoming, outgoing }) => {
           const sources = sharesBySource(incoming);
           const shared = activeShares(outgoing);

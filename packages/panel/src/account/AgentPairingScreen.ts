@@ -5,8 +5,10 @@ import * as Str from "effect/String";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
+import { panelOrigin } from "../navigation/pageAddress.ts";
 import { paths } from "../navigation/routes.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
@@ -15,16 +17,12 @@ import { EmptyState } from "../ui/EmptyState.ts";
 import { FormField } from "../ui/FormField.ts";
 import { Link } from "../ui/Link.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { CopyFrame, ScopedPage, TEXT_LINK } from "../ui/ScopedPage.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { PreviewPairing } from "./accountCommands.ts";
+import { PreviewPairing, TokenDialogCommandsLive } from "./accountCommands.ts";
 import { AgentTokenDialog } from "./AgentTokenDialog.ts";
 import { TokenRequest } from "./agentTokenForm.ts";
-import { AccountOrgNodeClient } from "./shared/accountOrgNodeApi.ts";
-import { CopyFrame } from "./shared/CopyFrame.ts";
-import { GrantDirectoryLive, GrantDirectoryReader } from "./shared/GrantDirectoryReader.ts";
-import { TEXT_LINK } from "./shared/linkLooks.ts";
-import { panelOrigin } from "./shared/panelOrigin.ts";
-import { ScopedPage } from "./shared/ScopedPage.ts";
+import { GrantDirectoryLive, GrantDirectoryReader } from "./GrantDirectoryReader.ts";
 
 const MAX_CODE = 32;
 
@@ -161,7 +159,7 @@ const AgentPairingScreenNoDeps = Html.component({
 
 export const AgentPairingScreen = AgentPairingScreenNoDeps.pipe(
   Component.provide(
-    Layer.mergeAll(GrantDirectoryLive, PreviewPairing.layerLasting).pipe(
+    Layer.mergeAll(GrantDirectoryLive, PreviewPairing.layerLasting, TokenDialogCommandsLive).pipe(
       Layer.provide(AccountOrgNodeClient.layer),
     ),
   ),

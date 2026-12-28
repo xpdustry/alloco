@@ -34,34 +34,38 @@ export const AffectedLists = <M>(h: Html.H<M>, lists: ReadonlyArray<typeof Affec
 
 const ConfirmDialogEvents = UiSchema.TaggedEnum({ Confirmed: {}, Closed: {} });
 
+const ConfirmDialogProps = Schema.Struct({
+  open: Schema.Boolean,
+  title: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  /** What is acted on, such as a path. */
+  target: Schema.optionalKey(Schema.String),
+  /** Everything acted on, in a list that scrolls. */
+  items: Schema.optionalKey(
+    Schema.Struct({ label: Schema.String, names: Schema.Array(Schema.String) }),
+  ),
+  /** What confirming does, one line each. */
+  lines: Schema.optionalKey(Schema.Array(Schema.String)),
+  linesLabel: Schema.optionalKey(Schema.String),
+  notes: Schema.optionalKey(Schema.Array(Schema.String)),
+  lists: Schema.optionalKey(Schema.Array(AffectedList)),
+  /** Stands out below the rest, for what cannot be taken back. */
+  warning: Schema.optionalKey(Schema.String),
+  confirmDisabled: Schema.optionalKey(Schema.Boolean),
+  confirmLabel: Schema.String,
+  /** For a choice that takes nothing away: the button is not red. */
+  harmless: Schema.optionalKey(Schema.Boolean),
+  cancelLabel: Schema.optionalKey(Schema.String),
+  pending: Schema.Boolean,
+  typeToConfirm: Schema.optionalKey(Schema.String),
+  problem: Schema.NullOr(Problem),
+});
+
+export type ConfirmDialogProps = typeof ConfirmDialogProps.Type;
+
 export const ConfirmDialog = Html.component({
   name: "ConfirmDialog",
-  props: Schema.Struct({
-    open: Schema.Boolean,
-    title: Schema.String,
-    description: Schema.optionalKey(Schema.String),
-    /** What is acted on, such as a path. */
-    target: Schema.optionalKey(Schema.String),
-    /** Everything acted on, in a list that scrolls. */
-    items: Schema.optionalKey(
-      Schema.Struct({ label: Schema.String, names: Schema.Array(Schema.String) }),
-    ),
-    /** What confirming does, one line each. */
-    lines: Schema.optionalKey(Schema.Array(Schema.String)),
-    linesLabel: Schema.optionalKey(Schema.String),
-    notes: Schema.optionalKey(Schema.Array(Schema.String)),
-    lists: Schema.optionalKey(Schema.Array(AffectedList)),
-    /** Stands out below the rest, for what cannot be taken back. */
-    warning: Schema.optionalKey(Schema.String),
-    confirmDisabled: Schema.optionalKey(Schema.Boolean),
-    confirmLabel: Schema.String,
-    /** For a choice that takes nothing away: the button is not red. */
-    harmless: Schema.optionalKey(Schema.Boolean),
-    cancelLabel: Schema.optionalKey(Schema.String),
-    pending: Schema.Boolean,
-    typeToConfirm: Schema.optionalKey(Schema.String),
-    problem: Schema.NullOr(Problem),
-  }),
+  props: ConfirmDialogProps,
   model: Schema.Struct({ typed: Schema.String }),
   message: ConfirmDialogMessage,
   events: ConfirmDialogEvents,

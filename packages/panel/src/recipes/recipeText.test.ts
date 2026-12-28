@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Yaml from "yaml";
 
 import { jsonText, throughJson } from "../browser/jsonText.ts";
+import { plainProblem } from "./recipeLabels.ts";
 import {
   declaredPortsOf,
   listEdit,
@@ -34,7 +35,6 @@ import {
   type Json,
   type Op,
 } from "./recipeText.ts";
-import { plainProblem } from "./recipeWords.ts";
 
 const shipped = import.meta.glob<string>(
   ["../../../../recipes/*.yaml", "../../../server/src/recipes/format/shipped/*.yaml"],

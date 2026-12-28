@@ -6,42 +6,74 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { NODE_HOME, type NamedRole, roleNameOf, roleOf } from "../account/shared/accessRoles.ts";
-import { ListPeople, ListRoles } from "../account/shared/accountOrgNodeApi.ts";
-import { Face } from "../account/shared/Face.ts";
-import { ListGroup } from "../account/shared/ListGroup.ts";
-import { PermissionOutline } from "../account/shared/PermissionOutline.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { roleOutlineProps } from "../account/shared/RolePreview.ts";
-import { RowMenu } from "../account/shared/RowMenu.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { NODE_HOME, type NamedRole, roleNameOf, roleOf } from "../access/accessRoles.ts";
+import { ListPeople, ListRoles } from "../access/accountOrgNodeApi.ts";
+import {
+  Face,
+  isFoldOpen,
+  PersonBadges,
+  SectionFold,
+  toggleFold,
+  toggleOpenedPerson,
+} from "../access/peopleList.ts";
+import { PermissionOutline } from "../access/PermissionOutline.ts";
+import { roleOutlineProps } from "../access/RolePreview.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ListMemberships } from "../api/sharedQueries.ts";
 import { peopleAt } from "../org/accessByPlace.ts";
 import { InviteDialog } from "../org/InviteDialog.ts";
 import { PersonAccess } from "../org/PersonAccess.ts";
-import { Badge } from "../ui/Badge.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
-import { FilterField } from "../ui/FilterField.ts";
 import { FoldContent, Folding } from "../ui/Fold.ts";
 import { FoldSection } from "../ui/FoldSection.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
+import { ListGroup } from "../ui/ListGroup.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { RoleGlyph } from "../ui/RoleGlyph.ts";
+import { RowMenu } from "../ui/RowMenu.ts";
 import { nextSort, Sort, SortedTable, sortedRows } from "../ui/SortedTable.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { ConfirmPersonDialog } from "./ConfirmPersonDialog.ts";
-import { UpdatePerson, ViewAsPerson } from "./nodeCommands.ts";
+import { RevokePersonSessions, UpdatePerson, ViewAsPerson } from "./nodeCommands.ts";
 import { NodeRoleDialog } from "./NodeRoleDialog.ts";
 import { CreatePersonDialog, ResetPasswordDialog } from "./PersonPasswordDialogs.ts";
 
-type Person = System.Person;
+const { definition: ConfirmPersonDialog } = makeConfirmAction({
+  name: "ConfirmPersonDialog",
+  target: Schema.Struct({
+    kind: Schema.Literals(["disable", "revoke"]),
+    person: System.Person,
+  }),
+  describe: ({ kind, person }) => ({
+    title:
+      kind === "disable"
+        ? `Disable ${person.username}?`
+        : `Sign ${person.username} out everywhere?`,
+    description:
+      kind === "disable"
+        ? "They will no longer be able to sign in, and all active sessions and agent tokens will be revoked. Their account and organisation memberships remain intact if you re-enable them later."
+        : `Their active ${person.activeSessionCount === 1 ? "session" : "sessions"} will be ended immediately. They can sign in again with their password.`,
+    confirmLabel: kind === "disable" ? "Disable" : "Sign out",
+  }),
+  run: ({
+    kind,
+    person,
+  }): Command.Unmatched<unknown, unknown, UpdatePerson | RevokePersonSessions, "Effect"> => {
+    const params = { personId: person.id };
+    return kind === "disable"
+      ? UpdatePerson.make({ params, payload: { disabled: true } })
+      : RevokePersonSessions.make({ params });
+  },
+  done: ({ kind, person }) =>
+    kind === "disable" ? `${person.username} disabled` : `${person.username} signed out everywhere`,
+});
 
-const Fold = Schema.Struct({ id: Schema.String, open: Schema.Boolean });
+type Person = System.Person;
 
 const Asking = Schema.Struct({
   kind: Schema.Literals(["role", "reset", "revoke", "disable"]),
@@ -61,7 +93,6 @@ const NodePeopleMessage = UiSchema.TaggedEnum({
   SucceededView: {},
   FailedView: { problem: Problem },
   ClosedDialog: {},
-  ClickedRetry: {},
 });
 const Message = NodePeopleMessage;
 type Message = typeof Message.Type;
@@ -194,9 +225,7 @@ const PersonName = (h: Html.H<Message>, person: Person, isMe: boolean) =>
       h.span
         .class("flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @xs:@max-sm:gap-x-1.5")
         .children(
-          h.span.class("min-w-0 font-medium wrap-anywhere").children(person.username),
-          isMe ? Badge(h, { variant: "outline" }).children("You") : null,
-          person.disabled ? Badge(h, { variant: "destructive" }).children("Disabled") : null,
+          ...PersonBadges(h, { username: person.username, isMe, disabled: person.disabled }),
         ),
     );
 
@@ -207,8 +236,8 @@ export const NodePeopleSection = Html.component({
   props: Schema.Struct({ me: Access.Me }),
   model: Schema.Struct({
     text: Schema.String,
-    resting: Schema.Array(Fold),
-    filtered: Schema.Array(Fold),
+    resting: Schema.Array(SectionFold),
+    filtered: Schema.Array(SectionFold),
     sort: Sort,
     opened: Schema.Array(Ids.PersonId),
     /** Goes on reading what a row shows while it folds. */
@@ -243,20 +272,14 @@ export const NodePeopleSection = Html.component({
   }),
   update: {
     UpdatedText: ($, { text }) => $.evolve({ text, filtered: [] }),
-    ToggledSection: ($, { id, open }) => {
-      const folded = (folds: ReadonlyArray<typeof Fold.Type>) => [
-        ...folds.filter((each) => each.id !== id),
-        { id, open },
-      ];
-      return Str.isEmpty($.model.text.trim())
-        ? $.evolve({ resting: folded })
-        : $.evolve({ filtered: folded });
-    },
+    ToggledSection: ($, { id, open }) =>
+      Str.isEmpty($.model.text.trim())
+        ? $.evolve({ resting: (folds) => toggleFold(folds, id, open) })
+        : $.evolve({ filtered: (folds) => toggleFold(folds, id, open) }),
     ToggledPerson: ($, { personId, open }) =>
       $.evolve({
         asked: true,
-        opened: (opened) =>
-          open ? [...opened, personId] : opened.filter((each) => each !== personId),
+        opened: (opened) => toggleOpenedPerson(opened, personId, open),
       }),
     ClickedSort: ($, { by }) => $.evolve({ sort: (sort) => nextSort(sort, by) }),
     ClickedAdd: ($) => $.evolve({ adding: true }),
@@ -301,7 +324,6 @@ export const NodePeopleSection = Html.component({
         failureNotice("Could not view as this person", problem),
       ),
     ClosedDialog: ($) => $.evolve({ adding: false, inviting: false, asking: null }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { me } = h.props;
@@ -321,7 +343,6 @@ export const NodePeopleSection = Html.component({
         ReadState(h, {
           result: h.queries.memberships,
           what: "where they were added",
-          onRetry: Message.ClickedRetry(),
           children: (list) => {
             const target = { kind: "node" } as const;
             return peopleAt(list, target).some((each) => each.person.id === person.id)
@@ -354,7 +375,7 @@ export const NodePeopleSection = Html.component({
           size: "icon-sm",
           loading: true,
           label: `Saving changes to ${person.username}`,
-          onPress: Message.ClickedRetry(),
+          onPress: Message.ClosedDialog(),
           children: [],
         });
       const entries = personActions(person, me.person.id, powers);
@@ -466,7 +487,7 @@ export const NodePeopleSection = Html.component({
           unit: ["person", "people"],
           kept: kept.length,
           total,
-          open: folds.find((each) => each.id === id)?.open ?? (filtering || id === first),
+          open: isFoldOpen(folds, id, filtering, first),
           onToggle: (open) => Message.ToggledSection({ id, open }),
           beside: [],
           children: [
@@ -513,15 +534,12 @@ export const NodePeopleSection = Html.component({
                 one: "person",
                 many: "people",
               },
-        toolbar: [
-          FilterField(h, {
-            label: "Filter by name, role or status",
-            placeholder: "Name, role or status",
-            className: "min-w-0 flex-1",
-            value: model.text,
-            onUpdate: (text) => Message.UpdatedText({ text }),
-          }),
-        ],
+        filter: {
+          label: "Filter by name, role or status",
+          placeholder: "Name, role or status",
+          value: model.text,
+          onUpdate: (text) => Message.UpdatedText({ text }),
+        },
         actions: [
           powers.manage
             ? Button(h, {
@@ -545,13 +563,12 @@ export const NodePeopleSection = Html.component({
           result: h.queries.people,
           what: "the people on this node",
           className: "p-4",
-          onRetry: Message.ClickedRetry(),
           children: ({ people }) => sectionsOf(people),
         }),
       }),
       CreatePersonDialog(h, {
         key: "create",
-        props: { open: model.adding },
+        props: { open: model.adding, subject: {} },
         onEmit: { Closed: () => Message.ClosedDialog() },
       }),
       InviteDialog(h, {
@@ -566,13 +583,13 @@ export const NodePeopleSection = Html.component({
       }),
       ResetPasswordDialog(h, {
         key: "reset",
-        props: { person: askingFor("reset") },
+        props: { open: asking?.kind === "reset", subject: askingFor("reset") },
         onEmit: { Closed: () => Message.ClosedDialog() },
       }),
       ConfirmPersonDialog(h, {
         key: "confirm",
         props: {
-          request:
+          target:
             asking?.kind === "disable" || asking?.kind === "revoke"
               ? { kind: asking.kind, person: asking.person }
               : null,

@@ -18,9 +18,22 @@ import {
   RecipeEditorMessage as Message,
   type Sheet,
 } from "./recipeEditorModel.ts";
-import { portExposureOf } from "./recipeExposure.ts";
 import { AsYaml, RefusedEdit, SheetFields } from "./RecipeFields.ts";
 import { recipeFieldId } from "./recipeFocus.ts";
+import {
+  cpuText,
+  KIND_LABELS,
+  kindOf,
+  labelOf,
+  memoryText,
+  readinessSummaryOf,
+  STEP_LABELS,
+  stepNameOf,
+  stepSummaryOf,
+  TYPE_LABELS,
+  variableSummaryOf,
+} from "./recipeLabels.ts";
+import { portExposureOf } from "./recipeParts.ts";
 import {
   isGenerated,
   STEP_KINDS,
@@ -41,19 +54,6 @@ import {
   type Path,
   textAt,
 } from "./recipeText.ts";
-import {
-  cpuText,
-  KIND_LABELS,
-  kindOf,
-  labelOf,
-  memoryText,
-  readinessSummaryOf,
-  STEP_LABELS,
-  stepNameOf,
-  stepSummaryOf,
-  TYPE_LABELS,
-  variableSummaryOf,
-} from "./recipeWords.ts";
 
 type H = Html.H<Message>;
 

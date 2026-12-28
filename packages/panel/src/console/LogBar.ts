@@ -4,8 +4,8 @@ import { Mount, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { Input } from "effect/ui/kit";
 
-import { watchDisplayed } from "../browser/displayed.ts";
 import { listen } from "../browser/listen.ts";
+import { watchDisplayed } from "../browser/watchDisplayed.ts";
 import { buttonLook, PlainButton } from "../ui/Button.ts";
 import { PaneBar } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";

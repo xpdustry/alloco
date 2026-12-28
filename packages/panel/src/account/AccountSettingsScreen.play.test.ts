@@ -4,10 +4,10 @@ import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
+import { bodyOf, cursor, testMe, testToken } from "../access/TestAccount.ts";
+import { answerReads, refuseRefresh, stageOf } from "../access/TestStage.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { AccountSettingsScreen } from "./AccountSettingsScreen.ts";
-import { bodyOf, cursor, testMe, testToken } from "./shared/TestAccount.ts";
-import { answerReads, refuseRefresh, stageOf } from "./shared/TestStage.ts";
 
 const Stage = stageOf((h) => [
   AccountSettingsScreen(h, {

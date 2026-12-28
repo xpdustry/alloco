@@ -12,11 +12,51 @@ import { Mount } from "effect/ui";
 
 import { watchSize } from "../ui/watchSize.ts";
 import { languageOf } from "./codeMirrorLanguages.ts";
-import { placeholdersOf } from "./codeTemplates.ts";
 import { adoptEditorStyles, codeTheme } from "./codeTheme.ts";
-import { awaitEcho, type Echoes, NO_ECHOES, takeEcho } from "./editorEchoes.ts";
 import { EditorArgs, EditorEvent, type EditorStep, type EditorAction } from "./editorProtocol.ts";
 import { EditorSearching, makeLater, selectedText } from "./editorSearching.ts";
+
+/**
+ * Backslashes only count right before `{{`: a pair is one literal backslash, an odd one left over
+ * makes the braces literal. Braces that open no name are skipped whole, as the node refuses them.
+ */
+const OPENING = /(?<!\\)(?:\\\\)*(?:\\\{\{|\{\{(?:\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}|\{*))/gu;
+
+export interface Placeholder {
+  readonly name: string;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** The `{{NAME}}` placeholders the node fills in, without the backslashes before them. */
+export const placeholdersOf = (text: string): ReadonlyArray<Placeholder> =>
+  [...text.matchAll(OPENING)].flatMap((match) => {
+    const name = match[1];
+    if (name === undefined) return [];
+    return [
+      {
+        name,
+        from: match.index + match[0].indexOf("{{"),
+        to: match.index + match[0].length,
+      },
+    ];
+  });
+
+export type Echoes = ReadonlyArray<string>;
+
+export const NO_ECHOES: Echoes = [];
+
+const MOST_ECHOES = 32;
+
+export const awaitEcho = (echoes: Echoes, text: string): Echoes => [
+  ...echoes.slice(1 - MOST_ECHOES),
+  text,
+];
+
+export const takeEcho = (echoes: Echoes, text: string): Echoes | null => {
+  const at = echoes.lastIndexOf(text);
+  return at < 0 ? null : echoes.slice(at + 1);
+};
 
 class PlainText extends Schema.TaggedError<PlainText>()("PlainText", {}) {}
 

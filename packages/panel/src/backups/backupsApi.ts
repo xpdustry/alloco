@@ -1,36 +1,24 @@
-import {
-  BackupsGroup,
-  GatewayGroup,
-  Ids,
-  Runtime,
-  StorageGroup,
-  Undeclared,
-} from "@alloco/contract";
+import { BackupsGroup, GatewayGroup, Ids, Runtime, StorageGroup } from "@alloco/contract";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import { HttpApi, HttpApiClient, HttpApiMiddleware } from "effect/http-api";
+import { HttpApi, HttpApiClient } from "effect/http-api";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import { Command, UiHttpApi } from "effect/ui";
 
+import { lastingLayer, panelApi } from "../api/apiBundle.ts";
 import { follows } from "../api/follows.ts";
-import { lasting, Mutations } from "../api/Mutations.ts";
+import { Mutations } from "../api/Mutations.ts";
 import { ListVolumes } from "../api/sharedQueries.ts";
 import { ListOperations } from "../operations/operationsApi.ts";
 import { plural } from "../ui/format.ts";
 import { notice, Notices } from "../ui/notices.ts";
 import { explanationOf, problemOf } from "../ui/problem.ts";
 
-class BackupsApi extends HttpApi.make("alloco")
-  .add(BackupsGroup)
-  .add(StorageGroup)
-  .add(GatewayGroup)
-  .prefix("/v1")
-  .middleware(HttpApiMiddleware.ProblemDetails)
-  .middleware(Undeclared)
-  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-  .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" }) {}
+class BackupsApi extends panelApi(
+  HttpApi.make("alloco").add(BackupsGroup).add(StorageGroup).add(GatewayGroup),
+) {}
 
 class BackupsClient extends Context.Service<
   BackupsClient,
@@ -56,11 +44,11 @@ export class AcceptVolumeFiles extends UiHttpApi.CommandService<AcceptVolumeFile
   "panel/AcceptVolumeFiles",
   { ...contract, group: "storage", endpoint: "acceptVolumeFiles" },
 ) {
-  static readonly layerLasting = lasting(AcceptVolumeFiles, () => ({
+  static readonly layerLasting = lastingLayer(AcceptVolumeFiles, AcceptVolumeFiles.layer, () => ({
     done: "Files kept",
     refused: "Could not keep the files",
     invalidates: [ListVolumes],
-  })).pipe(Layer.provide(AcceptVolumeFiles.layer));
+  }));
 }
 
 export class ListBackupPolicies extends UiHttpApi.QueryService<ListBackupPolicies>()(
@@ -78,23 +66,27 @@ export class BackUpVolume extends UiHttpApi.CommandService<BackUpVolume>()("pane
   group: "backups",
   endpoint: "backUpVolume",
 }) {
-  static readonly layerLasting = lasting(BackUpVolume, ({ query }) => ({
+  static readonly layerLasting = lastingLayer(BackUpVolume, BackUpVolume.layer, ({ query }) => ({
     done: query.kind === "export" ? "Export started" : "Backup started",
     refused:
       query.kind === "export" ? "Could not export the volume" : "Could not back up the volume",
     invalidates: [ListProjectBackups, ListOperations],
-  })).pipe(Layer.provide(BackUpVolume.layer));
+  }));
 }
 
 export class RestoreBackup extends UiHttpApi.CommandService<RestoreBackup>()(
   "panel/RestoreBackup",
-  { ...contract, group: "backups", endpoint: "restoreBackup" },
+  {
+    ...contract,
+    group: "backups",
+    endpoint: "restoreBackup",
+  },
 ) {
-  static readonly layerLasting = lasting(RestoreBackup, () => ({
+  static readonly layerLasting = lastingLayer(RestoreBackup, RestoreBackup.layer, () => ({
     done: "Restore started",
     refused: "Could not restore the backup",
     invalidates: [ListProjectBackups, ListOperations, ListVolumes],
-  })).pipe(Layer.provide(RestoreBackup.layer));
+  }));
 }
 
 export class DeleteBackup extends UiHttpApi.CommandService<DeleteBackup>()("panel/DeleteBackup", {
@@ -102,55 +94,59 @@ export class DeleteBackup extends UiHttpApi.CommandService<DeleteBackup>()("pane
   group: "backups",
   endpoint: "deleteBackup",
 }) {
-  static readonly layerLasting = lasting(DeleteBackup, () => ({
+  static readonly layerLasting = lastingLayer(DeleteBackup, DeleteBackup.layer, () => ({
     done: "Backup deleted",
     refused: "Could not delete the backup",
     invalidates: [ListProjectBackups],
-  })).pipe(Layer.provide(DeleteBackup.layer));
+  }));
 }
 
 export class CreateBackupPolicy extends UiHttpApi.CommandService<CreateBackupPolicy>()(
   "panel/CreateBackupPolicy",
   { ...contract, group: "backups", endpoint: "createBackupPolicy" },
 ) {
-  static readonly layerLasting = lasting(CreateBackupPolicy, () => ({
+  static readonly layerLasting = lastingLayer(CreateBackupPolicy, CreateBackupPolicy.layer, () => ({
     done: "Backup policy created",
     refused: "Could not create the backup policy",
     invalidates: [ListBackupPolicies],
-  })).pipe(Layer.provide(CreateBackupPolicy.layer));
+  }));
 }
 
 export class UpdateBackupPolicy extends UiHttpApi.CommandService<UpdateBackupPolicy>()(
   "panel/UpdateBackupPolicy",
   { ...contract, group: "backups", endpoint: "updateBackupPolicy" },
 ) {
-  static readonly layerLasting = lasting(UpdateBackupPolicy, () => ({
+  static readonly layerLasting = lastingLayer(UpdateBackupPolicy, UpdateBackupPolicy.layer, () => ({
     done: "Backup policy saved",
     refused: "Could not save the backup policy",
     invalidates: [ListBackupPolicies],
-  })).pipe(Layer.provide(UpdateBackupPolicy.layer));
+  }));
 }
 
 export class DeleteBackupPolicy extends UiHttpApi.CommandService<DeleteBackupPolicy>()(
   "panel/DeleteBackupPolicy",
   { ...contract, group: "backups", endpoint: "deleteBackupPolicy" },
 ) {
-  static readonly layerLasting = lasting(DeleteBackupPolicy, () => ({
+  static readonly layerLasting = lastingLayer(DeleteBackupPolicy, DeleteBackupPolicy.layer, () => ({
     done: "Backup policy deleted",
     refused: "Could not delete the backup policy",
     invalidates: [ListBackupPolicies, ListVolumes],
-  })).pipe(Layer.provide(DeleteBackupPolicy.layer));
+  }));
 }
 
 export class SetVolumeBackupPolicy extends UiHttpApi.CommandService<SetVolumeBackupPolicy>()(
   "panel/SetVolumeBackupPolicy",
   { ...contract, group: "storage", endpoint: "setVolumeBackupPolicy" },
 ) {
-  static readonly layerLasting = lasting(SetVolumeBackupPolicy, () => ({
-    done: "Backup settings saved",
-    refused: "Could not save the backup settings",
-    invalidates: [ListVolumes],
-  })).pipe(Layer.provide(SetVolumeBackupPolicy.layer));
+  static readonly layerLasting = lastingLayer(
+    SetVolumeBackupPolicy,
+    SetVolumeBackupPolicy.layer,
+    () => ({
+      done: "Backup settings saved",
+      refused: "Could not save the backup settings",
+      invalidates: [ListVolumes],
+    }),
+  );
 }
 
 const BackupSetting = Runtime.VolumeBackupPolicyUpdate.mapFields(

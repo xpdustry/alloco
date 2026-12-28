@@ -1,7 +1,7 @@
 import type { System } from "@alloco/contract";
 import { describe, expect, it } from "@effect/vitest";
 
-import { at } from "../account/shared/TestAccount.ts";
+import { at } from "../access/TestAccount.ts";
 import { type FollowedUpdate, progressOf, UPDATE_WAIT_MS } from "./updateProgress.ts";
 
 const followed: FollowedUpdate = {

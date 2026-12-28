@@ -1,26 +1,34 @@
 import { Access, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { gateOf } from "../account/shared/accessGates.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
-import { notice } from "../ui/notices.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { OrganisationMark } from "../ui/OrganisationMark.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
 import { RevokeShare } from "./orgCommands.ts";
 
+const Shows = Schema.Literals(["server", "receiver", "both"]);
+
+const { definition: RevokeShareDialog } = makeConfirmAction({
+  name: "RevokeShareDialog",
+  target: Schema.Struct({ id: Ids.ShareId, shows: Shows }),
+  describe: ({ shows }) => ({
+    title: "Revoke share?",
+    description: `${shows === "server" ? "This" : "The receiving"} organisation's servers will skip this dependency and log a warning.`,
+    confirmLabel: "Revoke",
+  }),
+  run: ({ id }) => RevokeShare.make({ params: { shareId: id } }),
+  done: "Share revoked",
+});
+
 const ShareRowsMessage = UiSchema.TaggedEnum({
   ClickedRevoke: { id: Ids.ShareId },
-  ConfirmedRevoke: { id: Ids.ShareId },
-  SucceededRevoke: {},
-  FailedRevoke: { problem: Problem },
   ClosedRevoke: {},
 });
 const Message = ShareRowsMessage;
@@ -50,12 +58,10 @@ export const ShareRows = Html.component({
   props: Schema.Struct({
     label: Schema.String,
     shares: Schema.Array(Access.Share),
-    shows: Schema.Literals(["server", "receiver", "both"]),
+    shows: Shows,
   }),
   model: Schema.Struct({
     revoking: Schema.NullOr(Ids.ShareId),
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
   }),
   message: Message,
   queries: {
@@ -70,29 +76,12 @@ export const ShareRows = Html.component({
     },
   },
 }).make({
-  init: () => ({ revoking: null, pending: false, problem: null }),
+  init: () => ({ revoking: null }),
   update: {
-    ClickedRevoke: ($, { id }) => $.set({ revoking: id, pending: false, problem: null }),
-    ConfirmedRevoke: ($, { id }) =>
-      $.model.pending
-        ? $.model
-        : $.evolve({ pending: true, problem: null }).run(
-            RevokeShare.make({ params: { shareId: id } }).pipe(
-              Command.match({
-                onSuccess: () => Message.SucceededRevoke(),
-                onFailure: (error) => Message.FailedRevoke({ problem: problemOf(error) }),
-              }),
-            ),
-          ),
-    SucceededRevoke: ($) =>
-      $.set({ revoking: null, pending: false, problem: null }).send(
-        ToastProvider,
-        notice("success", "Share revoked"),
-      ),
-    FailedRevoke: ($, { problem }) => $.evolve({ pending: false, problem }),
-    ClosedRevoke: ($) => $.evolve({ revoking: null }),
+    ClickedRevoke: ($, { id }) => $.set({ revoking: id }),
+    ClosedRevoke: ($) => $.set({ revoking: null }),
   },
-  view: (h, { revoking, pending, problem }) => {
+  view: (h, { revoking }) => {
     const { label, shares, shows } = h.props;
     const names = retainedQueryValue(h.queries.organisations)?.organisations ?? [];
     return h.div.class("contents").children(
@@ -134,21 +123,10 @@ export const ShareRows = Html.component({
               ),
           ),
         ),
-      ConfirmDialog(h, {
+      RevokeShareDialog(h, {
         key: "revoke",
-        props: {
-          open: revoking !== null,
-          title: "Revoke share?",
-          description: `${shows === "server" ? "This" : "The receiving"} organisation's servers will skip this dependency and log a warning.`,
-          confirmLabel: "Revoke",
-          pending,
-          problem,
-        },
-        onEmit: {
-          Confirmed: () =>
-            revoking === null ? Message.ClosedRevoke() : Message.ConfirmedRevoke({ id: revoking }),
-          Closed: () => Message.ClosedRevoke(),
-        },
+        props: { target: revoking === null ? null : { id: revoking, shows } },
+        onEmit: { Closed: () => Message.ClosedRevoke() },
       }),
     );
   },

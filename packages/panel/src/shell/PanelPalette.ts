@@ -4,7 +4,6 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { GetFleet, ListRecipes } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { GoTo } from "../navigation/Navigation.ts";
@@ -18,7 +17,6 @@ const PaletteMessage = UiSchema.TaggedEnum({
   Closed: {},
   RequestedOpen: { open: Schema.Boolean },
   Picked: { to: Schema.String },
-  ClickedRetry: {},
 });
 
 const PaletteEvents = UiSchema.TaggedEnum({ RequestedOpen: { open: Schema.Boolean } });
@@ -76,7 +74,6 @@ export const PanelPalette = Html.component({
     Opened: () => ({ shown: true }),
     Closed: ($) => ({ shown: $.props.open }),
     RequestedOpen: ($, { open }) => $.emit(PaletteEvents.RequestedOpen({ open })),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
     Picked: ($, { to }) =>
       $.set($.model)
         .emit(PaletteEvents.RequestedOpen({ open: false }))
@@ -220,7 +217,6 @@ export const PanelPalette = Html.component({
         RequestedOpen: () => PaletteMessage.RequestedOpen({ open: true }),
         RequestedClose: () => PaletteMessage.RequestedOpen({ open: false }),
         Closed: () => PaletteMessage.Closed(),
-        Retried: () => PaletteMessage.ClickedRetry(),
         Picked: ({ id }) => PaletteMessage.Picked({ to: id.replace(/\?$/u, "") }),
       },
     });

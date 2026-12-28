@@ -5,12 +5,13 @@ import { HttpApiClientError } from "effect/http-api";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { testMe, testOrg as org } from "../account/shared/TestAccount.ts";
+import { testMe, testOrg as org } from "../access/TestAccount.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { ReadChoice } from "../browser/localChoices.ts";
+import { RetryButton } from "../ui/Callout.ts";
 import { FilterKeys } from "../ui/FilterField.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { FleetNoDeps } from "./Fleet.ts";
+import { Fleet } from "./Fleet.ts";
 
 const cursor = "boot:1";
 
@@ -18,7 +19,7 @@ const unreachable = HttpApiClientError.HttpApiClientError.make({ kind: "Transpor
 
 const fleetOf = (orgId: Ids.OrgId | null) =>
   Effect.map(
-    HtmlScene.make(FleetNoDeps, {
+    HtmlScene.make(Fleet, {
       orgId,
       waiting: false,
       me: { ...testMe(), organisations: orgId === null ? [] : [org] },
@@ -63,7 +64,9 @@ describe("Fleet", () => {
         .loadFailed("fleet", unreachable)
         .expectMount(FilterKeys())
         .expect(HtmlLocator.role("alert"))
-        .toHaveText(/Could not load projects/u)
+        .toHaveText(/Could not load projects/u);
+      const retry = yield* HtmlScene.make(RetryButton, { pending: false });
+      retry
         .click(HtmlLocator.role("button", { name: "Try again" }))
         .expectExact(RetryReads)
         .resolve(RetryReads, undefined);

@@ -273,6 +273,4 @@ const CustomizeNoDeps = Html.component({
   },
 });
 
-export const CustomizeProjectDialog = CustomizeNoDeps.pipe(
-  Component.provide([projectsRecipesLayer, GetProject.layerLive, CheckAccess.layerLive]),
-);
+export const CustomizeProjectDialog = CustomizeNoDeps.pipe(Component.provide(projectsRecipesLayer));

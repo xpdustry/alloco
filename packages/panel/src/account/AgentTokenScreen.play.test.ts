@@ -4,11 +4,11 @@ import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
+import { bodyOf, orgId, testToken } from "../access/TestAccount.ts";
+import { answerReads, stageOf } from "../access/TestStage.ts";
 import { refusal } from "../api/TestNode.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { AgentTokenScreen } from "./AgentTokenScreen.ts";
-import { bodyOf, orgId, testToken } from "./shared/TestAccount.ts";
-import { answerReads, stageOf } from "./shared/TestStage.ts";
 
 const { id: tokenId } = testToken();
 

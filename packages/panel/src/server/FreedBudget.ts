@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, GetOrganisationUsage } from "../api/sharedQueries.ts";
 import { BudgetPreview } from "../org/BudgetPreview.ts";

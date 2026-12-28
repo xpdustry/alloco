@@ -793,15 +793,6 @@
   grid-template-columns: minmax(0, 1fr) auto 2rem;
 }
 
-/* A file in the Files pane, its managed keys beside it. */
-@utility grid-cols-keys {
-  grid-template-columns: minmax(0, 1fr) 20rem;
-}
-/* Or under it, sharing the card's height: the editor keeps 20 rem, the keys take what they need of the rest. */
-@utility grid-rows-keys {
-  grid-template-rows: minmax(20rem, 1fr) minmax(0, auto);
-}
-
 @utility grid-cols-activity {
   grid-template-columns: 1.75rem minmax(0, 1fr) 1rem;
 }

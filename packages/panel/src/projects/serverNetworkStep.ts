@@ -5,9 +5,11 @@ import * as Str from "effect/String";
 import type { Html } from "effect/ui/html";
 import { Input } from "effect/ui/kit";
 
-import type { Gate } from "../account/shared/accessGates.ts";
-import { PasswordField } from "../account/shared/PasswordField.ts";
+import type { Gate } from "../api/accessGates.ts";
 import type { RecipeFacts } from "../recipes/recipeFacts.ts";
+import type { PickGroup } from "../server/settings/serverPicks.ts";
+import { ServerTree } from "../server/settings/ServerTree.ts";
+import { UnitTextField } from "../server/settings/unitFormFields.ts";
 import { Button } from "../ui/Button.ts";
 import { Callout } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
@@ -17,10 +19,8 @@ import { LabelledCheckbox, Pills } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Hint } from "../ui/Hint.ts";
 import { Icon } from "../ui/Icons.ts";
+import { PasswordField } from "../ui/PasswordField.ts";
 import { INPUT } from "../ui/TextField.ts";
-import type { PickGroup } from "../unit-sections/serverPicks.ts";
-import { ServerTree } from "../unit-sections/ServerTree.ts";
-import { UnitTextField } from "../unit-sections/unitFormFields.ts";
 import {
   addPort,
   addVariable,
@@ -44,8 +44,7 @@ import {
   protocolsOf,
   publishPorts,
 } from "./serverPortDraft.ts";
-import { addRowRef, removeRowRef } from "./serverRows.ts";
-import { StepHeading, StepList } from "./serverStepSection.ts";
+import { addRowRef, removeRowRef, StepHeading, StepList } from "./serverStepSection.ts";
 
 const PROTOCOLS = [
   { value: "tcp", label: "TCP" },

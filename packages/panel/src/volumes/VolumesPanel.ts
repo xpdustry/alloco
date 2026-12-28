@@ -6,7 +6,6 @@ import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html, HtmlMount } from "effect/ui/html";
 
 import { GetUnit } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import {
   CheckAccess,
@@ -23,6 +22,13 @@ import { RestoreBackupDialog } from "../backups/RestoreBackupDialog.ts";
 import { AskToLeave, OpenPath } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { OperationDetail } from "../operations/OperationDetail.ts";
+import { type Right, RightNote, rightsOf } from "../server/settings/serverRights.ts";
+import { mountableVolumes } from "../server/settings/unitMounts.ts";
+import {
+  SaveUnit,
+  UnitContextLive,
+  UnitSectionsClient,
+} from "../server/settings/unitSectionsApi.ts";
 import { isRunning } from "../server/unitView.ts";
 import { Button } from "../ui/Button.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
@@ -33,21 +39,18 @@ import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import type { MenuEntry } from "../ui/Menu.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
-import { mountableVolumes } from "../unit-sections/unitMounts.ts";
-import { type Right, RightNote, rightsOf } from "../unit-sections/unitRights.ts";
-import { sectionColumn, UnitSectionRead } from "../unit-sections/UnitSectionRead.ts";
-import { SaveUnit, UnitContextLive, UnitSectionsClient } from "../unit-sections/unitSectionsApi.ts";
+import { ReadState, sectionColumn } from "../ui/ReadState.ts";
+import { DeleteVolumeDialog } from "./DeleteVolumeDialog.ts";
+import { HalfRestored } from "./IncompleteRestoreBanner.ts";
+import { KeepFilesDialog } from "./KeepFilesDialog.ts";
 import {
   CreateVolumeDialog,
   MountChangeDialog,
   MountVolumeDialog,
   MoveMountDialog,
   ResizeVolumeDialog,
-} from "../unit-sections/unitVolumeDialogs.ts";
-import { UnitVolumesApiLive } from "../unit-sections/unitVolumesApi.ts";
-import { DeleteVolumeDialog } from "./DeleteVolumeDialog.ts";
-import { HalfRestored } from "./HalfRestored.ts";
-import { KeepFilesDialog } from "./KeepFilesDialog.ts";
+} from "./unitVolumeDialogs.ts";
+import { UnitVolumesApiLive } from "./unitVolumesApi.ts";
 import { VolumeRow } from "./VolumeRow.ts";
 
 const VolumeStep = Schema.Literals([
@@ -75,7 +78,6 @@ const VolumesMessage = UiSchema.TaggedEnum({
   ClosedDialog: {},
   ClosedCreate: {},
   ClosedMount: { toMake: Schema.Boolean },
-  ClickedRetry: {},
 });
 type VolumesMessage = typeof VolumesMessage.Type;
 type H = Html.H<VolumesMessage>;
@@ -239,7 +241,7 @@ const VolumeDialogs = (
   }),
   BackupContentsDialog(h, {
     key: `managed-files-${volume.id}`,
-    props: { open: step === "managed-files", volume },
+    props: { target: step === "managed-files" ? volume : null },
     onEmit: closed,
   }),
   ExportArchiveDialog(h, {
@@ -315,7 +317,6 @@ const VolumeList = (h: H, inProject: boolean, rows: ReadonlyArray<RowProps>) =>
               props,
               onEmit: {
                 Picked: ({ value }) => VolumesMessage.Picked({ volumeId: id, value }),
-                ClickedRetry: () => VolumesMessage.ClickedRetry(),
               },
             }),
             props.volume.incomplete === undefined
@@ -564,7 +565,6 @@ const VolumesPanelNoDeps = Html.component({
     ClosedDialog: ($) => $.evolve({ step: null }),
     ClosedCreate: ($) => $.evolve({ step: $.props.unitId === null ? null : "mount" }),
     ClosedMount: ($, { toMake }) => $.evolve({ step: toMake ? "create" : null }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { orgId, projectId, unitId } = h.props;
@@ -655,9 +655,9 @@ const VolumesPanelNoDeps = Html.component({
               ),
             )
             .children(
-              UnitSectionRead(h, read, {
+              ReadState(h, {
+                result: read,
                 what: "the volumes",
-                onRetry: VolumesMessage.ClickedRetry(),
                 children: () => [listed()],
               }),
             ),

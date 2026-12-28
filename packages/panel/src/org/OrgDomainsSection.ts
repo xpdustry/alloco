@@ -1,29 +1,112 @@
 import { ApprovedDomains, Gateway, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { Gate } from "../account/shared/accessGates.ts";
-import { FormDialog } from "../account/shared/FormDialog.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { thenRefetched } from "../account/shared/settingsForm.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { checkHostname } from "../access/hostnames.ts";
+import { Gate } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetOrgDomainVerification } from "../api/sharedQueries.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { FormField } from "../ui/FormField.ts";
 import { ValueRow, WideRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
-import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
+import { makeFormDialog } from "../ui/makeFormDialog.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
-import { approvedDomainProblem } from "./approvedDomainEntry.ts";
+import { thenRefetched } from "../ui/settingsForm.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { RevokeProvenZone, SetOrgDomainVerification } from "./orgCommands.ts";
+
+export const approvedDomainProblem = (typed: string, approved: ReadonlyArray<string>) => {
+  const entry = ApprovedDomains.normalize(typed);
+  if (Str.isEmpty(entry)) return null;
+  const problem = checkHostname(
+    entry,
+    "allowWildcard",
+    "Write a hostname such as example.org, or *.example.org for every name beneath it.",
+  );
+  if (problem !== null) return problem;
+  if (approved.includes(entry)) return `${entry} is already approved.`;
+  return approved.length >= ApprovedDomains.MAX_ENTRIES
+    ? `An organisation keeps at most ${ApprovedDomains.MAX_ENTRIES} approved domains.`
+    : null;
+};
+
+const { definition: RemoveApprovedDomainDialog } = makeConfirmAction({
+  name: "RemoveApprovedDomainDialog",
+  target: Schema.Struct({
+    orgId: Ids.OrgId,
+    entry: Schema.String,
+    approvedDomains: Schema.Array(Schema.String),
+    revision: Schema.Int,
+  }),
+  describe: ({ entry }) => ({
+    title: `Stop approving ${entry}?`,
+    description:
+      "New claims of it need their TXT record again. Domains already verified stay verified.",
+    confirmLabel: "Remove",
+  }),
+  run: ({ orgId, approvedDomains, revision }) =>
+    SetOrgDomainVerification.make({
+      params: { orgId },
+      payload: { approvedDomains, revision },
+    }).pipe(thenRefetched),
+  done: ({ entry }) => `${entry} removed`,
+});
+
+const { definition: RevokeProvenZoneDialog } = makeConfirmAction({
+  name: "RevokeProvenZoneDialog",
+  target: Schema.Struct({ orgId: Ids.OrgId, zone: Gateway.ZoneName }),
+  describe: ({ zone }) => ({
+    title: `Revoke ${zone}?`,
+    description:
+      "New claims beneath it need their own TXT record again. Domains already verified keep their owner.",
+    confirmLabel: "Revoke zone",
+  }),
+  run: ({ orgId, zone }) => RevokeProvenZone.make({ params: { orgId, zone } }),
+  done: ({ zone }) => `${zone} revoked`,
+});
+
+const { definition: ApproveDomainDialog } = makeFormDialog({
+  name: "ApproveDomainDialog",
+  subject: Schema.Struct({
+    orgId: Ids.OrgId,
+    approved: Schema.Array(Schema.String),
+    revision: Schema.Int,
+  }),
+  draft: Schema.Struct({ typed: Schema.String }),
+  title: "Approve a domain",
+  submitLabel: "Approve",
+  seed: () => ({ typed: "" }),
+  blockedBy: ({ typed }, { approved }) => {
+    const entry = ApprovedDomains.normalize(typed);
+    return Str.isEmpty(entry) ? "Enter a domain." : approvedDomainProblem(typed, approved);
+  },
+  submit: ({ typed }, { orgId, approved, revision }) =>
+    SetOrgDomainVerification.make({
+      params: { orgId },
+      payload: { approvedDomains: [...approved, ApprovedDomains.normalize(typed)], revision },
+    }).pipe(thenRefetched),
+  done: ({ typed }) => `${ApprovedDomains.normalize(typed)} approved`,
+  body: (h, { subject: { approved }, draft: { typed }, saving, dialog, edit }) => [
+    FormField(h, {
+      key: "domain",
+      label: "Domain",
+      value: typed,
+      hint: "Use example.org for that name alone or *.example.org for its subdomains.",
+      error: approvedDomainProblem(typed, approved),
+      placeholder: "*.example.org",
+      mono: true,
+      disabled: saving,
+      onUpdate: (next) => edit({ typed: next }),
+      decorate: (input) => dialog.initialFocus(input),
+    }),
+  ],
+});
 
 const Asking = UiSchema.TaggedEnum({
   Approve: {},
@@ -34,28 +117,13 @@ const Asking = UiSchema.TaggedEnum({
 const OrgDomainsMessage = UiSchema.TaggedEnum({
   Asked: { about: Asking },
   Closed: {},
-  UpdatedDomain: { typed: Schema.String },
-  SavedDomains: {
-    approvedDomains: Schema.Array(Schema.String),
-    revision: Schema.Int,
-    done: Schema.String,
-  },
-  ConfirmedRevoke: { zone: Gateway.ZoneName },
-  Succeeded: { done: Schema.String },
-  Failed: { problem: Problem },
-  ClickedRetry: {},
 });
 const Message = OrgDomainsMessage;
 
 export const OrgDomainsSection = Html.component({
   name: "OrgDomainsSection",
   props: Schema.Struct({ orgId: Ids.OrgId, gate: Gate }),
-  model: Schema.Struct({
-    asking: Schema.NullOr(Asking),
-    typed: Schema.String,
-    saving: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
-  }),
+  model: Schema.Struct({ asking: Schema.NullOr(Asking) }),
   message: Message,
   queries: {
     verification: {
@@ -64,55 +132,18 @@ export const OrgDomainsSection = Html.component({
     },
   },
 }).make({
-  init: () => ({ asking: null, typed: "", saving: false, problem: null }),
+  init: () => ({ asking: null }),
   update: {
-    Asked: ($, { about }) => $.set({ asking: about, typed: "", saving: false, problem: null }),
-    Closed: ($) => $.evolve({ asking: null, problem: null }),
-    UpdatedDomain: ($, { typed }) => $.evolve({ typed, problem: null }),
-    SavedDomains: ($, { approvedDomains, revision, done }) =>
-      $.model.saving || !$.props.gate.allowed
-        ? $.model
-        : $.evolve({ saving: true, problem: null }).run(
-            SetOrgDomainVerification.make({
-              params: { orgId: $.props.orgId },
-              payload: { approvedDomains, revision },
-            }).pipe(
-              thenRefetched,
-              Command.match({
-                onSuccess: () => Message.Succeeded({ done }),
-                onFailure: (error) => Message.Failed({ problem: problemOf(error) }),
-              }),
-            ),
-          ),
-    ConfirmedRevoke: ($, { zone }) =>
-      $.model.saving
-        ? $.model
-        : $.evolve({ saving: true, problem: null }).run(
-            RevokeProvenZone.make({ params: { orgId: $.props.orgId, zone } }).pipe(
-              Command.match({
-                onSuccess: () => Message.Succeeded({ done: `${zone} revoked` }),
-                onFailure: (error) => Message.Failed({ problem: problemOf(error) }),
-              }),
-            ),
-          ),
-    Succeeded: ($, { done }) =>
-      $.evolve({ asking: null, saving: false, typed: "" }).send(
-        ToastProvider,
-        notice("success", done),
-      ),
-    Failed: ($, { problem }) => $.evolve({ saving: false, problem }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+    Asked: ($, { about }) => $.set({ asking: about }),
+    Closed: ($) => $.set({ asking: null }),
   },
-  view: (h, { asking, typed, saving, problem }) => {
+  view: (h, { asking }) => {
     const { gate } = h.props;
     const { verification: read } = h.queries;
     const verification = retainedQueryValue(read);
     const approved = verification?.approvedDomains ?? [];
     const revision = verification?.revision ?? 0;
     const editable = gate.state !== "denied";
-    const entry = ApprovedDomains.normalize(typed);
-    const wrong = approvedDomainProblem(typed, approved);
-    const ready = verification !== null && Str.isNonEmpty(entry) && wrong === null;
     const removing = asking?._tag === "Remove" ? asking.entry : null;
     const revoking = asking?._tag === "Revoke" ? asking.zone : null;
     return h.div.class("contents").children(
@@ -127,7 +158,6 @@ export const OrgDomainsSection = Html.component({
               result: read,
               what: "the domain verification",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: ({ zoneRecordValue, zones }) => [
                 ValueRow(h, {
                   key: "name",
@@ -213,7 +243,6 @@ export const OrgDomainsSection = Html.component({
               result: read,
               what: "the approved domains",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: ({ approvedDomains }) => [
                 approvedDomains.length === 0
                   ? WideRow(h, {
@@ -252,77 +281,36 @@ export const OrgDomainsSection = Html.component({
           ),
         ],
       }),
-      FormDialog(h, {
+      ApproveDomainDialog(h, {
         key: "approve-domain",
-        open: asking?._tag === "Approve",
-        title: "Approve a domain",
-        submitLabel: "Approve",
-        saving,
-        ready,
-        gate,
-        problem,
-        on: {
-          submit: ready
-            ? Message.SavedDomains({
-                approvedDomains: [...approved, entry],
-                revision,
-                done: `${entry} approved`,
-              })
-            : Message.Closed(),
-          close: Message.Closed(),
+        props: {
+          open: asking?._tag === "Approve" && verification !== null,
+          subject: verification === null ? null : { orgId: h.props.orgId, approved, revision },
+          gate,
         },
-        body: (dialog) => [
-          FormField(h, {
-            key: "domain",
-            label: "Domain",
-            value: typed,
-            hint: "Use example.org for that name alone or *.example.org for its subdomains.",
-            error: wrong,
-            placeholder: "*.example.org",
-            mono: true,
-            disabled: saving,
-            onUpdate: (next) => Message.UpdatedDomain({ typed: next }),
-            decorate: (input) => dialog.initialFocus(input),
-          }),
-        ],
+        onEmit: { Closed: () => Message.Closed() },
       }),
-      ConfirmDialog(h, {
+      RemoveApprovedDomainDialog(h, {
         key: "remove",
         props: {
-          open: removing !== null,
-          title: `Stop approving ${removing ?? "this domain"}?`,
-          description:
-            "New claims of it need their TXT record again. Domains already verified stay verified.",
-          confirmLabel: "Remove",
-          pending: saving,
-          problem,
+          target:
+            removing === null
+              ? null
+              : {
+                  orgId: h.props.orgId,
+                  entry: removing,
+                  approvedDomains: approved.filter((each) => each !== removing),
+                  revision,
+                },
         },
-        onEmit: {
-          Confirmed: () =>
-            Message.SavedDomains({
-              approvedDomains: approved.filter((each) => each !== removing),
-              revision,
-              done: `${removing ?? "Domain"} removed`,
-            }),
-          Closed: () => Message.Closed(),
-        },
+        onEmit: { Closed: () => Message.Closed() },
       }),
-      ConfirmDialog(h, {
+      RevokeProvenZoneDialog(h, {
         key: "revoke",
         props: {
-          open: revoking !== null,
-          title: `Revoke ${revoking ?? "this zone"}?`,
-          description:
-            "New claims beneath it need their own TXT record again. Domains already verified keep their owner.",
-          confirmLabel: "Revoke zone",
-          pending: saving,
-          problem,
+          target: revoking === null ? null : { orgId: h.props.orgId, zone: revoking },
         },
-        onEmit: {
-          Confirmed: () =>
-            revoking === null ? Message.Closed() : Message.ConfirmedRevoke({ zone: revoking }),
-          Closed: () => Message.Closed(),
-        },
+        onEmit: { Closed: () => Message.Closed() },
       }),
     );
   },

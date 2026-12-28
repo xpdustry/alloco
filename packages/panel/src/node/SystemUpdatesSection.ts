@@ -3,11 +3,8 @@ import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { GetSystemUpdate } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetSystemUpdate } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
@@ -16,10 +13,12 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { ValueRow, WideRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts";
-import { hostCommand } from "./hostCommand.ts";
 import { CheckSystemUpdate, StartSystemUpdate } from "./nodeCommands.ts";
+import { hostCommand } from "./updateProgress.ts";
 import {
   FollowedUpdate,
   isEnded,
@@ -40,7 +39,6 @@ const SystemUpdatesMessage = UiSchema.TaggedEnum({
   FailedUpdate: { problem: Problem },
   ClosedDialog: {},
   SettledUpdate: {},
-  ClickedRetry: {},
 });
 const Message = SystemUpdatesMessage;
 type Message = typeof Message.Type;
@@ -265,7 +263,6 @@ export const SystemUpdatesSection = Html.component({
     FailedUpdate: ($, { problem }) => $.evolve({ starting: false, problem }),
     ClosedDialog: ($) => $.evolve({ confirming: false, problem: null }),
     SettledUpdate: ($) => $.run(RefreshAfterUpdate.make().pipe(Command.asNoop)),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { checking, checkProblem, release, confirming, starting, followed, problem } = model;
@@ -322,7 +319,6 @@ export const SystemUpdatesSection = Html.component({
               result: update,
               what: "the update status",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: (read) => [
                 ValueRow(h, {
                   key: "running",

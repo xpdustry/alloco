@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { mobileTypingKeysFor } from "./mobileTypingKeys.ts";
+import { mobileTypingKeysFor } from "./MobileTypingKeysBar.ts";
 
 const ALWAYS = ["{", "}", "[", "]", "=", ":", '"', "/", "-", "_"];
 

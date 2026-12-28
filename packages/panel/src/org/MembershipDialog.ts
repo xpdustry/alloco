@@ -1,23 +1,17 @@
 import { Access, Ids } from "@alloco/contract";
 import * as Equal from "effect/Equal";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
-import { Command, Component, type Query, UiSchema } from "effect/ui";
+import { Command, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { GrantMembership, UpdateMembership } from "../account/shared/accessCommands.ts";
-import { type AccessAnswers, gateOf } from "../account/shared/accessGates.ts";
-import { type NamedRole, roleOptions, roleSummaryOf } from "../account/shared/accessRoles.ts";
-import {
-  AccountOrgNodeClient,
-  ListPeople,
-  ListRoles,
-} from "../account/shared/accountOrgNodeApi.ts";
-import { RolePreview } from "../account/shared/RolePreview.ts";
+import { GrantMembership, UpdateMembership } from "../access/accessCommands.ts";
+import { type NamedRole, roleOptions, roleSummaryOf } from "../access/accessRoles.ts";
+import { ListPeople, ListRoles } from "../access/accountOrgNodeApi.ts";
+import { RolePreview } from "../access/RolePreview.ts";
+import { type AccessAnswers, gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
@@ -61,7 +55,6 @@ const MembershipDialogMessage = UiSchema.TaggedEnum({
   SucceededSave: { title: Schema.String },
   FailedSave: { problem: Problem },
   ClickedClose: {},
-  ClickedRetry: {},
 });
 const Message = MembershipDialogMessage;
 
@@ -157,7 +150,7 @@ const statusOf = (
   return { roles, picked, gate, already, ready: picked !== null && already === null && changed };
 };
 
-const MembershipDialogNoDeps = Html.component({
+export const MembershipDialog = Html.component({
   name: "MembershipDialog",
   props: Props,
   model: Model,
@@ -270,7 +263,6 @@ const MembershipDialogNoDeps = Html.component({
         .emit(MembershipDialogEvents.Closed()),
     FailedSave: ($, { problem }) => $.evolve({ saving: false, problem }),
     ClickedClose: ($) => $.emit(MembershipDialogEvents.Closed()),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { request, personId, scope, roleId, saving, problem } = model;
@@ -303,7 +295,7 @@ const MembershipDialogNoDeps = Html.component({
               ? ProblemBanner(h, {
                   title: "Could not load the people on this node",
                   error: queries.people.cause,
-                  retry: { onPress: Message.ClickedRetry(), pending: queries.people.waiting },
+                  retry: { pending: queries.people.waiting },
                 })
               : SelectField(h, {
                   key: "person",
@@ -388,16 +380,3 @@ const MembershipDialogNoDeps = Html.component({
     });
   },
 });
-
-export const MembershipDialog = MembershipDialogNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(
-      ListPeople.layer,
-      ListRoles.layer,
-      ListMemberships.layerLive,
-      CheckAccess.layerLive,
-      GrantMembership.layerLasting,
-      UpdateMembership.layerLasting,
-    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
-  ),
-);

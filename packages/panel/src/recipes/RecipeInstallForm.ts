@@ -3,9 +3,9 @@ import * as Redacted from "effect/Redacted";
 import * as Str from "effect/String";
 import type { Html } from "effect/ui/html";
 
-import { PasswordField } from "../account/shared/PasswordField.ts";
+import { UnitCheckbox, UnitTextField } from "../server/settings/unitFormFields.ts";
+import { PasswordField } from "../ui/PasswordField.ts";
 import { SelectField } from "../ui/SelectField.ts";
-import { UnitCheckbox, UnitTextField } from "../unit-sections/unitFormFields.ts";
 import { type RecipeVariable, recipeValueProblem, variableCheckLabel } from "./recipeFacts.ts";
 
 const SECRETS = Permissions.permissionOf("secrets.manage").label;

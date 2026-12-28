@@ -5,8 +5,8 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
+import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
 import { UpdatePin } from "../account/accountCommands.ts";
-import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
 import { GoTo } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { Asked, ask, ShellDialogs } from "../shell/ShellDialogs.ts";

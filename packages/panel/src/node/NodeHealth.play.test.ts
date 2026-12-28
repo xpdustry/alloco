@@ -5,14 +5,14 @@ import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { acceptedBody, at, bodyOf, cursor, orgId, testMe } from "../account/shared/TestAccount.ts";
-import { answerReads, stageOf } from "../account/shared/TestStage.ts";
+import { acceptedBody, at, bodyOf, cursor, orgId, testMe } from "../access/TestAccount.ts";
+import { answerReads, stageOf } from "../access/TestStage.ts";
 import { refusal } from "../api/TestNode.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { policyWith, volumeWith } from "../backups/TestBackups.ts";
 import { AT, answerOperation, operationWith } from "../operations/TestOperations.ts";
+import { toast } from "../server/settings/TestUnitSections.ts";
 import { ShellDialogs } from "../shell/ShellDialogs.ts";
-import { toast } from "../unit-sections/TestUnitSections.ts";
 import { NodeScreen } from "./NodeScreen.ts";
 
 const stage = (search: string) =>

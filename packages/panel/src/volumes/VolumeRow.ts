@@ -1,8 +1,9 @@
 import { Backups, Ids, Runtime } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { RetryReads } from "../api/refetch.ts";
 import { GetVolumeUsage } from "../api/sharedQueries.ts";
 import { VolumeMenu } from "../backups/VolumeMenu.ts";
 import { VolumePolicyPicker } from "../backups/VolumePolicyPicker.ts";
@@ -16,7 +17,6 @@ import { VolumeUsage } from "./VolumeUsage.ts";
 
 const VolumeRowEvents = UiSchema.TaggedEnum({
   Picked: { value: Schema.String },
-  ClickedRetry: {},
 });
 
 const VolumeRowMessage = UiSchema.TaggedEnum({
@@ -52,7 +52,7 @@ export const VolumeRow = Html.component({
   update: {
     Toggled: ($, { open }) => $.set({ open }),
     Picked: ($, { value }) => $.emit(VolumeRowEvents.Picked({ value })),
-    ClickedRetry: ($) => $.emit(VolumeRowEvents.ClickedRetry()),
+    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, { open }) => {
     const { orgId, volume, mount, showServer, compact, policies } = h.props;

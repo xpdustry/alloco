@@ -1,14 +1,11 @@
 import { Access } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import {
   CheckAccess,
@@ -22,6 +19,8 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
+import { ReadState } from "../ui/ReadState.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { inksOf, ResourceSection } from "./BudgetBar.ts";
 import { BudgetDialog } from "./BudgetDialog.ts";
 import { holdersOf } from "./budgetStops.ts";
@@ -39,7 +38,6 @@ import {
 const BudgetCardMessage = UiSchema.TaggedEnum({
   ClickedEdit: {},
   ClosedEdit: {},
-  ClickedRetry: {},
 });
 const Message = BudgetCardMessage;
 
@@ -130,7 +128,6 @@ export const BudgetCard = Html.component({
   update: {
     ClickedEdit: ($) => $.evolve({ editing: true }),
     ClosedEdit: ($) => $.evolve({ editing: false }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, { editing }) => {
     const { organisation } = h.props;
@@ -210,7 +207,6 @@ export const BudgetCard = Html.component({
             ReadState(h, {
               result: usageRead,
               what: "the organisation’s usage",
-              onRetry: Message.ClickedRetry(),
               children: ({ usage: totals }) =>
                 settled
                   ? [
@@ -219,10 +215,7 @@ export const BudgetCard = Html.component({
                             title: unreadTitle(gaps),
                             error: firstFailed.cause,
                             raised: false,
-                            retry: {
-                              onPress: Message.ClickedRetry(),
-                              pending: firstFailed.waiting,
-                            },
+                            retry: { pending: firstFailed.waiting },
                           })
                         : null,
                       firstFailed === undefined

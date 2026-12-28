@@ -4,35 +4,43 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { GetNodeSettings, GetOffsiteBackups } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetNodeSettings, GetOffsiteBackups } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Callout } from "../ui/Callout.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { TestOffsiteBackups, UpdateNodeSettings } from "./nodeCommands.ts";
 import { OFFSITE_CHECK, OffsiteBackupsDialog } from "./OffsiteBackupsDialog.ts";
+
+const { definition: RemoveOffsiteDialog } = makeConfirmAction({
+  name: "RemoveOffsiteDialog",
+  target: Schema.Int,
+  describe: () => ({
+    title: "Stop off-site copies?",
+    description:
+      "New backups stay on this node only. Copies already in the bucket are not deleted.",
+    confirmLabel: "Remove bucket",
+  }),
+  run: (revision) => UpdateNodeSettings.make({ payload: { revision, systemBackupS3: null } }),
+  done: "Off-site bucket removed",
+});
 
 const OffsiteMessage = UiSchema.TaggedEnum({
   ClickedEdit: {},
   ClickedRemove: { revision: Schema.Int },
-  ConfirmedRemove: {},
-  SucceededRemove: {},
-  FailedRemove: { problem: Problem },
   ClickedTest: {},
   SettledTest: { detail: Schema.NullOr(Schema.String) },
   FailedTest: { problem: Problem },
   ClosedDialog: {},
-  ClickedRetry: {},
 });
 const Message = OffsiteMessage;
 type Message = typeof Message.Type;
@@ -109,8 +117,6 @@ export const OffsiteBackupsSection = Html.component({
     editing: Schema.Boolean,
     testing: Schema.Boolean,
     removing: Schema.NullOr(Schema.Int),
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
   }),
   message: Message,
   queries: {
@@ -122,31 +128,10 @@ export const OffsiteBackupsSection = Html.component({
     },
   },
 }).make({
-  init: () => ({ editing: false, testing: false, removing: null, pending: false, problem: null }),
+  init: () => ({ editing: false, testing: false, removing: null }),
   update: {
     ClickedEdit: ($) => $.evolve({ editing: true }),
-    ClickedRemove: ($, { revision }) => $.evolve({ removing: revision, problem: null }),
-    ConfirmedRemove: ($) => {
-      const { removing, pending } = $.model;
-      return removing === null || pending
-        ? $.model
-        : $.evolve({ pending: true, problem: null }).run(
-            UpdateNodeSettings.make({
-              payload: { revision: removing, systemBackupS3: null },
-            }).pipe(
-              Command.match({
-                onSuccess: () => Message.SucceededRemove(),
-                onFailure: (error) => Message.FailedRemove({ problem: problemOf(error) }),
-              }),
-            ),
-          );
-    },
-    SucceededRemove: ($) =>
-      $.evolve({ pending: false, removing: null }).send(
-        ToastProvider,
-        notice("success", "Off-site bucket removed"),
-      ),
-    FailedRemove: ($, { problem }) => $.evolve({ pending: false, problem }),
+    ClickedRemove: ($, { revision }) => $.evolve({ removing: revision }),
     ClickedTest: ($) =>
       $.model.testing
         ? $.model
@@ -171,10 +156,9 @@ export const OffsiteBackupsSection = Html.component({
         ToastProvider,
         failureNotice("Could not test the bucket", problem),
       ),
-    ClosedDialog: ($) => $.evolve({ editing: false, removing: null, problem: null }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+    ClosedDialog: ($) => $.evolve({ editing: false, removing: null }),
   },
-  view: (h, { editing, testing, removing, pending, problem }) => {
+  view: (h, { editing, testing, removing }) => {
     const gate = gateOf(h.queries.gates, OFFSITE_CHECK);
     const settings = retainedQueryValue(h.queries.settings);
     const set = settings !== null && settings.systemBackupS3 !== null;
@@ -225,7 +209,6 @@ export const OffsiteBackupsSection = Html.component({
           result: h.queries.offsite,
           what: "the off-site copies",
           className: "p-4",
-          onRetry: Message.ClickedRetry(),
           children: (offsite) => Rows(h, offsite),
         }),
         dialogs: [
@@ -233,24 +216,13 @@ export const OffsiteBackupsSection = Html.component({
             ? null
             : OffsiteBackupsDialog(h, {
                 key: "edit-dialog",
-                props: { open: editing, settings },
+                props: { open: editing, subject: settings, gate },
                 onEmit: { Closed: () => Message.ClosedDialog() },
               }),
-          ConfirmDialog(h, {
+          RemoveOffsiteDialog(h, {
             key: "remove-dialog",
-            props: {
-              open: removing !== null,
-              title: "Stop off-site copies?",
-              description:
-                "New backups stay on this node only. Copies already in the bucket are not deleted.",
-              confirmLabel: "Remove bucket",
-              pending,
-              problem,
-            },
-            onEmit: {
-              Confirmed: () => Message.ConfirmedRemove(),
-              Closed: () => Message.ClosedDialog(),
-            },
+            props: { target: removing },
+            onEmit: { Closed: () => Message.ClosedDialog() },
           }),
         ],
       }),

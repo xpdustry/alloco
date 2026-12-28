@@ -5,9 +5,18 @@ import * as Str from "effect/String";
 import { Command, Component, Head, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { AccountOrgNodeClient, PreviewInvite } from "../access/accountOrgNodeApi.ts";
+import {
+  confirmError,
+  MIN_PASSWORD,
+  passwordError,
+  USERNAME_HINT,
+  usernameError,
+} from "../access/accountRules.ts";
+import { previewScopesOf } from "../access/inviteDetails.ts";
 import { SignIn } from "../api/session.ts";
-import { keepRemember, keptRemember, RememberMe } from "../auth/remember.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
+import { PageQuery, queryStream } from "../navigation/pageAddress.ts";
 import { paths } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
@@ -17,24 +26,15 @@ import { FormField } from "../ui/FormField.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice, Notices } from "../ui/notices.ts";
 import { Page } from "../ui/Page.ts";
+import { PasswordField } from "../ui/PasswordField.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { formatDate } from "../ui/RelativeTime.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { AcceptInvite, SignUpWithInvite } from "./accountCommands.ts";
-import { AccountOrgNodeClient, PreviewInvite } from "./shared/accountOrgNodeApi.ts";
-import {
-  confirmError,
-  MIN_PASSWORD,
-  passwordError,
-  USERNAME_HINT,
-  usernameError,
-} from "./shared/accountRules.ts";
-import { previewScopesOf } from "./shared/inviteDetails.ts";
-import { PageQuery, queryStream } from "./shared/pageAddress.ts";
-import { PasswordField } from "./shared/PasswordField.ts";
-import { ReadState } from "./shared/ReadState.ts";
-import { SignedOutFrame } from "./shared/SignedOutFrame.ts";
+import { keepRemember, keptRemember, RememberMe } from "./remember.ts";
+import { SignedOutFrame } from "./SignedOutFrame.ts";
 
 const Field = Schema.Literals(["username", "password", "confirm"]);
 

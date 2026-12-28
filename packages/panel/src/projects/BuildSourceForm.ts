@@ -7,6 +7,7 @@ import { Html, HtmlCommand } from "effect/ui/html";
 
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ListIntegrations } from "../api/sharedQueries.ts";
+import { UnitTextField } from "../server/settings/unitFormFields.ts";
 import { Advanced } from "../ui/Advanced.ts";
 import { buttonLook } from "../ui/Button.ts";
 import { InlineCallout, ProblemBanner } from "../ui/Callout.ts";
@@ -14,7 +15,6 @@ import { Icon } from "../ui/Icons.ts";
 import { Menu } from "../ui/Menu.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { SelectField } from "../ui/SelectField.ts";
-import { UnitTextField } from "../unit-sections/unitFormFields.ts";
 import { BuildArgsEditor } from "./BuildArgsEditor.ts";
 import {
   BuildArgDraft,

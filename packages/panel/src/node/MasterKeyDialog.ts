@@ -6,15 +6,15 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { FormDialog } from "../account/shared/FormDialog.ts";
-import { PasswordField } from "../account/shared/PasswordField.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { SaveTextFile } from "../browser/saveTextFile.ts";
 import { Button } from "../ui/Button.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { Icon } from "../ui/Icons.ts";
+import { FormDialog, makeFormDialog } from "../ui/makeFormDialog.ts";
 import { notice } from "../ui/notices.ts";
+import { PasswordField } from "../ui/PasswordField.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { ConfirmMasterKey, ExportMasterKey } from "./nodeCommands.ts";
 
@@ -139,7 +139,8 @@ export const MasterKeyDialog = Html.component({
       ready: exported !== null || Str.isNonEmpty(password),
       gate: gateOf(h.queries.gates, MASTER_KEY_CHECK),
       problem,
-      on: { submit: Message.Submitted(), close: Message.ClickedClose() },
+      onSubmit: Message.Submitted(),
+      onClose: Message.ClickedClose(),
       body: () =>
         exported === null
           ? [
@@ -178,80 +179,30 @@ export const MasterKeyDialog = Html.component({
     }),
 });
 
-const VerifyMessage = UiSchema.TaggedEnum({
-  Opened: {},
-  UpdatedKey: { key: Schema.String },
-  Submitted: {},
-  Succeeded: {},
-  Failed: { problem: Problem },
-  ClickedClose: {},
-});
-
-const UNTYPED = { key: "", saving: false, problem: null };
-
-export const VerifyMasterKeyDialog = Html.component({
+export const { definition: VerifyMasterKeyDialog } = makeFormDialog({
   name: "VerifyMasterKeyDialog",
-  props: Schema.Struct({ open: Schema.Boolean }),
-  model: Schema.Struct({
-    key: Schema.String,
-    saving: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
-  }),
-  message: VerifyMessage,
-  events: Closed,
-}).make({
-  init: () => UNTYPED,
-  onPropsChange: ({ open }, previous) =>
-    open && !previous.open ? VerifyMessage.Opened() : undefined,
-  update: {
-    Opened: ($) => $.set(UNTYPED),
-    UpdatedKey: ($, { key }) => $.evolve({ key, problem: null }),
-    Submitted: ($) => {
-      const { key, saving } = $.model;
-      return saving || Str.isEmpty(key.trim())
-        ? $.model
-        : $.evolve({ saving: true, problem: null }).run(
-            ConfirmMasterKey.make({ payload: { key } }).pipe(
-              Command.match({
-                onSuccess: () => VerifyMessage.Succeeded(),
-                onFailure: (error) => VerifyMessage.Failed({ problem: problemOf(error) }),
-              }),
-            ),
-          );
-    },
-    Succeeded: ($) =>
-      $.set(UNTYPED)
-        .send(ToastProvider, notice("success", "Your saved key matches this node"))
-        .emit(Closed.Closed()),
-    Failed: ($, { problem }) => $.evolve({ saving: false, problem }),
-    ClickedClose: ($) => $.set(UNTYPED).emit(Closed.Closed()),
-  },
-  view: (h, { key, saving, problem }) =>
-    FormDialog(h, {
-      key: "verify",
-      open: h.props.open,
-      title: "Check a saved master key",
-      description:
-        "Paste the key from your password manager to check that it belongs to this node.",
-      submitLabel: "Check key",
-      saving,
-      ready: Str.isNonEmpty(key.trim()),
-      problem,
-      on: { submit: VerifyMessage.Submitted(), close: VerifyMessage.ClickedClose() },
-      body: () => [
-        PasswordField(h, {
-          key: "key",
-          props: {
-            label: "Saved master key",
-            subject: "master key",
-            value: key,
-            autocomplete: "off",
-            mono: true,
-            autofocus: true,
-            disabled: saving,
-          },
-          onEmit: { Updated: ({ value }) => VerifyMessage.UpdatedKey({ key: value }) },
-        }),
-      ],
+  subject: Schema.Struct({}),
+  draft: Schema.Struct({ key: Schema.String }),
+  title: "Check a saved master key",
+  description: "Paste the key from your password manager to check that it belongs to this node.",
+  submitLabel: "Check key",
+  seed: () => ({ key: "" }),
+  blockedBy: ({ key }) => (Str.isEmpty(key.trim()) ? "Enter the saved master key." : null),
+  submit: ({ key }) => ConfirmMasterKey.make({ payload: { key } }),
+  done: () => "Your saved key matches this node",
+  body: (h, { draft: { key }, saving, patch }) => [
+    PasswordField(h, {
+      key: "key",
+      props: {
+        label: "Saved master key",
+        subject: "master key",
+        value: key,
+        autocomplete: "off",
+        mono: true,
+        autofocus: true,
+        disabled: saving,
+      },
+      onEmit: { Updated: ({ value }) => patch({ key: value }) },
     }),
+  ],
 });

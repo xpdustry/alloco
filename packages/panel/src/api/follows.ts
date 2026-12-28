@@ -3,7 +3,7 @@ import type * as Duration from "effect/Duration";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { problemOf } from "../ui/problem.ts";
-import { EVERYTHING, type Topic } from "./changes.ts";
+import { EVERYTHING, type Topic } from "./eventTopics.ts";
 
 /** A refusal stands until an event can change it. Any other failure outlasted the retries of the HTTP client. */
 export const retryFailed = (result: AsyncResult.AsyncResult<unknown, unknown>) => {

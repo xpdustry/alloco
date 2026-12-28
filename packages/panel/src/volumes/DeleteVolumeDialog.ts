@@ -14,7 +14,7 @@ import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
 import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { TextField } from "../ui/TextField.ts";
-import { DeleteVolume } from "../unit-sections/unitVolumesApi.ts";
+import { DeleteVolume } from "./unitVolumesApi.ts";
 
 const DeleteVolumeMessage = UiSchema.TaggedEnum({
   Opened: {},

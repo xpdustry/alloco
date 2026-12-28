@@ -1,10 +1,10 @@
 import { Access } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
+import { PermissionOutline } from "../access/PermissionOutline.ts";
 import { buttonLook, PlainButton, ROUND } from "../ui/Button.ts";
 import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
-import { PermissionOutline } from "./shared/PermissionOutline.ts";
 
 export const NodeAccess = <M>(
   h: Html.H<M>,

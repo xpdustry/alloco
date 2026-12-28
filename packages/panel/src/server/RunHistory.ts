@@ -1,9 +1,8 @@
 import { Ids, Runtime } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { RetryReads } from "../api/refetch.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ListUnitRuns, ReadRunLogs } from "../api/unitRuns.ts";
 import { SavedLogs } from "../console/SavedLogs.ts";
@@ -15,14 +14,13 @@ import { Dialog } from "../ui/Dialog.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Icon } from "../ui/Icons.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
-import { onUnit, rightsOf } from "../unit-sections/unitRights.ts";
 import { describeRun, type RunDescription } from "./runs.ts";
+import { onUnit, rightsOf } from "./settings/serverRights.ts";
 
 const RunHistoryMessage = UiSchema.TaggedEnum({
   ClickedLogs: { run: Runtime.UnitRun, newest: Schema.Boolean },
   ClosedLogs: {},
   ClickedLoadMore: {},
-  ClickedRetry: {},
 });
 type H = Html.H<typeof RunHistoryMessage.Type>;
 
@@ -109,7 +107,6 @@ const RunHistoryNoDeps = Html.component({
     ClickedLogs: (_, { run, newest }) => ({ open: true, shown: { run, newest } }),
     ClosedLogs: ($) => $.evolve({ open: false }),
     ClickedLoadMore: ($) => $.loadMore("runs"),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, { open, shown }) => {
     const readsLogs = rightsOf(h.queries.access, RIGHTS)("console.read").allowed;
@@ -118,7 +115,6 @@ const RunHistoryNoDeps = Html.component({
       PagedList(h, {
         read: h.queries.runs,
         what: "runs",
-        onRetry: RunHistoryMessage.ClickedRetry(),
         onLoadMore: RunHistoryMessage.ClickedLoadMore(),
         children: (runs) => [
           runs.length === 0

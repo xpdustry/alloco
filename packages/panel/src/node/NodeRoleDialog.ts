@@ -4,23 +4,19 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import {
-  GrantMembership,
-  RemoveMembership,
-  UpdateMembership,
-} from "../account/shared/accessCommands.ts";
+import { GrantMembership, RemoveMembership, UpdateMembership } from "../access/accessCommands.ts";
 import {
   NODE_BUILT_IN_ROLES,
   NODE_HOME,
   type NamedRole,
   roleOptions,
   roleSummaryOf,
-} from "../account/shared/accessRoles.ts";
-import { ListRoles } from "../account/shared/accountOrgNodeApi.ts";
-import { FormDialog } from "../account/shared/FormDialog.ts";
+} from "../access/accessRoles.ts";
+import { ListRoles } from "../access/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { givableRoles } from "../org/assignableRoles.ts";
+import { FormDialog } from "../ui/makeFormDialog.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { SelectField } from "../ui/SelectField.ts";
@@ -156,10 +152,8 @@ export const NodeRoleDialog = Html.component({
       saving,
       ready: changed,
       problem,
-      on: {
-        submit: Message.Submitted(),
-        close: Message.ClickedClose(),
-      },
+      onSubmit: Message.Submitted(),
+      onClose: Message.ClickedClose(),
       body: () => [
         h.div.class("flex min-w-0 flex-col gap-2").children(
           SelectField(h, {

@@ -13,7 +13,7 @@ import {
   GetSystem,
   GetSystemUpdate,
   ListSystemBackups,
-} from "../account/shared/accountOrgNodeApi.ts";
+} from "../access/accountOrgNodeApi.ts";
 import { GetNodeIdentity } from "../api/sharedQueries.ts";
 import { FollowedUpdate, isEnded, progressOf, UpdateProgress } from "./updateProgress.ts";
 

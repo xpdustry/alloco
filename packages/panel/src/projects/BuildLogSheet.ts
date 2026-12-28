@@ -7,7 +7,7 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { bothOf, gateOf } from "../account/shared/accessGates.ts";
+import { bothOf, gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
@@ -40,7 +40,7 @@ import {
   sourceName,
 } from "./buildSourceView.ts";
 import { isActiveBuild, isDeployableBuild } from "./buildStates.ts";
-import { BuildDuration, BuildWord } from "./BuildWord.ts";
+import { BuildDuration, BuildWord } from "./BuildStatus.ts";
 import { CancelBuild, CancelDeploy, GetBuild, StartBuild } from "./projectsRecipesApi.ts";
 
 const BuildLogMessage = UiSchema.TaggedEnum({
@@ -141,7 +141,7 @@ const Details = (h: H, build: Builds.Build, open: boolean) => {
             : h.dd
                 .key("image")
                 .children(
-                  DataSize(h, { key: "image", props: { bytes: build.imageBytes } }),
+                  DataSize(h, { key: "image", bytes: build.imageBytes }),
                   build.imageAvailable ? null : " (pruned)",
                 ),
         ),

@@ -6,25 +6,7 @@ import { UnfoldArrivals } from "./Disclosure.ts";
 
 type Built<M, Tag extends "button" | "div" | "li"> = ReturnType<Html.H<M>[Tag]["class"]>;
 
-type PartsOf<C> =
-  C extends Component.Headless<
-    infer _P,
-    infer _E,
-    infer Parts,
-    infer _R,
-    infer _Rcv,
-    infer _Sh,
-    infer _SV,
-    infer _Rp,
-    infer _K,
-    infer _Model,
-    infer _Msg,
-    infer _L
-  >
-    ? Parts
-    : never;
-
-export type FoldParts = PartsOf<typeof Collapsible>;
+export type FoldParts = Component.Headless.Parts<typeof Collapsible>;
 
 /** What a fold opens on, with the shared motion. It is not in the page while the fold is shut. */
 export const FoldContent = <M, const C extends View.Children<M>>(

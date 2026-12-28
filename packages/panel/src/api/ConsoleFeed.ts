@@ -14,7 +14,6 @@ import { Socket } from "effect/socket";
 import * as Stream from "effect/Stream";
 import { Query } from "effect/ui";
 
-import { ConsoleAsks } from "./ConsoleAsks.ts";
 import {
   type Closed,
   closedBy,
@@ -35,6 +34,7 @@ import {
   restarted,
   tailKept,
 } from "./consoleBuffer.ts";
+import { ConsoleAsks } from "./ConsoleRequests.ts";
 import { ServerClient } from "./ServerApi.ts";
 import * as WebSocketConstructor from "./webSocketConstructor.ts";
 

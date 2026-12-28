@@ -7,8 +7,8 @@ import { Html } from "effect/ui/html";
 import { Fleet } from "../fleet/Fleet.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { pathOf, nodeTabFor, paths, Route, standing } from "../navigation/routes.ts";
-import { Gone } from "../ui/Gone.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
+import { Gone } from "../ui/NotFound.ts";
 import { Page, ScreenHeader } from "../ui/Page.ts";
 import type { ShellKind } from "../ui/Viewport.ts";
 import { SettingsHub } from "./SettingsHub.ts";
@@ -68,9 +68,9 @@ const RecipeDetailScreen = Component.lazy("RecipeDetailScreen", () =>
 const RecipeEditorScreen = Component.lazy("RecipeEditorScreen", () =>
   import("../recipes/RecipeEditorScreen.ts").then((module) => module.RecipeEditorScreen),
 );
-const serverModule = () => import("../server/ServerPage.ts");
-const ServerPage = Component.lazy("ServerPage", () =>
-  serverModule().then((module) => module.ServerPage),
+const serverModule = () => import("../server/ServerScreen.ts");
+const ServerScreen = Component.lazy("ServerScreen", () =>
+  serverModule().then((module) => module.ServerScreen),
 );
 
 const FEEDS = {
@@ -83,7 +83,7 @@ const FEEDS = {
 const SCREENS: { readonly [Tag in Route["_tag"]]?: Component.Lazy.Any } = {
   Project: ProjectOverviewScreen,
   NewServer: CreateServerScreen,
-  Server: ServerPage,
+  Server: ServerScreen,
   Organisation: OrgScreen,
   Organisations: OrganisationsScreen,
   Account: AccountSettingsScreen,
@@ -185,7 +185,7 @@ export const screenOf = <M>(h: Html.H<M>, frame: Frame) => {
         fallback,
       }),
     Server: ({ unitId, tab, search }) =>
-      ServerPage(h, {
+      ServerScreen(h, {
         key: `server:${unitId}`,
         props: {
           unitId,

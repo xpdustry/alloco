@@ -2,6 +2,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { UiSchema } from "effect/ui";
@@ -9,6 +10,7 @@ import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator, TestHost } from "effect/ui/testing";
 
+import { RetryReads } from "../api/refetch.ts";
 import { createHistoryRouter } from "../browser/historyRouter.ts";
 import { testHistory } from "../browser/TestHistory.ts";
 import { Navigation } from "../navigation/Navigation.ts";
@@ -56,7 +58,6 @@ const Stage = Html.component({
               RequestedClose: () => StageMessage.Asked({ open: false }),
               Picked: ({ id }) => StageMessage.Picked({ id }),
               Closed: () => undefined,
-              Retried: () => undefined,
             },
           }),
         ),
@@ -74,6 +75,7 @@ const TestTab = Layer.unwrap(
     router.navigate("/settings");
     return Layer.mergeAll(
       Navigation.layer(router),
+      RetryReads.layer.pipe(Layer.provide(Reactivity.layer)),
       Layer.succeed(TabHistory, history),
       Layer.succeed(Screen, { shells: Stream.empty, keyboards: Stream.empty, frame: Stream.empty }),
     );

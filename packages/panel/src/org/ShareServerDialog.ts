@@ -4,14 +4,14 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { ALLOWED, bothOf, gateOf } from "../account/shared/accessGates.ts";
-import { FormDialog } from "../account/shared/FormDialog.ts";
+import { ALLOWED, bothOf, gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { FormField } from "../ui/FormField.ts";
+import { FormDialog } from "../ui/makeFormDialog.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { SelectField } from "../ui/SelectField.ts";
@@ -181,10 +181,8 @@ export const ShareServerDialog = Html.component({
           ? "Select a server and receiving organisation."
           : "Select a receiving organisation.",
       problem,
-      on: {
-        submit: Message.Submitted(),
-        close: Message.ClickedClose(),
-      },
+      onSubmit: Message.Submitted(),
+      onClose: Message.ClickedClose(),
       body: () => [
         places.problem === null
           ? null

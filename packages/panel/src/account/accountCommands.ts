@@ -3,19 +3,19 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
-import { lasting } from "../api/Mutations.ts";
+import {
+  AccountOrgNodeClient,
+  contract,
+  ListSessions,
+  ListTokens,
+} from "../access/accountOrgNodeApi.ts";
+import { lastingLayer } from "../api/apiBundle.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { changeEyes } from "../api/viewAs.ts";
 import { Navigation } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import {
-  AccountOrgNodeClient,
-  contract,
-  ListSessions,
-  ListTokens,
-} from "./shared/accountOrgNodeApi.ts";
 
 export class RevokeSession extends UiHttpApi.CommandService<RevokeSession>()(
   "panel/RevokeSession",
@@ -26,10 +26,10 @@ export class RevokeSession extends UiHttpApi.CommandService<RevokeSession>()(
     invalidates: () => [ListSessions],
   },
 ) {
-  static readonly layerLasting = lasting(RevokeSession, () => ({
+  static readonly layerLasting = lastingLayer(RevokeSession, RevokeSession.layer, () => ({
     done: "Session signed out",
     refused: "Could not sign out the session",
-  })).pipe(Layer.provide(RevokeSession.layer));
+  }));
 }
 
 export class MintToken extends UiHttpApi.CommandService<MintToken>()("panel/MintToken", {
@@ -38,9 +38,9 @@ export class MintToken extends UiHttpApi.CommandService<MintToken>()("panel/Mint
   endpoint: "mintToken",
   invalidates: () => [ListTokens],
 }) {
-  static readonly layerLasting = lasting(MintToken, () => ({
+  static readonly layerLasting = lastingLayer(MintToken, MintToken.layer, () => ({
     refused: "Could not create the token",
-  })).pipe(Layer.provide(MintToken.layer));
+  }));
 }
 
 export class UpdateToken extends UiHttpApi.CommandService<UpdateToken>()("panel/UpdateToken", {
@@ -49,10 +49,10 @@ export class UpdateToken extends UiHttpApi.CommandService<UpdateToken>()("panel/
   endpoint: "updateToken",
   invalidates: () => [ListTokens, CheckAccess],
 }) {
-  static readonly layerLasting = lasting(UpdateToken, () => ({
+  static readonly layerLasting = lastingLayer(UpdateToken, UpdateToken.layer, () => ({
     done: "Token saved",
     refused: "Could not save the token",
-  })).pipe(Layer.provide(UpdateToken.layer));
+  }));
 }
 
 export class RevokeToken extends UiHttpApi.CommandService<RevokeToken>()("panel/RevokeToken", {
@@ -61,10 +61,10 @@ export class RevokeToken extends UiHttpApi.CommandService<RevokeToken>()("panel/
   endpoint: "revokeToken",
   invalidates: () => [ListTokens],
 }) {
-  static readonly layerLasting = lasting(RevokeToken, () => ({
+  static readonly layerLasting = lastingLayer(RevokeToken, RevokeToken.layer, () => ({
     done: "Token revoked",
     refused: "Could not revoke the token",
-  })).pipe(Layer.provide(RevokeToken.layer));
+  }));
 }
 
 export class PreviewPairing extends UiHttpApi.CommandService<PreviewPairing>()(
@@ -75,9 +75,9 @@ export class PreviewPairing extends UiHttpApi.CommandService<PreviewPairing>()(
     endpoint: "previewPairing",
   },
 ) {
-  static readonly layerLasting = lasting(PreviewPairing, () => ({
+  static readonly layerLasting = lastingLayer(PreviewPairing, PreviewPairing.layer, () => ({
     refused: "Could not read the pairing request",
-  })).pipe(Layer.provide(PreviewPairing.layer));
+  }));
 }
 
 export class ApprovePairing extends UiHttpApi.CommandService<ApprovePairing>()(
@@ -89,10 +89,10 @@ export class ApprovePairing extends UiHttpApi.CommandService<ApprovePairing>()(
     invalidates: () => [ListTokens],
   },
 ) {
-  static readonly layerLasting = lasting(ApprovePairing, () => ({
+  static readonly layerLasting = lastingLayer(ApprovePairing, ApprovePairing.layer, () => ({
     done: "Pairing approved",
     refused: "Could not approve the pairing",
-  })).pipe(Layer.provide(ApprovePairing.layer));
+  }));
 }
 
 export class DenyPairing extends UiHttpApi.CommandService<DenyPairing>()("panel/DenyPairing", {
@@ -100,10 +100,10 @@ export class DenyPairing extends UiHttpApi.CommandService<DenyPairing>()("panel/
   group: "auth",
   endpoint: "denyPairing",
 }) {
-  static readonly layerLasting = lasting(DenyPairing, () => ({
+  static readonly layerLasting = lastingLayer(DenyPairing, DenyPairing.layer, () => ({
     done: "Pairing denied",
     refused: "Could not deny the pairing",
-  })).pipe(Layer.provide(DenyPairing.layer));
+  }));
 }
 
 export class AcceptInvite extends UiHttpApi.CommandService<AcceptInvite>()("panel/AcceptInvite", {
@@ -112,10 +112,10 @@ export class AcceptInvite extends UiHttpApi.CommandService<AcceptInvite>()("pane
   endpoint: "acceptInvite",
   invalidates: () => [GetMe],
 }) {
-  static readonly layerLasting = lasting(AcceptInvite, () => ({
+  static readonly layerLasting = lastingLayer(AcceptInvite, AcceptInvite.layer, () => ({
     done: "Invite accepted",
     refused: "Could not accept the invite",
-  })).pipe(Layer.provide(AcceptInvite.layer));
+  }));
 }
 
 export class SignUpWithInvite extends UiHttpApi.CommandService<SignUpWithInvite>()(
@@ -126,9 +126,9 @@ export class SignUpWithInvite extends UiHttpApi.CommandService<SignUpWithInvite>
     endpoint: "signUp",
   },
 ) {
-  static readonly layerLasting = lasting(SignUpWithInvite, () => ({
+  static readonly layerLasting = lastingLayer(SignUpWithInvite, SignUpWithInvite.layer, () => ({
     refused: "Could not create the account",
-  })).pipe(Layer.provide(SignUpWithInvite.layer));
+  }));
 }
 
 export class BootstrapNode extends UiHttpApi.CommandService<BootstrapNode>()(
@@ -139,9 +139,9 @@ export class BootstrapNode extends UiHttpApi.CommandService<BootstrapNode>()(
     endpoint: "bootstrap",
   },
 ) {
-  static readonly layerLasting = lasting(BootstrapNode, () => ({
+  static readonly layerLasting = lastingLayer(BootstrapNode, BootstrapNode.layer, () => ({
     refused: "Could not set up the node",
-  })).pipe(Layer.provide(BootstrapNode.layer));
+  }));
 }
 
 export class UpdatePin extends UiHttpApi.CommandService<UpdatePin>()("panel/UpdatePin", {
@@ -174,9 +174,13 @@ export class UpdatePin extends UiHttpApi.CommandService<UpdatePin>()("panel/Upda
     })),
   ],
 }) {
-  static readonly layerLasting = lasting(UpdatePin, ({ payload: { pinned } }) => ({
-    refused: pinned ? "Could not pin it" : "Could not unpin it",
-  })).pipe(Layer.provide(UpdatePin.layer));
+  static readonly layerLasting = lastingLayer(
+    UpdatePin,
+    UpdatePin.layer,
+    ({ payload: { pinned } }) => ({
+      refused: pinned ? "Could not pin it" : "Could not unpin it",
+    }),
+  );
 }
 
 export class StopViewing extends Command.Service<StopViewing>()("panel/StopViewing", {
@@ -198,7 +202,16 @@ export class StopViewing extends Command.Service<StopViewing>()("panel/StopViewi
           );
     }),
   );
-  static readonly layerLasting = lasting(StopViewing, () => ({
+  static readonly layerLasting = lastingLayer(StopViewing, StopViewing.layer, () => ({
     refused: "Could not exit the view",
-  })).pipe(Layer.provide(StopViewing.layer));
+  }));
 }
+
+export const TokenDialogCommandsLive = Layer.mergeAll(
+  MintToken.layerLasting,
+  UpdateToken.layerLasting,
+  ApprovePairing.layerLasting,
+  DenyPairing.layerLasting,
+  CheckAccess.layerLive,
+  ListTokens.layer,
+);

@@ -3,7 +3,7 @@ import { Reactivity } from "effect/reactivity";
 import { Query } from "effect/ui";
 
 import { composerLayer } from "../console/composer.ts";
-import { consoleAsksLayer } from "./ConsoleAsks.ts";
+import { consoleAsksLayer } from "./ConsoleRequests.ts";
 import { LiveEvents } from "./LiveEvents.ts";
 import { LatestReadings, LiveReadings } from "./LiveReadings.ts";
 import { Mutations } from "./Mutations.ts";

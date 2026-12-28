@@ -2,7 +2,7 @@ import type { Files } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { checkArchiveName, submitLabel } from "./archiveNaming.ts";
+import { checkArchiveName, submitLabel } from "./CompressFilesDialog.ts";
 import {
   isSameEntry,
   nextSort,
@@ -13,7 +13,7 @@ import {
   whyNotCompressible,
   whyNotDownloadable,
 } from "./fileListing.ts";
-import { parsePatchEntries, patchFormatOf, printPatchEntries } from "./keyPatchEntries.ts";
+import { parsePatchEntries, patchFormatOf, printPatchEntries } from "./KeyPatchDialog.ts";
 
 const entry = (
   name: string,

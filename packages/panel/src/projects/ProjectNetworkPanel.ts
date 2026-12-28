@@ -2,29 +2,28 @@ import { type Catalog, Ids } from "@alloco/contract";
 import * as Layer from "effect/Layer";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { ListRecipes, ListUnits } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, decisionsOf, GetNodeIdentity, ListPorts } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
+import { AddressLine, Reach } from "../server/network/AddressLine.ts";
+import { type Address, addressesOf } from "../server/network/unitAddresses.ts";
+import { ListDomains, UnitNetworkLive } from "../server/network/unitNetworkApi.ts";
+import { UnitContextLive, UnitSectionsClient } from "../server/settings/unitSectionsApi.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Group } from "../ui/Group.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { iconOf, UnitTile } from "../ui/recipeIcons.ts";
 import { COLUMN_ROW, SortedTable } from "../ui/SortedTable.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { AddressLine, Reach } from "../unit-sections/AddressLine.ts";
-import { type Address, addressesOf } from "../unit-sections/unitAddresses.ts";
-import { ListDomains, UnitNetworkLive } from "../unit-sections/unitNetworkApi.ts";
-import { UnitSectionRead } from "../unit-sections/UnitSectionRead.ts";
-import { UnitContextLive, UnitSectionsClient } from "../unit-sections/unitSectionsApi.ts";
 
-const ProjectNetworkMessage = UiSchema.TaggedEnum({ ClickedRetry: {} });
+const ProjectNetworkMessage = UiSchema.TaggedEnum({});
 type H = Html.H<typeof ProjectNetworkMessage.Type>;
 
 const CELL = "h-10 cell-inset align-middle wrap-anywhere pointer-coarse:h-11";
@@ -43,7 +42,7 @@ const Unread = (h: H, { unit, failure }: UnitAddresses) =>
         title: `Some addresses for ${unit.name} could not be loaded`,
         raised: false,
         error: failure.cause,
-        retry: { onPress: ProjectNetworkMessage.ClickedRetry(), pending: failure.waiting },
+        retry: { pending: failure.waiting },
       });
 
 const AddressRows = (h: H, orgId: Ids.OrgId, row: UnitAddresses) => [
@@ -183,7 +182,7 @@ const ProjectNetworkPanelNoDeps = Html.component({
   },
 }).make({
   init: () => ({}),
-  update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+  update: {},
   view: (h) => {
     const { queries } = h;
     const { orgId } = h.props;
@@ -211,9 +210,9 @@ const ProjectNetworkPanelNoDeps = Html.component({
       id: h.id("addresses"),
       icon: "globe",
       title: "Addresses",
-      children: UnitSectionRead(h, queries.units, {
+      children: ReadState(h, {
+        result: queries.units,
         what: "the servers",
-        onRetry: ProjectNetworkMessage.ClickedRetry(),
         children: ({ units }) => [
           units.length === 0
             ? EmptyState(h, { icon: "globe", title: "No addresses" })

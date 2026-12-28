@@ -5,7 +5,6 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { checking, gatesOf } from "../operations/accessChecks.ts";
@@ -39,7 +38,6 @@ const BackupPoliciesMessage = UiSchema.TaggedEnum({
   ConfirmedDelete: {},
   SucceededDelete: {},
   FailedDelete: { problem: Problem },
-  ClickedRetry: {},
 });
 
 export const BackupPoliciesTab = Html.component({
@@ -125,7 +123,6 @@ export const BackupPoliciesTab = Html.component({
         notice("success", "Backup policy deleted"),
       ),
     FailedDelete: ($, { problem }) => $.evolve({ deleting: false, problem }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { policies: read, access } = h.queries;
@@ -159,7 +156,7 @@ export const BackupPoliciesTab = Html.component({
               ProblemBanner(h, {
                 title: "Could not load the backup policies",
                 error: read.cause,
-                retry: { onPress: BackupPoliciesMessage.ClickedRetry(), pending: read.waiting },
+                retry: { pending: read.waiting },
               }),
             )
           : null,
