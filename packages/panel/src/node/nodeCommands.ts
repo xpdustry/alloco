@@ -22,6 +22,7 @@ import {
   ListPeople,
   ListSystemBackups,
 } from "../account/shared/accountOrgNodeApi.ts";
+import { GetNotifications, ListAlerts } from "../alerts/alertsApi.ts";
 import { lasting } from "../api/Mutations.ts";
 import { GetMe } from "../api/session.ts";
 import { GetNodeIdentity } from "../api/sharedQueries.ts";
@@ -204,7 +205,7 @@ export class ConfirmMasterKey extends UiHttpApi.CommandService<ConfirmMasterKey>
     ...contract,
     group: "system",
     endpoint: "confirmMasterKey",
-    invalidates: () => [GetMasterKey, GetNodeHealth],
+    invalidates: () => [GetMasterKey, GetNodeHealth, GetNotifications, ListAlerts],
   },
 ) {
   static readonly layerLasting = lasting(ConfirmMasterKey, () => ({
