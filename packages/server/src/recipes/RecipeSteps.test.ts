@@ -7,11 +7,11 @@ import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import { Projects } from "#catalog/ProjectService.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
-import * as Volumes from "#storage/VolumeService.ts";
+import * as Volumes from "#storage/Volumes.ts";
 import { VolumeWrites } from "#storage/VolumeWrites.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -136,10 +136,7 @@ layer(TestStore.platform, { buildPerTest: true })("recipes/RecipeSteps", (it) =>
           startImmediately: true,
         });
 
-        const steps = yield* Effect.provide(
-          Effect.service(RecipeSteps.RecipeSteps),
-          RecipeSteps.layer,
-        );
+        const steps = yield* RecipeSteps.RecipeSteps;
         const wipe = steps.steps[RecipeSteps.RECIPE_STEPS.wipe];
         assert.isDefined(wipe);
         const operation = yield* Ids.make("op");
@@ -172,10 +169,7 @@ layer(TestStore.platform, { buildPerTest: true })("recipes/RecipeSteps", (it) =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
         const game = yield* recipeGame(world);
-        const steps = yield* Effect.provide(
-          Effect.service(RecipeSteps.RecipeSteps),
-          RecipeSteps.layer,
-        );
+        const steps = yield* RecipeSteps.RecipeSteps;
         const stopWriters = steps.steps[RecipeSteps.RECIPE_STEPS.stopWriters];
         assert.isDefined(stopWriters);
         const recorded: StepDefinitions.JournaledState = {

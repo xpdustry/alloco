@@ -17,7 +17,7 @@ import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 import { MiB, onNode } from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
-import * as Volumes from "./VolumeService.ts";
+import * as Volumes from "./Volumes.ts";
 
 /** The tag a change ends with, or `ok`. */
 const outcomeOf = <A, E extends { readonly _tag: string }, R>(change: Effect.Effect<A, E, R>) =>

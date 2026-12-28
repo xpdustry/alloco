@@ -15,43 +15,41 @@ import type { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
-import type * as Credentials from "#access/CredentialSecrets.ts";
+import type * as Credentials from "#access/Credentials.ts";
 import type * as Security from "#api/HttpSecurity.ts";
 import * as McpHttp from "#api/McpHttp.ts";
 import type * as PanelAssets from "#api/PanelAssets.ts";
 import * as Router from "#api/Router.ts";
-import * as BackupPolicies from "#backups/BackupPolicies.ts";
+import * as Backups from "#backups/Backups.ts";
 import * as BackupScheduler from "#backups/BackupScheduler.ts";
-import * as Backups from "#backups/BackupService.ts";
 import * as BackupSteps from "#backups/BackupSteps.ts";
 import * as BackupStore from "#backups/store/BackupStore.ts";
 import * as S3Reach from "#backups/store/S3Reach.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import type { BuildKit } from "#builds/BuildKit.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
-import * as Builds from "#builds/BuildService.ts";
+import * as Builds from "#builds/Builds.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
 import * as RegistryAuths from "#builds/RegistryAuths.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
-import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
 import type * as CaddyContainerOptions from "#domains/CaddyContainer.ts";
 import type { CloudflareDns } from "#domains/CloudflareDns.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Domains } from "#domains/Domains.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
+import * as RouteSignal from "#domains/RouteSignal.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TokenExpiry from "#ops/TokenExpiry.ts";
-import * as RecipeSteps from "#recipes/RecipeSteps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
-import * as Files from "#storage/UnitFilesService.ts";
+import * as UnitFiles from "#storage/UnitFiles.ts";
 import * as DiscordDelivery from "#system/discord/DiscordDelivery.ts";
 import type { Discord } from "#system/discord/DiscordWebhook.ts";
-import * as Retention from "#system/HistoryRetention.ts";
 import { ensureBackupAlert } from "#system/MasterKey.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
 import * as NodeBuild from "#system/NodeBuild.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
+import * as NodeRetention from "#system/NodeRetention.ts";
 import * as NodeSettings from "#system/NodeSettings.ts";
 import * as SelfUpdate from "#system/SelfUpdate.ts";
 import { SystemBackups } from "#system/SystemBackups.ts";
@@ -65,7 +63,6 @@ import * as UnitChanges from "#units/UnitChanges.ts";
 import type * as UnitProbes from "#units/UnitProbes.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 import * as UnitsLayer from "#units/UnitsLayer.ts";
-import * as UnitSteps from "#units/UnitSteps.ts";
 import * as VolumeMounters from "#units/VolumeMounters.ts";
 import * as VolumeWatch from "#units/VolumeWatch.ts";
 
@@ -153,7 +150,7 @@ export const buildDomain = <
   };
   const services = Layer.mergeAll(
     UnitsLayer.top(lifecycle),
-    Files.layer({
+    UnitFiles.layer({
       volumesDir: node.volumesDir,
       workerImage: node.workerImage,
     }),
@@ -162,7 +159,6 @@ export const buildDomain = <
       backupsDir: node.backupsDir,
       volumesDir: node.volumesDir,
     }),
-    BackupPolicies.layer,
     ConsoleAttach.layer,
     RunLines.layer,
     UnitChanges.layer({ workerImage: node.workerImage, volumesDir: node.volumesDir }),
@@ -172,8 +168,6 @@ export const buildDomain = <
       volumesDir: node.volumesDir,
       backupsDir: node.backupsDir,
     }),
-    RecipeSteps.layer,
-    UnitSteps.layer,
     Layer.unwrap(
       Effect.map(NodeProbe, ({ runSystem }) =>
         BuildSteps.layer({
@@ -225,9 +219,9 @@ export const buildDomain = <
       });
     }),
   );
-  const retention = Retention.layer({ volumesDir: node.volumesDir });
+  const retention = NodeRetention.layer({ volumesDir: node.volumesDir });
   const discord = DiscordDelivery.layer.pipe(Layer.provide(platform.discord));
-  return Layer.mergeAll(scheduler, VolumeWatch.layer, TokenExpiry.layer, retention, discord).pipe(
+  return Layer.mergeAll(scheduler, retention, discord).pipe(
     Layer.provideMerge(services),
     // Placed below EngineWatcher and above OperationRunner.
     Layer.provideMerge(Builds.layer),
@@ -257,7 +251,7 @@ export const buildDomain = <
       ).pipe(Layer.provide(platform.httpClient)),
     ),
     Layer.provideMerge(platform.gateway),
-    Layer.provideMerge(CatalogLayer.layer.pipe(Layer.provideMerge(platform.cloudflareDns))),
+    Layer.provideMerge(RouteSignal.layer.pipe(Layer.provideMerge(platform.cloudflareDns))),
     Layer.provideMerge(Layer.unwrap(Effect.map(Host, (host) => HostPorts.layer(host.portsInUse)))),
     Layer.provideMerge(ProjectBridges.layer),
     Layer.provideMerge(
@@ -358,10 +352,10 @@ export const background = Layer.effectDiscard(
     yield* watcher.start;
     yield* metrics.start;
     yield* scheduler.start;
-    yield* (yield* VolumeWatch.VolumeWatch).start;
-    yield* (yield* TokenExpiry.TokenExpiry).start;
+    yield* VolumeWatch.start;
+    yield* TokenExpiry.start;
     yield* systemBackups.schedule;
-    yield* (yield* Retention.Retention).start;
+    yield* (yield* NodeRetention.NodeRetention).start;
     yield* (yield* DiscordDelivery.DiscordDelivery).start;
     yield* dnsChecks;
     yield* resumeOperations;

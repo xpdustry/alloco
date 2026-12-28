@@ -10,7 +10,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import * as Credentials from "#access/CredentialSecrets.ts";
+import * as Credentials from "#access/Credentials.ts";
 import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as IdCounter from "#store/IdCounter.ts";

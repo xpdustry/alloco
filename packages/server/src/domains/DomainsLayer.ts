@@ -1,12 +1,12 @@
 import * as Layer from "effect/Layer";
 
-import * as ServerSecrets from "#catalog/ServerSecrets.ts";
+import * as ServerSecrets from "#catalog/UnitSecrets.ts";
 
 import * as AccessLog from "./AccessLog.ts";
 import * as CaddySync from "./CaddySync.ts";
-import * as Certificates from "./Certificates.ts";
 import * as DnsRecords from "./DnsRecords.ts";
-import * as Domains from "./DomainService.ts";
+import * as Domains from "./Domains.ts";
+import * as Certificates from "./GatewayCertificates.ts";
 
 export const layer = (
   options: CaddySync.CaddySyncOptions & Domains.Options & Certificates.Options & DnsRecords.Options,

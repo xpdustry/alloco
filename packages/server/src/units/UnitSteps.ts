@@ -21,25 +21,23 @@ import {
 import { resourceChanged, resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { refuseCustomProcess } from "#access/OrganisationService.ts";
+import { refuseCustomProcess } from "#access/Organisations.ts";
 import { backupsHolding, claimDeletion } from "#backups/BackupRecords.ts";
 import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
-import { refuseDependants, retireUnit, seesNone } from "#catalog/UnitService.ts";
+import { refuseDependants, retireUnit, seesNone } from "#catalog/Units.ts";
 import { RouteSignal } from "#domains/RouteSignal.ts";
 import * as Journal from "#ops/Journal.ts";
 import { saidBy, StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
+import { mutateInTx } from "#storage/ManagedFilePlacement.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
-import { mutateInTx } from "#storage/ManagedPlaces.ts";
 import { claimVolume, settleOwnership } from "#storage/VolumeMounts.ts";
 import { fetchVolume } from "#storage/VolumeRows.ts";
-import { Volumes } from "#storage/VolumeService.ts";
+import { Volumes } from "#storage/Volumes.ts";
 import * as EndedAlerts from "#store/EndedAlerts.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -153,12 +151,6 @@ const refuseConflict = ({ code, detail }: Conflict) =>
  * commit step does not check it again.
  */
 const ALREADY_CHECKED = () => Effect.succeed(true);
-
-interface Shape {
-  readonly steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]>;
-}
-
-export class UnitSteps extends Context.Service<UnitSteps, Shape>()("alloco/units/UnitSteps") {}
 
 const make = Effect.gen(function* () {
   const readDb = yield* ReadDb;
@@ -695,19 +687,18 @@ const make = Effect.gen(function* () {
     }),
   });
 
-  return UnitSteps.of({
-    steps: {
-      [UNIT_STEPS.process]: process,
-      [UNIT_STEPS.resolve]: resolve,
-      [UNIT_STEPS.commitEdit]: commitEdit,
-      [UNIT_STEPS.limits]: limits,
-      [UNIT_STEPS.repin]: repin,
-      [UNIT_STEPS.repinned]: repinned,
-      [UNIT_STEPS.delete]: remove,
-      [UNIT_STEPS.restart]: restart,
-      [UNIT_STEPS.deploy]: deploy,
-    },
-  });
+  const steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]> = {
+    [UNIT_STEPS.process]: process,
+    [UNIT_STEPS.resolve]: resolve,
+    [UNIT_STEPS.commitEdit]: commitEdit,
+    [UNIT_STEPS.limits]: limits,
+    [UNIT_STEPS.repin]: repin,
+    [UNIT_STEPS.repinned]: repinned,
+    [UNIT_STEPS.delete]: remove,
+    [UNIT_STEPS.restart]: restart,
+    [UNIT_STEPS.deploy]: deploy,
+  };
+  return { steps };
 });
 
-export const layer = Layer.effect(UnitSteps, make);
+export const UnitSteps = make;

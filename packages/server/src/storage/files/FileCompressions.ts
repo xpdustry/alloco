@@ -21,11 +21,10 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
-
-import { NotCompressing } from "../StorageErrors.ts";
+import { Conflict } from "#store/StoreErrors.ts";
 
 interface Compression {
   readonly stopAsked: Deferred.Deferred<void>;
@@ -33,23 +32,6 @@ interface Compression {
 }
 
 type Step = Pick<StepDefinitions.StepContext, "operationId" | "stepIdx">;
-
-interface Shape {
-  /** Runs a step's `work`, reading its worker's progress and passing it a stop meanwhile. */
-  readonly during: <A, E, R>(step: Step, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-  readonly progressOf: (
-    operationId: Ids.OperationId,
-  ) => Effect.Effect<Option.Option<AllocoWorker.Progress>>;
-  /** Asks a running compression to stop, and returns before it has: how it ends says whether it did. */
-  readonly stop: (
-    principal: Principal,
-    operation: Pick<Runtime.Operation, "id" | "scope" | "state">,
-  ) => Effect.Effect<void, RunFailure | NotCompressing>;
-}
-
-export class Compressions extends Context.Service<Compressions, Shape>()(
-  "alloco/storage/Compressions",
-) {}
 
 /** A worker's output as it is shown once it ended: its progress only meant something while it ran. */
 export const shownOutput = AllocoWorker.withoutProgress;
@@ -97,7 +79,8 @@ const make = Effect.gen(function* () {
       toWorker(step, (id) => engine.killContainer(id, "SIGTERM")),
     );
 
-  const during: Shape["during"] = (step, work) =>
+  /** Runs a step's `work`, reading its worker's progress and passing it a stop meanwhile. */
+  const during = <A, E, R>(step: Step, work: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(
       Effect.map(Deferred.make<void>(), (stopAsked) => {
         const compression: Compression = { stopAsked, progress: Option.none() };
@@ -109,20 +92,32 @@ const make = Effect.gen(function* () {
       () => Effect.sync(() => running.delete(step.operationId)),
     );
 
-  const stop: Shape["stop"] = Effect.fn("Compressions.stop")(function* (principal, operation) {
+  /** Asks a running compression to stop, and returns before it has: how it ends says whether it did. */
+  const stop = Effect.fn("Compressions.stop")(function* (
+    principal: Principal,
+    operation: Pick<Runtime.Operation, "id" | "scope" | "state">,
+  ) {
     const { id, scope, state } = operation;
     const place = isTenantScope(scope) ? Access.parseScope(scope) : undefined;
     if (place?.kind === "unit") {
       yield* authorizer.authorize(principal, "files.write", { unit: place.id });
     }
     const compression = running.get(id);
-    if (compression === undefined) return yield* NotCompressing.make({ state });
+    if (compression === undefined) {
+      return yield* Conflict.make({
+        code: "operation_not_stoppable",
+        detail:
+          state === "running"
+            ? "This operation cannot be stopped now."
+            : `This operation is ${state}. There is nothing left to stop.`,
+      });
+    }
     yield* Deferred.succeed(compression.stopAsked, undefined);
   });
 
-  return Compressions.of({
+  return {
     during,
-    progressOf: (operationId) =>
+    progressOf: (operationId: Ids.OperationId) =>
       Effect.sync(() =>
         Option.flatMap(
           Option.fromUndefinedOr(running.get(operationId)),
@@ -130,7 +125,12 @@ const make = Effect.gen(function* () {
         ),
       ),
     stop,
-  });
+  };
 });
 
-export const layer = Layer.effect(Compressions, make);
+export class FileCompressions extends Context.Service<
+  FileCompressions,
+  Effect.Success<typeof make>
+>()("alloco/storage/FileCompressions") {}
+
+export const layer = Layer.effect(FileCompressions, make);

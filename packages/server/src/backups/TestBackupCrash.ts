@@ -47,19 +47,19 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import * as CatalogLayer from "#catalog/CatalogLayer.ts";
-import { Projects } from "#catalog/ProjectService.ts";
+import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Units } from "#catalog/Units.ts";
 import * as FakeCloudflareDns from "#domains/FakeCloudflareDns.ts";
+import * as RouteSignal from "#domains/RouteSignal.ts";
 import { volumeLock } from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestCrash from "#ops/TestCrash.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
-import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
-import * as Volumes from "#storage/VolumeService.ts";
+import * as Volumes from "#storage/Volumes.ts";
+import * as VolumeSteps from "#storage/VolumeSteps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { FailpointsControl } from "#store/FailpointsControl.ts";
 import * as KeyRing from "#store/KeyRing.ts";
@@ -74,10 +74,9 @@ import * as TestLifecycle from "#units/TestLifecycle.ts";
 import { desire } from "#units/TestLifecycle.ts";
 import * as UnitsLayer from "#units/UnitsLayer.ts";
 
-import * as BackupPoliciesLayer from "./BackupPolicies.ts";
+import { Backups } from "./Backups.ts";
+import * as BackupsLayer from "./Backups.ts";
 import * as BackupScratch from "./BackupScratch.ts";
-import { Backups } from "./BackupService.ts";
-import * as BackupsLayer from "./BackupService.ts";
 import * as BackupSteps from "./BackupSteps.ts";
 import { STEPS } from "./BackupStepStates.ts";
 import * as BackupStore from "./store/BackupStore.ts";
@@ -382,14 +381,13 @@ const boot = (machine: Machine, crash: TestCrash.Crash, watching: Deferred.Defer
   const ring = EventBus.layer({});
   return Layer.mergeAll(
     BackupsLayer.layer({ workerImage: WORKER, backupsDir, volumesDir }),
-    BackupPoliciesLayer.layer,
     ConsoleAttach.layerWith({ recheckEvery: null }),
   ).pipe(
     Layer.provideMerge(UnitsLayer.top(lifecycle)),
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.map(
-          Effect.all([VolumeProvisioner.VolumeProvisioner, BackupSteps.BackupSteps], {
+          Effect.all([VolumeSteps.VolumeSteps, BackupSteps.BackupSteps], {
             concurrency: 1,
           }),
           ([preparation, backups]) => ({ steps: { ...preparation.steps, ...backups.steps } }),
@@ -423,7 +421,7 @@ const boot = (machine: Machine, crash: TestCrash.Crash, watching: Deferred.Defer
         records: new Map(),
       }),
     ),
-    Layer.provideMerge(CatalogLayer.layer.pipe(Layer.provideMerge(FakeCloudflareDns.layer()))),
+    Layer.provideMerge(RouteSignal.layer.pipe(Layer.provideMerge(FakeCloudflareDns.layer()))),
     Layer.provideMerge(TestCatalog.hostPorts),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(Secrets.layer),
@@ -524,7 +522,7 @@ const arrange = Effect.fn("arrange")(function* (bucket: TestS3.Stub | undefined,
     ownerGid: 1000,
   });
   const operationRunner = yield* OperationRunner;
-  const preparing = yield* VolumeProvisioner.prepare(admin, created, {
+  const preparing = yield* VolumeSteps.prepare(admin, created, {
     workerImage: WORKER,
   });
   yield* operationRunner.awaitOperation(preparing);

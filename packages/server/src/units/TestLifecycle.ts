@@ -29,8 +29,7 @@ import * as Stream from "effect/Stream";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { bootstrapped } from "#access/TestAccess.ts";
-import * as BackupPolicies from "#backups/BackupPolicies.ts";
-import * as Backups from "#backups/BackupService.ts";
+import * as Backups from "#backups/Backups.ts";
 import * as BackupSteps from "#backups/BackupSteps.ts";
 import * as BackupStore from "#backups/store/BackupStore.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
@@ -46,12 +45,12 @@ import { StepFailed } from "#ops/OperationErrors.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { TestOperationRunner } from "#ops/TestOperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
-import * as FileSteps from "#storage/files/WorkerSteps.ts";
+import * as FileSteps from "#storage/files/FileSteps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
-import * as Files from "#storage/UnitFilesService.ts";
+import * as UnitFiles from "#storage/UnitFiles.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
-import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
+import * as VolumeSteps from "#storage/VolumeSteps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -63,7 +62,7 @@ import * as FakeDiscord from "#system/discord/FakeDiscord.ts";
 
 import * as ConsoleAttach from "./ConsoleAttach.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
-import { EnginePhase } from "./EnginePhase.ts";
+import { EngineAvailability } from "./EngineAvailability.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import type { UnitView } from "./reconciler/UnitViews.ts";
 import * as RunLines from "./RunLines.ts";
@@ -117,9 +116,8 @@ const zone = (directory: string, options: Options) => {
   const backupsDir = backupsDirOf(directory);
   return Layer.mergeAll(
     UnitsLayer.top(lifecycle),
-    Files.layer({ volumesDir: VOLUMES, workerImage: WORKER }),
+    UnitFiles.layer({ volumesDir: VOLUMES, workerImage: WORKER }),
     Backups.layer({ workerImage: WORKER, backupsDir, volumesDir: VOLUMES }),
-    BackupPolicies.layer,
     ConsoleAttach.layerWith({ recheckEvery: null }),
     RunLines.layer,
     DiscordDelivery.layer.pipe(Layer.provide(FakeDiscord.client)),
@@ -127,7 +125,7 @@ const zone = (directory: string, options: Options) => {
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.gen(function* () {
-          const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
+          const provisioner = yield* VolumeSteps.VolumeSteps;
           const files = yield* FileSteps.steps;
           const backups = yield* BackupSteps.BackupSteps;
           const builds = yield* BuildSteps.BuildSteps;
@@ -154,7 +152,6 @@ const zone = (directory: string, options: Options) => {
         Layer.provide(RegistryAuths.layer),
       ),
     ),
-    Layer.provideMerge(UnitSteps.layer),
     Layer.provideMerge(UnitsLayer.core(lifecycle)),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
@@ -191,7 +188,7 @@ export const addImage = (image: string) =>
 const enginePass = Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBack);
 
 /** The engine answers and has every volume: what a full engine pass finds on a fresh node. */
-export const recovered = Effect.flatMap(EnginePhase, (phase) =>
+export const recovered = Effect.flatMap(EngineAvailability, (phase) =>
   Effect.andThen(phase.tell("full"), phase.tell("recovered")),
 );
 
@@ -681,7 +678,7 @@ export const prepare = Effect.fn("TestLifecycle.prepare")(function* (
 ) {
   const readDb = yield* ReadDb;
   const volume = yield* readDb.read(VolumeRows.fetchVolume(volumeId));
-  const operation = yield* VolumeProvisioner.prepare(principal, volume, {
+  const operation = yield* VolumeSteps.prepare(principal, volume, {
     workerImage: WORKER,
   });
   const operationRunner = yield* OperationRunner;

@@ -36,7 +36,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 import { NodeCapabilities } from "#system/NodeCapabilities.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
-import { EnginePhase } from "./EnginePhase.ts";
+import { EngineAvailability } from "./EngineAvailability.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 
 export const templateInputs = Effect.fn("StartContainer.templateInputs")(function* (
@@ -123,7 +123,7 @@ export const make = Effect.fn("StartContainer.make")(function* () {
   const secrets = yield* Secrets;
   const managed = yield* ManagedFiles;
   const registries = yield* Registries;
-  const phase = yield* EnginePhase;
+  const phase = yield* EngineAvailability;
 
   const ensureNetwork = Effect.fn("StartContainer.ensureNetwork")(function* (
     unit: ReconcileRows.UnitRow,

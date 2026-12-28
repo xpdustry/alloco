@@ -12,11 +12,11 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { Organisations } from "#access/OrganisationService.ts";
-import { Shares } from "#access/ShareService.ts";
+import { Organisations } from "#access/Organisations.ts";
+import * as Shares from "#access/Shares.ts";
 import { join, NOWHERE, refusal, select, volume } from "#access/TestAccess.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Recipes } from "#recipes/RecipeService.ts";
+import * as Recipes from "#recipes/Recipes.ts";
 import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
@@ -25,13 +25,12 @@ import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AddressPool from "./AddressPool.ts";
-import { Projects } from "./ProjectService.ts";
-import * as ProjectsLayer from "./ProjectService.ts";
-import * as ServerSecrets from "./ServerSecrets.ts";
+import { Projects } from "./Projects.ts";
 import { catalogTest, retire } from "./TestCatalog.ts";
 import { TestHostPorts } from "./TestHostPorts.ts";
-import { Units } from "./UnitService.ts";
-import { Variables } from "./VariableService.ts";
+import { Units } from "./Units.ts";
+import * as ServerSecrets from "./UnitSecrets.ts";
+import { Variables } from "./Variables.ts";
 
 /** The call fails with `tag`: one line per refusal a test expects. */
 const refused = <A, E extends { readonly _tag: string }, R>(
@@ -44,6 +43,25 @@ const isUnitLimits = Schema.is(Catalog.UnitLimits);
 
 /** The least a server can be made from. */
 const RECIPE_YAML = recipeYaml("ghcr.io/example/game:1");
+
+const mainContext = Effect.fn("Catalog.mainContext")(function* (world: {
+  readonly admin: TestAccess.World["admin"];
+  readonly org: Ids.OrgId;
+}) {
+  const projects = yield* Projects;
+  const units = yield* Units;
+  const organisations = yield* Organisations;
+  const variables = yield* Variables;
+  const project = yield* projects.create(world.admin, world.org, { name: "main" });
+  return { ...world, projects, units, organisations, variables, project };
+});
+
+const withMain = <Y extends Effect.Effect<unknown, unknown, unknown>>(
+  test: (ctx: Effect.Success<ReturnType<typeof mainContext>>) => Generator<Y, void, unknown>,
+) =>
+  catalogTest(function* (world) {
+    yield* Effect.fnUntraced(test)(yield* mainContext(world));
+  });
 
 layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
   describe("catalog/Projects", () => {
@@ -68,13 +86,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         const before = yield* (yield* Projects).create(admin, org, { name: "before" });
         assert.strictEqual(before.subnet, "10.42.1.0/24");
         // The node restarted with ALLOCO_ADDRESS_POOL=10.43.0.0/16.
-        const projects = yield* Effect.map(
-          Layer.build(
-            Layer.fresh(ProjectsLayer.layer).pipe(
-              Layer.provide(Layer.succeed(AddressPool.AddressPool, { a: 10, b: 43 })),
-            ),
-          ),
-          Context.get(Projects),
+        const projects = yield* Projects.pipe(
+          Effect.provideService(AddressPool.AddressPool, { a: 10, b: 43 }),
         );
         const after = yield* projects.create(admin, org, { name: "after" });
         assert.strictEqual(after.subnet, "10.43.1.0/24");
@@ -90,10 +103,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "refuses a stale revision and a delete while units remain",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, projects, units, project }) {
         const renamed = yield* projects.update(admin, project.id, {
           name: "primary",
           revision: 1,
@@ -112,9 +122,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
   describe("catalog/Projects look", () => {
     it.effect(
       "keeps a look for every reader through renames until it is cleared",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, projects, project }) {
         assert.isNull(project.look);
         const look = { icon: "hard drive", color: "violet" };
         yield* projects.update(admin, project.id, { name: "main", look, revision: 1 });
@@ -134,9 +142,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
   describe("catalog/Projects history", () => {
     it.effect(
       "files a project's creation, rename and deletion under it",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, projects, project }) {
         yield* projects.update(admin, project.id, { name: "primary", revision: 1 });
         // Saving the same name changes nothing worth a line.
         yield* projects.update(admin, project.id, { name: "primary", revision: 2 });
@@ -163,10 +169,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
   describe("catalog/Units", () => {
     it.effect(
       "gives every unit finite default limits and its own bridge address",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, units, project }) {
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
         const web = yield* units.create(admin, project.id, { name: "web", kind: "app" });
         assert.deepStrictEqual(lobby.limits, Catalog.DEFAULT_LIMITS);
@@ -202,12 +205,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "orders starts within the project or across a share",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const organisations = yield* Organisations;
-        const shares = yield* Shares;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, projects, units, organisations, project }) {
         const db = yield* units.create(admin, project.id, { name: "db", kind: "app" });
         const api = yield* units.create(admin, project.id, {
           name: "api",
@@ -225,7 +223,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         const after = (name: string, startsAfter: ReadonlyArray<Ids.UnitId>) =>
           units.create(admin, project.id, { name, kind: "app", startsAfter });
         yield* refused(after("gateway", [db.id, auth.id]), "Invalid");
-        yield* shares.create(admin, { scope: Access.unitScope(auth.id), receivingOrgId: org });
+        yield* Shares.create(admin, { scope: Access.unitScope(auth.id), receivingOrgId: org });
         const gateway = yield* after("gateway", [db.id, auth.id]);
         assert.deepStrictEqual([...gateway.startsAfter].sort(), [db.id, auth.id].sort());
 
@@ -258,10 +256,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "renames a unit and nothing else through PATCH",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, units, project }) {
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
         yield* units.create(admin, project.id, { name: "hub", kind: "game" });
         const renamed = yield* units.update(admin, lobby.id, { name: "arena", revision: 1 });
@@ -276,12 +271,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "lets whoever may delete a server do it, and leaves a tombstone",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const organisations = yield* Organisations;
-        const shares = yield* Shares;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, units, organisations, project }) {
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
         const bob = yield* join(admin, "bob", Access.unitScope(lobby.id), Access.OWNER_ROLE_ID);
         yield* units.update(bob.principal, lobby.id, {
@@ -325,7 +315,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           name: "friends",
           budget: TestAccess.BUDGET,
         });
-        const share = yield* shares.create(admin, {
+        const share = yield* Shares.create(admin, {
           scope: Access.unitScope(lobby.id),
           receivingOrgId: friends.id,
         });
@@ -349,11 +339,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "publishes host ports only from the organisation's free ranges",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const organisations = yield* Organisations;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, units, organisations, project }) {
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
         const hub = yield* units.create(admin, project.id, { name: "hub", kind: "game" });
         const published = { containerPort: 6567, protocol: "udp", hostPort: 30_000 } as const;
@@ -376,12 +362,10 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "stages a port a process on the host holds, but never one another server has",
-      catalogTest(function* ({ admin, org }) {
-        const project = yield* (yield* Projects).create(admin, org, { name: "main" });
-        const units = yield* Units;
+      withMain(function* ({ admin, org, units, organisations, project }) {
         const host = yield* TestHostPorts;
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        yield* (yield* Organisations).addPortRange(admin, org, {
+        yield* organisations.addPortRange(admin, org, {
           fromPort: 30_000,
           toPort: 30_100,
         });
@@ -451,10 +435,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "replaces an organisation's port ranges at once, never stranding a published port",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const organisations = yield* Organisations;
+      withMain(function* ({ admin, org, units, organisations, project }) {
         const spans = (organisation: Access.Organisation) =>
           Arr.map(organisation.portRanges, (range) => [range.fromPort, range.toPort]);
         const setRanges = (ranges: ReadonlyArray<{ fromPort: number; toPort: number }>) =>
@@ -463,7 +444,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           );
         const conflict = (ranges: ReadonlyArray<{ fromPort: number; toPort: number }>) =>
           Effect.flip(setRanges(ranges));
-        const project = yield* projects.create(admin, org, { name: "main" });
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
 
         const whole = yield* setRanges([{ fromPort: 30_000, toPort: 30_099 }]);
@@ -569,11 +549,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "edits a published port in place, its domains still linked",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const organisations = yield* Organisations;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, units, organisations, project }) {
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
         const hub = yield* units.create(admin, project.id, { name: "hub", kind: "game" });
         yield* organisations.addPortRange(admin, org, { fromPort: 31_000, toPort: 31_010 });
@@ -636,11 +612,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "holds a running server's published ports until it stops",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const organisations = yield* Organisations;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, units, organisations, project }) {
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
         yield* organisations.addPortRange(admin, org, { fromPort: 31_000, toPort: 31_010 });
         const game = yield* units.addPort(admin, lobby.id, {
@@ -755,10 +727,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "never publishes the node's own port through a range that took it earlier",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, units, project }) {
         const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
         // Added while alloco listened elsewhere: `ALLOCO_PORT` moved into it since.
         const range = yield* Ids.make("rng");
@@ -792,8 +761,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
     it.effect(
       "refuses YAML no server could be made from, on create and on update alike",
       catalogTest(function* ({ admin }) {
-        const recipes = yield* Recipes;
-        const recipe = yield* recipes.create(admin, {
+        const recipe = yield* Recipes.create(admin, {
           slug: "game",
           name: "Game",
           yaml: RECIPE_YAML,
@@ -811,13 +779,13 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           ),
         ];
         for (const yaml of invalid) {
-          yield* refused(recipes.create(admin, { slug: "other", name: "Other", yaml }), "Invalid");
+          yield* refused(Recipes.create(admin, { slug: "other", name: "Other", yaml }), "Invalid");
           yield* refused(
-            recipes.update(admin, recipe.id, { yaml, revision: recipe.revision }),
+            Recipes.update(admin, recipe.id, { yaml, revision: recipe.revision }),
             "Invalid",
           );
         }
-        const listed = yield* recipes.list(admin);
+        const listed = yield* Recipes.list(admin);
         assert.deepStrictEqual(
           listed.value.map((each) => [each.slug, each.latestRevision.number, each.revision]),
           [["game", 1, 1]],
@@ -828,42 +796,41 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
     it.effect(
       "appends immutable revisions and refuses a delete while units use it",
       catalogTest(function* ({ admin, org }) {
-        const recipes = yield* Recipes;
         const projects = yield* Projects;
         const units = yield* Units;
-        const recipe = yield* recipes.create(admin, {
+        const recipe = yield* Recipes.create(admin, {
           slug: "mindustry",
           name: "Mindustry",
           yaml: RECIPE_YAML,
         });
         assert.strictEqual(recipe.latestRevision.number, 1);
-        const same = yield* recipes.update(admin, recipe.id, {
+        const same = yield* Recipes.update(admin, recipe.id, {
           yaml: RECIPE_YAML,
           revision: recipe.revision,
         });
         assert.strictEqual(same.latestRevision.id, recipe.latestRevision.id);
-        const next = yield* recipes.update(admin, recipe.id, {
+        const next = yield* Recipes.update(admin, recipe.id, {
           yaml: `${RECIPE_YAML}# 2\n`,
           revision: same.revision,
         });
         assert.strictEqual(next.latestRevision.number, 2);
         assert.notStrictEqual(next.latestRevision.hash, recipe.latestRevision.hash);
-        const renamed = yield* recipes.update(admin, recipe.id, {
+        const renamed = yield* Recipes.update(admin, recipe.id, {
           name: "Mindustry v7",
           revision: next.revision,
         });
-        yield* recipes.update(admin, recipe.id, {
+        yield* Recipes.update(admin, recipe.id, {
           yaml: `${RECIPE_YAML}# 3\n`,
           revision: renamed.revision,
         });
-        const first = yield* recipes.revisions(admin, recipe.id, { limit: 2 });
+        const first = yield* Recipes.revisions(admin, recipe.id, { limit: 2 });
         assert.deepStrictEqual(
           Arr.map(first.value.revisions, (revision) => revision.number),
           [3, 2],
         );
         assert.notProperty(first.value.revisions[0], "yaml", "a page leaves the YAML out");
         assert.strictEqual(first.value.nextBefore, first.value.revisions[1]?.id ?? null);
-        const rest = yield* recipes.revisions(admin, recipe.id, {
+        const rest = yield* Recipes.revisions(admin, recipe.id, {
           before: first.value.nextBefore ?? undefined,
           limit: 2,
         });
@@ -874,21 +841,21 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         assert.strictEqual(rest.value.nextBefore, null);
         const second = first.value.revisions[1];
         if (second === undefined) return assert.fail("expected revision #2");
-        const read = yield* recipes.revision(admin, recipe.id, second.id);
+        const read = yield* Recipes.revision(admin, recipe.id, second.id);
         assert.deepInclude(read.value, { number: 2, yaml: `${RECIPE_YAML}# 2\n` });
 
-        const other = yield* recipes.create(admin, {
+        const other = yield* Recipes.create(admin, {
           slug: "other",
           name: "Other",
           yaml: recipeYaml("ghcr.io/example/other:1"),
         });
-        yield* refused(recipes.revision(admin, other.id, second.id), "NotFound");
-        const foreign = yield* recipes.revisions(admin, other.id, {
+        yield* refused(Recipes.revision(admin, other.id, second.id), "NotFound");
+        const foreign = yield* Recipes.revisions(admin, other.id, {
           before: second.id,
           limit: 2,
         });
         assert.deepStrictEqual(foreign.value.revisions, [], "a foreign cursor reads nothing");
-        yield* recipes.delete(admin, other.id);
+        yield* Recipes.delete(admin, other.id);
 
         const project = yield* projects.create(admin, org, { name: "main" });
         const bob = yield* join(
@@ -898,26 +865,26 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           Access.OWNER_ROLE_ID,
         );
         yield* refused(
-          recipes.create(bob.principal, { slug: "x", name: "X", yaml: RECIPE_YAML }),
+          Recipes.create(bob.principal, { slug: "x", name: "X", yaml: RECIPE_YAML }),
           "Forbidden",
         );
-        const readable = yield* recipes.list(bob.principal);
+        const readable = yield* Recipes.list(bob.principal);
         assert.strictEqual(readable.value.length, 1);
         const lobby = yield* units.create(admin, project.id, {
           name: "lobby",
           kind: "game",
           recipeId: recipe.id,
         });
-        const inUse = yield* Effect.flip(recipes.delete(admin, recipe.id));
+        const inUse = yield* Effect.flip(Recipes.delete(admin, recipe.id));
         assert.strictEqual(
           inUse._tag === "Conflict" ? inUse.detail : inUse._tag,
           "1 unit still uses this recipe.",
         );
         yield* retire(lobby.id);
-        yield* recipes.delete(admin, recipe.id);
-        yield* refused(recipes.get(admin, recipe.id), "NotFound");
-        yield* refused(recipes.revisions(admin, recipe.id, { limit: 50 }), "NotFound");
-        yield* refused(recipes.revision(admin, recipe.id, second.id), "NotFound");
+        yield* Recipes.delete(admin, recipe.id);
+        yield* refused(Recipes.get(admin, recipe.id), "NotFound");
+        yield* refused(Recipes.revisions(admin, recipe.id, { limit: 50 }), "NotFound");
+        yield* refused(Recipes.revision(admin, recipe.id, second.id), "NotFound");
       }),
     );
   });
@@ -925,16 +892,14 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
   describe("catalog/Variables", () => {
     it.effect(
       "notifies server readers about project names and built-in overrides without sending values",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const project = yield* projects.create(admin, org, { name: "main" });
-        const unit = yield* (yield* Units).create(admin, project.id, {
+      withMain(function* ({ admin, projects, units, variables, project }) {
+        const unit = yield* units.create(admin, project.id, {
           name: "game",
           kind: "game",
         });
         const live = yield* (yield* EventBus).subscribe({});
         yield* projects.update(admin, project.id, { name: "primary", revision: project.revision });
-        yield* (yield* Variables).edit(admin, { kind: "project", id: project.id }, [
+        yield* variables.edit(admin, { kind: "project", id: project.id }, [
           { op: "set", key: "ALLOCO_PROJECT", kind: "secret", value: "private" },
         ]);
         const signals = yield* Queue.takeAll(live);
@@ -949,11 +914,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "seals secrets into scv_ versions and never reads them back",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const variables = yield* Variables;
+      withMain(function* ({ admin, org, variables, project }) {
         const secrets = yield* Secrets;
-        const project = yield* projects.create(admin, org, { name: "main" });
         const owner = { kind: "project", id: project.id } as const;
         const written = yield* variables.edit(admin, owner, [
           { op: "set", key: "MODE", kind: "value", value: "survival" },
@@ -1006,10 +968,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
   describe("catalog/ServerSecrets", () => {
     it.effect(
       "follows the secrets of a server and its project, and says which cannot be masked",
-      catalogTest(function* ({ admin, org }) {
-        const variables = yield* Variables;
-        const project = yield* (yield* Projects).create(admin, org, { name: "main" });
-        const unit = yield* (yield* Units).create(admin, project.id, {
+      withMain(function* ({ admin, units, variables, project }) {
+        const unit = yield* units.create(admin, project.id, {
           name: "game",
           kind: "game",
         });
@@ -1071,9 +1031,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "reads secrets again only when variables change or some could not be read, and forgets deleted servers",
-      catalogTest(function* ({ admin, org }) {
-        const units = yield* Units;
-        const project = yield* (yield* Projects).create(admin, org, { name: "main" });
+      withMain(function* ({ admin, units, variables, project }) {
         const make = (name: string) => units.create(admin, project.id, { name, kind: "game" });
         const readDb = yield* ReadDb;
         const secrets = yield* Secrets;
@@ -1108,7 +1066,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
         const own = { kind: "unit", id: plain.id } as const;
         isBroken = true;
-        yield* (yield* Variables).edit(admin, own, [
+        yield* variables.edit(admin, own, [
           { op: "set", key: "TOKEN", kind: "secret", value: "s3cr3t-value" },
         ]);
         yield* settled;
@@ -1130,11 +1088,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
   describe("catalog/Variables reveal", () => {
     it.effect(
       "reveals a secret to a person with secrets.manage, and records it",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const variables = yield* Variables;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, org, units, variables, project }) {
         const db = yield* units.create(admin, project.id, { name: "postgres", kind: "app" });
         const shared = { kind: "project", id: project.id } as const;
         const own = { kind: "unit", id: db.id } as const;
@@ -1181,11 +1135,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
     it.effect(
       "reveals to a token holding secrets.manage, and to no one holding less",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const variables = yield* Variables;
-        const project = yield* projects.create(admin, org, { name: "main" });
+      withMain(function* ({ admin, units, variables, project }) {
         const app = yield* units.create(admin, project.id, { name: "app", kind: "app" });
         const db = yield* units.create(admin, project.id, { name: "postgres", kind: "app" });
         const scope = Access.projectScope(project.id);

@@ -4,7 +4,7 @@
  * container if its admin socket becomes unresponsive, up to `MAX_ADMIN_RESTARTS` times in a row
  * before leaving it serving. Unmanaged when no image is configured.
  */
-import { FileMode, Ownership, type System } from "@alloco/contract";
+import { FileMode, Ownership, System } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import { MiB } from "@alloco/core/http/BoundedBody.ts";
@@ -40,7 +40,6 @@ import type * as Scope from "effect/Scope";
 import { CaddySync } from "./CaddySync.ts";
 import { GatewayRuntimeFailed } from "./DomainErrors.ts";
 import * as Identity from "./DomainIdentity.ts";
-import * as Limits from "./GatewayLimits.ts";
 import * as GatewayPorts from "./GatewayPorts.ts";
 import * as Restarts from "./GatewayRestarts.ts";
 
@@ -101,8 +100,8 @@ export interface Resources {
 }
 
 export const DEFAULT_RESOURCES: Resources = {
-  cpuMillis: Limits.CPU_MILLIS.fallback,
-  memoryBytes: Limits.MEMORY_MIB.fallback * MiB,
+  cpuMillis: System.DEFAULT_NODE_SETTINGS.gatewayCpuMillis,
+  memoryBytes: System.DEFAULT_NODE_SETTINGS.gatewayMemoryMib * MiB,
 };
 
 /** The container's limits from the node settings' `gatewayCpuMillis` and `gatewayMemoryMib`. */
@@ -299,7 +298,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
       restartsHeldSince: held,
     }));
 
-  const status: Shape["status"] = current.pipe(
+  const status = current.pipe(
     Effect.flatMap((found) =>
       found._tag === "None" ? absent("missing") : describe(found.value.id),
     ),
@@ -444,7 +443,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
    * Rearms held restarts. A gateway they were held on is restarted before this answers, so the
    * sync the caller follows with reaches the Caddy that came back, not the silent one going down.
    */
-  const ensureRunning: Shape["ensureRunning"] = locked((lease) =>
+  const ensureRunning = locked((lease) =>
     Effect.gen(function* () {
       const before = yield* Ref.getAndSet(adminRestarts, Restarts.armed);
       const attempt = Restarts.next(before, { _tag: "Sync" });
@@ -559,7 +558,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     }
   }).pipe(Effect.delay(RECHECK_EVERY), Loops.forever);
 
-  const keepRunning: Shape["keepRunning"] = Effect.gen(function* () {
+  const keepRunning = Effect.gen(function* () {
     yield* Queue.take(heals).pipe(
       Effect.andThen(heal),
       Effect.catchCause((cause) => Effect.logWarning("gateway container heal stopped", cause)),
@@ -570,7 +569,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     yield* Background.forkScoped(recheck);
   });
 
-  const observe: Shape["observe"] = Effect.gen(function* () {
+  const observe = Effect.gen(function* () {
     const looked = yield* current.pipe(
       Effect.flatMap((found) =>
         found._tag === "None"
@@ -603,7 +602,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     return { container: looked.container, current: looked.current, sync };
   });
 
-  const serving: Shape["serving"] = Effect.map(
+  const serving = Effect.map(
     observe,
     ({ container, current: runsCurrent, sync }) =>
       runsCurrent && container.state === "running" && sync.appliedRevision !== null,

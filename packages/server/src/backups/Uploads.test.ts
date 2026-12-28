@@ -29,7 +29,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 import { expectValue } from "#units/TestLifecycle.ts";
 
 import { restoreSteps } from "./BackupPlans.ts";
-import { Backups, layer as backupsLayer } from "./BackupService.ts";
+import { Backups, layer as backupsLayer } from "./Backups.ts";
 import {
   excludedBy,
   keyOf,

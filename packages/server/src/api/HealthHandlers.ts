@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 
 import { DiskRoom } from "#storage/DiskRoom.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
-import { NodeHealth } from "#system/NodeHealth.ts";
+import * as NodeHealth from "#system/NodeHealth.ts";
 import * as Readiness from "#units/UnitReadinessTracker.ts";
 
 import { asCaller } from "./HandlerContext.ts";
@@ -42,7 +42,8 @@ export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
       Effect.orDie,
     );
     const context = yield* Spans.services<Effect.Services<typeof Readiness.check>>();
-    const health = yield* NodeHealth;
+    const healthServices =
+      yield* Spans.services<Effect.Services<ReturnType<typeof NodeHealth.summary>>>();
     const diskRoom = yield* DiskRoom;
     const readiness = Readiness.check.pipe(Effect.provideContext(context));
     const capacity = Readiness.capacity.pipe(Effect.provideContext(context));
@@ -69,7 +70,9 @@ export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
         asCaller((principal) =>
           Effect.gen(function* () {
             // The credential is checked before anything is probed for it.
-            const { cursor, value: summary } = yield* problems(health.summary(principal));
+            const { cursor, value: summary } = yield* problems(
+              NodeHealth.summary(principal).pipe(Effect.provideContext(healthServices)),
+            );
             const checks = yield* readiness;
             const up = (name: (typeof checks)[number]["name"]) =>
               checks.some((check) => check.name === name && check.ready);

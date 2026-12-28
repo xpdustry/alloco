@@ -46,7 +46,6 @@ layer(TestStore.platform, { buildPerTest: true })("VolumeWatch", (it) => {
     onNode(
       ({ volume, directory }) =>
         Effect.gen(function* () {
-          const watch = yield* VolumeWatch.VolumeWatch;
           const control = yield* FakeHostControl;
           const host = yield* Host;
           const [row] = yield* CAP;
@@ -66,7 +65,7 @@ layer(TestStore.platform, { buildPerTest: true })("VolumeWatch", (it) => {
               ...(stopped ? { unmeasured: { reason: "depth", path: "d/d/d" } } : {}),
             });
             yield* host.invalidateDiskUsageCache(directory);
-            yield* watch.pass;
+            yield* VolumeWatch.pass;
             return yield* alerts;
           });
           const subject = `volume:${volume.id}`;
@@ -90,7 +89,7 @@ layer(TestStore.platform, { buildPerTest: true })("VolumeWatch", (it) => {
           assert.deepStrictEqual(hovering, open, "just under the limit does not flap");
           assert.deepStrictEqual(roomy, [[subject, 1, 0]]);
           assert.deepStrictEqual(files.at(-1), [subject, 1, 1]);
-        }).pipe(Effect.provide(VolumeWatch.layer)),
+        }),
       { softQuota: true },
     ),
   );

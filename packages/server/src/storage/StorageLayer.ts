@@ -2,11 +2,9 @@ import * as VolumeStartLocks from "@alloco/core/locks/VolumeStartLocks.ts";
 import * as Layer from "effect/Layer";
 
 import * as DiskRoom from "./DiskRoom.ts";
-import * as Compressions from "./files/FileCompressions.ts";
-import * as KeyPatches from "./KeyPatches.ts";
+import * as FileCompressions from "./files/FileCompressions.ts";
 import * as ManagedFiles from "./ManagedFiles.ts";
-import * as VolumeProvisioner from "./VolumeProvisioner.ts";
-import * as Volumes from "./VolumeService.ts";
+import * as Volumes from "./Volumes.ts";
 import * as VolumeWrites from "./VolumeWrites.ts";
 
 export interface Options {
@@ -17,14 +15,14 @@ export interface Options {
 }
 
 export const layer = (options: Options = {}) =>
-  Layer.mergeAll(VolumeProvisioner.layer, ManagedFiles.layer(options), KeyPatches.layer).pipe(
+  ManagedFiles.layer(options).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         Volumes.layer(options),
         VolumeWrites.layer,
         VolumeStartLocks.layer,
         DiskRoom.layer(options),
-        Compressions.layer,
+        FileCompressions.layer,
       ),
     ),
   );

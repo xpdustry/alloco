@@ -39,13 +39,49 @@ const readText = <E>(stream: Stream.Stream<Uint8Array, E>) =>
 
 const listDir = (path: string) => Effect.promise(() => NodeFSP.readdir(path));
 
-const local = (root: string): Destination => ({ kind: "local", root });
+const local = (root: string) => ({ kind: "local", root }) as const;
+
+const multipartBody = (fill: number) => {
+  const chunk = new Uint8Array(1024 * 1024).fill(fill);
+  const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
+  return {
+    bytes: parts * chunk.length,
+    stream: Stream.fromIterable(Arr.makeBy(parts, () => chunk)),
+  };
+};
+
+const withStore = <A, Y extends Effect.Effect<unknown, unknown, unknown>>(
+  layerUsed: Layer.Layer<BackupStore>,
+  body: (backups: BackupStore["Service"]) => Generator<Y, A, unknown>,
+) =>
+  Effect.flatMap(BackupStore, (backups) => Effect.gen(() => body(backups))).pipe(
+    Effect.scoped,
+    Effect.provide(layerUsed),
+  );
+
+const withLocal = <A, Y extends Effect.Effect<unknown, unknown, unknown>>(
+  body: (backups: BackupStore["Service"], root: string) => Generator<Y, A, unknown>,
+) =>
+  withStore(store, function* (backups) {
+    const root = yield* tempRoot;
+    return yield* Effect.gen(() => body(backups, root));
+  });
+
+const withS3 = <A, Y extends Effect.Effect<unknown, unknown, unknown>>(
+  body: (backups: BackupStore["Service"], stub: Stub) => Generator<Y, A, unknown>,
+) =>
+  withStore(store, function* (backups) {
+    const stub = yield* stubServer;
+    return yield* Effect.gen(() => body(backups, stub));
+  });
+
+const withBounded = <A, Y extends Effect.Effect<unknown, unknown, unknown>>(
+  body: (backups: BackupStore["Service"]) => Generator<Y, A, unknown>,
+) => withStore(bounded, body);
 
 describe("LocalStore", () => {
   it.effect("sweeps what a put killed mid-way staged, never what a live put writes", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
-      const backups = yield* BackupStore;
+    withLocal(function* (backups, root) {
       const moduleUrl = new URL("./LocalStore.ts", import.meta.url).href;
       // However long the child takes to load and kill itself: the row's own timeout is the bound.
       const signal = yield* Effect.callback<string | null | undefined>((resume) => {
@@ -103,13 +139,11 @@ describe("LocalStore", () => {
       assert.deepStrictEqual(entries3, ["bak_2.tar"]);
       const swept2 = yield* backups.sweepStaging(local(root), () => false);
       assert.deepStrictEqual(swept2, []);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("writes, reads back, lists and removes an object", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
-      const backups = yield* BackupStore;
+    withLocal(function* (backups, root) {
       const body = encoder.encode("volume contents");
       const written = yield* backups.put(local(root), "vol_a/bak_1.tar", body, sha256Hex(body));
       assert.deepStrictEqual(written, { bytes: body.length, sha256: sha256Hex(body) });
@@ -131,13 +165,11 @@ describe("LocalStore", () => {
         .get(local(root), "vol_a/bak_1.tar")
         .pipe(Stream.runDrain, Effect.flip);
       assert.strictEqual(missing._tag, "BackupNotFound");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("leaves nothing behind when the streamed SHA-256 does not match", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
-      const backups = yield* BackupStore;
+    withLocal(function* (backups, root) {
       const failure = yield* Effect.flip(
         backups.put(
           local(root),
@@ -149,13 +181,11 @@ describe("LocalStore", () => {
       assert.strictEqual(failure._tag, "BackupCorrupt");
       const left = yield* listDir(`${root}/vol_a`);
       assert.deepStrictEqual(left, []);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("names a failed write by its key, never the descriptor path it went through", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
-      const backups = yield* BackupStore;
+    withLocal(function* (backups, root) {
       // A directory where the archive lands: its rename fails for root too, naming both paths.
       yield* Effect.promise(() =>
         NodeFSP.mkdir(`${root}/vol_1/bak_1.tar/held`, { recursive: true }),
@@ -168,16 +198,14 @@ describe("LocalStore", () => {
       assert.include(failure.message, "EISDIR");
       assert.notInclude(failure.message, "/proc/self/fd");
       assert.notInclude(failure.message, ".tmp");
-      const left = yield* Effect.promise(() => NodeFSP.readdir(`${root}/vol_1`));
+      const left = yield* listDir(`${root}/vol_1`);
       assert.deepStrictEqual(left, ["bak_1.tar"]);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("refuses keys that leave the root, and symlinks below it", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
+    withLocal(function* (backups, root) {
       const outside = yield* tempRoot;
-      const backups = yield* BackupStore;
       const body = encoder.encode("x");
       const refusals = yield* Effect.forEach(
         ["../escape.tar", "/etc/passwd", "a/../../b", "a//b", "./a", "", "a/.."],
@@ -209,14 +237,12 @@ describe("LocalStore", () => {
       assert.strictEqual(directory._tag, "BackupDestinationInvalid");
       const relative = yield* Effect.flip(backups.put(local("relative/root"), "a.tar", body));
       assert.strictEqual(relative._tag, "BackupDestinationInvalid");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("never reaches through a directory swapped for a symlink", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
+    withLocal(function* (backups, root) {
       const outside = yield* tempRoot;
-      const backups = yield* BackupStore;
       yield* backups.put(local(root), "vol_a/bak.tar", encoder.encode("inside"));
       yield* Effect.promise(() => NodeFSP.writeFile(`${outside}/bak.tar`, "outside"));
       yield* Effect.promise(() => NodeFSP.rm(`${root}/vol_a`, { recursive: true }));
@@ -237,14 +263,12 @@ describe("LocalStore", () => {
       yield* Effect.promise(() => NodeFSP.symlink(outside, linkedRoot));
       const rooted = yield* Effect.flip(backups.head(local(linkedRoot), "bak.tar"));
       assert.strictEqual(rooted._tag, "BackupDestinationInvalid");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.live("follows a file from before it exists to the end its writer says it has", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
-      const backups = yield* BackupStore;
-      const destination = { kind: "local", root } as const;
+    withLocal(function* (backups, root) {
+      const destination = local(root);
       const looked = yield* Deferred.make<void>();
       const finished = yield* Deferred.make<void>();
       const whole = yield* Deferred.make<void>();
@@ -285,24 +309,20 @@ describe("LocalStore", () => {
         Effect.flip,
       );
       assert.include(cut.message, "cut short");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("finds an object changed after it was written", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
-      const backups = yield* BackupStore;
+    withLocal(function* (backups, root) {
       const written = yield* backups.put(local(root), "bak.tar", encoder.encode("original"));
       yield* Effect.promise(() => NodeFSP.writeFile(`${root}/bak.tar`, "tampered"));
       const failure = yield* Effect.flip(backups.verify(local(root), "bak.tar", written));
       assert.strictEqual(failure._tag, "BackupCorrupt");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("lists many sibling directories without accumulating open descriptors", () =>
-    Effect.gen(function* () {
-      const root = yield* tempRoot;
-      const backups = yield* BackupStore;
+    withLocal(function* (backups, root) {
       const count = 80;
       yield* Effect.forEach(
         Arr.range(0, count - 1),
@@ -320,7 +340,7 @@ describe("LocalStore", () => {
       assert.strictEqual(listed.length, count);
       assert.strictEqual(listed[0]?.key, "vol_000/bak.tar");
       assert.strictEqual(listed.at(-1)?.key, "vol_079/bak.tar");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 });
 
@@ -355,9 +375,7 @@ const heldUpload = Effect.fn("BackupStoreTest.heldUpload")(function* (
 
 describe("S3Store", () => {
   it.effect("keeps the same object name separate for nodes using different prefixes", () =>
-    Effect.gen(function* () {
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
+    withS3(function* (backups, stub) {
       const fromA = s3(stub);
       const fromB = s3(stub, { prefix: "node-b" });
       yield* backups.put(fromA, "vol_a/bak_1.tar", encoder.encode("first node"));
@@ -367,13 +385,11 @@ describe("S3Store", () => {
       assert.deepStrictEqual(listed, []);
       const text = yield* readText(backups.get(fromB, "vol_a/bak_1.tar"));
       assert.strictEqual(text, "second node");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("round-trips a small object through a signed PUT", () =>
-    Effect.gen(function* () {
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
+    withS3(function* (backups, stub) {
       const body = encoder.encode("small archive");
       const written = yield* backups.put(s3(stub), "vol_a/bak_1.tar", body, sha256Hex(body));
       assert.strictEqual(written.sha256, sha256Hex(body));
@@ -396,18 +412,14 @@ describe("S3Store", () => {
         .get(s3(stub), "vol_a/bak_1.tar")
         .pipe(Stream.runDrain, Effect.flip);
       assert.strictEqual(missing._tag, "BackupNotFound");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("streams a body larger than one part as a multipart upload", () =>
-    Effect.gen(function* () {
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
-      const chunk = new Uint8Array(1024 * 1024).fill(7);
-      const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
-      const body = Stream.fromIterable(Arr.makeBy(parts, () => chunk));
-      const written = yield* backups.put(s3(stub), "big.tar", body);
-      assert.strictEqual(written.bytes, parts * chunk.length);
+    withS3(function* (backups, stub) {
+      const body = multipartBody(7);
+      const written = yield* backups.put(s3(stub), "big.tar", body.stream);
+      assert.strictEqual(written.bytes, body.bytes);
       // The parts go out side by side and arrive in any order.
       const seen = Arr.map(stub.requests, (line) => line.replace(/uploadId=[^&]+/u, "uploadId=*"));
       assert.deepStrictEqual(
@@ -420,54 +432,36 @@ describe("S3Store", () => {
         ],
       );
       yield* backups.verify(s3(stub), "big.tar", written);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("verifies an upload with one HEAD, never downloading it again", () =>
-    Effect.gen(function* () {
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
-      const chunk = new Uint8Array(1024 * 1024).fill(5);
-      const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
-      const written = yield* backups.put(
-        s3(stub),
-        "vol_a/bak_1.tar.zst",
-        Stream.fromIterable(Arr.makeBy(parts, () => chunk)),
-      );
+    withS3(function* (backups, stub) {
+      const written = yield* backups.put(s3(stub), "vol_a/bak_1.tar.zst", multipartBody(5).stream);
       assert.match(written.etag ?? "", /^"[0-9a-f]{32}-2"$/u);
       stub.requests.length = 0;
       yield* backups.verify(s3(stub), "vol_a/bak_1.tar.zst", written);
       assert.deepStrictEqual(stub.requests, ["HEAD node-a/vol_a/bak_1.tar.zst"]);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("verifies a multipart upload however the store quoted its completed ETag", () =>
-    Effect.gen(function* () {
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
-      const chunk = new Uint8Array(1024 * 1024).fill(3);
-      const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
+    withS3(function* (backups, stub) {
       for (const tag of ["decimal", "hex", "bare"] as const) {
         stub.completed.tag = tag;
         const key = `vol_a/bak_${tag}.tar.zst`;
-        const written = yield* backups.put(
-          s3(stub),
-          key,
-          Stream.fromIterable(Arr.makeBy(parts, () => chunk)),
-        );
+        const written = yield* backups.put(s3(stub), key, multipartBody(3).stream);
         assert.match(
           written.etag ?? "",
           tag === "bare" ? /^[0-9a-f]{32}-2$/u : /^"[0-9a-f]{32}-2"$/u,
         );
         yield* backups.verify(s3(stub), key, written);
       }
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("finds an S3 object replaced, cut short or gone after it was written", () =>
-    Effect.gen(function* () {
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
+    withS3(function* (backups, stub) {
       const key = "vol_a/bak_1.tar.zst";
       const written = yield* backups.put(s3(stub), key, encoder.encode("original"));
       const failureWith = (bytes: Uint8Array | undefined) => {
@@ -482,23 +476,20 @@ describe("S3Store", () => {
       assert.strictEqual(short._tag, "BackupCorrupt");
       const gone = yield* failureWith(undefined);
       assert.strictEqual(gone._tag, "BackupNotFound");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("aborts only an upload this node owns that no upload could still be running", () =>
-    Effect.gen(function* () {
-      const day = 24 * 60 * 60 * 1000;
-      yield* TestClock.setTime(10 * day);
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
+    withS3(function* (backups, stub) {
+      yield* TestClock.setTime(10 * DAY);
       const { live, finish } = yield* heldUpload(stub);
-      const old = 7 * day;
+      const old = 7 * DAY;
       const upload = (key: string, initiated: number) => ({ key, initiated, parts: new Map() });
       // A crashed process of this node began one three days ago; one began just now may be
       // another process's; one this node has no record of, another node's on the same prefix;
       // then one under a nested prefix, and one of another node's prefix.
       stub.uploads.set("crashed", upload("node-a/vol_a/bak_9.tar", old));
-      stub.uploads.set("recent", upload("node-a/vol_a/bak_8.tar", 10 * day));
+      stub.uploads.set("recent", upload("node-a/vol_a/bak_8.tar", 10 * DAY));
       stub.uploads.set("unknown", upload("node-a/vol_a/bak_7.tar", old));
       stub.uploads.set("nested", upload("node-a/offsite/vol_a/bak_9.tar", old));
       stub.uploads.set("theirs", upload("node-b/vol_a/bak_9.tar", old));
@@ -515,48 +506,40 @@ describe("S3Store", () => {
       yield* finish;
       const written = yield* Fiber.join(live);
       yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect(
     "spares an upload this process still writes, however long ago the bucket says it began",
     () =>
-      Effect.gen(function* () {
-        const day = 24 * 60 * 60 * 1000;
-        yield* TestClock.setTime(10 * day);
-        const stub = yield* stubServer;
-        const backups = yield* BackupStore;
+      withS3(function* (backups, stub) {
+        yield* TestClock.setTime(10 * DAY);
         const { live, finish } = yield* heldUpload(stub);
         // The bucket's clock runs days behind this node's (or the node's was set forward): the
         // upload under way reads as begun long before any upload may still run.
         for (const [id, upload] of stub.uploads) {
-          stub.uploads.set(id, { ...upload, initiated: 3 * day });
+          stub.uploads.set(id, { ...upload, initiated: 3 * DAY });
         }
         const swept = yield* backups.sweepStaging(s3(stub), () => true);
         assert.deepStrictEqual(swept, [], "the sweep aborted an upload this process still writes");
         yield* finish;
         const written = yield* Fiber.join(live);
         yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written);
-      }).pipe(Effect.scoped, Effect.provide(store)),
+      }),
   );
 
   it.effect("never aborts an upload the bucket lists without saying when it began", () =>
-    Effect.gen(function* () {
-      const day = 24 * 60 * 60 * 1000;
-      yield* TestClock.setTime(10 * day);
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
+    withS3(function* (backups, stub) {
+      yield* TestClock.setTime(10 * DAY);
       stub.uploads.set("undated", { key: "node-a/vol_a/bak_9.tar", parts: new Map() });
       const swept = yield* backups.sweepStaging(s3(stub), () => true);
       assert.deepStrictEqual(swept, []);
       assert.deepStrictEqual([...stub.uploads.keys()], ["undated"]);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect("spares a live upload under a prefix an enclosing destination sweeps", () =>
-    Effect.gen(function* () {
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
+    withS3(function* (backups, stub) {
       // Two policies on one bucket, one at its root and one under "offsite", each with a backup
       // of the same volume: the root's sweep reads the nested upload as "offsite/vol_a/…".
       const inner = s3(stub, { prefix: "offsite" });
@@ -567,13 +550,13 @@ describe("S3Store", () => {
       yield* finish;
       const written = yield* Fiber.join(live).pipe(Effect.result);
       assert.isTrue(written._tag === "Success", "the live upload failed");
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.effect(
     "says an upload aborted under a live put was aborted, not that the bucket is gone",
     () =>
-      Effect.gen(function* () {
+      withStore(store, function* () {
         const received = yield* Deferred.make<void>();
         const stub = yield* stubServerWith((call, answer) =>
           Effect.tap(answer, () =>
@@ -590,13 +573,11 @@ describe("S3Store", () => {
           failed.message,
           "backup store put vol_a/bak_1.tar: the multipart upload was aborted before it finished",
         );
-      }).pipe(Effect.scoped, Effect.provide(store)),
+      }),
   );
 
   it.effect("fails on a bad signature or a missing bucket, writing nothing", () =>
-    Effect.gen(function* () {
-      const stub = yield* stubServer;
-      const backups = yield* BackupStore;
+    withS3(function* (backups, stub) {
       const forged = s3(stub, {
         credentials: { ...CREDENTIALS, secretAccessKey: Redacted.make("wrong") },
       });
@@ -609,7 +590,7 @@ describe("S3Store", () => {
       const escape = yield* Effect.flip(backups.put(s3(stub), "../a.tar", encoder.encode("x")));
       assert.strictEqual(escape._tag, "BackupDestinationInvalid");
       assert.strictEqual(stub.objects.size, 0);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 });
 
@@ -652,40 +633,37 @@ const bounded = layerWith(
 
 describe("S3Store bounds", () => {
   it.live("fails a request the bucket never answers", () =>
-    Effect.gen(function* () {
+    withBounded(function* (backups) {
       let asked = 0;
       const destination = yield* hostileServer(() => {
         asked += 1;
       });
-      const backups = yield* BackupStore;
       const failure = yield* Effect.flip(backups.head(destination, "a.tar"));
       assert.strictEqual(failure._tag, "BackupStoreError");
       assert.include(failure.message, "did not answer");
       // However many attempts are allowed: a silent bucket gets two.
       assert.strictEqual(asked, 2);
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 
   it.live("fails a download that stalls mid-body instead of ending it short", () =>
-    Effect.gen(function* () {
+    withBounded(function* (backups) {
       const destination = yield* hostileServer((_, response) => {
         response.writeHead(200, { "content-length": "100" });
         response.write("partial");
       });
-      const backups = yield* BackupStore;
       const failure = yield* backups.get(destination, "a.tar").pipe(Stream.runDrain, Effect.flip);
       assert.strictEqual(failure._tag, "BackupStoreError");
       assert.include(failure.message, "stalled");
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 
   it.live("refuses an oversized listing and keeps only the head of an error body", () =>
-    Effect.gen(function* () {
+    withBounded(function* (backups) {
       const listing = yield* hostileServer((_, response) => {
         response.writeHead(200);
         response.end(`<ListBucketResult>${"x".repeat(5000)}</ListBucketResult>`);
       });
-      const backups = yield* BackupStore;
       const tooBig = yield* Effect.flip(backups.list(listing));
       assert.include(tooBig.message, "larger than 1000 bytes");
       const erroring = yield* hostileServer((_, response) => {
@@ -695,7 +673,7 @@ describe("S3Store bounds", () => {
       const failure = yield* Effect.flip(backups.remove(erroring, "a.tar"));
       assert.strictEqual(failure._tag, "BackupStoreError");
       assert.isTrue(failure._tag === "BackupStoreError" && failure.detail === "HTTP 500");
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 });
 
@@ -714,16 +692,15 @@ describe("S3Store answers cut short", () => {
     ["that says it goes on, but not where", page("<IsTruncated>true</IsTruncated>")],
     ["that is another page altogether", "<html><body>Welcome</body></html>"],
   ])("never takes a listing %s for all there is", ([, body]) =>
-    Effect.gen(function* () {
+    withBounded(function* (backups) {
       const destination = yield* hostileServer((_, response) => response.end(body));
-      const backups = yield* BackupStore;
       const failure = yield* Effect.flip(backups.list(destination));
       assert.strictEqual(failure._tag, "BackupStoreError");
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 
   it.live("asks again when the connection drops inside an answer", () =>
-    Effect.gen(function* () {
+    withBounded(function* (backups) {
       let asked = 0;
       const destination = yield* hostileServer((_, response) => {
         asked += 1;
@@ -734,28 +711,26 @@ describe("S3Store answers cut short", () => {
         response.writeHead(200, { "content-length": "1000" });
         response.write("<ListBucketResult>", () => response.destroy());
       });
-      const backups = yield* BackupStore;
       const listed = yield* backups.list(destination);
       assert.deepStrictEqual(listed, [{ key: "a.tar", bytes: 1 }]);
       assert.strictEqual(asked, 2);
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 
   it.live("gives up on an upload listing that never advances", () =>
-    Effect.gen(function* () {
+    withBounded(function* (backups) {
       const destination = yield* hostileServer((_, response) =>
         response.end(
           "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>k</NextKeyMarker><NextUploadIdMarker>u</NextUploadIdMarker></ListMultipartUploadsResult>",
         ),
       );
-      const backups = yield* BackupStore;
       const failure = yield* Effect.flip(backups.sweepStaging(destination, () => true));
       assert.include(failure.message, "never finished its listing");
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 
   it.live("never aborts an upload outside its prefix, or without a date it can read", () =>
-    Effect.gen(function* () {
+    withBounded(function* (backups) {
       const asked: Array<string> = [];
       const upload = (key: string, initiated: string) =>
         `<Upload><Key>${key}</Key><UploadId>id</UploadId><Initiated>${initiated}</Initiated></Upload>`;
@@ -765,31 +740,29 @@ describe("S3Store answers cut short", () => {
           `<ListMultipartUploadsResult>${upload("node-b/x", "2020-01-01T00:00:00.000Z")}${upload("node-a/x", "someday")}</ListMultipartUploadsResult>`,
         );
       });
-      const backups = yield* BackupStore;
       yield* Effect.exit(backups.sweepStaging(destination, () => true));
       assert.notInclude(asked, "DELETE");
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 
   it.live("does not ask again for what the bucket says it cannot do", () =>
-    Effect.gen(function* () {
+    withBounded(function* (backups) {
       let asked = 0;
       const destination = yield* hostileServer((_, response) => {
         asked += 1;
         response.writeHead(501);
         response.end();
       });
-      const backups = yield* BackupStore;
       const failure = yield* Effect.flip(backups.head(destination, "a.tar"));
       assert.include(failure.message, "HTTP 501");
       assert.strictEqual(asked, 1);
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 });
 
 describe("S3Store error bodies", () => {
   it.live("sweeps a multipart upload whose abort was refused once credentials work again", () =>
-    Effect.gen(function* () {
+    withStore(store, function* (backups) {
       const pending = new Map<string, number>();
       let uploadCount = 0;
       let revoked = false;
@@ -834,7 +807,6 @@ describe("S3Store error bodies", () => {
           response.end("<CompleteMultipartUploadResult/>");
         }
       });
-      const backups = yield* BackupStore;
       const bytes = new Uint8Array(S3Store.PART_BYTES + 1);
       const failed = yield* Effect.flip(backups.put(destination, "a.tar", bytes));
       assert.strictEqual(failed._tag, "BackupStoreError");
@@ -847,12 +819,11 @@ describe("S3Store error bodies", () => {
       assert.strictEqual(pending.size, 0, "the failed upload still occupies bucket storage");
       assert.strictEqual((yield* backups.put(destination, "a.tar", bytes)).bytes, bytes.length);
       assert.strictEqual(pending.size, 0);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.live("keeps S3's code and message, never the rest of what the endpoint answered", () =>
-    Effect.gen(function* () {
-      const backups = yield* BackupStore;
+    withStore(store, function* (backups) {
       const page = yield* hostileServer((_, response) => {
         response.writeHead(403, { "content-type": "text/html" });
         response.end("<html>internal admin page: token=hunter2</html>");
@@ -870,12 +841,11 @@ describe("S3Store error bodies", () => {
         fromS3.message,
         "backup store delete a.tar: AccessDeniedException: Access & denied",
       );
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }),
   );
 
   it.live("reports a completion that answers 200 with an error by its code alone", () =>
-    Effect.gen(function* () {
-      const backups = yield* BackupStore;
+    withBounded(function* (backups) {
       const destination = yield* hostileServer((request, response) => {
         const url = new URL(request.url ?? "/", "http://stub");
         if (url.searchParams.has("uploads")) {
@@ -896,15 +866,13 @@ describe("S3Store error bodies", () => {
           response.end();
         }
       });
-      const chunk = new Uint8Array(1024 * 1024).fill(1);
-      const body = Stream.fromIterable(
-        Arr.makeBy(Math.ceil(S3Store.PART_BYTES / chunk.length) + 1, () => chunk),
+      const failure = yield* Effect.flip(
+        backups.put(destination, "big.tar", multipartBody(1).stream),
       );
-      const failure = yield* Effect.flip(backups.put(destination, "big.tar", body));
       assert.isTrue(
         failure._tag === "BackupStoreError" && failure.detail === "InternalError: retry",
       );
-    }).pipe(Effect.scoped, Effect.provide(bounded)),
+    }),
   );
 });
 

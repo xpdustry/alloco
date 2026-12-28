@@ -1,7 +1,6 @@
-import { Catalog } from "@alloco/contract";
+import { BUILDER_IMAGE, Catalog } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import type { EngineError, EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import type { EngineInfo, EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import { hasPublicIpv6, type NodeProbe as HostProbe } from "@alloco/runtime/host/HostResults.ts";
@@ -19,7 +18,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
 import * as BuildObjects from "#builds/BuildObjects.ts";
@@ -29,12 +28,11 @@ import * as GatewayPorts from "#domains/GatewayPorts.ts";
 import type { OverlayStatus } from "#domains/GatewayStatus.ts";
 import { DEFAULT_MANAGED_DIR } from "#storage/ManagedFiles.ts";
 import { DEFAULT_VOLUMES_DIR } from "#storage/VolumeRows.ts";
-import type { CommitFailure } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
-import { EnginePhase } from "#units/EnginePhase.ts";
+import { EngineAvailability } from "#units/EngineAvailability.ts";
 import { ImageCollector, type ImageSpace, imageSpaceCheck } from "#units/ImageCollector.ts";
 import {
   type Escaped,
@@ -45,7 +43,6 @@ import {
 } from "#units/LostVolumes.ts";
 
 import { type OrganisationBudgets, organisationBudgets, readBudgets } from "./BudgetChecks.ts";
-import { builderCheck } from "./EngineChecks.ts";
 import {
   type ForeignGateway,
   gatewayPorts,
@@ -79,30 +76,22 @@ import {
 import { type SeccompGuardVerdict, seccomp, makeSeccompGuard } from "./SeccompGuard.ts";
 import * as StorageUses from "./StorageUses.ts";
 
-type ProbeFailure = EngineOffline | EngineError;
-
-interface Shape {
-  /** Runs all probes and persists the health report (called on startup, engine-back, and schedule). */
-  readonly runSystem: Effect.Effect<Catalog.NodeHealthReport, ProbeFailure | CommitFailure>;
-  /** Marks all stored health verdicts `unknown` when the engine stops answering. */
-  readonly engineDown: (at: number) => Effect.Effect<void, CommitFailure>;
-  /**
-   * Re-runs probes on demand (`Check again` in Node Health). Nothing is probed for a caller who
-   * is refused.
-   */
-  readonly recheck: (
-    principal: Principal,
-  ) => Effect.Effect<Catalog.NodeHealthReport, RunFailure | ProbeFailure>;
-  /**
-   * Records why the engine's recovery failed, or `None` once it finished. A new reason is stored at
-   * once, because a pass whose recovery failed runs no health checks.
-   */
-  readonly recoveryFailure: (reason: Option.Option<string>) => Effect.Effect<void, CommitFailure>;
-  /** Takes the volumes whose files escape their disk limits, and reports them from now on. */
-  readonly reportEscaped: (escaped: ReadonlyArray<Escaped>) => Effect.Effect<void>;
-}
-
-export class NodeProbe extends Context.Service<NodeProbe, Shape>()("alloco/system/NodeProbe") {}
+const builderCheck = (builder: Probe): Check => ({
+  id: "builder",
+  status: builder.usable ? "pass" : "degraded",
+  title: builder.usable ? "Git builds" : "Git builds are off",
+  found: builder.detail,
+  effect: builder.usable
+    ? "Git builds can run in rootless BuildKit."
+    : "Servers that run an image are not affected.",
+  fix: builder.usable
+    ? null
+    : [
+        {
+          text: `Set ALLOCO_BUILDER_IMAGE to a rootless BuildKit image (${BUILDER_IMAGE}), and let unprivileged processes create user namespaces on the host.`,
+        },
+      ],
+});
 
 const recoveryCheck = (reason: string): Check => ({
   id: "engine-recovery",
@@ -234,7 +223,7 @@ const make = Effect.fn("NodeProbe.make")(function* (
   const buildKit = yield* BuildKit;
   const quotaGuard = yield* QuotaGuard;
   const images = yield* ImageCollector;
-  const phase = yield* EnginePhase;
+  const phase = yield* EngineAvailability;
   const pool = yield* AddressPool.AddressPool;
   const { findOrphans } = yield* makeOwnedObjects;
   const { findForeignGateways } = yield* makeGatewayChecks;
@@ -383,9 +372,8 @@ const make = Effect.fn("NodeProbe.make")(function* (
     return saved;
   });
 
-  const runSystem: Shape["runSystem"] = Effect.flatMap(probe, ({ report, now }) =>
-    store(report, now),
-  );
+  /** Runs all probes and persists the health report (called on startup, engine-back, and schedule). */
+  const runSystem = Effect.flatMap(probe, ({ report, now }) => store(report, now));
 
   const stored = readDb
     .read(
@@ -397,23 +385,28 @@ const make = Effect.fn("NodeProbe.make")(function* (
     )
     .pipe(Effect.orElseSucceed(() => Option.none()));
 
-  const recoveryFailure: Shape["recoveryFailure"] = Effect.fn("NodeProbe.recoveryFailure")(
-    function* (reason) {
-      const before = yield* Ref.getAndSet(recovery, reason);
-      if (Option.isNone(reason) || Option.getOrNull(before) === reason.value) return;
-      const now = yield* Clock.currentTimeMillis;
-      const last = yield* stored;
-      const kept = Option.match(last, {
-        onNone: () => [],
-        onSome: ({ health_checks_json }) =>
-          Arr.filter(health_checks_json, ({ id }) => id !== "engine-recovery"),
-      });
-      const failed = { ...recoveryCheck(reason.value), ranAt: DateTime.makeUnsafe(now) };
-      yield* store({ checks: [...kept, failed] }, now).pipe(Effect.asVoid);
-    },
-  );
+  /**
+   * Records why the engine's recovery failed, or `None` once it finished. A new reason is stored at
+   * once, because a pass whose recovery failed runs no health checks.
+   */
+  const recoveryFailure = Effect.fn("NodeProbe.recoveryFailure")(function* (
+    reason: Option.Option<string>,
+  ) {
+    const before = yield* Ref.getAndSet(recovery, reason);
+    if (Option.isNone(reason) || Option.getOrNull(before) === reason.value) return;
+    const now = yield* Clock.currentTimeMillis;
+    const last = yield* stored;
+    const kept = Option.match(last, {
+      onNone: () => [],
+      onSome: ({ health_checks_json }) =>
+        Arr.filter(health_checks_json, ({ id }) => id !== "engine-recovery"),
+    });
+    const failed = { ...recoveryCheck(reason.value), ranAt: DateTime.makeUnsafe(now) };
+    yield* store({ checks: [...kept, failed] }, now).pipe(Effect.asVoid);
+  });
 
-  const engineDown: Shape["engineDown"] = Effect.fn("NodeProbe.engineDown")(function* (at) {
+  /** Marks all stored health verdicts `unknown` when the engine stops answering. */
+  const engineDown = Effect.fn("NodeProbe.engineDown")(function* (at: number) {
     const checks = yield* stored;
     if (Option.isNone(checks)) return;
     const why = `The engine stopped answering at ${DateTime.formatIso(DateTime.makeUnsafe(at))}.`;
@@ -421,8 +414,11 @@ const make = Effect.fn("NodeProbe.make")(function* (
     yield* store({ checks: unknown }, at).pipe(Effect.asVoid);
   });
 
-  /** Authorizes the caller before probing the engine and the disk. */
-  const recheck: Shape["recheck"] = (principal) =>
+  /**
+   * Re-runs probes on demand (`Check again` in Node Health). Nothing is probed for a caller who
+   * is refused.
+   */
+  const recheck = (principal: Principal) =>
     authorizer
       .authorize(principal, "node.settings.update", {})
       .pipe(
@@ -443,14 +439,20 @@ const make = Effect.fn("NodeProbe.make")(function* (
       ),
     ),
   );
-  return NodeProbe.of({
+  return {
     runSystem,
     engineDown,
     recheck,
     recoveryFailure,
-    reportEscaped: (escaped) => Ref.set(lastEscaped, Option.some(escaped)),
-  });
+    /** Takes the volumes whose files escape their disk limits, and reports them from now on. */
+    reportEscaped: (escaped: ReadonlyArray<Escaped>) => Ref.set(lastEscaped, Option.some(escaped)),
+  };
 });
+
+export class NodeProbe extends Context.Service<
+  NodeProbe,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/system/NodeProbe") {}
 
 export const layer = (options: Options = {}) =>
   Layer.unwrap(

@@ -11,9 +11,9 @@ import * as Result from "effect/Result";
 import { TestClock } from "effect/testing";
 
 import { join, refusal, select } from "#access/TestAccess.ts";
-import { Integrations } from "#catalog/IntegrationService.ts";
+import { Integrations } from "#catalog/Integrations.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Units } from "#catalog/Units.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { installationId, ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -21,7 +21,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import { CaddySync } from "./CaddySync.ts";
 import { DnsRecords } from "./DnsRecords.ts";
-import { Domains } from "./DomainService.ts";
+import { Domains } from "./Domains.ts";
 import * as FakeCloudflareDns from "./FakeCloudflareDns.ts";
 
 type Scene = TestCatalog.Scene;

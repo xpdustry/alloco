@@ -48,7 +48,7 @@ import * as BuildLifecycle from "./BuildLifecycle.ts";
 import { BuildLogs } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
 import * as BuildRows from "./BuildRows.ts";
-import * as FetchScript from "./FetchScript.ts";
+import * as FetchScript from "./GitFetch.ts";
 import { RegistryAuths } from "./RegistryAuths.ts";
 
 const BUILD_STEPS = OperationSteps.BUILD;
@@ -198,19 +198,13 @@ const credentialOf = (row: BuildRows.Row) =>
       });
 
 const budgetDetail = (error: {
-  readonly resource: "cpu" | "memory";
+  readonly resource: "cpu" | "memory" | "disk";
   readonly requested: number;
   readonly available: number;
 }) =>
   error.resource === "cpu"
     ? `The organisation has ${error.available} millicores of CPU left, and a build takes ${error.requested}.`
     : `The organisation has ${Math.floor(error.available / 1024 ** 2)} MiB of memory left, and a build takes ${Math.floor(error.requested / 1024 ** 2)} MiB.`;
-
-interface Shape {
-  readonly steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]>;
-}
-
-export class BuildSteps extends Context.Service<BuildSteps, Shape>()("alloco/builds/BuildSteps") {}
 
 const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   const engine = yield* Engine;
@@ -820,7 +814,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     }),
   });
 
-  return BuildSteps.of({
+  return {
     steps: {
       [BUILD_STEPS.turn]: turn,
       [BUILD_STEPS.prepare]: prepare,
@@ -829,8 +823,13 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       [BUILD_STEPS.cleanup]: cleanup,
       [BUILD_STEPS.clearCache]: clearCache,
     },
-  });
+  };
 });
+
+export class BuildSteps extends Context.Service<
+  BuildSteps,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/builds/BuildSteps") {}
 
 export const layer = (options: Options) => Layer.effect(BuildSteps, make(options));
 

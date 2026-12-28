@@ -7,8 +7,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Projects } from "#catalog/ProjectService.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as TestLifecycle from "./TestLifecycle.ts";

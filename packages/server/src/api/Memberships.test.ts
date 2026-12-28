@@ -11,11 +11,11 @@ import {
   answersProblem,
   as,
   bodyAs,
+  createRole,
   elsewhere,
   inviteBob,
+  joinAs,
   jsonText,
-  PASSWORD,
-  signIn,
   withSeed,
 } from "./TestHttp.ts";
 
@@ -24,8 +24,7 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
     it.effect(
       "lists who holds a role reaching a server or a project, and on what",
       withSeed(function* ({ send, cookie, project, first, second }, { org }) {
-        yield* inviteBob(send, cookie, Access.unitScope(first.id));
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.unitScope(first.id));
         const holders = (scope: Access.Scope, who: string) =>
           send.get(`/v1/memberships?scope=${scope}`, who).pipe(
             bodyAs(Access.MembershipList),
@@ -66,31 +65,23 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
     it.effect(
       "names what each listed role gives to whoever reads one project's members, and no other role",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
-        const role = (name: string, permissions: ReadonlyArray<Access.Permission>) =>
-          send
-            .post(`/v1/orgs/${org}/roles`, cookie, { name, permissions })
-            .pipe(bodyAs(Access.Role));
-        const keeper = yield* role("Keeper", ["members.read", "console.send"]);
-        const unused = yield* role("Unused", ["files.read"]);
-        const away = yield* role("Away", ["settings.read"]);
+        const keeper = yield* createRole(send, cookie, org, "Keeper", [
+          "members.read",
+          "console.send",
+        ]);
+        const unused = yield* createRole(send, cookie, org, "Unused", ["files.read"]);
+        const away = yield* createRole(send, cookie, org, "Away", ["settings.read"]);
         const other = yield* send
           .post(`/v1/orgs/${org}/projects`, cookie, { name: "other" })
           .pipe(bodyAs(Catalog.Project));
-        const join = (username: string, scope: Access.Scope, roleId: Access.Role["id"]) =>
-          send.post("/v1/invites", cookie, { scope, roleId }).pipe(
-            bodyAs(Access.InviteCreated),
-            Effect.flatMap((invite) =>
-              send("/v1/invites/accept", {
-                method: "POST",
-                json: { code: invite.code, username, password: PASSWORD },
-              }),
-            ),
-            bodyAs(Access.Membership),
-          );
-        yield* join("bob", Access.projectScope(project.id), keeper.id);
-        yield* join("cid", Access.unitScope(first.id), Access.VIEWER_ROLE_ID);
-        yield* join("dot", Access.projectScope(other.id), away.id);
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.projectScope(project.id),
+          keeper.id,
+        );
+        yield* inviteBob(send, cookie, Access.unitScope(first.id), Access.VIEWER_ROLE_ID, "cid");
+        yield* inviteBob(send, cookie, Access.projectScope(other.id), away.id, "dot");
 
         const listed = yield* send
           .get(`/v1/memberships?scope=${Access.projectScope(project.id)}`, bob)
@@ -123,19 +114,21 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
     it.effect(
       "names the places its memberships are on to whoever reads one project's members, and no sibling",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
-        const keeper = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Keeper", permissions: ["members.read"] })
-          .pipe(bodyAs(Access.Role));
+        const keeper = yield* createRole(send, cookie, org, "Keeper", ["members.read"]);
         const other = yield* send
           .post(`/v1/orgs/${org}/projects`, cookie, { name: "other" })
           .pipe(bodyAs(Catalog.Project));
         const named = yield* send
           .get(`/v1/orgs/${org}`, cookie)
           .pipe(bodyAs(Access.OrganisationSnapshot));
-        yield* inviteBob(send, cookie, Access.projectScope(project.id), keeper.id);
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.projectScope(project.id),
+          keeper.id,
+        );
         yield* inviteBob(send, cookie, Access.unitScope(first.id), Access.VIEWER_ROLE_ID, "cid");
         yield* inviteBob(send, cookie, Access.projectScope(other.id), Access.VIEWER_ROLE_ID, "dot");
-        const bob = yield* signIn(send, "bob");
 
         const listed = yield* send
           .get(`/v1/memberships?scope=${Access.projectScope(project.id)}`, bob)
@@ -180,10 +173,13 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
     it.effect(
       "says who is disabled to whoever may list them, and to a reader of none of it nothing",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
-        const keeper = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Keeper", permissions: ["members.read"] })
-          .pipe(bodyAs(Access.Role));
-        yield* inviteBob(send, cookie, Access.projectScope(project.id), keeper.id);
+        const keeper = yield* createRole(send, cookie, org, "Keeper", ["members.read"]);
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.projectScope(project.id),
+          keeper.id,
+        );
         const cid = yield* inviteBob(
           send,
           cookie,
@@ -191,12 +187,14 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
           Access.VIEWER_ROLE_ID,
           "cid",
         );
-        const watcher = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Watcher", permissions: ["status.read"] })
-          .pipe(bodyAs(Access.Role));
-        yield* inviteBob(send, cookie, Access.unitScope(first.id), watcher.id, "dot");
-        const bob = yield* signIn(send, "bob");
-        const dot = yield* signIn(send, "dot");
+        const watcher = yield* createRole(send, cookie, org, "Watcher", ["status.read"]);
+        const { cookie: dot } = yield* joinAs(
+          send,
+          cookie,
+          Access.unitScope(first.id),
+          watcher.id,
+          "dot",
+        );
         yield* send.patch(`/v1/people/${cid.person.id}`, cookie, { disabled: true });
 
         const listed = yield* send
@@ -225,7 +223,7 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
       withSeed(function* ({ send, cookie, first }) {
         const other = yield* elsewhere(send, cookie);
         const onOther = Access.orgScope(other.org.id);
-        yield* inviteBob(send, cookie, onOther, Access.OWNER_ROLE_ID);
+        const { cookie: bob } = yield* joinAs(send, cookie, onOther, Access.OWNER_ROLE_ID);
         const cid = yield* inviteBob(
           send,
           cookie,
@@ -240,7 +238,6 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
           Access.VIEWER_ROLE_ID,
           "dot",
         );
-        const bob = yield* signIn(send, "bob");
         const grant = (personId: string, who: string) =>
           send.post("/v1/memberships", who, {
             personId,

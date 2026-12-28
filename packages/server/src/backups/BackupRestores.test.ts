@@ -25,19 +25,19 @@ import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Memberships } from "#access/MembershipService.ts";
+import { Memberships } from "#access/Memberships.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { Roles } from "#access/RoleService.ts";
+import * as Roles from "#access/Roles.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Units } from "#catalog/Units.ts";
 import { unitLock, volumeLock } from "#ops/Locks.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
 import * as OperationQueries from "#ops/OperationQueries.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
-import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
-import * as Volumes from "#storage/VolumeService.ts";
+import * as Volumes from "#storage/Volumes.ts";
+import * as VolumeSteps from "#storage/VolumeSteps.ts";
 import { VolumeWrites } from "#storage/VolumeWrites.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -566,9 +566,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.strictEqual(operation.state, "done", operation.error ?? "");
         yield* expectValue(Ref.get(scene.script.seen), ["paused"]);
         yield* expectValue(statesOf([game]), ["running"]);
-        const { value } = yield* Effect.flatMap(OperationQueries.OperationQueries, (queries) =>
-          queries.log(scene.admin, operation.id, undefined),
-        ).pipe(Effect.provide(OperationQueries.layer));
+        const { value } = yield* OperationQueries.log(scene.admin, operation.id, undefined);
         assert.include(value.entries[0]?.output, "paper did not confirm that it saved");
       }),
   );
@@ -905,8 +903,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const paper = yield* server(scene, "paper", "game");
         const viewer = yield* server(scene, "viewer", "app", { readOnly: true });
         const record = yield* takeBackup(scene);
-        const roles = yield* Roles;
-        const archivist = yield* roles.create(scene.admin, scene.org, {
+        const archivist = yield* Roles.create(scene.admin, scene.org, {
           name: "Archivist",
           permissions: ["files.write", "backups.manage", "volumes.delete", "settings.read"],
         });
@@ -1174,8 +1171,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const paper = yield* server(scene, "paper", "game");
         yield* managedEula(paper);
         const volumes = yield* Volumes.Volumes;
-        const roles = yield* Roles;
-        const archivist = yield* roles.create(scene.admin, scene.org, {
+        const archivist = yield* Roles.create(scene.admin, scene.org, {
           name: "Archivist",
           permissions: [
             "power.control",
@@ -1983,7 +1979,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         ownerGid: 1000,
         shareGroupGid: 2000,
       });
-      const prepared = yield* VolumeProvisioner.prepare(scene.admin, shared, {
+      const prepared = yield* VolumeSteps.prepare(scene.admin, shared, {
         workerImage: WORKER,
       });
       yield* operationRunner.awaitOperation(prepared);

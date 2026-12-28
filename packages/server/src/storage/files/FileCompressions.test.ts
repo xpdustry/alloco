@@ -19,8 +19,8 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as TestFiles from "../TestFiles.ts";
-import * as Files from "../UnitFilesService.ts";
-import { Compressions } from "./FileCompressions.ts";
+import * as UnitFiles from "../UnitFiles.ts";
+import { FileCompressions } from "./FileCompressions.ts";
 
 const locksHeld = ReadDb.use((readDb) =>
   readDb.read(ReadSql.use((sql) => sql`SELECT count(*) AS n FROM operation_lock`.values)),
@@ -41,7 +41,7 @@ const compressing = Effect.fn("compressing")(function* <A, E, R>(
   return yield* TestFiles.onNode(
     (scene) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         const id = yield* files.compressArchive(
           scene.admin,
           scene.unit,
@@ -89,7 +89,7 @@ layer(TestStore.platform, { buildPerTest: true })("Compressions", (it) => {
   it.effect("only signals the worker, and holds its locks until it has exited", () =>
     compressing(({ admin, running }) =>
       Effect.gen(function* () {
-        const compressions = yield* Compressions;
+        const compressions = yield* FileCompressions;
         const control = yield* FakeEngineControl;
         const { length: before } = yield* control.calls;
         const { operation } = running;
@@ -119,7 +119,7 @@ layer(TestStore.platform, { buildPerTest: true })("Compressions", (it) => {
         const late = yield* Effect.flip(
           compressions.stop(admin, { ...operation, state: "failed" }),
         );
-        assert.strictEqual(late._tag, "NotCompressing");
+        assert.strictEqual(late._tag, "Conflict");
       }),
     ),
   );
@@ -127,7 +127,7 @@ layer(TestStore.platform, { buildPerTest: true })("Compressions", (it) => {
   it.effect.each([0, 137])("ends done when the archive was there first, exiting %i", (exitCode) =>
     compressing(({ admin, running }) =>
       Effect.gen(function* () {
-        const compressions = yield* Compressions;
+        const compressions = yield* FileCompressions;
         yield* compressions.stop(admin, running.operation);
         yield* running.results("ok");
         yield* TestWorker.exit(running.worker, exitCode);
@@ -169,7 +169,7 @@ layer(TestStore.platform, { buildPerTest: true })("Compressions", (it) => {
   ] as const)("does not claim nothing was created when the worker %s", ([, ends]) =>
     compressing(({ admin, running }) =>
       Effect.gen(function* () {
-        const compressions = yield* Compressions;
+        const compressions = yield* FileCompressions;
         yield* compressions.stop(admin, running.operation);
         yield* ends(running.worker);
         const ended = yield* running.end;
@@ -182,7 +182,7 @@ layer(TestStore.platform, { buildPerTest: true })("Compressions", (it) => {
   it.effect("tells how far the worker is, until it ends", () =>
     compressing(({ running }) =>
       Effect.gen(function* () {
-        const compressions = yield* Compressions;
+        const compressions = yield* FileCompressions;
         const progress = compressions.progressOf(running.operation.id);
         // Split mid-line, as the engine may.
         yield* running.says(`${PROGRESS_PREFIX}{"done":1,"total":4}\n${PROGRESS_PREFIX}{"do`);
@@ -202,7 +202,7 @@ layer(TestStore.platform, { buildPerTest: true })("Compressions", (it) => {
   it.effect("is stopped only by who may write the server's files", () =>
     compressing(({ admin, org, running }) =>
       Effect.gen(function* () {
-        const compressions = yield* Compressions;
+        const compressions = yield* FileCompressions;
         const { principal: viewer } = yield* TestAccess.join(
           admin,
           "vera",

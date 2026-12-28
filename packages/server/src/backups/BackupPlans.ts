@@ -10,7 +10,6 @@ import * as Schema from "effect/Schema";
 import type { Check } from "#access/AccessPolicy.ts";
 import * as Locks from "#ops/Locks.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
-import { preparationSteps } from "#storage/VolumeProvisioner.ts";
 import {
   type VolumeRecord,
   affectedMountersOf,
@@ -21,6 +20,7 @@ import {
   workScopeOf,
   writersOf,
 } from "#storage/VolumeRows.ts";
+import { preparationSteps } from "#storage/VolumeSteps.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Conflict } from "#store/StoreErrors.ts";

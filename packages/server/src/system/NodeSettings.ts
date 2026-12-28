@@ -26,17 +26,15 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import type { SqlError } from "effect/sql";
 
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
-import * as GatewayLimits from "#domains/GatewayLimits.ts";
-import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 import { Conflict, Invalid } from "#store/StoreErrors.ts";
-import { type Tx, WriteSql } from "#store/WriteSql.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as OffsiteTarget from "./OffsiteTarget.ts";
 
@@ -53,8 +51,8 @@ export const MOVED_ENV: Readonly<Record<MovedName, string>> = {
   nodeName: "ALLOCO_NODE_NAME",
   otlpEndpoint: "ALLOCO_OTLP_ENDPOINT",
   otlpHeaders: "ALLOCO_OTLP_HEADERS",
-  gatewayCpuMillis: GatewayLimits.CPU_MILLIS.variable,
-  gatewayMemoryMib: GatewayLimits.MEMORY_MIB.variable,
+  gatewayCpuMillis: "ALLOCO_GATEWAY_CPU_MILLIS",
+  gatewayMemoryMib: "ALLOCO_GATEWAY_MEMORY_MIB",
 };
 
 const MOVED_NAMES: ReadonlyArray<MovedName> = Record.keys(MOVED_ENV);
@@ -306,55 +304,6 @@ const settingsOf = (row: typeof Row.Type): Settings => ({
 const appliedIn = ({ applied }: typeof Row.Type) =>
   applied === null ? Option.none() : decodeApplied(applied);
 
-interface Shape {
-  /** The settings that apply on restart as this boot took them on. */
-  readonly boot: Applied;
-  /**
-   * Takes on the saved settings as a restart would, without one: the fake node's restart, which
-   * never stops the process. A real node only takes them on by booting again.
-   */
-  readonly restartInPlace: Effect.Effect<void>;
-  /**
-   * Records `boot` as what the node runs with, once its gateway took on the limits: a rolled-back
-   * node boots with the last settings that worked, never with ones it may have failed on. `write`
-   * records it earlier when it saves the first edit that applies on restart.
-   */
-  readonly markApplied: Effect.Effect<void, CommitFailure>;
-  /** The saved settings, as of the last commit. */
-  readonly current: Effect.Effect<Settings>;
-  readonly keepSystemBackups: Effect.Effect<number>;
-  /** The node's name, or the host's while none is set. */
-  readonly nodeName: Effect.Effect<string>;
-  /** The OTLP headers this boot exports with, opened from their sealed copy. */
-  readonly bootHeaders: Effect.Effect<Option.Option<Redacted.Redacted<Telemetry.Headers>>>;
-  /** The settings as the API shows them, inside a read; `restart` and `host` are the caller's. */
-  readonly read: Effect.Effect<
-    Omit<Wire.NodeSettings, "restart" | "host">,
-    SqlError.SqlError,
-    ReadSql
-  >;
-  /**
-   * Saves `edit` on `revision` inside the caller's commit: the result, the names of the settings
-   * it changed, and the in-memory update that applies the live ones once the commit lands.
-   */
-  readonly write: (
-    edit: Wire.NodeSettingsUpdate,
-    now: number,
-  ) => Effect.Effect<
-    {
-      readonly result: Omit<Wire.NodeSettings, "restart" | "host">;
-      readonly changed: ReadonlyArray<Name>;
-      readonly hotUpdates: ReadonlyArray<Effect.Effect<void>>;
-    },
-    Conflict | Invalid | SqlError.SqlError,
-    Tx
-  >;
-}
-
-export class NodeSettings extends Context.Service<NodeSettings, Shape>()(
-  "alloco/system/NodeSettings",
-) {}
-
 export interface Options {
   /** The node's own env: where the settings were read from before they moved here. */
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -440,7 +389,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
     Option.isNone(appliedIn(current)) && Arr.some(changed, (name) => name in RESTART_SETTINGS)
       ? recordBoot
       : Effect.void;
-  const markApplied: Shape["markApplied"] =
+  const markApplied =
     row.applied === bootJson
       ? Effect.void
       : commits.commit(Effect.as(recordBoot, { result: undefined }));
@@ -467,9 +416,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
     revision,
   });
 
-  const read: Shape["read"] = Effect.map(readRow, (found) =>
-    viewOf(settingsOf(found), found.revision),
-  );
+  const read = Effect.map(readRow, (found) => viewOf(settingsOf(found), found.revision));
 
   const offsiteOf = Effect.fn("NodeSettings.offsiteOf")(function* (
     given: Wire.NodeSettingsUpdate["systemBackupS3"],
@@ -499,7 +446,10 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
     return { ...target, secret };
   });
 
-  const write: Shape["write"] = Effect.fn("NodeSettings.write")(function* (edit, now) {
+  const write = Effect.fn("NodeSettings.write")(function* (
+    edit: Wire.NodeSettingsUpdate,
+    now: number,
+  ) {
     const sql = yield* WriteSql;
     const current = yield* readRow;
     if (current.revision !== edit.revision) {
@@ -564,7 +514,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
     };
   });
 
-  const bootHeaders: Shape["bootHeaders"] =
+  const bootHeaders =
     boot.otlpHeaders === null
       ? Effect.succeedNone
       : secrets.decryptVersion(boot.otlpHeaders).pipe(
@@ -584,7 +534,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
           ),
         );
 
-  return NodeSettings.of({
+  return {
     boot,
     restartInPlace: Effect.map(Ref.get(live), (saved) => {
       running = appliedOf(saved);
@@ -596,8 +546,13 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
     bootHeaders,
     read,
     write,
-  });
+  };
 });
+
+export class NodeSettings extends Context.Service<
+  NodeSettings,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/system/NodeSettings") {}
 
 export const layer = (options: Options) => Layer.effect(NodeSettings, make(options));
 

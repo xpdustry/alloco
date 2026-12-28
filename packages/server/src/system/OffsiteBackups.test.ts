@@ -25,7 +25,7 @@ import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as FetchBackup from "./FetchBackup.ts";
-import { NodeHealth } from "./NodeHealth.ts";
+import * as NodeHealth from "./NodeHealth.ts";
 import { NodeSettings } from "./NodeSettings.ts";
 import { SystemBackups } from "./SystemBackups.ts";
 import * as TestSystem from "./TestSystem.ts";
@@ -99,7 +99,7 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
     );
 
   const check = Effect.fn("check")(function* (world: TestLifecycle.World) {
-    const { value } = yield* Effect.flatMap(NodeHealth, (health) => health.read(world.admin));
+    const { value } = yield* NodeHealth.read(world.admin);
     return yield* Effect.fromOption(
       Arr.findFirst(value.checks, ({ id }) => id === "offsite-database-backup"),
     );

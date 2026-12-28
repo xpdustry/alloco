@@ -19,7 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
-import * as Volumes from "#storage/VolumeService.ts";
+import * as Volumes from "#storage/Volumes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { FailpointsControl } from "#store/FailpointsControl.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -30,8 +30,8 @@ import * as TestLifecycle from "#units/TestLifecycle.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 import * as VolumeMounters from "#units/VolumeMounters.ts";
 
+import type { Backups } from "./Backups.ts";
 import * as BackupScheduler from "./BackupScheduler.ts";
-import type { Backups } from "./BackupService.ts";
 import * as BackupStepStates from "./BackupStepStates.ts";
 import {
   backupRows,

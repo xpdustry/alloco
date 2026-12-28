@@ -33,18 +33,18 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import { Integrations } from "#catalog/IntegrationService.ts";
-import { Projects } from "#catalog/ProjectService.ts";
+import { Integrations } from "#catalog/Integrations.ts";
+import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Units } from "#catalog/Units.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
-import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
-import * as Volumes from "#storage/VolumeService.ts";
+import * as Volumes from "#storage/Volumes.ts";
+import * as VolumeSteps from "#storage/VolumeSteps.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -54,10 +54,9 @@ import { desire } from "#units/TestLifecycle.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 import * as UnitsLayer from "#units/UnitsLayer.ts";
 
-import { BackupPolicies } from "./BackupPolicies.ts";
-import * as BackupPoliciesLayer from "./BackupPolicies.ts";
-import { Backups } from "./BackupService.ts";
-import * as BackupsLayer from "./BackupService.ts";
+import * as BackupPolicies from "./BackupPolicies.ts";
+import { Backups } from "./Backups.ts";
+import * as BackupsLayer from "./Backups.ts";
 import * as BackupSteps from "./BackupSteps.ts";
 import * as BackupStepStates from "./BackupStepStates.ts";
 import * as BackupTargets from "./BackupTargets.ts";
@@ -256,15 +255,12 @@ const helperOf = (script: Script) => (resolved: Resolved) =>
   });
 
 const zone = (directory: string, volumesDir: string, backupsDir: string, script: Script) =>
-  Layer.mergeAll(
-    BackupsLayer.layer({ workerImage: WORKER, backupsDir, volumesDir }),
-    BackupPoliciesLayer.layer,
-  ).pipe(
+  Layer.mergeAll(BackupsLayer.layer({ workerImage: WORKER, backupsDir, volumesDir })).pipe(
     Layer.provideMerge(UnitsLayer.top({ volumesDir })),
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.map(
-          Effect.all([VolumeProvisioner.VolumeProvisioner, BackupSteps.BackupSteps], {
+          Effect.all([VolumeSteps.VolumeSteps, BackupSteps.BackupSteps], {
             concurrency: 1,
           }),
           ([preparation, backups]) => ({
@@ -402,7 +398,7 @@ export const onNode = Effect.fn("onNode")(function* <
       ownerGid: 1000,
     });
     const operationRunner = yield* OperationRunner;
-    const preparing = yield* VolumeProvisioner.prepare(admin, created, {
+    const preparing = yield* VolumeSteps.prepare(admin, created, {
       workerImage: WORKER,
     });
     yield* operationRunner.awaitOperation(preparing);
@@ -520,8 +516,7 @@ export const workerJobs = Effect.flatMap(FakeEngineControl, (control) =>
 );
 
 export const retainOne = Effect.fn("retainOne")(function* (scene: Scene) {
-  const policies = yield* BackupPolicies;
-  const policy = yield* policies.create(scene.admin, scene.org, {
+  const policy = yield* BackupPolicies.create(scene.admin, scene.org, {
     name: "latest",
     tiers: { last: 1, hourly: 1 },
     destination: { kind: "local" },
@@ -540,7 +535,6 @@ export const keepIn = Effect.fn("keepIn")(function* (
   last = 3,
 ) {
   const integrations = yield* Integrations;
-  const policies = yield* BackupPolicies;
   const bucket = yield* integrations.create(scene.admin, scene.org, {
     name: "bucket",
     kind: "s3",
@@ -548,7 +542,7 @@ export const keepIn = Effect.fn("keepIn")(function* (
     accessKeyId: TestS3.CREDENTIALS.accessKeyId,
     credential: TestS3.CREDENTIALS.secretAccessKey,
   });
-  const policy = yield* policies.create(scene.admin, scene.org, {
+  const policy = yield* BackupPolicies.create(scene.admin, scene.org, {
     name: "offsite",
     tiers: { last, hourly: 1 },
     destination: {

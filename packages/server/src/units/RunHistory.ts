@@ -1,15 +1,12 @@
 /** Paginated unit run history and per-run console log sequence ranges. */
 import { Ids, type Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import type { Forbidden } from "#access/AccessErrors.ts";
-import { Authorizer, type ReadFailure, type Seen } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -17,32 +14,11 @@ import { NotFound } from "#store/StoreErrors.ts";
 
 import type * as Decisions from "./reconciler/Decisions.ts";
 
-interface Page {
-  readonly runs: ReadonlyArray<Runtime.UnitRun>;
-  readonly nextBefore: Ids.RunId | null;
-}
-
 /** Console `seq` bounds for a run; `lastSeq: null` reads through the newest line. */
 export interface LogRange {
   readonly firstSeq: number;
   readonly lastSeq: number | null;
 }
-
-interface Shape {
-  readonly list: (
-    principal: Principal,
-    unitId: Ids.UnitId,
-    page: { readonly before?: Ids.RunId | undefined; readonly limit: number },
-  ) => Effect.Effect<Seen<Page>, ReadFailure<Forbidden | NotFound>>;
-  /** Returns the console sequence range for `runId`, or `null` if no console start was recorded. */
-  readonly logRange: (
-    principal: Principal,
-    unitId: Ids.UnitId,
-    runId: Ids.RunId,
-  ) => Effect.Effect<Seen<LogRange | null>, ReadFailure<Forbidden | NotFound>>;
-}
-
-export class RunHistory extends Context.Service<RunHistory, Shape>()("alloco/units/RunHistory") {}
 
 const CAUSES: { readonly [C in Decisions.RunCause]: Runtime.RunCause } = {
   crash: "crash",
@@ -78,10 +54,12 @@ const runOf = (row: typeof RunRow.Type): Runtime.UnitRun => ({
   firstSeq: row.first_seq,
 });
 
-const make = Effect.gen(function* () {
-  const authorizer = yield* Authorizer;
-
-  const list: Shape["list"] = (principal, unitId, page) =>
+export const list = (
+  principal: Principal,
+  unitId: Ids.UnitId,
+  page: { readonly before?: Ids.RunId | undefined; readonly limit: number },
+) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(
       principal,
       Effect.fn("RunHistory.list")(function* (viewer) {
@@ -107,13 +85,16 @@ const make = Effect.gen(function* () {
           nextBefore: rows.length > page.limit && Option.isSome(last) ? last.value.id : null,
         };
       }),
-    );
+    ),
+  );
 
-  /**
-   * Open runs read through the newest line. Closed runs stop at their drained `lastSeq`, or at
-   * the next run's start if they ended unseen (e.g. across a restart).
-   */
-  const logRange: Shape["logRange"] = (principal, unitId, runId) =>
+/**
+ * Returns the console sequence range for `runId`, or `null` if no console start was recorded.
+ * Open runs read through the newest line. Closed runs stop at their drained `lastSeq`, or at
+ * the next run's start if they ended unseen (e.g. across a restart).
+ */
+export const logRange = (principal: Principal, unitId: Ids.UnitId, runId: Ids.RunId) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(
       principal,
       Effect.fn("RunHistory.logRange")(function* (viewer) {
@@ -132,9 +113,5 @@ const make = Effect.gen(function* () {
         `.pipe(Rows.oneOr(RangeRow, () => NotFound.make({ resource: runId })));
         return row.first_seq === null ? null : { firstSeq: row.first_seq, lastSeq: row.last_seq };
       }),
-    );
-
-  return RunHistory.of({ list, logRange });
-});
-
-export const layer = Layer.effect(RunHistory, make);
+    ),
+  );

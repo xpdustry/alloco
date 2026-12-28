@@ -1,5 +1,4 @@
 import { Access, Ids } from "@alloco/contract";
-import type { HostFsError, SymlinkRefused } from "@alloco/runtime/host/HostErrors.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -9,37 +8,22 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import type { Forbidden } from "#access/AccessErrors.ts";
 import type { Viewer } from "#access/AccessPolicy.ts";
-import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Builtins from "#catalog/BuiltinVariables.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { desiredRecipe, optionalVariables, unsealedSecret } from "#recipes/RecipeRevisions.ts";
-import type { CommitFailure } from "#store/Commit.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import {
-  type SecretDecryptError,
-  type SecretNotFound,
-  type StoreFailure,
-  NotFound,
-  Conflict,
-  Invalid,
-} from "#store/StoreErrors.ts";
+import { NotFound, Conflict, Invalid } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import type { Measure } from "./files/PathAccess.ts";
-import { makeManagedFileLanding } from "./ManagedFileLanding.ts";
-import { makeManagedFileRedactions } from "./ManagedFileRedactions.ts";
-import { makeManagedFileRenders } from "./ManagedFileRenders.ts";
-import { type ManagedFile, selectFiles, fetchFile } from "./ManagedFileRows.ts";
-import { type UnitUser, type Materialized, makeManagedFileSources } from "./ManagedFileSources.ts";
-import { mutateInTx, refuseSharedPlaces } from "./ManagedPlaces.ts";
-import { type FilesOverDiskLimit, FilesPathRefused, type TemplateError } from "./StorageErrors.ts";
+import { mutateInTx, refuseSharedPlaces } from "./ManagedFilePlacement.ts";
+import { selectFiles, fetchFile } from "./ManagedFileRows.ts";
+import { makeManagedFileRuntime } from "./ManagedFileRuntime.ts";
 import * as Templates from "./Templates.ts";
 import { MAX_MANAGED_FILE_BYTES, utf8Length } from "./Templates.ts";
-import type { TemplateInputs } from "./TemplateSources.ts";
 import {
   type ConfigNeed,
   projectNeeds,
@@ -63,128 +47,6 @@ interface ManagedFileUpdate {
   readonly executable?: boolean | undefined;
   readonly revision?: number | undefined;
 }
-
-interface ManagedFilePreview {
-  readonly content: string;
-  readonly containsSecret: boolean;
-}
-
-type WriteFailure = Conflict | Invalid | NotFound | TemplateError;
-
-type RenderFailure = TemplateError | Invalid | SecretNotFound | SecretDecryptError | StoreFailure;
-
-type LandFailure =
-  | RenderFailure
-  | CommitFailure
-  | FilesPathRefused
-  | FilesOverDiskLimit
-  | HostFsError
-  | SymlinkRefused
-  | Measure;
-
-interface Shape {
-  readonly list: (
-    principal: Principal,
-    unit: Ids.UnitId,
-  ) => Effect.Effect<Seen<ReadonlyArray<ManagedFile>>, ReadFailure<Forbidden | NotFound>>;
-  /**
-   * Renders the draft `content` as the unit's next start would, writing nothing. Secrets are never
-   * decrypted: each shows as `Templates.SECRET_MASK`. A project's variable is as unknown as a typo
-   * to a caller without `settings.read` on the project.
-   */
-  readonly preview: (
-    principal: Principal,
-    unit: Ids.UnitId,
-    content: string,
-  ) => Effect.Effect<
-    ManagedFilePreview,
-    ReadFailure<Forbidden | NotFound | Conflict | Invalid | TemplateError>
-  >;
-  readonly create: (
-    principal: Principal,
-    unit: Ids.UnitId,
-    input: ManagedFileCreate,
-  ) => Effect.Effect<ManagedFile, RunFailure<WriteFailure>>;
-  readonly update: (
-    principal: Principal,
-    unit: Ids.UnitId,
-    file: Ids.ManagedFileId,
-    input: ManagedFileUpdate,
-  ) => Effect.Effect<ManagedFile, RunFailure<WriteFailure>>;
-  /**
-   * Deletes the managed file's row. If its rendering in a volume contained a secret, the file is
-   * then redacted in place (`redactDropped`). If the host refuses the overwrite, the redaction
-   * stays recorded (and the path stays out of backups) for the next pass. A plain or
-   * never-rendered file is left in its volume unchanged.
-   */
-  readonly delete: (
-    principal: Principal,
-    unit: Ids.UnitId,
-    file: Ids.ManagedFileId,
-    /** The revision the caller read; the delete is refused if the file has changed since. */
-    revision?: number,
-  ) => Effect.Effect<
-    void,
-    RunFailure<NotFound | Conflict> | SymlinkRefused | HostFsError | StoreFailure | CommitFailure
-  >;
-  /**
-   * Before a start, for files outside every mounted volume: renders and atomically writes each
-   * source file (`0400`, or `0500` if executable, owned by the unit's uid when it contains a
-   * secret) and returns the read-only bind mounts for the container. Refuses
-   * (`unit_not_startable`) to write a rendered secret unless `managedDir` is in memory.
-   */
-  readonly materialize: (
-    unit: Ids.UnitId,
-    inputs: TemplateInputs,
-    user: UnitUser,
-  ) => Effect.Effect<
-    ReadonlyArray<Materialized>,
-    RenderFailure | Conflict | HostFsError | SymlinkRefused
-  >;
-  /**
-   * Before a start, under the volumes' start locks: renders every file inside a mounted volume and
-   * writes it there as the volume's owner. The start fails before anything runs if a target is a
-   * symlink, passes through one, is a directory, is the mount point itself, is on a read-only
-   * mount, or does not fit in the volume.
-   */
-  readonly writeIntoVolumes: (
-    unit: Ids.UnitId,
-    inputs: TemplateInputs,
-  ) => Effect.Effect<void, LandFailure>;
-  readonly redactDropped: (
-    unit: Ids.UnitId,
-    operationId: Ids.OperationId | null,
-  ) => Effect.Effect<void, SymlinkRefused | HostFsError | StoreFailure | CommitFailure>;
-  /**
-   * A container from an older installation can still bind the previous managed directory.
-   */
-  readonly ownsSource: (unit: Ids.UnitId, source: string) => boolean;
-  /**
-   * Checks that every bind source exists before a start (a missing one fails in `runc`). With
-   * `mounted`, checks the sources the container was created with; otherwise checks every current
-   * file, because files added since the container was created are not bound yet.
-   */
-  readonly verifySources: (
-    unit: Ids.UnitId,
-    mounted?: ReadonlyArray<string>,
-  ) => Effect.Effect<void, NotFound | SymlinkRefused | HostFsError | StoreFailure>;
-  /**
-   * After the unit's container is replaced: removes every host source except `bound` (the
-   * sources the new container binds). It does not use the unit's current files, because a file
-   * deleted after the new container was built is still bound by it; that source is removed with
-   * the next replacement or with the unit.
-   */
-  readonly pruneSources: (
-    unit: Ids.UnitId,
-    bound: ReadonlyArray<string>,
-  ) => Effect.Effect<void, SymlinkRefused | HostFsError>;
-  /** After the unit has no containers left: removes all its host sources and their directory. */
-  readonly removeSources: (unit: Ids.UnitId) => Effect.Effect<void, SymlinkRefused | HostFsError>;
-}
-
-export class ManagedFiles extends Context.Service<ManagedFiles, Shape>()(
-  "alloco/storage/ManagedFiles",
-) {}
 
 const checkContent = Effect.fn("ManagedFiles.checkContent")(function* (content: string) {
   const bytes = utf8Length(content);
@@ -284,67 +146,67 @@ export interface Options {
 
 const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
   const authorizer = yield* Authorizer;
-  const { sources, filesOf, renderAll } = yield* makeManagedFileRenders;
-  const { writeIntoVolumes } = yield* makeManagedFileLanding({ filesOf, renderAll });
-  const managedDir = options.managedDir ?? DEFAULT_MANAGED_DIR;
   const {
-    hasContainer,
+    sources,
+    writeIntoVolumes,
     pruneSources,
-    sourceOf,
     materialize,
     ownsSource,
     verifySources,
     removeSources,
-  } = yield* makeManagedFileSources({ managedDir, filesOf, renderAll });
-  const { redactDropped } = yield* makeManagedFileRedactions({
-    hasContainer,
-    pruneSources,
-    sourceOf,
-  });
+    redactDropped,
+  } = yield* makeManagedFileRuntime(options.managedDir ?? DEFAULT_MANAGED_DIR);
 
-  const list: Shape["list"] = (principal, unit) =>
+  const list = (principal: Principal, unit: Ids.UnitId) =>
     readUnitConfig(authorizer, principal, unit, selectFiles(unit));
 
-  const preview: Shape["preview"] = Effect.fn("ManagedFiles.preview")(
-    function* (principal, unit, content) {
-      const seen = yield* authorizer.read(
-        principal,
-        Effect.fnUntraced(function* (viewer) {
-          yield* viewer.require("config.read", { scope: Access.unitScope(unit) });
-          yield* checkContent(content);
-          const parsed = yield* Effect.fromResult(Templates.namesOf(content));
-          const names = new Set(parsed);
-          const { environment, hidden } = yield* previewEnvironment(viewer, unit);
-          const builtins = yield* Builtins.read(unit, "all");
-          if (Option.isNone(builtins)) return yield* NotFound.make({ resource: unit });
-          const recipe = yield* desiredRecipe(unit);
-          const used = Arr.filter(Environment.effective(environment), ({ key }) => names.has(key));
-          const unsealed = Option.flatMap(recipe, (found) => unsealedSecret(found, used));
-          if (Option.isSome(unsealed)) {
-            return yield* Conflict.make({
-              code: "unit_not_startable",
-              detail: `Set ${unsealed.value.key} as a secret before using it in a file.`,
-            });
-          }
-          return {
-            hidden,
-            builtins: builtins.value,
-            environment,
-            optional: Option.getOrUndefined(Option.map(recipe, optionalVariables)),
-          };
-        }),
-      );
-      const templates = yield* sources.load(unit, seen.value, false).pipe(
-        // Nothing is decrypted without `reveal`.
-        Effect.catchTags({ SecretNotFound: Effect.die, SecretDecryptError: Effect.die }),
-      );
-      return yield* Effect.fromResult(
-        Templates.preview(content, { ...templates, hidden: seen.value.hidden }),
-      );
-    },
-  );
+  /**
+   * Renders the draft `content` as the unit's next start would, writing nothing. Secrets are never
+   * decrypted: each shows as `Templates.SECRET_MASK`. A project's variable is as unknown as a typo
+   * to a caller without `settings.read` on the project.
+   */
+  const preview = Effect.fn("ManagedFiles.preview")(function* (
+    principal: Principal,
+    unit: Ids.UnitId,
+    content: string,
+  ) {
+    const seen = yield* authorizer.read(
+      principal,
+      Effect.fnUntraced(function* (viewer) {
+        yield* viewer.require("config.read", { scope: Access.unitScope(unit) });
+        yield* checkContent(content);
+        const parsed = yield* Effect.fromResult(Templates.namesOf(content));
+        const names = new Set(parsed);
+        const { environment, hidden } = yield* previewEnvironment(viewer, unit);
+        const builtins = yield* Builtins.read(unit, "all");
+        if (Option.isNone(builtins)) return yield* NotFound.make({ resource: unit });
+        const recipe = yield* desiredRecipe(unit);
+        const used = Arr.filter(Environment.effective(environment), ({ key }) => names.has(key));
+        const unsealed = Option.flatMap(recipe, (found) => unsealedSecret(found, used));
+        if (Option.isSome(unsealed)) {
+          return yield* Conflict.make({
+            code: "unit_not_startable",
+            detail: `Set ${unsealed.value.key} as a secret before using it in a file.`,
+          });
+        }
+        return {
+          hidden,
+          builtins: builtins.value,
+          environment,
+          optional: Option.getOrUndefined(Option.map(recipe, optionalVariables)),
+        };
+      }),
+    );
+    const templates = yield* sources.load(unit, seen.value, false).pipe(
+      // Nothing is decrypted without `reveal`.
+      Effect.catchTags({ SecretNotFound: Effect.die, SecretDecryptError: Effect.die }),
+    );
+    return yield* Effect.fromResult(
+      Templates.preview(content, { ...templates, hidden: seen.value.hidden }),
+    );
+  });
 
-  const create: Shape["create"] = (principal, id, input) =>
+  const create = (principal: Principal, id: Ids.UnitId, input: ManagedFileCreate) =>
     runUnitConfig(
       authorizer,
       principal,
@@ -372,7 +234,12 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
       (viewer, unit) => needsOf(viewer, unit, input.content),
     );
 
-  const update: Shape["update"] = (principal, id, file, input) =>
+  const update = (
+    principal: Principal,
+    id: Ids.UnitId,
+    file: Ids.ManagedFileId,
+    input: ManagedFileUpdate,
+  ) =>
     runUnitConfig(
       authorizer,
       principal,
@@ -403,36 +270,46 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
       (viewer, unit) => needsOf(viewer, unit, input.content),
     );
 
-  const remove: Shape["delete"] = Effect.fn("ManagedFiles.delete")(
-    function* (principal, id, file, revision) {
-      const ran = yield* runUnitConfig(
-        authorizer,
-        principal,
-        id,
-        Effect.fn("ManagedFiles.deleteBody")(function* (unit) {
-          const sql = yield* WriteSql;
-          const current = yield* fetchFile(unit, file);
-          if (revision !== undefined && revision !== current.revision) {
-            return yield* Conflict.make({
-              code: "stale_revision",
-              detail: `${current.target}: The file changed (revision ${current.revision}, requested ${revision}). Reload and retry.`,
-            });
-          }
-          yield* mutateInTx(unit, sql`DELETE FROM managed_file WHERE id = ${current.id}`);
-          const now = yield* Clock.currentTimeMillis;
-          return { result: current, events: [unitChanged(unit, now)] };
-        }),
-      );
-      yield* redactDropped(ran.unitId, null).pipe(
-        Effect.catchTags({
-          HostFsError: (error) =>
-            Effect.logWarning("a dropped secret file stayed in its volume", error),
-        }),
-      );
-    },
-  );
+  /**
+   * Deletes the managed file's row. If its rendering in a volume contained a secret, the file is
+   * then redacted in place (`redactDropped`). If the host refuses the overwrite, the redaction
+   * stays recorded (and the path stays out of backups) for the next pass. A plain or
+   * never-rendered file is left in its volume unchanged.
+   */
+  const remove = Effect.fn("ManagedFiles.delete")(function* (
+    principal: Principal,
+    id: Ids.UnitId,
+    file: Ids.ManagedFileId,
+    /** The revision the caller read; the delete is refused if the file has changed since. */
+    revision?: number,
+  ) {
+    const ran = yield* runUnitConfig(
+      authorizer,
+      principal,
+      id,
+      Effect.fn("ManagedFiles.deleteBody")(function* (unit) {
+        const sql = yield* WriteSql;
+        const current = yield* fetchFile(unit, file);
+        if (revision !== undefined && revision !== current.revision) {
+          return yield* Conflict.make({
+            code: "stale_revision",
+            detail: `${current.target}: The file changed (revision ${current.revision}, requested ${revision}). Reload and retry.`,
+          });
+        }
+        yield* mutateInTx(unit, sql`DELETE FROM managed_file WHERE id = ${current.id}`);
+        const now = yield* Clock.currentTimeMillis;
+        return { result: current, events: [unitChanged(unit, now)] };
+      }),
+    );
+    yield* redactDropped(ran.unitId, null).pipe(
+      Effect.catchTags({
+        HostFsError: (error) =>
+          Effect.logWarning("a dropped secret file stayed in its volume", error),
+      }),
+    );
+  });
 
-  return ManagedFiles.of({
+  return {
     list,
     preview,
     create,
@@ -445,7 +322,12 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     verifySources,
     pruneSources,
     removeSources,
-  });
+  };
 });
+
+export class ManagedFiles extends Context.Service<
+  ManagedFiles,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/storage/ManagedFiles") {}
 
 export const layer = (options?: Options) => Layer.effect(ManagedFiles, make(options));

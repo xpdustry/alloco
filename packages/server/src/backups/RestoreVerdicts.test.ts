@@ -10,7 +10,7 @@ import * as TestAccess from "#access/TestAccess.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { expectValue } from "#units/TestLifecycle.ts";
 
-import { Backups } from "./BackupService.ts";
+import { Backups } from "./Backups.ts";
 import { takeBackup, onNode, ran, type Scene, server, statesOf } from "./TestBackups.ts";
 
 /** What the restore worker says as it ends: its exit code and result line (`null`: none). */

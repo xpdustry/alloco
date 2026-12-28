@@ -13,7 +13,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
-import { Memberships } from "./MembershipService.ts";
+import { Memberships } from "./Memberships.ts";
 import type { Principal } from "./PrincipalLoader.ts";
 import * as TestAccess from "./TestAccess.ts";
 

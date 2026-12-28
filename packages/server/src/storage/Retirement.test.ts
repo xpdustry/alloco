@@ -15,14 +15,14 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
-import { Organisations } from "#access/OrganisationService.ts";
+import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as CatalogLayer from "#catalog/CatalogLayer.ts";
-import { Projects } from "#catalog/ProjectService.ts";
+import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { Units } from "#catalog/UnitService.ts";
-import { Variables } from "#catalog/VariableService.ts";
+import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
 import * as FakeCloudflareDns from "#domains/FakeCloudflareDns.ts";
+import * as RouteSignal from "#domains/RouteSignal.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -33,8 +33,8 @@ import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as StorageLayer from "./StorageLayer.ts";
-import * as VolumeProvisioner from "./VolumeProvisioner.ts";
-import * as Volumes from "./VolumeService.ts";
+import * as Volumes from "./Volumes.ts";
+import * as VolumeSteps from "./VolumeSteps.ts";
 
 const MiB = 1024 * 1024;
 
@@ -54,7 +54,7 @@ const RETIRED = ["deleted_at", "released_at", "revoked_at", "withdrawn_at", "dea
 
 const zone = (directory: string) =>
   TestOps.operationRunner(
-    Effect.map(VolumeProvisioner.VolumeProvisioner, (provisioner) => ({
+    Effect.map(VolumeSteps.VolumeSteps, (provisioner) => ({
       steps: provisioner.steps,
     })),
   ).pipe(
@@ -64,7 +64,7 @@ const zone = (directory: string) =>
       StorageLayer.layer({ volumesDir: "/srv/alloco/volumes", managedDir: "/srv/alloco/managed" }),
     ),
     Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(CatalogLayer.layer.pipe(Layer.provideMerge(FakeCloudflareDns.layer()))),
+    Layer.provideMerge(RouteSignal.layer.pipe(Layer.provideMerge(FakeCloudflareDns.layer()))),
     Layer.provideMerge(TestCatalog.hostPorts),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(Secrets.layer),

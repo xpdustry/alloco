@@ -34,21 +34,19 @@ import * as Order from "effect/Order";
 import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 import * as Struct from "effect/Struct";
 
 import * as HealthVolumes from "#storage/HealthVolumes.ts";
 import { startingUntil } from "#storage/VolumeRows.ts";
-import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import type { StoreFailure } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import { COPIES_AT_ONCE } from "./BackupCopySteps.ts";
 import * as BackupHealth from "./BackupHealth.ts";
-import { Backups } from "./BackupService.ts";
-import { COPIES_AT_ONCE } from "./CopyStep.ts";
+import { Backups } from "./Backups.ts";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -137,13 +135,6 @@ const ages = () => {
   };
 };
 
-interface Shape {
-  /** Runs one pass per minute until the scope closes. */
-  readonly start: Effect.Effect<void, never, Scope.Scope>;
-  /** Runs a single scheduling pass and returns volumes submitted for backup (empty while `held`). */
-  readonly tickOnce: Effect.Effect<ReadonlyArray<Ids.VolumeId>, StoreFailure | CommitFailure>;
-}
-
 export interface Options {
   /**
    * Whether this pass submits nothing: an update still in its health window, whose rollback
@@ -161,10 +152,6 @@ export interface Options {
    */
   readonly engineReady?: Effect.Effect<boolean> | undefined;
 }
-
-export class BackupScheduler extends Context.Service<BackupScheduler, Shape>()(
-  "alloco/backups/BackupScheduler",
-) {}
 
 const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   const readDb = yield* ReadDb;
@@ -336,7 +323,8 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     return false;
   });
 
-  const tickOnce: Shape["tickOnce"] = Effect.gen(function* () {
+  /** Runs a single scheduling pass and returns volumes submitted for backup (empty while `held`). */
+  const tickOnce = Effect.gen(function* () {
     const rows = yield* candidates;
     const uncovered = yield* unprotected;
     const current = yield* now;
@@ -438,7 +426,8 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     }
   });
 
-  const start: Shape["start"] = part("scheduling pass", tickOnce).pipe(
+  /** Runs one pass per minute until the scope closes. */
+  const start = part("scheduling pass", tickOnce).pipe(
     Effect.andThen(housekeeping),
     Effect.andThen(Effect.sleep(TICK)),
     Loops.forever,
@@ -446,7 +435,12 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     Effect.asVoid,
   );
 
-  return BackupScheduler.of({ start, tickOnce });
+  return { start, tickOnce };
 });
+
+export class BackupScheduler extends Context.Service<
+  BackupScheduler,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/backups/BackupScheduler") {}
 
 export const layer = (options: Options = {}) => Layer.effect(BackupScheduler, make(options));

@@ -18,12 +18,12 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Organisations } from "#access/OrganisationService.ts";
+import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { join, refusal, select } from "#access/TestAccess.ts";
-import { Integrations } from "#catalog/IntegrationService.ts";
+import { Integrations } from "#catalog/Integrations.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Units } from "#catalog/Units.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -31,9 +31,9 @@ import { WriteSql } from "#store/WriteSql.ts";
 import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
 import { CaddySync, layer as syncLayer } from "./CaddySync.ts";
-import { GatewayCertificates } from "./Certificates.ts";
-import { Domains } from "./DomainService.ts";
+import { Domains } from "./Domains.ts";
 import * as FakeCaddy from "./FakeCaddy.ts";
+import { GatewayCertificates } from "./GatewayCertificates.ts";
 import { stateOf } from "./GatewayStatus.ts";
 import * as RouteSignal from "./RouteSignal.ts";
 import * as TestCloudflare from "./TestCloudflare.ts";
@@ -2067,6 +2067,37 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         ]),
       );
 
+    const whenConfig = (target: unknown, reason: string) => {
+      const wanted = GatewayConfig.canonical(target);
+      return (config: unknown) => (GatewayConfig.canonical(config) === wanted ? reason : undefined);
+    };
+
+    const tamperUnrolled = Effect.gen(function* () {
+      const caddySync = yield* CaddySync;
+      const control = yield* FakeCaddy.FakeCaddyControl;
+      const current = yield* lastApplied;
+      const stale = unrolled(current);
+      yield* control.tamper(stale);
+      const opened = yield* openNow;
+      return { caddySync, control, current, stale, opened };
+    });
+
+    const writeGatewayRelease = (release: string) =>
+      TestStore.write(
+        WriteSql.use(
+          (sql) => sql`
+            UPDATE installation
+            SET settings_json = json_set(settings_json, '$.gatewayRelease', json(${release}))
+            WHERE singleton = 1
+          `,
+        ),
+      );
+
+    const gatewayReleaseType = Effect.map(
+      select`SELECT json_type(settings_json, '$.gatewayRelease') FROM installation`,
+      (rows) => rows[0]?.[0] ?? null,
+    );
+
     it.effect(
       "reopens the log files a gateway opened under another rotation, once",
       onGateway(function* () {
@@ -2145,23 +2176,14 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
       "restores the previous config on rejection with lost replies (%s)",
       (lost) =>
         onGateway(function* (scene) {
-          const caddySync = yield* CaddySync;
-          const control = yield* FakeCaddy.FakeCaddyControl;
-          const current = yield* lastApplied;
-          const stale = unrolled(current);
-          yield* control.tamper(stale);
-          const opened = yield* openNow;
+          const { caddySync, control, current, stale, opened } = yield* tamperUnrolled;
           if (lost !== "none") {
             yield* losesRelease(
               (config) =>
                 lost === "release and restore" && GatewayConfig.canonical(config) === stale,
             );
           }
-          yield* control.rejectWhen((config) =>
-            GatewayConfig.canonical(config) === GatewayConfig.canonical(current)
-              ? "cannot open the access log"
-              : undefined,
-          );
+          yield* control.rejectWhen(whenConfig(current, "cannot open the access log"));
           yield* becomes(caddySync.reconcileNow, "rejected");
           const running = yield* lastApplied;
           assert.strictEqual(GatewayConfig.canonical(running), stale);
@@ -2189,16 +2211,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     it.effect(
       "leaves the access log alone between retries of a refused config",
       onGateway(function* () {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const current = yield* lastApplied;
-        yield* control.tamper(unrolled(current));
-        const opened = yield* openNow;
-        yield* control.rejectWhen((config) =>
-          GatewayConfig.canonical(config) === GatewayConfig.canonical(current)
-            ? "cannot open the access log"
-            : undefined,
-        );
+        const { caddySync, control, current, opened } = yield* tamperUnrolled;
+        yield* control.rejectWhen(whenConfig(current, "cannot open the access log"));
         yield* becomes(caddySync.reconcileNow, "rejected");
         const attempts = yield* control.attempts;
         yield* becomes(caddySync.reconcileNow, "rejected");
@@ -2215,10 +2229,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     it.effect(
       "takes the config Caddy ran although the replies to both loads were lost",
       onGateway(function* () {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const current = yield* lastApplied;
-        yield* control.tamper(unrolled(current));
+        const { caddySync, control, current } = yield* tamperUnrolled;
         yield* losesRelease(
           (config) => GatewayConfig.canonical(config) === GatewayConfig.canonical(current),
         );
@@ -2234,10 +2245,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     it.effect(
       "keeps trying the config while the files are released and could not be put back",
       onGateway(function* () {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const current = yield* lastApplied;
-        yield* control.tamper(unrolled(current));
+        const { caddySync, control, current } = yield* tamperUnrolled;
         yield* control.rejectWhen((config) =>
           GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length > 0
             ? "cannot open the log directory"
@@ -2258,13 +2266,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     it.effect(
       "brings the config on the next pass after a failure that leaves the files released",
       onGateway(function* () {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const current = yield* lastApplied;
-        yield* control.tamper(unrolled(current));
-        yield* control.failWhen((config) =>
-          GatewayConfig.canonical(config) === GatewayConfig.canonical(current) ? "boom" : undefined,
-        );
+        const { caddySync, control, current } = yield* tamperUnrolled;
+        yield* control.failWhen(whenConfig(current, "boom"));
         const failed = yield* caddySync.reconcileNow;
         assert.strictEqual(stateOf(failed), "pending");
         yield* logsOpen({});
@@ -2291,11 +2294,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           const stale = unrolled(current);
           yield* control.tamper(stale);
           const opened = yield* openNow;
-          yield* control.failWhen((config) =>
-            GatewayConfig.canonical(config) === GatewayConfig.canonical(current)
-              ? "boom"
-              : undefined,
-          );
+          yield* control.failWhen(whenConfig(current, "boom"));
           yield* (yield* CaddySync).reconcileNow;
           yield* logsOpen({}, "alloco stops between the two loads");
           const step = yield* lastApplied;
@@ -2349,21 +2348,11 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           '{"hash":"h","step":"s","sealed":"bm90IHNlYWxlZA=="}',
         ];
         for (const release of unreadable) {
-          yield* TestStore.write(
-            WriteSql.use(
-              (sql) => sql`
-                UPDATE installation
-                SET settings_json = json_set(settings_json, '$.gatewayRelease', json(${release}))
-                WHERE singleton = 1
-              `,
-            ),
-          ).pipe(TestStore.boot(stack(directory, dns)));
+          yield* writeGatewayRelease(release).pipe(TestStore.boot(stack(directory, dns)));
           yield* Effect.gen(function* () {
             yield* becomes((yield* CaddySync).reconcileNow, "synced");
-            const rows = yield* select`
-              SELECT json_type(settings_json, '$.gatewayRelease') FROM installation
-            `;
-            assert.isNull(rows[0]?.[0] ?? null, release);
+            const remaining = yield* gatewayReleaseType;
+            assert.isNull(remaining, release);
           }).pipe(TestStore.boot(stack(directory, dns)));
         }
       }),
@@ -2373,22 +2362,10 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
       Effect.gen(function* () {
         const directory = yield* TestStore.dataDir;
         const dns = emptyDns();
-        const releaseOf = Effect.map(
-          select`SELECT json_type(settings_json, '$.gatewayRelease') FROM installation`,
-          (rows) => rows[0]?.[0] ?? null,
-        );
         // A release this run cannot use, and a disk that refuses to forget it at first.
         yield* Effect.gen(function* () {
           yield* TestAccess.bootstrapped;
-          yield* TestStore.write(
-            WriteSql.use(
-              (sql) => sql`
-                UPDATE installation
-                SET settings_json = json_set(settings_json, '$.gatewayRelease', json('"stale"'))
-                WHERE singleton = 1
-              `,
-            ),
-          );
+          yield* writeGatewayRelease('"stale"');
           yield* TestStore.write(
             WriteSql.use(
               (sql) => sql`
@@ -2406,14 +2383,14 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           const caddySync = yield* CaddySync;
           const applied = yield* caddySync.reconcileNow;
           assert.strictEqual(applied.overlay.state, "applied");
-          const kept = yield* releaseOf;
+          const kept = yield* gatewayReleaseType;
           assert.isNotNull(kept);
 
           yield* TestStore.write(WriteSql.use((sql) => sql`DROP TRIGGER keep_release`));
           // Caddy already runs the overlaid config: the pass still forgets the release.
           const again = yield* caddySync.reconcileNow;
           assert.strictEqual(again.overlay.state, "applied");
-          const forgotten = yield* releaseOf;
+          const forgotten = yield* gatewayReleaseType;
           assert.isNull(forgotten);
         }).pipe(TestStore.boot(stack(directory, dns)));
       }),
@@ -2422,13 +2399,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     it.effect(
       "leaves the last good config for a Caddy restarted between the two loads",
       onGateway(function* () {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const current = yield* lastApplied;
-        yield* control.tamper(unrolled(current));
-        yield* control.failWhen((config) =>
-          GatewayConfig.canonical(config) === GatewayConfig.canonical(current) ? "boom" : undefined,
-        );
+        const { caddySync, control, current } = yield* tamperUnrolled;
+        yield* control.failWhen(whenConfig(current, "boom"));
         yield* caddySync.reconcileNow;
         yield* logsOpen({});
 
@@ -2443,10 +2415,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     it.effect(
       "still brings the config when Caddy refuses to let the files go",
       onGateway(function* () {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const current = yield* lastApplied;
-        yield* control.tamper(unrolled(current));
+        const { caddySync, control, current } = yield* tamperUnrolled;
         yield* control.rejectWhen((config) =>
           GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length === 0
             ? "no logs, no config"

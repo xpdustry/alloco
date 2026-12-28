@@ -9,26 +9,14 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as VolumeMounters from "#units/VolumeMounters.ts";
 
+import { makeBackupCopySteps } from "./BackupCopySteps.ts";
 import { scratchRootOf, makeBackupScratch } from "./BackupScratch.ts";
-import { type specs, STEPS } from "./BackupStepStates.ts";
+import { STEPS } from "./BackupStepStates.ts";
 import { DEFAULT_BACKUPS_DIR, resolver } from "./BackupTargets.ts";
-import { makeCopyStep } from "./CopyStep.ts";
-import { makeReplaceStep } from "./ReplaceStep.ts";
-import { makeRestoreCheck } from "./RestoreCheck.ts";
-import { makeRestoreMounters } from "./RestoreMounters.ts";
+import { makeRestoreSteps } from "./RestoreSteps.ts";
 import { deleter } from "./StoredBackups.ts";
-import { makeStoreStep } from "./StoreStep.ts";
-
-interface Shape {
-  readonly steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]>;
-}
-
-export class BackupSteps extends Context.Service<BackupSteps, Shape>()(
-  "alloco/backups/BackupSteps",
-) {}
 
 export interface Options {
   readonly volumesDir?: string;
@@ -39,54 +27,27 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   const resolve = yield* resolver;
   const { remove: deleteBackup } = yield* deleter;
   const writers = yield* VolumeMounters.make;
-  const { resumeAll } = writers;
   const backupsDir = options.backupsDir ?? DEFAULT_BACKUPS_DIR;
   const scratchRoot = scratchRootOf(options.volumesDir);
-  const { prepared, unitsOf, discardAbandonedScratch } = yield* makeBackupScratch({ scratchRoot });
-  const { putBack, restoreQuiet, stop, start } = yield* makeRestoreMounters({
-    unitsOf,
-    prepared,
+  const scratch = yield* makeBackupScratch({ scratchRoot });
+  const { putBack, check, stop, replace, start } = yield* makeRestoreSteps({
+    scratchRoot,
+    backupsDir,
+    resolve,
+    scratch,
     writers,
   });
-  const { copy } = yield* makeCopyStep({
+  const { copy, storeStep } = yield* makeBackupCopySteps({
     scratchRoot,
-    prepared,
-    writers,
-    unitsOf,
-    resumeAll,
-    discardAbandonedScratch,
-    putBack,
-  });
-  const { storeStep } = yield* makeStoreStep({
-    scratchRoot,
+    backupsDir,
+    resolve,
     deleteBackup,
-    backupsDir,
-    resolve,
-    discardAbandonedScratch,
-    putBack,
-  });
-  const { restoreJob, sourceOf, staged, fetch, finished, check } = yield* makeRestoreCheck({
-    resolve,
-    backupsDir,
-    scratchRoot,
-    prepared,
-    discardAbandonedScratch,
-  });
-  const { replace } = yield* makeReplaceStep({
-    prepared,
-    restoreJob,
-    sourceOf,
-    scratchRoot,
-    restoreQuiet,
+    scratch,
     writers,
-    staged,
-    fetch,
-    finished,
-    discardAbandonedScratch,
     putBack,
   });
 
-  return BackupSteps.of({
+  return {
     steps: {
       [STEPS.copy]: copy,
       [STEPS.store]: storeStep,
@@ -95,7 +56,12 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
       [STEPS.replace]: replace,
       [STEPS.start]: start,
     },
-  });
+  };
 });
+
+export class BackupSteps extends Context.Service<
+  BackupSteps,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/backups/BackupSteps") {}
 
 export const layer = (options?: Options) => Layer.effect(BackupSteps, make(options));

@@ -3,44 +3,165 @@ import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 
+import { SESSION_TTL_MS } from "#access/Authenticator.ts";
 import { Authorizer } from "#access/Authorizer.ts";
 import { type Principal, actorKey } from "#access/PrincipalLoader.ts";
 import { fetchUnit } from "#catalog/UnitRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
+import * as Rows from "#store/Rows.ts";
 import { NotFound, Conflict } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { blockerOf, activateRow, pointedLast } from "./ClaimActivation.ts";
+import { requireDnsIntegration } from "./ClaimRules.ts";
 import { verificationOf } from "./DnsRecords.ts";
+import type { DomainChecks } from "./DomainChecks.ts";
 import * as DomainProof from "./DomainProof.ts";
-import type { DomainReads } from "./DomainReads.ts";
-import { selectRows, invalid, domainChanged, waitingClaims } from "./DomainRows.ts";
-import type { Domains } from "./DomainService.ts";
-import * as DomainSettings from "./DomainSettings.ts";
+import {
+  selectRows,
+  invalid,
+  domainChanged,
+  waitingClaims,
+  waitingClaimsGone,
+} from "./DomainRows.ts";
+import * as GatewaySettings from "./GatewaySettings.ts";
+import * as Hostnames from "./Hostnames.ts";
 import { RouteSignal } from "./RouteSignal.ts";
 
 const MANUAL: DomainProof.Proof = { method: "manual", zone: null };
 
-type Shape = Domains["Service"];
+const OwnerRow = Schema.Struct({ organisation_id: Ids.OrgId });
+
+/** Requires `id` to be some organisation's Cloudflare integration whose zone holds the panel's `hostname`. */
+const requirePanelIntegration = Effect.fn("Domains.requirePanelIntegration")(function* (
+  id: Ids.IntegrationId,
+  hostname: string,
+) {
+  const sql = yield* ReadSql;
+  const owner = yield* sql`SELECT organisation_id FROM integration WHERE id = ${id}`.pipe(
+    Rows.oneOption(OwnerRow),
+  );
+  if (owner._tag === "None") return yield* invalid(hostname, "No integration has this ID.");
+  yield* requireDnsIntegration(owner.value.organisation_id, id, hostname);
+});
+
+const PanelOverlapRow = Schema.Struct({
+  id: Ids.DomainClaimId,
+  unit_id: Ids.UnitId,
+  held: Schema.Literals([0, 1]),
+});
+
+/** Validates a panel hostname, rejecting overlaps that hold their hostname and deleting the claims that only wait. */
+const panelHostnameOf = Effect.fn("Domains.panelHostnameOf")(function* (input: string) {
+  const sql = yield* WriteSql;
+  const checked = Hostnames.check(input);
+  if ("problem" in checked) return yield* invalid(input, checked.problem);
+  if (checked.wildcard) return yield* invalid(input, "The panel needs one exact hostname.");
+  const { hostname } = checked;
+  const parent = Str.slice(hostname.indexOf(".") + 1)(hostname);
+  const claimed = yield* sql`
+    SELECT d.id, p.unit_id, (d.verified_at IS NOT NULL OR d.held_at IS NOT NULL) AS held
+    FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
+    WHERE d.hostname IN (${hostname}, ${`*.${parent}`})
+  `.pipe(Rows.all(PanelOverlapRow));
+  if (Arr.some(claimed, (row) => row.held === 1)) {
+    return yield* Conflict.make({
+      code: "hostname_taken",
+      detail: `A domain on this node already holds ${hostname}.`,
+    });
+  }
+  if (claimed.length > 0) {
+    yield* sql`DELETE FROM domain_claim WHERE ${sql.in(
+      "id",
+      Arr.map(claimed, (row) => row.id),
+    )}`;
+  }
+  return { hostname, dropped: claimed };
+});
+
+/**
+ * The addresses to keep from being claimed once the panel answers at `hostname`: whoever serves one
+ * receives the session cookie of each browser that signed in there and still opens it.
+ */
+const formerPanelsOf = (
+  { panelHostname, formerPanels }: GatewaySettings.Settings,
+  hostname: string | null,
+  now: number,
+) => [
+  ...formerPanels.filter((former) => former.until > now && former.hostname !== hostname),
+  ...(panelHostname === null || panelHostname === hostname
+    ? []
+    : [{ hostname: panelHostname, until: now + SESSION_TTL_MS }]),
+];
 
 interface DomainVerificationDependencies {
-  readonly toHttp: DomainReads["toHttp"];
-  readonly fetchHttp: DomainReads["fetchHttp"];
-  readonly zoneTokenOf: DomainReads["zoneTokenOf"];
+  readonly checks: DomainChecks;
   readonly checkSoon: (id: Ids.DomainClaimId) => Effect.Effect<void>;
 }
 
 export const makeDomainVerification = Effect.fnUntraced(function* ({
-  toHttp,
-  fetchHttp,
-  zoneTokenOf,
+  checks: { toHttp, fetchHttp, zoneTokenOf },
   checkSoon,
 }: DomainVerificationDependencies) {
   const readDb = yield* ReadDb;
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
 
-  const verify: Shape["verify"] = Effect.fn("Domains.verify")(function* (
+  const stored = yield* Effect.orDie(readDb.read(GatewaySettings.read));
+  const panel = yield* Ref.make(stored.settings.panelHostname);
+
+  /**
+   * Needs `node: full`. Reserves the panel hostname, with the DNS integration and origin lock asked
+   * (omitted ones are kept, all cleared with the hostname); fails with `Conflict` if a claim that
+   * holds its hostname overlaps it.
+   */
+  const setPanelHostname = (principal: Principal, input: Gateway.PanelHostname) =>
+    authorizer.run(
+      principal,
+      "node.settings.update",
+      {},
+      Effect.fn("Domains.setPanelHostname")(function* () {
+        const reserved = input.hostname === null ? null : yield* panelHostnameOf(input.hostname);
+        const hostname = reserved?.hostname ?? null;
+        const { settings } = yield* GatewaySettings.read;
+        const asked =
+          input.dnsIntegrationId === undefined
+            ? settings.panelDnsIntegrationId
+            : input.dnsIntegrationId;
+        const integration = hostname === null ? null : asked;
+        if (hostname !== null && integration !== null) {
+          yield* requirePanelIntegration(integration, hostname);
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const revision = yield* GatewaySettings.write(
+          {
+            ...settings,
+            panelHostname: hostname,
+            formerPanels: formerPanelsOf(settings, hostname, now),
+            panelDnsIntegrationId: integration,
+            panelOriginLock: hostname !== null && (input.originLock ?? settings.panelOriginLock),
+          },
+          now,
+        );
+        return {
+          result: revision,
+          events: waitingClaimsGone(reserved?.dropped ?? [], now),
+          hotUpdates: [Ref.set(panel, hostname), routeSignal.wake],
+        };
+      }),
+    );
+
+  /**
+   * Needs `node: full`. Verifies one waiting `http` claim without proof and serves it at once,
+   * whatever its DNS says, recording who did. Fails with `Conflict` when another project holds an
+   * overlapping name or another organisation has proven the hostname's zone.
+   */
+  const verify = Effect.fn("Domains.verify")(function* (
     principal: Principal,
     unit: Ids.UnitId,
     id: Ids.DomainClaimId,
@@ -124,7 +245,7 @@ export const makeDomainVerification = Effect.fnUntraced(function* ({
     return verification;
   });
 
-  const orgVerification: Shape["orgVerification"] = (principal, org) =>
+  const orgVerification = (principal: Principal, org: Ids.OrgId) =>
     authorizer.read(principal, (viewer) =>
       Effect.andThen(
         viewer.require("network.read", { scope: Access.orgScope(org) }),
@@ -132,7 +253,15 @@ export const makeDomainVerification = Effect.fnUntraced(function* ({
       ),
     );
 
-  const setOrgVerification: Shape["setOrgVerification"] = (principal, org, input) =>
+  /**
+   * Needs `node: full`. Replaces the organisation's approved domains, recording who did. Claims
+   * already verified stay so whatever was removed.
+   */
+  const setOrgVerification = (
+    principal: Principal,
+    org: Ids.OrgId,
+    input: Gateway.OrgDomainVerificationUpdate,
+  ) =>
     authorizer.run(
       principal,
       "org.setDomainVerification",
@@ -160,7 +289,11 @@ export const makeDomainVerification = Effect.fnUntraced(function* ({
       }),
     );
 
-  const revokeZone: Shape["revokeZone"] = (principal, org, zone) =>
+  /**
+   * Needs `node: full`. Forgets a zone the organisation proved; claims already verified through
+   * it stay.
+   */
+  const revokeZone = (principal: Principal, org: Ids.OrgId, zone: string) =>
     authorizer.run(
       principal,
       "org.setDomainVerification",
@@ -182,19 +315,20 @@ export const makeDomainVerification = Effect.fnUntraced(function* ({
       }),
     );
 
-  const settings: Shape["settings"] = (principal) =>
+  const settings = (principal: Principal) =>
     authorizer.read(principal, (viewer) =>
-      Effect.andThen(viewer.require("system.read", {}), DomainSettings.read),
+      Effect.andThen(viewer.require("system.read", {}), GatewaySettings.readDomains),
     );
 
-  const updateSettings: Shape["updateSettings"] = (principal, input) =>
+  /** Needs `node: full`. */
+  const updateSettings = (principal: Principal, input: Gateway.DomainSettingsUpdate) =>
     authorizer.run(
       principal,
       "node.settings.update",
       {},
       Effect.fn("Domains.updateSettings")(function* (proof) {
         const now = yield* Clock.currentTimeMillis;
-        const { before, after } = yield* DomainSettings.write(input, now);
+        const { before, after } = yield* GatewaySettings.writeDomains(input, now);
         const audited = yield* DomainProof.appendHistory({
           actor: actorKey(proof.actor),
           verb: "domain.settings.changed",
@@ -214,5 +348,14 @@ export const makeDomainVerification = Effect.fnUntraced(function* ({
       }),
     );
 
-  return { verify, orgVerification, setOrgVerification, revokeZone, settings, updateSettings };
+  return {
+    setPanelHostname,
+    panelHostname: Ref.get(panel),
+    verify,
+    orgVerification,
+    setOrgVerification,
+    revokeZone,
+    settings,
+    updateSettings,
+  };
 });

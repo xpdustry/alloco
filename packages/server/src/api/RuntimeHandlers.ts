@@ -6,20 +6,22 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 import * as Option from "effect/Option";
 
-import { BudgetUsage } from "#ops/BudgetUsage.ts";
+import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import type { RecipePhase } from "#recipes/RecipeSteps.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
 import { printable } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
-import { type LogRange, RunHistory } from "#units/RunHistory.ts";
+import * as RunHistory from "#units/RunHistory.ts";
+import type { LogRange } from "#units/RunHistory.ts";
 import { UnitChanges } from "#units/UnitChanges.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 
 import { lineOf } from "./ConsoleHandlers.ts";
 import * as EngineGate from "./EngineGate.ts";
-import { asCaller, call, snapshot } from "./HandlerContext.ts";
+import * as HandlerContext from "./HandlerContext.ts";
+import { accepted, asCaller } from "./HandlerContext.ts";
 import { DEFAULT_PAGE_LIMIT } from "./OperationsHandlers.ts";
-import { type Known, concealed, problems } from "./ProblemMap.ts";
+import { type Known, concealed } from "./ProblemMap.ts";
 import { extractResourceReferences } from "./RequestResourceReferences.ts";
 
 const RUN_LOG_LIMIT = 1000;
@@ -37,10 +39,9 @@ export const layer = HttpApiBuilder.group(
     const engine = yield* EngineGate.make;
     const metrics = yield* MetricsLoop;
     const probe = yield* NodeProbe;
-    const runs = yield* RunHistory;
-    const usage = yield* BudgetUsage;
     const broker = yield* ConsoleBroker;
     const changes = yield* UnitChanges;
+    const { call, snapshot, spread } = yield* HandlerContext.make;
 
     // Treat unreadable console rings as unavailable logs rather than failing the request.
     const runLogs = (unitId: Ids.UnitId, range: LogRange | null, limit: number) =>
@@ -101,9 +102,7 @@ export const layer = HttpApiBuilder.group(
             .gated(
               principal,
               [{ action: "power.update", targets: { unit: params.unitId } }],
-              Effect.map(changes.runRecipe(principal, params.unitId, phase), (operationId) => ({
-                operationId,
-              })),
+              Effect.map(changes.runRecipe(principal, params.unitId, phase), accepted),
             )
             .pipe(concealed(params.unitId)),
         );
@@ -170,16 +169,13 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("listUnitRuns", ({ params, query }) =>
-        call(runs.list, params.unitId, {
+        spread(RunHistory.list, params.unitId, {
           before: query.before,
           limit: query.limit ?? DEFAULT_PAGE_LIMIT,
-        }).pipe(
-          Effect.map(({ cursor, value }) => ({ cursor, ...value })),
-          concealed(params.unitId),
-        ),
+        }).pipe(concealed(params.unitId)),
       )
       .handle("readRunLogs", ({ params, query }) =>
-        call(runs.logRange, params.unitId, params.runId).pipe(
+        call(RunHistory.logRange, params.unitId, params.runId).pipe(
           Effect.flatMap(({ value }) =>
             runLogs(params.unitId, value, query.limit ?? RUN_LOG_LIMIT),
           ),
@@ -187,13 +183,11 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("getOrganisationUsage", ({ params }) =>
-        snapshot("usage", usage.read, params.orgId).pipe(concealed(params.orgId)),
+        snapshot("usage", BudgetUsage.read, params.orgId).pipe(concealed(params.orgId)),
       )
       .handle("recheckNodeHealth", () =>
         // Bypasses EngineGate so a caller with `node.settings` can recheck health even while the engine is offline.
-        asCaller((principal) => problems(probe.recheck(principal))).pipe(
-          Effect.map(({ checks }) => ({ checks: checks.map(printable) })),
-        ),
+        call(probe.recheck).pipe(Effect.map(({ checks }) => ({ checks: checks.map(printable) }))),
       );
   }),
 );

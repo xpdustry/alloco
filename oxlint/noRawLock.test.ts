@@ -7,7 +7,7 @@ const SEMAPHORE = 'import * as Semaphore from "effect/Semaphore";\n';
 const LOCK_ORDER = 'import * as LockOrder from "#locks/LockOrder.ts";\n';
 
 describe("alloco/no-raw-lock", () => {
-  const rule = ruleHarness(noRawLock, { filename: "packages/server/src/domains/DomainService.ts" });
+  const rule = ruleHarness(noRawLock, { filename: "packages/server/src/domains/Domains.ts" });
 
   rule.valid(
     "allows a lease",

@@ -7,14 +7,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { Users } from "#access/PeopleService.ts";
+import { People } from "#access/People.ts";
 import { join, refusal } from "#access/TestAccess.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { catalogTest } from "#catalog/TestCatalog.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import { layer as nodeHealth, NodeHealth } from "./NodeHealth.ts";
+import * as NodeHealth from "./NodeHealth.ts";
 
 const encodeChecks = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(Catalog.NodeHealthCheck)),
@@ -29,7 +29,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
   it.effect(
     "keeps the latest check results for the node admin alone",
     catalogTest(function* ({ admin, org }) {
-      const health = yield* Effect.provide(NodeHealth, nodeHealth);
+      const health = NodeHealth;
       // The live database's own check is always there, read as it stands.
       const empty = yield* health.read(admin);
       const live = Arr.findFirst(empty.value.checks, ({ id }) => id === "store-integrity").pipe(
@@ -79,8 +79,8 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
   it.effect(
     "tells its status to whoever holds a role on the node, and no one else",
     catalogTest(function* ({ admin, org }) {
-      const health = yield* Effect.provide(NodeHealth, nodeHealth);
-      const users = yield* Users;
+      const health = NodeHealth;
+      const users = yield* People;
       const authenticator = yield* Authenticator;
       const bob = yield* join(admin, "bob", Access.orgScope(org), Access.VIEWER_ROLE_ID);
       const bobs = yield* TestAccess.agent(bob.principal, [

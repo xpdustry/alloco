@@ -3,7 +3,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { editingUnit } from "#storage/ManagedPlaces.ts";
+import { editingUnit } from "#storage/ManagedFilePlacement.ts";
 import { attachMount, detachMount, type MountRequest } from "#storage/VolumeMounts.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import {

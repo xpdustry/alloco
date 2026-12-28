@@ -8,7 +8,7 @@ import * as Str from "effect/String";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { world } from "#catalog/TestCatalog.ts";
-import { Recipes } from "#recipes/RecipeService.ts";
+import * as Recipes from "#recipes/Recipes.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BuiltinRecipes from "./BuiltinRecipes.ts";
@@ -51,9 +51,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
   it.effect("seeds the shipped recipes once, keeping edits and deletions", () =>
     world(({ admin }) =>
       Effect.gen(function* () {
-        const recipes = yield* Recipes;
         yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
-        const seeded = yield* recipes.list(admin);
+        const seeded = yield* Recipes.list(admin);
         assert.deepStrictEqual(slugsOf(seeded.value), SHIPPED);
         assert.isTrue(
           Arr.every(seeded.value, (recipe) => recipe.builtIn),
@@ -65,27 +64,27 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
         assert.include(paper.value.latestRevision.yaml, "sizeGiB: 20");
 
         const ours = paper.value.latestRevision.yaml.replace("name: Paper", "name: Our Paper");
-        const edited = yield* recipes.update(admin, paper.value.id, {
+        const edited = yield* Recipes.update(admin, paper.value.id, {
           name: "Our Paper",
           yaml: ours,
           revision: paper.value.revision,
         });
         assert.isTrue(edited.builtIn, "an edited built-in was still shipped");
-        yield* recipes.delete(admin, mindustry.value.id);
-        const saved = yield* recipes.create(admin, { slug: "mine", name: "Mine", yaml: MINE });
+        yield* Recipes.delete(admin, mindustry.value.id);
+        const saved = yield* Recipes.create(admin, { slug: "mine", name: "Mine", yaml: MINE });
         assert.isFalse(saved.builtIn, "a saved recipe was not shipped");
         // Renamed only, and edited then put back as shipped: neither stops shipped updates.
         const shippedOf = (slug: string) =>
           Option.getOrThrow(Arr.findFirst(seeded.value, (recipe) => recipe.slug === slug));
         const valkey = shippedOf("valkey");
-        yield* recipes.update(admin, valkey.id, { name: "Our Valkey", revision: valkey.revision });
+        yield* Recipes.update(admin, valkey.id, { name: "Our Valkey", revision: valkey.revision });
         const velocity = shippedOf("velocity");
         const shippedYaml = velocity.latestRevision.yaml;
-        const changed = yield* recipes.update(admin, velocity.id, {
+        const changed = yield* Recipes.update(admin, velocity.id, {
           yaml: `${shippedYaml}# mine\n`,
           revision: velocity.revision,
         });
-        yield* recipes.update(admin, velocity.id, {
+        yield* Recipes.update(admin, velocity.id, {
           yaml: shippedYaml,
           revision: changed.revision,
         });
@@ -98,7 +97,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
         }
         yield* BuiltinRecipes.seed(dir);
 
-        const after = yield* recipes.list(admin);
+        const after = yield* Recipes.list(admin);
         assert.deepStrictEqual(
           slugsOf(after.value),
           Arr.sort([...Arr.filter(SHIPPED, (slug) => slug !== "mindustry"), "mine"], Str.Order),
@@ -123,7 +122,6 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
     world(({ admin }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const recipes = yield* Recipes;
         // An earlier alloco shipped only Paper and Mindustry, as they were then.
         const earlier = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-recipes-" });
         const shipped = (file: string) =>
@@ -132,19 +130,19 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
           yield* fs.writeFileString(`${earlier}/${file}`, `${yield* shipped(file)}# earlier\n`);
         }
         yield* BuiltinRecipes.seed(earlier);
-        const old = (yield* recipes.list(admin)).value;
+        const old = (yield* Recipes.list(admin)).value;
         const mindustry = Option.getOrThrow(
           Arr.findFirst(old, (recipe) => recipe.slug === "mindustry"),
         );
         const edited = mindustry.latestRevision.yaml.replace("# earlier", "# ours");
-        yield* recipes.update(admin, mindustry.id, { yaml: edited, revision: mindustry.revision });
-        yield* recipes.create(admin, { slug: "postgresql", name: "Our database", yaml: THEIRS });
+        yield* Recipes.update(admin, mindustry.id, { yaml: edited, revision: mindustry.revision });
+        yield* Recipes.create(admin, { slug: "postgresql", name: "Our database", yaml: THEIRS });
 
         // Every boot seeds: the second must change nothing.
         yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
         yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
 
-        const listed = (yield* recipes.list(admin)).value;
+        const listed = (yield* Recipes.list(admin)).value;
         assert.deepStrictEqual(slugsOf(listed), SHIPPED, "one recipe per slug");
         const seen = Arr.map(listed, (recipe) => ({
           slug: recipe.slug,
@@ -189,8 +187,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
         yield* fs.writeFileString(`${dir}/notes.txt`, "not a recipe");
         yield* BuiltinRecipes.seed(dir);
         yield* BuiltinRecipes.seed(`${dir}/missing`);
-        const recipes = yield* Recipes;
-        assert.deepStrictEqual((yield* recipes.list(admin)).value, []);
+        assert.deepStrictEqual((yield* Recipes.list(admin)).value, []);
       }),
     ).pipe(Effect.provide(Logger.silent)),
   );

@@ -15,9 +15,9 @@ import * as GatewayPorts from "#domains/GatewayPorts.ts";
 import * as Installer from "../Installer.ts";
 import * as InstallSettings from "../InstallSettings.ts";
 import * as Manifest from "../Manifest.ts";
-import { usage } from "./Failure.ts";
 import { socket, valued } from "./Flags.ts";
-import { refuseInsideNode } from "./Init.ts";
+import { refuseInsideNode } from "./HostGuard.ts";
+import { usage } from "./Output.ts";
 
 const fromEnv = (name: string, metavar: string, description: string, variable: string) =>
   valued(name, metavar, `${description} (or ${variable})`).pipe(

@@ -12,13 +12,13 @@ import * as FastCheck from "fast-check";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { Memberships } from "./MembershipService.ts";
-import { Organisations } from "./OrganisationService.ts";
-import { Users } from "./PeopleService.ts";
+import { Memberships } from "./Memberships.ts";
+import { Organisations } from "./Organisations.ts";
+import { People } from "./People.ts";
 import * as PermissionRules from "./PermissionRules.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import { NODE, type Place, scopeOf } from "./ResolvedScopes.ts";
-import { Roles } from "./RoleService.ts";
+import * as Roles from "./Roles.ts";
 import * as TestAccess from "./TestAccess.ts";
 
 type Permission = Permissions.PermissionId;
@@ -86,8 +86,7 @@ const agree = (seed: number) =>
     Effect.gen(function* () {
       const [world] = FastCheck.sample(anyWorld, { seed, numRuns: 1 });
       if (world === undefined) return assert.fail("no world drawn");
-      const roles = yield* Roles;
-      const users = yield* Users;
+      const users = yield* People;
       const memberships = yield* Memberships;
       const organisations = yield* Organisations;
       const readDb = yield* ReadDb;
@@ -123,7 +122,7 @@ const agree = (seed: number) =>
 
       const custom = yield* Effect.forEach(
         world.roles,
-        (permissions, index) => roles.create(admin, org, { name: `custom ${index}`, permissions }),
+        (permissions, index) => Roles.create(admin, org, { name: `custom ${index}`, permissions }),
         { concurrency: 1 },
       );
       const rolesOn = (place: Place): ReadonlyArray<Ids.RoleId> => {

@@ -1,4 +1,14 @@
-import { Access, Catalog, Console, Events, Ids, Runtime, SESSION_COOKIE } from "@alloco/contract";
+import {
+  Access,
+  Backups,
+  Catalog,
+  Console,
+  Events,
+  Ids,
+  Runtime,
+  SESSION_COOKIE,
+  System,
+} from "@alloco/contract";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { assert } from "@effect/vitest";
@@ -28,7 +38,7 @@ import * as Str from "effect/String";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import { ADMIN } from "#access/TestAccess.ts";
-import * as Builds from "#builds/BuildService.ts";
+import * as Builds from "#builds/Builds.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
@@ -454,6 +464,29 @@ export const revisionAt = (send: Send, cookie: string, url: string, field: strin
     Effect.map((read) => read.revision),
   );
 
+export const createPerson = (send: Send, cookie: string, username: string) =>
+  send.post("/v1/people", cookie, { username, password: PASSWORD }).pipe(
+    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
+    bodyAs(System.Person),
+  );
+
+export const grantNode = (send: Send, cookie: string, personId: Ids.PersonId, roleId: Ids.RoleId) =>
+  send.post("/v1/memberships", cookie, { personId, scope: Access.NODE_SCOPE, roleId }).pipe(
+    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
+    bodyAs(Access.Membership),
+  );
+
+export const acceptedOperation = Effect.fn("Api.acceptedOperation")(function* <E, R>(
+  call: Effect.Effect<Sent, E, R>,
+) {
+  const sent = yield* call;
+  assert.strictEqual(sent.status, 202);
+  const { operationId } = yield* as(Backups.OperationAccepted)(sent.json);
+  const operations = yield* OperationRunner;
+  yield* Effect.orDie(operations.awaitOperation(operationId));
+  return operationId;
+});
+
 export const inviteBob = Effect.fn("Api.inviteBob")(function* (
   send: Send,
   cookie: string,
@@ -468,6 +501,67 @@ export const inviteBob = Effect.fn("Api.inviteBob")(function* (
     method: "POST",
     json: { code: invite.code, username, password: PASSWORD },
   }).pipe(bodyAs(Access.Membership));
+});
+
+/** Invites `username` into `scope` and signs them in, returning both their cookie and membership. */
+export const joinAs = Effect.fn("Api.joinAs")(function* (
+  send: Send,
+  cookie: string,
+  scope: Access.Scope,
+  roleId: Ids.RoleId = Access.VIEWER_ROLE_ID,
+  username = "bob",
+) {
+  const membership = yield* inviteBob(send, cookie, scope, roleId, username);
+  return { cookie: yield* signIn(send, username), membership };
+});
+
+export const createOrg = (send: Send, cookie: string, name = "beta") =>
+  send.post("/v1/orgs", cookie, { name, budget: ADMIN.budget }).pipe(bodyAs(Access.Organisation));
+
+export const createRole = (
+  send: Send,
+  cookie: string,
+  home: Ids.OrgId | typeof Access.NODE_SCOPE,
+  name: string,
+  permissions: ReadonlyArray<string>,
+) =>
+  send
+    .post(home === Access.NODE_SCOPE ? "/v1/node/roles" : `/v1/orgs/${home}/roles`, cookie, {
+      name,
+      permissions,
+    })
+    .pipe(bodyAs(Access.Role));
+
+export const mintToken = (
+  send: Send,
+  cookie: string,
+  grants: ReadonlyArray<{ readonly scope: Access.Scope; readonly roleId: Ids.RoleId }>,
+  options: { readonly name?: string; readonly expiresAt?: string | null } = {},
+) =>
+  send
+    .post("/v1/me/tokens", cookie, {
+      name: options.name ?? "bot",
+      grants,
+      expiresAt: options.expiresAt ?? null,
+    })
+    .pipe(bodyAs(Created));
+
+/** Opens an SSE stream on `scope`, asserts 200 and the opening `: open` frame, and returns its watcher. */
+export const openEvents = Effect.fn("Api.openEvents")(function* (
+  send: Send,
+  scope: string,
+  auth: string | { readonly cookie: string } | { readonly bearer: string },
+  query = "",
+) {
+  const sent = yield* send(
+    `/v1/events?scope=${scope}${query}`,
+    typeof auth === "string" ? { cookie: auth } : auth,
+  );
+  assert.strictEqual(sent.status, 200);
+  const live = yield* watch(sent);
+  const opened = yield* live.next;
+  assert.strictEqual(opened, ": open");
+  return live;
 });
 
 export const seed = Effect.fn("Api.seed")(function* (send: Send, cookie: string, org: Ids.OrgId) {

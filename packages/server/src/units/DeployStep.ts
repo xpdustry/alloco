@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { refuseCustomProcess } from "#access/OrganisationService.ts";
+import { refuseCustomProcess } from "#access/Organisations.ts";
 import * as BuildLifecycle from "#builds/BuildLifecycle.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import { fetchUnit } from "#catalog/UnitRows.ts";
@@ -13,7 +13,7 @@ import * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
 import { StepCancelled, StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
-import { mutateInTx } from "#storage/ManagedPlaces.ts";
+import { mutateInTx } from "#storage/ManagedFilePlacement.ts";
 import { settleOwnership } from "#storage/VolumeMounts.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";

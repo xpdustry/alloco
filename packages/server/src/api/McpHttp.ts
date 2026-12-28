@@ -25,7 +25,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Domains } from "#domains/Domains.ts";
 
 import { bearerOf, problemResponse } from "./HttpSecurity.ts";
 import { MCP_PATH } from "./RouteNames.ts";

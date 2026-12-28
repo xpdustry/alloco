@@ -23,44 +23,22 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
-import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { BuildDisks } from "#builds/BuildDisks.ts";
 import * as BuildObjects from "#builds/BuildObjects.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
-import { unitsWithDueRedactions } from "#storage/ManagedFileRedactions.ts";
+import { unitsWithDueRedactions } from "#storage/ManagedFileRuntime.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
-import { Volumes } from "#storage/VolumeService.ts";
+import { Volumes } from "#storage/Volumes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { PROBE_EVERY_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 
-import { EnginePhase, type Phase } from "./EnginePhase.ts";
+import { EngineAvailability } from "./EngineAvailability.ts";
 import * as LostVolumes from "./LostVolumes.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
-
-interface Shape {
-  readonly status: Effect.Effect<Phase>;
-  /**
-   * Runs a full engine-back pass. Serialized with `reconcile`; concurrent triggers coalesce into
-   * one follow-up pass (promoted to full if any trigger requested it).
-   */
-  readonly onEngineBack: Effect.Effect<void>;
-  /** Runs a lightweight reconciler sweep and resolves once a pass finishes after this call. */
-  readonly reconcile: Effect.Effect<void>;
-  readonly passes: Effect.Effect<number>;
-  /**
-   * Starts periodic engine pings, event-stream drop recovery (with exponential backoff) and
-   * periodic reconciliations for the lifetime of the scope.
-   */
-  readonly start: Effect.Effect<void, never, Scope.Scope>;
-}
-
-export class EngineWatcher extends Context.Service<EngineWatcher, Shape>()(
-  "alloco/units/EngineWatcher",
-) {}
 
 const POLL_EVERY = Duration.seconds(5);
 const RECONCILE_EVERY = Duration.seconds(30);
@@ -86,7 +64,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
   const buildDisks = yield* BuildDisks;
   const commits = yield* CommitCoordinator;
   const logger = yield* Logger;
-  const phase = yield* EnginePhase;
+  const phase = yield* EngineAvailability;
   const passes = yield* Ref.make(0);
   const healthAt = yield* Ref.make<number | null>(null);
   const healthEvery = yield* Ref.make(PROBE_EVERY_MS);
@@ -276,7 +254,11 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
 
   const eventsLost = Effect.andThen(phase.tell("lost"), onEngineBack);
 
-  const start: Shape["start"] = Effect.gen(function* () {
+  /**
+   * Starts periodic engine pings, event-stream drop recovery (with exponential backoff) and
+   * periodic reconciliations for the lifetime of the scope.
+   */
+  const start = Effect.gen(function* () {
     const activity = yield* reconciler.activity;
     const ends = yield* Ref.make(0);
     const subscribedAt = yield* Effect.flatMap(Clock.currentTimeMillis, Ref.make);
@@ -317,13 +299,23 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     );
   });
 
-  return EngineWatcher.of({
+  return {
     status: phase.current,
+    /**
+     * Runs a full engine-back pass. Serialized with `reconcile`; concurrent triggers coalesce into
+     * one follow-up pass (promoted to full if any trigger requested it).
+     */
     onEngineBack,
+    /** Runs a lightweight reconciler sweep and resolves once a pass finishes after this call. */
     reconcile,
     passes: Ref.get(passes),
     start,
-  });
+  };
 });
+
+export class EngineWatcher extends Context.Service<
+  EngineWatcher,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/units/EngineWatcher") {}
 
 export const layer = Layer.effect(EngineWatcher, make());

@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import { BuildKit, imageTag, type Probe, type ResultReader, runOn } from "./BuildKit.ts";
-import { COMMIT_PREFIX } from "./FetchScript.ts";
+import { COMMIT_PREFIX } from "./GitFetch.ts";
 
 export const FAKE_BUILDER_IMAGE = "moby/buildkit:fake-rootless";
 

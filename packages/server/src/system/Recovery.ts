@@ -16,9 +16,9 @@ import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import * as Credentials from "#access/CredentialSecrets.ts";
-import * as Memberships from "#access/MembershipService.ts";
-import { appendNodeHistory } from "#access/PeopleService.ts";
+import * as Credentials from "#access/Credentials.ts";
+import * as Memberships from "#access/Memberships.ts";
+import { appendNodeHistory } from "#access/People.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as Commit from "#store/Commit.ts";

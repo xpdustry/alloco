@@ -9,10 +9,10 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Invalid } from "#store/StoreErrors.ts";
 
-import { type Observed } from "./Certificates.ts";
 import { verificationOf } from "./DnsRecords.ts";
 import * as Zones from "./DnsZones.ts";
 import * as DomainRoutes from "./DomainRoutes.ts";
+import { type Observed } from "./GatewayCertificates.ts";
 
 /** Tracks changes to a unit's primary domain (`ALLOCO_DOMAIN` / `ALLOCO_URL`), which require a restart. */
 export interface PrimaryChange {

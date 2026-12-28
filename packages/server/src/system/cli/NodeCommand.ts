@@ -15,8 +15,8 @@ import { logsCommand } from "../DoctorNode.ts";
 import * as NodeEngine from "../NodeEngine.ts";
 import * as NodeStopped from "../NodeStopped.ts";
 import { UPDATER_LABEL } from "../SelfUpdate.ts";
-import { OfflineFailed } from "./Failure.ts";
 import { container, dataDir, engineDir, socket, valued } from "./Flags.ts";
+import { OfflineFailed } from "./Output.ts";
 import type { Platform } from "./UpdateCommand.ts";
 
 const STOP_SECONDS = 30;

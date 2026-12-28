@@ -13,7 +13,7 @@ import {
   type QuotaError,
   type SymlinkRefused,
 } from "@alloco/runtime/host/HostErrors.ts";
-import type { Pipe, QuotaUsage } from "@alloco/runtime/host/HostResults.ts";
+import type { QuotaUsage } from "@alloco/runtime/host/HostResults.ts";
 import { HOST_ROOT_GID, HOST_ROOT_UID } from "@alloco/runtime/host/Ownership.ts";
 import { FIRST_PROJECT, inodeCapOf, lowestFree } from "@alloco/runtime/host/ProjectQuota.ts";
 import { QuotaGuard } from "@alloco/runtime/host/QuotaGuard.ts";
@@ -26,7 +26,6 @@ import * as Layer from "effect/Layer";
 import * as Num from "effect/Number";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 
 import { nodeBuildsLock } from "#ops/Locks.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
@@ -138,48 +137,6 @@ export const holdCache = (...args: Parameters<typeof cacheOwner>) => {
   const project = cacheOwner(...args);
   return Effect.as(project, new BuildCacheHold(project));
 };
-
-interface Shape {
-  readonly scratchOf: (build: Ids.BuildId) => string;
-  readonly cacheOf: (project: Ids.ProjectId) => string;
-  /** The directory whose `image` FIFO the build's builder writes its image into. */
-  readonly pipeOf: (build: Ids.BuildId) => string;
-  readonly openPipe: (
-    build: Ids.BuildId,
-  ) => Effect.Effect<Pipe, HostFsError | SymlinkRefused, Scope.Scope>;
-  /** Creates the build's scratch, owned by the builder with the cache's mountpoint inside, capped at `diskBytes`. */
-  readonly prepareScratch: (
-    build: Ids.BuildId,
-    diskBytes: number,
-  ) => Effect.Effect<Capped, DiskFailure | StepFailed>;
-  readonly prepareCache: (
-    hold: BuildCacheHold,
-    diskBytes: number,
-  ) => Effect.Effect<Capped, DiskFailure | StepFailed>;
-  /** Which cap, if any, the kernel holds the build's scratch at. */
-  readonly scratchFull: (build: Ids.BuildId) => Effect.Effect<Limit | undefined, DiskFailure>;
-  /** Which cap, if any, the kernel holds the project's cache at. */
-  readonly cacheFull: (project: Ids.ProjectId) => Effect.Effect<Limit | undefined, DiskFailure>;
-  /** Removes the build's pipe and scratch, then releases the scratch's quota id. */
-  readonly removeScratch: (build: Ids.BuildId) => Effect.Effect<void, DiskFailure>;
-  /** Empties the project's cache so its next build starts cold; its quota id stays the project's. */
-  readonly dropCache: (project: Ids.ProjectId) => Effect.Effect<void, DiskFailure>;
-  readonly clearCaches: Effect.Effect<void, DiskFailure>;
-  /**
-   * Empties the project's cache unless the kernel counts it as a trimmed one: for a builder that
-   * ended without trimming it, or where nothing says whether it did.
-   */
-  readonly trimCache: (
-    project: Ids.ProjectId,
-    diskBytes: number,
-  ) => Effect.Effect<void, DiskFailure>;
-  /** What the kernel counts in every project's cache, `None` where it does not count them. */
-  readonly cacheBytes: Effect.Effect<Option.Option<number>, StoreFailure>;
-  /** Removes scratch no open build uses and caches of deleted projects, releasing their ids. */
-  readonly sweep: Effect.Effect<void, DiskFailure>;
-}
-
-export class BuildDisks extends Context.Service<BuildDisks, Shape>()("alloco/builds/BuildDisks") {}
 
 export interface Options {
   readonly volumesDir: string;
@@ -307,7 +264,7 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
   const pipePath = (build: Ids.BuildId) => `${PIPES}/${build}`;
   const pipeOf = (build: Ids.BuildId) => `${volumesDir}/${pipePath(build)}`;
 
-  const openPipe: Shape["openPipe"] = Effect.fn("BuildDisks.openPipe")(function* (build) {
+  const openPipe = Effect.fn("BuildDisks.openPipe")(function* (build: Ids.BuildId) {
     yield* host.ensureVolumeDir(`${volumesDir}/${ROOT}`, rootOnly);
     yield* host.ensureVolumeDir(`${volumesDir}/${PIPES}`, rootOnly);
     yield* host.ensureVolumeDir(pipeOf(build), { ...rootOnly, mode: SHARED });
@@ -399,17 +356,18 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
     return yield* cap;
   });
 
-  const prepareScratch: Shape["prepareScratch"] = (build, diskBytes) =>
+  const prepareScratch = (build: Ids.BuildId, diskBytes: number) =>
     Effect.tap(capped(SCRATCH, build, diskBytes), () =>
       host.ensureVolumeDir(`${scratchOf(build)}/${CACHE_MOUNTPOINT}`, builder),
     );
 
-  const prepareCache: Shape["prepareCache"] = Effect.fn("BuildDisks.prepareCache")(
-    function* (hold, diskBytes) {
-      const project = yield* readDb.read(hold.project);
-      return yield* capped(CACHE, project, diskBytes);
-    },
-  );
+  const prepareCache = Effect.fn("BuildDisks.prepareCache")(function* (
+    hold: BuildCacheHold,
+    diskBytes: number,
+  ) {
+    const project = yield* readDb.read(hold.project);
+    return yield* capped(CACHE, project, diskBytes);
+  });
 
   const usageNow = Effect.fn("BuildDisks.usageNow")(function* (owner: string, dir: string) {
     const id = yield* readDb.read(quotaOf(owner));
@@ -421,24 +379,25 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
       Option.isNone(usage) ? undefined : limitHit(usage.value, usage.value),
     );
 
-  const scratchFull: Shape["scratchFull"] = (build) => fullness(build, scratchOf(build));
+  const scratchFull = (build: Ids.BuildId) => fullness(build, scratchOf(build));
 
-  const cacheFull: Shape["cacheFull"] = (project) => fullness(project, cacheOf(project));
+  const cacheFull = (project: Ids.ProjectId) => fullness(project, cacheOf(project));
 
-  const removeScratch: Shape["removeScratch"] = (build) =>
+  const removeScratch = (build: Ids.BuildId) =>
     Effect.andThen(remove(pipePath(build)), removeThenRelease(build, scratchPath(build)));
 
-  const dropCache: Shape["dropCache"] = (project) => remove(cachePath(project));
+  const dropCache = (project: Ids.ProjectId) => remove(cachePath(project));
 
-  const trimCache: Shape["trimCache"] = Effect.fn("BuildDisks.trimCache")(
-    function* (project, diskBytes) {
-      const usage = yield* usageNow(project, cacheOf(project));
-      if (Option.isSome(usage) && usage.value.bytesUsed <= trimmedWithin(diskBytes)) return;
-      yield* dropCache(project);
-    },
-  );
+  const trimCache = Effect.fn("BuildDisks.trimCache")(function* (
+    project: Ids.ProjectId,
+    diskBytes: number,
+  ) {
+    const usage = yield* usageNow(project, cacheOf(project));
+    if (Option.isSome(usage) && usage.value.bytesUsed <= trimmedWithin(diskBytes)) return;
+    yield* dropCache(project);
+  });
 
-  const cacheBytes: Shape["cacheBytes"] = Effect.gen(function* () {
+  const cacheBytes = Effect.gen(function* () {
     const verdict = yield* guard.verdict;
     if (!Option.getOrElse(verdict, () => false)) return Option.none();
     const rows = yield* readDb.read(ownedRows);
@@ -461,11 +420,11 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
         : { names: [], truncated: false },
     );
 
-  const clearCaches: Shape["clearCaches"] = Effect.flatMap(listed(CACHE), ({ names }) =>
+  const clearCaches = Effect.flatMap(listed(CACHE), ({ names }) =>
     Effect.forEach(Arr.filter(names, isProject), dropCache, { concurrency: 1, discard: true }),
   );
 
-  const sweep: Shape["sweep"] = Effect.gen(function* () {
+  const sweep = Effect.gen(function* () {
     const [scratches, caches, pipes] = yield* Effect.all(
       [listed(SCRATCH), listed(CACHE), listed(PIPES)],
       { concurrency: 1 },
@@ -498,7 +457,7 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
     yield* commits.commit(Effect.as(release(released), { result: undefined }));
   });
 
-  return BuildDisks.of({
+  return {
     scratchOf,
     cacheOf,
     pipeOf,
@@ -513,7 +472,12 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
     trimCache,
     cacheBytes,
     sweep,
-  });
+  };
 });
+
+export class BuildDisks extends Context.Service<
+  BuildDisks,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/builds/BuildDisks") {}
 
 export const layer = (options: Options) => Layer.effect(BuildDisks, make(options));

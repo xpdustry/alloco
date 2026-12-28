@@ -8,25 +8,27 @@ import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer } from "#access/Authorizer.ts";
-import { Memberships } from "#access/MembershipService.ts";
-import { visibleOrganisations } from "#access/OrganisationService.ts";
-import * as Users from "#access/PeopleService.ts";
-import { hasPins, Pins, pinsOf } from "#access/PinService.ts";
-import { Tokens } from "#access/TokenService.ts";
+import { Credentials } from "#access/Credentials.ts";
+import { Memberships } from "#access/Memberships.ts";
+import { visibleOrganisations } from "#access/Organisations.ts";
+import * as People from "#access/People.ts";
+import * as Pins from "#access/Pins.ts";
+import { hasPins, pinsOf } from "#access/Pins.ts";
+import * as Tokens from "#access/Tokens.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Domains } from "#domains/Domains.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
 import { LoginThrottle } from "#system/LoginThrottle.ts";
-import { Pairings } from "#system/PairingService.ts";
+import { Pairings } from "#system/Pairings.ts";
 
 import { clientAddress, sayingWhen } from "./ClientAddress.ts";
-import { call, snapshot } from "./HandlerContext.ts";
+import * as HandlerContext from "./HandlerContext.ts";
 import { type Known, problems } from "./ProblemMap.ts";
 
 const MeRow = Schema.Struct({
-  ...Users.PersonRow.fields,
+  ...People.PersonRow.fields,
   follows_owner: Schema.Literals([0, 1]),
   viewer_username: Schema.NullOr(Schema.String),
 });
@@ -55,12 +57,12 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
     "auth",
     Effect.fn("Auth.handlers")(function* (handlers) {
       const authenticator = yield* Authenticator;
+      const credentials = yield* Credentials;
       const memberships = yield* Memberships;
       const pairings = yield* Pairings;
-      const pins = yield* Pins;
-      const tokens = yield* Tokens;
-      const users = yield* Users.Users;
+      const users = yield* People.People;
       const authorizer = yield* Authorizer;
+      const { call, snapshot, spread, provide } = yield* HandlerContext.make;
       const gateway = yield* CaddySync;
       const domains = yield* Domains;
       const throttle = yield* LoginThrottle;
@@ -158,7 +160,9 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
           Effect.gen(function* () {
             const principal = yield* CurrentPrincipal;
             // A token signs out by revoking itself, and nothing else of its owner's.
-            if (principal.kind === "token") return yield* problems(tokens.revokeSelf(principal.id));
+            if (principal.kind === "token") {
+              return yield* provide(problems(Tokens.revokeSelf(principal.id)));
+            }
             yield* problems(authenticator.logout(principal.id));
             const cookie = yield* cookieNow;
             yield* HttpEffect.appendPreResponseHandler((_request, response) =>
@@ -187,7 +191,7 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
                     ),
                   );
                   return {
-                    person: Users.summaryOf(row),
+                    person: People.summaryOf(row),
                     sessionId: principal.kind === "session" ? principal.id : null,
                     tokenId: principal.kind === "token" ? principal.id : null,
                     followsOwner: row.follows_owner === 1,
@@ -216,10 +220,8 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
             principal.kind === "token" ? Effect.void : problems(users.stopViewing(principal.id)),
           ),
         )
-        .handle("listPins", () =>
-          Effect.map(call(pins.list), ({ cursor, value }) => ({ cursor, ...value })),
-        )
-        .handle("updatePin", ({ payload }) => call(pins.update, payload))
+        .handle("listPins", () => spread(Pins.list))
+        .handle("updatePin", ({ payload }) => call(Pins.update, payload))
         .handle("listSessions", () => snapshot("sessions", authenticator.listSessions))
         .handle("revokeSession", ({ params }) =>
           call(authenticator.revokeSession, params.sessionId),
@@ -251,7 +253,12 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
         )
         .handle("approvePairing", ({ payload }) =>
           deciding((principal) =>
-            pairings.approve(payload.code, tokens.mint(principal, payload.token)),
+            pairings.approve(
+              payload.code,
+              provide(Tokens.mint(principal, payload.token)).pipe(
+                Effect.provideService(Credentials, credentials),
+              ),
+            ),
           ),
         )
         .handle("denyPairing", ({ payload }) => deciding(() => pairings.deny(payload.code)))

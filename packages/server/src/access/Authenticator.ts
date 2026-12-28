@@ -13,30 +13,22 @@ import type { CommitFailure } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { type StoreFailure, Invalid, NotFound, type Conflict } from "#store/StoreErrors.ts";
+import { Invalid, NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import {
   BootstrapAlreadyCompleted,
   Forbidden,
-  InvalidBootstrapToken,
   InvalidCredentials,
   Unauthenticated,
 } from "./AccessErrors.ts";
 import * as Policy from "./AccessPolicy.ts";
 import type { ActionTargets } from "./ActionTargets.ts";
-import {
-  type Authorized,
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type Seen,
-  rightsChanged,
-} from "./Authorizer.ts";
-import * as Credentials from "./CredentialSecrets.ts";
-import * as Memberships from "./MembershipService.ts";
-import * as Organisations from "./OrganisationService.ts";
-import * as Users from "./PeopleService.ts";
+import { type Authorized, Authorizer, rightsChanged } from "./Authorizer.ts";
+import * as Credentials from "./Credentials.ts";
+import * as Memberships from "./Memberships.ts";
+import * as Organisations from "./Organisations.ts";
+import * as People from "./People.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 
 /** Self-reported client metadata shown back to the user; never used for security decisions. */
@@ -53,63 +45,6 @@ interface Session {
   readonly expiresAt: DateTime.Utc;
 }
 
-/**
- * Authenticates credentials into principals using local password accounts; designed so an external
- * identity provider can replace it without affecting the authorizer.
- */
-interface Shape {
-  readonly authenticateCookie: (
-    secret: Redacted.Redacted<string>,
-  ) => Effect.Effect<PrincipalLoader.Principal, Unauthenticated | StoreFailure>;
-  readonly authenticateBearer: (
-    secret: Redacted.Redacted<string>,
-  ) => Effect.Effect<PrincipalLoader.Principal, Unauthenticated | StoreFailure>;
-  readonly login: (
-    username: string,
-    password: Redacted.Redacted<string>,
-    client?: ClientInfo,
-    remember?: boolean,
-  ) => Effect.Effect<Session, InvalidCredentials | CommitFailure>;
-  /** Checks the password of the person signed in on `principal`, before something that asks again. */
-  readonly confirmPassword: (
-    principal: Session["principal"],
-    password: Redacted.Redacted<string>,
-  ) => Effect.Effect<void, Invalid | StoreFailure>;
-  readonly logout: (session: Ids.SessionId) => Effect.Effect<void, CommitFailure>;
-  /** Lists the caller's active sessions, newest first; tokens cannot list sessions. */
-  readonly listSessions: (
-    principal: PrincipalLoader.Principal,
-  ) => Effect.Effect<Seen<ReadonlyArray<Access.Session>>, ReadFailure<Forbidden>>;
-  /** Revokes one of the caller's own sessions. */
-  readonly revokeSession: (
-    principal: PrincipalLoader.Principal,
-    session: Ids.SessionId,
-  ) => Effect.Effect<void, RunFailure<NotFound>>;
-  /** Issues a single-use bootstrap token for creating the first account; fails once any person exists. */
-  readonly createBootstrapToken: Effect.Effect<
-    Redacted.Redacted<string>,
-    BootstrapAlreadyCompleted | CommitFailure
-  >;
-  /**
-   * Consumes the bootstrap token to create the first person, a Node Admin on the node, and their
-   * organisation with its Owner membership.
-   */
-  readonly bootstrap: (input: {
-    readonly token: Redacted.Redacted<string>;
-    readonly username: string;
-    readonly password: Redacted.Redacted<string>;
-    readonly organisationName: string;
-    readonly budget: Access.Budget;
-  }) => Effect.Effect<
-    { readonly person: Access.PersonSummary; readonly organisationId: Ids.OrgId },
-    BootstrapAlreadyCompleted | InvalidBootstrapToken | Conflict | CommitFailure
-  >;
-}
-
-export class Authenticator extends Context.Service<Authenticator, Shape>()(
-  "alloco/access/Authenticator",
-) {}
-
 const IdRow = Schema.Struct({ id: Schema.String });
 
 /** Lifetime of a person's session, counted from its sign-in. */
@@ -124,7 +59,7 @@ const LAST_USED_EVERY_MS = 60 * 1000;
 const isSessionId = Schema.is(Ids.SessionId);
 const isTokenId = Schema.is(Ids.TokenId);
 
-const AccountRow = Schema.Struct({ password_hash: Schema.String, ...Users.PersonRow.fields });
+const AccountRow = Schema.Struct({ password_hash: Schema.String, ...People.PersonRow.fields });
 const PasswordRow = Schema.Struct({ password_hash: Schema.String });
 const BootstrapRow = Schema.Struct({
   persons: Schema.Int,
@@ -225,14 +160,14 @@ const make = Effect.gen(function* () {
     return principal;
   });
 
-  const authenticateCookie: Shape["authenticateCookie"] = (secret) => {
+  const authenticateCookie = (secret: Redacted.Redacted<string>) => {
     const id = Credentials.idOf(secret);
     return isSessionId(id)
       ? authenticate({ kind: "session", id }, secret)
       : Effect.fail(Unauthenticated.make({}));
   };
 
-  const authenticateBearer: Shape["authenticateBearer"] = (secret) => {
+  const authenticateBearer = (secret: Redacted.Redacted<string>) => {
     const id = Credentials.tokenIdOf(secret);
     return isTokenId(id)
       ? authenticate({ kind: "token", id }, secret)
@@ -251,12 +186,12 @@ const make = Effect.gen(function* () {
       `,
     );
 
-  const login: Shape["login"] = Effect.fn("Authenticator.login")(function* (
-    username,
-    password,
-    client = {},
-    remember = true,
-  ) {
+  const login = Effect.fn("Authenticator.login")(function* (
+    username: string,
+    password: Redacted.Redacted<string>,
+    client: ClientInfo = {},
+    remember: boolean = true,
+  ): Effect.fn.Return<Session, InvalidCredentials | CommitFailure> {
     const account = yield* readDb.read(
       ReadSql.use(
         (sql) => sql`
@@ -300,36 +235,37 @@ const make = Effect.gen(function* () {
     );
     const session: Session = {
       principal: { kind: "session", id },
-      person: Users.summaryOf(account),
+      person: People.summaryOf(account),
       secret: minted.secret,
       expiresAt: DateTime.makeUnsafe(expiresAt),
     };
     return session;
   });
 
-  const confirmPassword: Shape["confirmPassword"] = Effect.fn("Authenticator.confirmPassword")(
-    function* (principal, password) {
-      const now = yield* Clock.currentTimeMillis;
-      const account = yield* readDb.read(
-        ReadSql.use(
-          (sql) => sql`
+  const confirmPassword = Effect.fn("Authenticator.confirmPassword")(function* (
+    principal: Session["principal"],
+    password: Redacted.Redacted<string>,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const account = yield* readDb.read(
+      ReadSql.use(
+        (sql) => sql`
             SELECT p.password_hash FROM session s JOIN person p ON p.id = s.person_id
             WHERE s.id = ${principal.id} AND s.revoked_at IS NULL AND s.expires_at > ${now}
               AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
               AND p.password_hash IS NOT NULL
           `,
-        ).pipe(Rows.oneOption(PasswordRow), Effect.map(Option.getOrUndefined)),
-      );
-      const verified = yield* credentials.verifyPassword(password, account?.password_hash ?? decoy);
-      if (account === undefined || !verified) {
-        return yield* Invalid.make({
-          code: "wrong_password",
-          detail: "This is not the password of your account.",
-          pointer: "/password",
-        });
-      }
-    },
-  );
+      ).pipe(Rows.oneOption(PasswordRow), Effect.map(Option.getOrUndefined)),
+    );
+    const verified = yield* credentials.verifyPassword(password, account?.password_hash ?? decoy);
+    if (account === undefined || !verified) {
+      return yield* Invalid.make({
+        code: "wrong_password",
+        detail: "This is not the password of your account.",
+        pointer: "/password",
+      });
+    }
+  });
 
   const endSession = Effect.fn("Authenticator.endSession")(function* (
     proof: Authorized<"session.revoke", ActionTargets["session.revoke"]>,
@@ -340,7 +276,7 @@ const make = Effect.gen(function* () {
       proof.actor.kind === "system" ? sql`1 = 1` : sql`person_id = ${proof.actor.personId}`;
     const now = yield* Clock.currentTimeMillis;
     yield* scrubExpired(now);
-    const ended = yield* Users.endView(session, now);
+    const ended = yield* People.endView(session, now);
     const found = yield* sql`
       UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
       WHERE id = ${session} AND revoked_at IS NULL AND ${owner}
@@ -359,7 +295,7 @@ const make = Effect.gen(function* () {
     ];
   });
 
-  const logout: Shape["logout"] = (session) =>
+  const logout = (session: Ids.SessionId) =>
     authorizer.runSystem("logout", "session.revoke", { resource: session }, (proof) =>
       Effect.map(endSession(proof), (rights) => ({
         result: undefined,
@@ -367,7 +303,7 @@ const make = Effect.gen(function* () {
       })),
     );
 
-  const listSessions: Shape["listSessions"] = (principal) =>
+  const listSessions = (principal: PrincipalLoader.Principal) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         if (viewer.actor.kind !== "person") {
@@ -402,7 +338,7 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const revokeSession: Shape["revokeSession"] = (principal, session) =>
+  const revokeSession = (principal: PrincipalLoader.Principal, session: Ids.SessionId) =>
     authorizer.run(
       principal,
       "session.revoke",
@@ -416,7 +352,7 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const createBootstrapToken: Shape["createBootstrapToken"] = Effect.gen(function* () {
+  const createBootstrapToken = Effect.gen(function* () {
     const existing = yield* readDb.read(bootstrapState);
     if (existing.completed) {
       return yield* BootstrapAlreadyCompleted.make({});
@@ -459,11 +395,17 @@ const make = Effect.gen(function* () {
       state.codeHash !== null &&
       (yield* credentials.matches("bootstrap", token, state.codeHash));
     if (!genuine) {
-      return yield* InvalidBootstrapToken.make({});
+      return yield* Unauthenticated.make({});
     }
   });
 
-  const bootstrap: Shape["bootstrap"] = Effect.fn("Authenticator.bootstrap")(function* (input) {
+  const bootstrap = Effect.fn("Authenticator.bootstrap")(function* (input: {
+    readonly token: Redacted.Redacted<string>;
+    readonly username: string;
+    readonly password: Redacted.Redacted<string>;
+    readonly organisationName: string;
+    readonly budget: Access.Budget;
+  }) {
     // Reject invalid bootstrap tokens before running Argon2id.
     yield* readDb.read(verifyBootstrap(input.token));
     const passwordHash = yield* credentials.hashPassword(input.password);
@@ -479,7 +421,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const sql = yield* WriteSql;
         yield* sql`UPDATE bootstrap_token SET used_at = ${now} WHERE singleton = 1`;
-        const summary = yield* Users.insert({
+        const summary = yield* People.insert({
           id: resource,
           username: input.username,
           passwordHash,
@@ -508,7 +450,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return Authenticator.of({
+  return {
     authenticateCookie,
     authenticateBearer,
     login,
@@ -518,7 +460,11 @@ const make = Effect.gen(function* () {
     revokeSession,
     createBootstrapToken,
     bootstrap,
-  });
+  };
 });
+
+export class Authenticator extends Context.Service<Authenticator, Effect.Success<typeof make>>()(
+  "alloco/access/Authenticator",
+) {}
 
 export const layer = Layer.effect(Authenticator, make);

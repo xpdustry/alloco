@@ -2,12 +2,12 @@ import { Access, type Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { Organisations } from "#access/OrganisationService.ts";
+import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Projects } from "#catalog/ProjectService.ts";
-import { Units } from "#catalog/UnitService.ts";
-import { Variables } from "#catalog/VariableService.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
+import { Domains } from "#domains/Domains.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { MAX_MANAGED_FILE_BYTES, SECRET_MASK } from "#storage/Templates.ts";
 import * as TestStore from "#store/TestStore.ts";

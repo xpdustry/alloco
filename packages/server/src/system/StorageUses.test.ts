@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 
-import { Volumes } from "#storage/VolumeService.ts";
+import { Volumes } from "#storage/Volumes.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import { GiB, IMAGE, onNode, volume, write } from "#units/TestLifecycleHarness.ts";

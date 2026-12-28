@@ -15,6 +15,8 @@ import {
   answersProblem,
   bodyAs,
   Created,
+  createPerson,
+  grantNode,
   inviteBob,
   PASSWORD,
   refused,
@@ -40,14 +42,6 @@ const rolesAt = (send: Send, path: string, cookie: string) =>
 
 const meOf = (send: Send, credential: { readonly cookie?: string; readonly bearer?: string }) =>
   send("/v1/me", credential).pipe(bodyAs(Access.Me));
-
-const createPerson = (send: Send, cookie: string, username: string) =>
-  send.post("/v1/people", cookie, { username, password: PASSWORD }).pipe(bodyAs(System.Person));
-
-const grantNode = (send: Send, cookie: string, personId: Ids.PersonId, roleId: Ids.RoleId) =>
-  send
-    .post("/v1/memberships", cookie, { personId, scope: Access.NODE_SCOPE, roleId })
-    .pipe(bodyAs(Access.Membership));
 
 /** What a Node Admin holds on the node: every permission there is. */
 const NODE_ADMIN = Access.Permission.literals;

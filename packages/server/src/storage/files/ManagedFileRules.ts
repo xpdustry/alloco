@@ -21,7 +21,7 @@ import type { Viewer } from "#access/Authorizer.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
-import { managedPathsIn } from "../ManagedPlaces.ts";
+import { managedPathsIn } from "../ManagedFilePlacement.ts";
 import { fillsValues } from "../Templates.ts";
 import { isBelow, longestPrefix, relativeTo } from "../VolumePaths.ts";
 import type { Located, Use } from "./PathAccess.ts";

@@ -44,17 +44,6 @@ import { type Located, locate, markerOf, owns } from "./DnsOwnership.ts";
 import type { CloudflareDnsError } from "./DomainErrors.ts";
 import { NodeIdentity } from "./NodeIdentity.ts";
 
-interface Shape {
-  /** Queues a pass after a short quiet period; coalesces with one already queued. */
-  readonly wake: Effect.Effect<void>;
-  /** Like `wake`, but the pass reads every tracked record at Cloudflare and retries refused ones. */
-  readonly retry: Effect.Effect<void>;
-  /** Runs one full pass now, after any pass in flight, reading every tracked record at Cloudflare. */
-  readonly reconcile: Effect.Effect<void>;
-}
-
-export class DnsRecords extends Context.Service<DnsRecords, Shape>()("alloco/domains/DnsRecords") {}
-
 export interface Options {
   /** Interval for full drift checks against Cloudflare; `null` disables periodic sweeps (reconciles only on commit). */
   readonly dnsEvery?: Duration.Duration | null;
@@ -679,7 +668,9 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
 
   const wakes = yield* Queue.sliding<void>(1);
   const verifyNext = yield* Ref.make(false);
+  /** Queues a pass after a short quiet period; coalesces with one already queued. */
   const wake = Effect.asVoid(Queue.offer(wakes, undefined));
+  /** Like `wake`, but the pass reads every tracked record at Cloudflare and retries refused ones. */
   const retry = Effect.andThen(Ref.set(verifyNext, true), wake);
 
   yield* Queue.take(wakes).pipe(
@@ -717,8 +708,18 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     yield* wake;
   }
 
-  return DnsRecords.of({ wake, retry, reconcile: guarded(true) });
+  return {
+    wake,
+    retry,
+    /** Runs one full pass now, after any pass in flight, reading every tracked record at Cloudflare. */
+    reconcile: guarded(true),
+  };
 });
+
+export class DnsRecords extends Context.Service<
+  DnsRecords,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/domains/DnsRecords") {}
 
 const DomainEventRow = Schema.Union([
   Schema.Struct({

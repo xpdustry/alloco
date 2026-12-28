@@ -10,10 +10,9 @@ import * as Option from "effect/Option";
 import * as Manifest from "../Manifest.ts";
 import * as Updater from "../Updater.ts";
 import * as UpdateRecord from "../UpdateRecord.ts";
-import { OfflineFailed, usage } from "./Failure.ts";
 import { dataDir, node, socket, valued } from "./Flags.ts";
-import { refuseInsideNode } from "./Init.ts";
-import { fields, type JsonSetting, orDash, print, when } from "./Output.ts";
+import { refuseInsideNode } from "./HostGuard.ts";
+import { fields, type JsonSetting, OfflineFailed, orDash, print, usage, when } from "./Output.ts";
 
 const RESUME = "alloco update resume";
 

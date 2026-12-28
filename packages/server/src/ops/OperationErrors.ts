@@ -22,13 +22,14 @@ export class OperationNotRecoverable extends Schema.TaggedError<OperationNotReco
 ) {}
 
 export class BudgetExceeded extends Schema.TaggedError<BudgetExceeded>()("BudgetExceeded", {
-  resource: Schema.Literals(["cpu", "memory"]),
+  resource: Schema.Literals(["cpu", "memory", "disk"]),
   requested: Schema.Int,
   available: Schema.Int,
   budget: Schema.Int,
 }) {
   override get message() {
-    return `${this.resource}: ${this.requested} requested, ${this.available} of ${this.budget} available`;
+    const unit = this.resource === "disk" ? " bytes" : "";
+    return `${this.resource}: ${this.requested}${unit} requested, ${this.available} of ${this.budget} available`;
   }
 }
 

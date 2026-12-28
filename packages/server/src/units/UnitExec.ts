@@ -18,7 +18,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import killMarked from "#shell/kill-marked.sh" with { type: "text" };
@@ -124,21 +124,6 @@ const keep = (into: Captured, chunk: Uint8Array, max: number) => {
 
 const decoder = new TextDecoder();
 const textOf = (from: Captured) => decoder.decode(Buffer.concat(from.parts));
-
-interface Shape {
-  /**
-   * Records the command in the unit's history before it runs, since a command cannot be undone,
-   * and refuses `unit_not_running` unless the unit's container runs unpaused, `exec_limit` past
-   * the caps, and `invalid_exec` for an env entry naming `MARKER`.
-   */
-  readonly run: (
-    principal: PrincipalLoader.Principal,
-    unitId: Ids.UnitId,
-    request: Exec.ExecRequest,
-  ) => Effect.Effect<Exec.ExecResult, RunFailure<Conflict | Invalid | EngineFailure>>;
-}
-
-export class UnitExec extends Context.Service<UnitExec, Shape>()("alloco/units/UnitExec") {}
 
 const make = Effect.gen(function* () {
   const engine = yield* Engine;
@@ -293,7 +278,11 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const run: Shape["run"] = Effect.fn("UnitExec.run")(function* (principal, unitId, request) {
+  const run = Effect.fn("UnitExec.run")(function* (
+    principal: PrincipalLoader.Principal,
+    unitId: Ids.UnitId,
+    request: Exec.ExecRequest,
+  ) {
     const proof = yield* authorizer.authorize(principal, "console.exec", { unit: unitId });
     if (Arr.some(request.env ?? [], (entry) => entry.key === MARKER)) {
       return yield* RESERVED;
@@ -320,7 +309,11 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return UnitExec.of({ run });
+  return { run };
 });
+
+export class UnitExec extends Context.Service<UnitExec, Effect.Success<typeof make>>()(
+  "alloco/units/UnitExec",
+) {}
 
 export const layer = Layer.effect(UnitExec, make);

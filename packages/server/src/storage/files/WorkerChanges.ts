@@ -25,6 +25,13 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { ownershipIn } from "../VolumeOwnership.ts";
 import { writersOf } from "../VolumeRows.ts";
 import { VolumeWrites } from "../VolumeWrites.ts";
+import {
+  ARCHIVE_STEP,
+  type ArchiveInput,
+  type ArchiveJob,
+  HELPER_STEP,
+  type HelperInput,
+} from "./FileSteps.ts";
 import type { ArchivePaths } from "./FileWorkerVerdicts.ts";
 import * as Managed from "./ManagedFileRules.ts";
 import {
@@ -36,13 +43,6 @@ import {
   refused,
   type Use,
 } from "./PathAccess.ts";
-import {
-  ARCHIVE_STEP,
-  type ArchiveInput,
-  type ArchiveJob,
-  HELPER_STEP,
-  type HelperInput,
-} from "./WorkerSteps.ts";
 
 const mountOf = (located: Located) =>
   located.relPath === ""

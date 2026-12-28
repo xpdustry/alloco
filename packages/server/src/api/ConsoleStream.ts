@@ -17,7 +17,7 @@ import * as Str from "effect/String";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { ConsoleSends } from "#units/ConsoleSends.ts";
+import { ConsoleHistory } from "#units/ConsoleHistory.ts";
 
 import * as ConsoleSession from "./ConsoleSession.ts";
 import { problemResponse } from "./HttpSecurity.ts";
@@ -40,7 +40,7 @@ export const layer = HttpRouter.use(
     const authorizer = yield* Authorizer;
     const broker = yield* ConsoleBroker;
     const bus = yield* EventBus;
-    const sends = yield* ConsoleSends;
+    const sends = yield* ConsoleHistory;
 
     const stand = (principal: Principal, unit: Ids.UnitId) =>
       Effect.map(

@@ -9,16 +9,15 @@ import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { Projects } from "#catalog/ProjectService.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 import type { Activity } from "./reconciler/UnitViews.ts";
-import * as RunHistoryLayer from "./RunHistory.ts";
-import { RunHistory } from "./RunHistory.ts";
+import * as RunHistory from "./RunHistory.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
 
@@ -72,7 +71,7 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
           });
           yield* TestLifecycle.desire(unit.id);
           const supervisor = yield* UnitReconciler;
-          const history = yield* Effect.provide(Effect.service(RunHistory), RunHistoryLayer.layer);
+          const history = RunHistory;
           const activity = yield* supervisor.activity;
           const crashAndRestart = Effect.fn("crashAndRestart")(function* () {
             const container = yield* TestLifecycle.containerOf(unit.id);
@@ -133,7 +132,7 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
           limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 256 },
         });
         yield* TestLifecycle.desire(unit.id);
-        const history = yield* Effect.provide(Effect.service(RunHistory), RunHistoryLayer.layer);
+        const history = RunHistory;
         yield* TestLifecycle.startNow(unit.id);
         yield* TestLifecycle.started(unit.id);
         yield* TestLifecycle.consoleAttached(unit.id);
@@ -191,7 +190,7 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
         });
         yield* TestLifecycle.desire(unit.id);
         const supervisor = yield* UnitReconciler;
-        const history = yield* Effect.provide(Effect.service(RunHistory), RunHistoryLayer.layer);
+        const history = RunHistory;
         const activity = yield* supervisor.activity;
 
         yield* TestLifecycle.startNow(unit.id);

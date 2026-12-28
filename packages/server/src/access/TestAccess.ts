@@ -15,12 +15,12 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AccessLayer from "./AccessLayer.ts";
 import { Authenticator } from "./Authenticator.ts";
-import type * as Credentials from "./CredentialSecrets.ts";
-import { Memberships } from "./MembershipService.ts";
-import { Organisations } from "./OrganisationService.ts";
-import { Users } from "./PeopleService.ts";
+import type * as Credentials from "./Credentials.ts";
+import { Memberships } from "./Memberships.ts";
+import { Organisations } from "./Organisations.ts";
+import { People } from "./People.ts";
 import type { Principal } from "./PrincipalLoader.ts";
-import { Tokens } from "./TokenService.ts";
+import * as Tokens from "./Tokens.ts";
 
 /** Minimum Argon2id cost (8 KiB, 1 pass) to keep test runs fast. */
 export const CHEAP_PASSWORD_HASH: Credentials.PasswordHash = {
@@ -194,7 +194,7 @@ export const staff = Effect.fn("TestAccess.staff")(function* (
   username: string,
   role: Ids.RoleId,
 ) {
-  const users = yield* Users;
+  const users = yield* People;
   const memberships = yield* Memberships;
   const authenticator = yield* Authenticator;
   const created = yield* users.create(admin, { username, password: PASSWORD });
@@ -211,8 +211,7 @@ export const agent = Effect.fn("TestAccess.agent")(function* (
   owner: Principal,
   grants: ReadonlyArray<Access.TokenGrant>,
 ) {
-  const tokens = yield* Tokens;
-  const { token } = yield* tokens.mint(owner, { expiresAt: null, name: "agent", grants });
+  const { token } = yield* Tokens.mint(owner, { expiresAt: null, name: "agent", grants });
   const principal: Principal = { kind: "token", id: token.id };
   return principal;
 });

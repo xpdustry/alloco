@@ -33,11 +33,3 @@ export class BootstrapAlreadyCompleted extends Schema.TaggedError<BootstrapAlrea
   "BootstrapAlreadyCompleted",
   {},
 ) {}
-
-export class InvalidBootstrapToken extends Schema.TaggedError<InvalidBootstrapToken>()(
-  "InvalidBootstrapToken",
-  {},
-) {}
-
-/** Wrong, used, withdrawn, or expired invite code (intentionally indistinguishable). */
-export class InviteInvalid extends Schema.TaggedError<InviteInvalid>()("InviteInvalid", {}) {}

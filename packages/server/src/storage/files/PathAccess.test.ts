@@ -9,7 +9,7 @@ import * as Exit from "effect/Exit";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as TestFiles from "../TestFiles.ts";
-import { Files } from "../UnitFilesService.ts";
+import { UnitFiles } from "../UnitFiles.ts";
 import { VolumeWrites } from "../VolumeWrites.ts";
 import * as PathAccess from "./PathAccess.ts";
 
@@ -61,7 +61,7 @@ layer(TestStore.platform, { buildPerTest: true })("PathAccess", (it) => {
   it.effect("checks the archive destination inside its volume start barrier", () =>
     TestFiles.onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files;
+        const files = yield* UnitFiles;
         const host = yield* FakeHostControl;
         const starts = yield* VolumeStartLocks;
         yield* host.interceptOnce(

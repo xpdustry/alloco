@@ -25,16 +25,12 @@ export type Known =
   | AccessErrors.GrantCeilingExceeded
   | AccessErrors.InvalidCredentials
   | AccessErrors.BootstrapAlreadyCompleted
-  | AccessErrors.InvalidBootstrapToken
-  | AccessErrors.InviteInvalid
   | ConsoleErrors.ConsoleNotAttached
   | ConsoleErrors.ConsoleCommandTooLong
   | ConsoleErrors.ConsoleWriteFailed
   | ConsoleErrors.ConsoleRingError
-  | StorageErrors.VolumeBudgetExceeded
   | StorageErrors.VolumeHasBackups
   | StorageErrors.TemplateError
-  | StorageErrors.KeyPatchError
   | StorageErrors.HostFsError
   | StorageErrors.SymlinkRefused
   | StorageErrors.QuotaError
@@ -44,7 +40,6 @@ export type Known =
   | StorageErrors.FilesOverDiskLimit
   | StorageErrors.FilesHelperFailed
   | StorageErrors.UploadRejected
-  | StorageErrors.NotCompressing
   | OpsErrors.OperationBusy
   | OpsErrors.OperationNotRecoverable
   | OpsErrors.BudgetExceeded
@@ -115,7 +110,6 @@ const handlers = {
   Invalid: (bad) => invalid(bad.code, bad.detail, bad.pointer),
   Unauthenticated: unauthenticated,
   InvalidCredentials: unauthenticated,
-  InvalidBootstrapToken: unauthenticated,
   Forbidden: (refused) => forbidden(refused.reason, refused.missing, refused.extendUrl),
   GrantCeilingExceeded: (refused) =>
     forbidden(
@@ -123,7 +117,6 @@ const handlers = {
       refused.missing,
       refused.extendUrl,
     ),
-  InviteInvalid: () => notFound("invite"),
   PairingInvalid: () => notFound("pairing"),
   PairingsFull: (full) =>
     Errors.TooManyRequests.make({ retryAfterSeconds: full.retryAfterSeconds }),
@@ -142,15 +135,6 @@ const handlers = {
       detail: kept.message,
       backups: kept.backups,
     }),
-  VolumeBudgetExceeded: (over) =>
-    conflict("budget_exceeded", over.message, [
-      {
-        resource: "disk",
-        requested: over.requestedBytes,
-        available: over.availableBytes,
-        limit: over.budgetBytes,
-      },
-    ]),
   BudgetExceeded: (over) =>
     conflict("budget_exceeded", over.message, [
       {
@@ -186,7 +170,6 @@ const handlers = {
       "operation_not_recoverable",
       `This operation is ${settledAlready.state}. Recovery is only available when it needs attention.`,
     ),
-  NotCompressing: (not) => conflict("operation_not_stoppable", not.message),
   ConsoleNotAttached: () =>
     conflict(
       "console_not_attached",
@@ -203,7 +186,6 @@ const handlers = {
       ...(busy.operations === undefined ? {} : { operations: busy.operations }),
     }),
   TemplateError: (bad) => invalid("template_error", bad.detail),
-  KeyPatchError: (bad) => invalid("key_patch_error", bad.message),
   FilesPathRefused: filesProblem,
   FilesHelperFailed: filesProblem,
   EngineOffline: (error) =>

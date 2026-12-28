@@ -17,7 +17,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
-import * as Credentials from "#access/CredentialSecrets.ts";
+import * as Credentials from "#access/Credentials.ts";
 import { CHEAP_PASSWORD_HASH, PASSWORD } from "#access/TestAccess.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";

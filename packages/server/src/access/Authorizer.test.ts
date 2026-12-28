@@ -13,12 +13,12 @@ import { WriteSql } from "#store/WriteSql.ts";
 import type { ActionTargets } from "./ActionTargets.ts";
 import { Authenticator } from "./Authenticator.ts";
 import { type Authorized, Authorizer, type Check, rightsChanged } from "./Authorizer.ts";
-import { Memberships } from "./MembershipService.ts";
-import { Organisations } from "./OrganisationService.ts";
-import { Users } from "./PeopleService.ts";
+import { Memberships } from "./Memberships.ts";
+import { Organisations } from "./Organisations.ts";
+import { People } from "./People.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./TokenService.ts";
+import * as Tokens from "./Tokens.ts";
 
 type Restart = Authorized<"power.restart", ActionTargets["power.restart"]>;
 
@@ -403,7 +403,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
     () =>
       TestAccess.world((world) =>
         Effect.gen(function* () {
-          const users = yield* Users;
+          const users = yield* People;
           const memberships = yield* Memberships;
           const { lena, paper } = yield* scene(world);
           const kim = yield* users.create(world.admin, {
@@ -654,10 +654,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
       Effect.gen(function* () {
         const authorizer = yield* Authorizer;
         const authenticator = yield* Authenticator;
-        const tokens = yield* Tokens;
         const now = yield* Clock.currentTimeMillis;
         const session = yield* authenticator.login(TestAccess.ADMIN.username, TestAccess.PASSWORD);
-        const brief = yield* tokens.mint(session.principal, {
+        const brief = yield* Tokens.mint(session.principal, {
           name: "brief",
           grants: VIEWER_ON(world.org),
           expiresAt: DateTime.makeUnsafe(now + 60 * 60 * 1000),
@@ -747,13 +746,12 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
     (loss) =>
       TestAccess.world((world) =>
         Effect.gen(function* () {
-          const tokens = yield* Tokens;
           const { lena, paper } = yield* scene(world);
           const agent = yield* TestAccess.agent(lena, [
             { scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID },
           ]);
           if (loss === "token") {
-            yield* tokens.revoke(lena, agent.id);
+            yield* Tokens.revoke(lena, agent.id);
           } else {
             const commits = yield* CommitCoordinator;
             const organisations = yield* Organisations;

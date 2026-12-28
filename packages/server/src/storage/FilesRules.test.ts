@@ -1,5 +1,5 @@
 /**
- * The rules every Files write keeps, each over the cases that tell it apart: who the host sees
+ * The rules every UnitFiles write keeps, each over the cases that tell it apart: who the host sees
  * owning what lands, what a kernel quota refusal is reported as, and when an upload still
  * takes a chunk or a completion.
  */
@@ -18,7 +18,7 @@ import * as TestStore from "#store/TestStore.ts";
 
 import { UPLOAD_CHUNK_BYTES } from "./files/UploadChunks.ts";
 import { mountReadOnly, onNode, type NodeOptions } from "./TestFiles.ts";
-import * as Files from "./UnitFilesService.ts";
+import * as UnitFiles from "./UnitFiles.ts";
 
 const encoder = new TextEncoder();
 
@@ -63,7 +63,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files rules", (it) => {
     onNode(
       ({ admin, unit, directory }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* UnitFiles.UnitFiles;
           const host = yield* FakeHostControl;
           yield* files.writeFile(admin, unit, "/data/a.txt", encoder.encode("a"));
           yield* files.mkdir(admin, unit, "/data/world/region");
@@ -93,7 +93,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files rules", (it) => {
   it.effect("reports a quota refusal at the inode cap as the inodes running out", () =>
     onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         yield* files.writeFile(admin, unit, "/data/a.txt", encoder.encode("a"));
         const host = yield* FakeHostControl;
         yield* usage(directory, MiBs(1), ProjectQuota.inodeCapOf(volume.capBytes));
@@ -110,7 +110,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files rules", (it) => {
   it.effect("refuses an upload idle past its expiry, pruned or not", () =>
     onNode(({ admin, unit }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         const upload = yield* files.createUpload(admin, unit, "/data/idle.bin", 1);
         yield* TestClock.adjust("25 hours");
         const refused = yield* Effect.all(
@@ -129,7 +129,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files rules", (it) => {
   it.effect("refuses an upload's chunk and completion once its mount is read-only", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         const upload = yield* files.createUpload(admin, unit, "/data/up.bin", 1);
         const landed = yield* files.createUpload(admin, unit, "/data/landed.bin", 1);
         yield* files.appendChunk(admin, landed.id, 0, encoder.encode("a"));
@@ -152,7 +152,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files rules", (it) => {
   it.effect("lands a chunk only while the volume still has room for the whole upload", () =>
     onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         const upload = yield* files.createUpload(
           admin,
           unit,

@@ -15,13 +15,13 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
-import { Memberships } from "./MembershipService.ts";
-import { Organisations } from "./OrganisationService.ts";
-import { Users } from "./PeopleService.ts";
+import { Memberships } from "./Memberships.ts";
+import { Organisations } from "./Organisations.ts";
+import { People } from "./People.ts";
 import type { Principal } from "./PrincipalLoader.ts";
-import { Roles } from "./RoleService.ts";
+import * as Roles from "./Roles.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./TokenService.ts";
+import * as Tokens from "./Tokens.ts";
 
 const { refusal } = TestAccess;
 const NODE = Access.NODE_SCOPE;
@@ -74,7 +74,7 @@ const login = (username: string) =>
 
 /** Piper, the node's first admin, as people see her. */
 const piperOf = Effect.fn("piperOf")(function* (admin: Principal) {
-  const users = yield* Users;
+  const users = yield* People;
   const { value: people } = yield* users.list(admin);
   const piper = Arr.findFirst(people, (person) => person.username === TestAccess.ADMIN.username);
   assert.isTrue(piper._tag === "Some");
@@ -90,10 +90,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
     () =>
       TestAccess.world((world) =>
         Effect.gen(function* () {
-          const roles = yield* Roles;
           const memberships = yield* Memberships;
           const organisations = yield* Organisations;
-          const users = yield* Users;
+          const users = yield* People;
           const { admin, org } = world;
           const beta = yield* organisations.create(admin, {
             name: "beta",
@@ -106,9 +105,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           const games = yield* TestAccess.project(org, "games");
           const server = yield* TestAccess.unit(games, "paper");
           const nodal = yield* refusal(
-            roles.create(admin, org, { name: "Local", permissions: ROOT }),
+            Roles.create(admin, org, { name: "Local", permissions: ROOT }),
           );
-          const local = yield* roles.create(admin, org, {
+          const local = yield* Roles.create(admin, org, {
             name: "Local",
             permissions: minus(
               Permissions.sorted(Permissions.closedInTenant(ROOT)),
@@ -117,7 +116,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
               "shares.manage",
             ),
           });
-          const steward = yield* roles.create(admin, NODE, {
+          const steward = yield* Roles.create(admin, NODE, {
             name: "Steward",
             permissions: STEWARD,
           });
@@ -142,8 +141,8 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           const tenantOnNode = yield* memberships.update(admin, onNode.id, {
             role: Access.VIEWER_ROLE_ID,
           });
-          const { value: nodeRoles } = yield* roles.list(admin, NODE);
-          const { value: orgRoles } = yield* roles.list(admin, org);
+          const { value: nodeRoles } = yield* Roles.list(admin, NODE);
+          const { value: orgRoles } = yield* Roles.list(admin, org);
 
           assert.deepStrictEqual(refused, [
             "NotFound",
@@ -197,7 +196,6 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
     () =>
       TestAccess.world((world) =>
         Effect.gen(function* () {
-          const roles = yield* Roles;
           const memberships = yield* Memberships;
           const { admin, org } = world;
           const lena = yield* TestAccess.join(
@@ -207,12 +205,12 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
             Access.OWNER_ROLE_ID,
           );
           const operator = yield* TestAccess.staff(admin, "otto", Access.NODE_OPERATOR_ROLE_ID);
-          const deputyRole = yield* roles.create(admin, NODE, {
+          const deputyRole = yield* Roles.create(admin, NODE, {
             name: "Deputy",
             permissions: [...STEWARD, "node.orgs", "node.recipes"],
           });
           const dana = yield* TestAccess.staff(admin, "dana", deputyRole.id);
-          const watch = yield* roles.duplicate(
+          const watch = yield* Roles.duplicate(
             dana.principal,
             NODE,
             Access.NODE_VIEWER_ROLE_ID,
@@ -222,53 +220,53 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
 
           const outsiders = yield* Effect.all(
             [
-              refusal(roles.list(lena.principal, NODE)),
-              refusal(roles.create(lena.principal, NODE, { name: "Mine", permissions: STEWARD })),
-              refusal(roles.list(operator.principal, NODE)),
+              refusal(Roles.list(lena.principal, NODE)),
+              refusal(Roles.create(lena.principal, NODE, { name: "Mine", permissions: STEWARD })),
+              refusal(Roles.list(operator.principal, NODE)),
               refusal(
-                roles.create(operator.principal, NODE, { name: "Mine", permissions: STEWARD }),
+                Roles.create(operator.principal, NODE, { name: "Mine", permissions: STEWARD }),
               ),
-              refusal(roles.duplicate(admin, org, Access.NODE_ADMIN_ROLE_ID, "Smuggled")),
+              refusal(Roles.duplicate(admin, org, Access.NODE_ADMIN_ROLE_ID, "Smuggled")),
             ],
             { concurrency: 1 },
           );
           const builtIn = yield* Effect.all(
             [
               coded(
-                roles.update(admin, NODE, Access.NODE_VIEWER_ROLE_ID, {
+                Roles.update(admin, NODE, Access.NODE_VIEWER_ROLE_ID, {
                   name: "Node Viewer",
                   permissions: STEWARD,
                   revision: 1,
                 }),
               ),
-              coded(roles.delete(admin, NODE, Access.NODE_ADMIN_ROLE_ID)),
+              coded(Roles.delete(admin, NODE, Access.NODE_ADMIN_ROLE_ID)),
             ],
             { concurrency: 1 },
           );
           const before = yield* world.published;
-          const within = yield* roles.update(dana.principal, NODE, watch.id, {
+          const within = yield* Roles.update(dana.principal, NODE, watch.id, {
             name: "Watch",
             permissions: [...watch.permissions, "node.orgs", "node.recipes"],
             revision: watch.revision,
           });
           const after = yield* world.published;
           const beyond = yield* Effect.flip(
-            roles.update(dana.principal, NODE, watch.id, {
+            Roles.update(dana.principal, NODE, watch.id, {
               name: "Watch",
               permissions: [...watch.permissions, ...NODE_ALL],
               revision: within.revision,
             }),
           );
-          const raised = yield* roles.update(admin, NODE, watch.id, {
+          const raised = yield* Roles.update(admin, NODE, watch.id, {
             name: "Watch",
             permissions: [...watch.permissions, ...NODE_ALL],
             revision: within.revision,
           });
           const wadeUpdates = yield* run(kept.principal, "system.update");
-          const held = yield* coded(roles.delete(admin, NODE, watch.id));
+          const held = yield* coded(Roles.delete(admin, NODE, watch.id));
           yield* memberships.remove(admin, kept.membership.id);
-          yield* roles.delete(admin, NODE, watch.id);
-          const { value: listed } = yield* roles.list(admin, NODE);
+          yield* Roles.delete(admin, NODE, watch.id);
+          const { value: listed } = yield* Roles.list(admin, NODE);
 
           assert.deepStrictEqual(outsiders, [
             "Forbidden",
@@ -320,7 +318,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
             `,
           ),
         );
-        const { value: listed } = yield* Effect.flatMap(Roles, (roles) => roles.list(admin, org));
+        const { value: listed } = yield* Roles.list(admin, org);
         const own = Arr.filter(listed, (role) => !role.builtIn);
         assert.deepStrictEqual(
           Arr.map(own, (role) => role.name),
@@ -334,8 +332,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
     TestAccess.world((world) =>
       Effect.gen(function* () {
         const memberships = yield* Memberships;
-        const roles = yield* Roles;
-        const users = yield* Users;
+        const users = yield* People;
         const { admin, org } = world;
         const lena = yield* TestAccess.join(
           admin,
@@ -343,7 +340,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           Access.orgScope(org),
           Access.OWNER_ROLE_ID,
         );
-        const steward = yield* roles.create(admin, NODE, {
+        const steward = yield* Roles.create(admin, NODE, {
           name: "Steward",
           permissions: [...STEWARD, "node.read"],
         });
@@ -440,7 +437,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
   it.effect("keeps the node's last admin: no disabling, demoting or removing them", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
-        const users = yield* Users;
+        const users = yield* People;
         const memberships = yield* Memberships;
         const { admin } = world;
         const piper = yield* piperOf(admin);
@@ -480,10 +477,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
       TestAccess.world((world) =>
         Effect.gen(function* () {
           const memberships = yield* Memberships;
-          const roles = yield* Roles;
           const { admin } = world;
           const piper = yield* piperOf(admin);
-          const forged = yield* roles.create(admin, NODE, { name: "Forged", permissions: ROOT });
+          const forged = yield* Roles.create(admin, NODE, { name: "Forged", permissions: ROOT });
           yield* TestAccess.staff(admin, "olga", forged.id);
           // By hand: without node.access, and with node.read twice to make up the count.
           yield* TestStore.write(
@@ -508,13 +504,12 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
   it.effect("lets a node admin step down once another holds every node and access permission", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
-        const users = yield* Users;
+        const users = yield* People;
         const memberships = yield* Memberships;
-        const roles = yield* Roles;
         const authenticator = yield* Authenticator;
         const { admin } = world;
         const piper = yield* piperOf(admin);
-        const root = yield* roles.create(admin, NODE, { name: "Root", permissions: ROOT });
+        const root = yield* Roles.create(admin, NODE, { name: "Root", permissions: ROOT });
         const olga = yield* TestAccess.staff(admin, "olga", root.id);
 
         const disabled = yield* users.update(olga.principal, piper.id, { disabled: true });
@@ -527,13 +522,13 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           role: Access.NODE_VIEWER_ROLE_ID,
         });
         const lowerRoot = (revision: number) =>
-          roles.update(olga.principal, NODE, root.id, {
+          Roles.update(olga.principal, NODE, root.id, {
             name: "Root",
             permissions: minus(ROOT, "people.impersonate", "node.access"),
             revision,
           });
         const lastByRole = yield* coded(lowerRoot(root.revision));
-        const { value: rootAfter } = yield* roles.list(olga.principal, NODE);
+        const { value: rootAfter } = yield* Roles.list(olga.principal, NODE);
         yield* memberships.update(olga.principal, piper.membership, {
           role: Access.NODE_ADMIN_ROLE_ID,
         });
@@ -569,8 +564,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
     () =>
       TestAccess.world((world) =>
         Effect.gen(function* () {
-          const users = yield* Users;
-          const roles = yield* Roles;
+          const users = yield* People;
           const authenticator = yield* Authenticator;
           const { admin, org } = world;
           const lena = yield* TestAccess.join(
@@ -579,11 +573,11 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
             Access.orgScope(org),
             Access.OWNER_ROLE_ID,
           );
-          const clerk = yield* roles.create(admin, NODE, {
+          const clerk = yield* Roles.create(admin, NODE, {
             name: "Clerk",
             permissions: ["members.manage", "roles.manage", "shares.manage", "people.manage"],
           });
-          const steward = yield* roles.create(admin, NODE, {
+          const steward = yield* Roles.create(admin, NODE, {
             name: "Steward",
             permissions: STEWARD,
           });
@@ -656,7 +650,6 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
     () =>
       TestAccess.world((world) =>
         Effect.gen(function* () {
-          const tokens = yield* Tokens;
           const { admin, org } = world;
           const lena = yield* TestAccess.join(
             admin,
@@ -668,21 +661,21 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           const beyond = yield* Effect.all(
             [
               refusal(
-                tokens.mint(lena.principal, {
+                Tokens.mint(lena.principal, {
                   expiresAt: null,
                   name: "n",
                   grants: [{ scope: NODE, permission: "node.read" }],
                 }),
               ),
               refusal(
-                tokens.mint(lena.principal, {
+                Tokens.mint(lena.principal, {
                   expiresAt: null,
                   name: "n",
                   grants: [{ scope: NODE, roleId: Access.NODE_VIEWER_ROLE_ID }],
                 }),
               ),
               refusal(
-                tokens.mint(lena.principal, {
+                Tokens.mint(lena.principal, {
                   expiresAt: null,
                   name: "n",
                   // Held in her organisation, asked on the whole node.
@@ -692,7 +685,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
             ],
             { concurrency: 1 },
           );
-          const minted = yield* tokens.mint(lena.principal, {
+          const minted = yield* Tokens.mint(lena.principal, {
             expiresAt: null,
             name: "deployer",
             grants: [
@@ -704,19 +697,19 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           });
           const agent: Principal = { kind: "token", id: minted.token.id };
           const byToken = yield* Effect.flip(
-            tokens.update(agent, minted.token.id, { name: "self" }),
+            Tokens.update(agent, minted.token.id, { name: "self" }),
           );
           const before = yield* world.published;
-          const replaced = yield* tokens.update(lena.principal, minted.token.id, {
+          const replaced = yield* Tokens.update(lena.principal, minted.token.id, {
             grants: [{ scope: orgScope, permission: "settings.write" }],
           });
           const after = yield* world.published;
           const widened = yield* refusal(
-            tokens.update(lena.principal, minted.token.id, {
+            Tokens.update(lena.principal, minted.token.id, {
               grants: [{ scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID }],
             }),
           );
-          const nodeWide = yield* tokens.mint(admin, {
+          const nodeWide = yield* Tokens.mint(admin, {
             expiresAt: null,
             name: "operator",
             grants: [

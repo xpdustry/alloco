@@ -9,7 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { refusal } from "#access/TestAccess.ts";
-import { Integrations } from "#catalog/IntegrationService.ts";
+import { Integrations } from "#catalog/Integrations.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import {
   type Scene,
@@ -31,7 +31,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import { CaddySync } from "./CaddySync.ts";
 import { DnsRecords } from "./DnsRecords.ts";
-import { Domains } from "./DomainService.ts";
+import { Domains } from "./Domains.ts";
 import * as FakeCloudflareDns from "./FakeCloudflareDns.ts";
 
 const EDGE_IP = "173.245.48.10";

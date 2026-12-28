@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Backups as BackupsService } from "#backups/BackupService.ts";
+import { Backups as BackupsService } from "#backups/Backups.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -14,6 +14,7 @@ import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import { REQUEST_ID_HEADER } from "./HttpSecurity.ts";
 import {
+  acceptedOperation as accepted,
   answers,
   answersProblem,
   as,
@@ -23,7 +24,6 @@ import {
   makeVolume,
   refused,
   seed,
-  type Sent,
   signIn,
   withAdmin,
   withApi,
@@ -36,21 +36,6 @@ const decodeAccepted = as(Backups.OperationAccepted);
 const Told = Schema.Struct({ detail: Schema.String, missing: Schema.Array(Access.MissingRight) });
 const decodeLine = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const quiet: TestLifecycle.Helpers = () => Effect.succeed({ exitCode: 0, logs: "" });
-
-/**
- * Accepted, and run to its end before the next call: each locks the server. The fake node has no
- * backup root, so what it makes of the operation is beside the point.
- */
-const accepted = Effect.fn("BackupsTest.accepted")(function* <E, R>(
-  call: Effect.Effect<Sent, E, R>,
-) {
-  const sent = yield* call;
-  assert.strictEqual(sent.status, 202);
-  const { operationId } = yield* decodeAccepted(sent.json);
-  const operations = yield* OperationRunner;
-  yield* Effect.orDie(operations.awaitOperation(operationId));
-  return operationId;
-});
 
 layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
   describe("policies", () => {
@@ -126,31 +111,6 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
         });
         yield* answersProblem(Effect.succeed(hidden), 404);
         assert.deepInclude(hidden.json, { id: theirs.id });
-      }),
-    );
-
-    it.effect(
-      "deletes a policy once, and hides it from everyone else",
-      withAdmin(function* ({ send, cookie }, { org }) {
-        const policy = yield* send
-          .post(`/v1/orgs/${org}/backup-policies`, cookie, {
-            name: "nightly",
-            tiers: { daily: 1 },
-            destination: { kind: "local" },
-          })
-          .pipe(bodyAs(Backups.BackupPolicy));
-        const path = `/v1/backup-policies/${policy.id}`;
-        yield* answers(send.delete(path, cookie), 204);
-        const unkeyed = yield* send.delete(path, cookie);
-        yield* answersProblem(Effect.succeed(unkeyed), 404);
-        assert.deepInclude(unkeyed.json, { id: policy.id });
-
-        const other = yield* elsewhere(send, cookie);
-        yield* inviteBob(send, cookie, Access.orgScope(other.org.id), Access.OWNER_ROLE_ID);
-        const bob = yield* signIn(send, "bob");
-        const stranger = yield* send.delete(path, bob);
-        yield* answersProblem(Effect.succeed(stranger), 404);
-        assert.deepInclude(stranger.json, { id: policy.id });
       }),
     );
   });

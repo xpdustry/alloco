@@ -23,7 +23,7 @@ import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
-import { Roles } from "#access/RoleService.ts";
+import * as Roles from "#access/Roles.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { FailpointsControl } from "#store/FailpointsControl.ts";
@@ -39,12 +39,12 @@ import * as Holds from "./Holds.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
 import { StepFailed, StepRefused } from "./OperationErrors.ts";
-import { OperationQueries } from "./OperationQueries.ts";
-import * as OperationQueriesLayer from "./OperationQueries.ts";
+import * as OperationQueries from "./OperationQueries.ts";
 import * as StepDefinitions from "./StepDefinitions.ts";
 import * as TestCrash from "./TestCrash.ts";
 import { TestOperationRunner as OperationRunner } from "./TestOperationRunner.ts";
 import * as OperationRunnerLayer from "./TestOperationRunner.ts";
+import type * as TestOps from "./TestOps.ts";
 import {
   held,
   onNode,
@@ -134,13 +134,37 @@ const resumed = Effect.fn("resumed")(function* () {
 
 const addHelperImage = TestWorker.addImage(WORKER);
 
+type BootContext = Effect.Success<ReturnType<typeof scene>> & {
+  readonly runner: OperationRunner["Service"];
+  readonly node: TestOps.Node;
+};
+
+/** Runs a single-boot test on a fresh node with `steps`, `scene()`, and `OperationRunner` ready. */
+const booted =
+  (steps: StepDefinitions.StepRegistry) =>
+  <A, E, R>(test: (ctx: BootContext) => Effect.Effect<A, E, R>) =>
+    onNode((node) =>
+      node.boot(steps)(
+        Effect.gen(function* () {
+          const world = yield* scene();
+          const runner = yield* OperationRunner;
+          return yield* test({ ...world, runner, node });
+        }),
+      ),
+    );
+
 /**
  * Runs `test` on one boot whose `ReadDb` answers busy once, at the read `failReadAt` names,
  * counted from when it is called.
  */
 const onFlakyReads = Effect.fn("onFlakyReads")(function* <A, E, R>(
   steps: StepDefinitions.StepRegistry,
-  test: (failReadAt: (n: number) => Effect.Effect<void>) => Effect.Effect<A, E, R>,
+  test: (
+    ctx: Effect.Success<ReturnType<typeof scene>> & {
+      readonly runner: OperationRunner["Service"];
+      readonly failReadAt: (n: number) => Effect.Effect<void>;
+    },
+  ) => Effect.Effect<A, E, R>,
 ) {
   const directory = yield* TestStore.dataDir;
   const starts = yield* Queue.unbounded<WorkerRunner.WorkerResult["containerId"]>();
@@ -167,7 +191,7 @@ const onFlakyReads = Effect.fn("onFlakyReads")(function* <A, E, R>(
       return Layer.succeedContext(built).pipe(Layer.merge(Layer.succeed(ReadDb, flaky)));
     }),
   );
-  const app = Layer.mergeAll(OperationRunnerLayer.layer(steps), OperationQueriesLayer.layer).pipe(
+  const app = OperationRunnerLayer.layer(steps).pipe(
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
     Layer.provideMerge(database),
@@ -175,7 +199,11 @@ const onFlakyReads = Effect.fn("onFlakyReads")(function* <A, E, R>(
     Layer.provideMerge(VolumeStartLocksLayer.layer),
   );
   const failReadAt = (n: number) => Effect.andThen(Ref.set(reads, 0), Ref.set(failAt, n));
-  return yield* test(failReadAt).pipe(TestStore.boot(app), Effect.provideContext(engine));
+  return yield* Effect.gen(function* () {
+    const world = yield* scene();
+    const runner = yield* OperationRunner;
+    return yield* test({ ...world, runner, failReadAt });
+  }).pipe(TestStore.boot(app), Effect.provideContext(engine));
 });
 
 layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
@@ -521,7 +549,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               yield* expect(held, []);
               yield* expect(liveContainers, []);
               // What the worker printed stays the step's output once the operation ended.
-              const queries = yield* OperationQueries;
+              const queries = OperationQueries;
               const output = yield* queries.log(admin, id, undefined);
               assert.deepStrictEqual(
                 Arr.map(output.value.entries, (entry) => [entry.tag, entry.output]),
@@ -680,26 +708,24 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   it.effect("keeps everything an ending failure holds while the driver fails, then ends it", () =>
     onFlakyReads(
       registry({ copy: { run: () => StepFailed.make({ reason: "copy fails" }) } }),
-      (failReadAt) =>
+      ({ admin, paper, runner, failReadAt }) =>
         Effect.gen(function* () {
-          const { admin, paper } = yield* scene();
-          const operationRunner = yield* OperationRunner;
           const id = yield* submit(admin, paper, ["copy"], { autoRun: false });
           // Reads: #1 lists, #2 adopts, #3 and #4 drive to the step, #5 finds its end decided,
           // #6 is its cleanup's: the driver fails there, between the failure and the end.
           yield* failReadAt(6);
-          yield* operationRunner.resumeAll;
-          const stopped = yield* operationRunner.awaitOperation(id);
+          yield* runner.resumeAll;
+          const stopped = yield* runner.awaitOperation(id);
           assert.strictEqual(stopped.state, "needs_attention");
           assert.deepStrictEqual(stepStates(stopped), ["failed"]);
           assert.include(stopped.error ?? "", "copy fails\nthe operation's driver failed");
           yield* expect(held, [Locks.unitLock(paper)]);
           yield* expect(
-            TestAccess.refusal(operationRunner.recover(admin, id, "retry")),
+            TestAccess.refusal(runner.recover(admin, id, "retry")),
             "OperationNotRecoverable",
           );
-          yield* expect(operationRunner.resumeAll, [id]);
-          const failed = yield* operationRunner.awaitOperation(id);
+          yield* expect(runner.resumeAll, [id]);
+          const failed = yield* runner.awaitOperation(id);
           assert.strictEqual(failed.state, "failed");
           assert.strictEqual(failed.error, "copy fails");
           yield* expect(held, []);
@@ -1035,298 +1061,277 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   );
 
   it.effect("locks servers and volumes all or nothing, and frees them with the operation", () =>
-    onNode((node0) =>
-      node0.boot(registry({}))(
-        Effect.gen(function* () {
-          const { paper, lobby, volume } = yield* scene();
-          const commits = yield* CommitCoordinator;
-          const ids = yield* Effect.all([Ids.make("op"), Ids.make("op")], { concurrency: 1 });
-          const [first, second] = ids;
-          yield* commits.commit(
-            Effect.forEach(
-              ids,
-              (id) =>
-                Journal.insertOperation({
-                  id,
-                  kind: "test",
-                  actor: "system",
-                  scope: "node",
-                  input: {},
-                  steps: [],
-                  now: 0,
-                }),
-              { concurrency: 1, discard: true },
-            ).pipe(Effect.as({ result: undefined })),
-          );
-          const take = (id: Ids.OperationId, keys: ReadonlyArray<Locks.ResourceLockKey>) =>
-            commits.commit(Effect.as(Locks.acquire(id, keys, 0), { result: undefined }));
+    booted(registry({}))(({ paper, lobby, volume }) =>
+      Effect.gen(function* () {
+        const commits = yield* CommitCoordinator;
+        const ids = yield* Effect.all([Ids.make("op"), Ids.make("op")], { concurrency: 1 });
+        const [first, second] = ids;
+        yield* commits.commit(
+          Effect.forEach(
+            ids,
+            (id) =>
+              Journal.insertOperation({
+                id,
+                kind: "test",
+                actor: "system",
+                scope: "node",
+                input: {},
+                steps: [],
+                now: 0,
+              }),
+            { concurrency: 1, discard: true },
+          ).pipe(Effect.as({ result: undefined })),
+        );
+        const take = (id: Ids.OperationId, keys: ReadonlyArray<Locks.ResourceLockKey>) =>
+          commits.commit(Effect.as(Locks.acquire(id, keys, 0), { result: undefined }));
 
-          const shared = Locks.volumeLock(volume);
-          const owner = (yield* ReadDb).read(Locks.ownerOf(shared));
-          const original = [Locks.unitLock(paper), shared];
-          const next = [Locks.unitLock(lobby), shared];
-          yield* take(first, original);
-          yield* take(first, [Locks.unitLock(paper)]);
-          const busy = yield* Effect.flip(take(second, [...next, Locks.unitLock(paper)]));
-          assert.strictEqual(busy._tag, "OperationBusy");
-          assert.deepStrictEqual(busy._tag === "OperationBusy" ? busy.locks : [], original);
-          yield* expect(held, original);
+        const shared = Locks.volumeLock(volume);
+        const owner = (yield* ReadDb).read(Locks.ownerOf(shared));
+        const original = [Locks.unitLock(paper), shared];
+        const next = [Locks.unitLock(lobby), shared];
+        yield* take(first, original);
+        yield* take(first, [Locks.unitLock(paper)]);
+        const busy = yield* Effect.flip(take(second, [...next, Locks.unitLock(paper)]));
+        assert.strictEqual(busy._tag, "OperationBusy");
+        assert.deepStrictEqual(busy._tag === "OperationBusy" ? busy.locks : [], original);
+        yield* expect(held, original);
 
-          const transfer = Holds.release(first, 1).pipe(
-            Effect.andThen(Locks.acquire(second, next, 1)),
-            Effect.as({ result: undefined }),
-          );
-          const rollback = StepRefused.make({ reason: "refused after taking the locks" });
-          yield* expect(
-            Effect.flip(commits.commit(Effect.tap(transfer, () => Effect.fail(rollback)))),
-            rollback,
-          );
-          yield* expect(held, original);
-          yield* expect(owner, first);
+        const transfer = Holds.release(first, 1).pipe(
+          Effect.andThen(Locks.acquire(second, next, 1)),
+          Effect.as({ result: undefined }),
+        );
+        const rollback = StepRefused.make({ reason: "refused after taking the locks" });
+        yield* expect(
+          Effect.flip(commits.commit(Effect.tap(transfer, () => Effect.fail(rollback)))),
+          rollback,
+        );
+        yield* expect(held, original);
+        yield* expect(owner, first);
 
-          yield* commits.commit(transfer);
-          yield* commits.commit(Effect.as(Holds.release(first, 2), { result: undefined }));
-          yield* expect(held, next);
-          yield* expect(owner, second);
-          yield* take(first, [Locks.nodeBuildsLock]);
-          const building = yield* Effect.flip(take(second, [Locks.nodeBuildsLock]));
-          assert.deepStrictEqual(building._tag === "OperationBusy" ? building.locks : [], [
-            Locks.nodeBuildsLock,
-          ]);
-          assert.isFalse(isLockKey("unit:vol_x"));
-          assert.isFalse(isLockKey("node:backups"));
-        }),
-      ),
+        yield* commits.commit(transfer);
+        yield* commits.commit(Effect.as(Holds.release(first, 2), { result: undefined }));
+        yield* expect(held, next);
+        yield* expect(owner, second);
+        yield* take(first, [Locks.nodeBuildsLock]);
+        const building = yield* Effect.flip(take(second, [Locks.nodeBuildsLock]));
+        assert.deepStrictEqual(building._tag === "OperationBusy" ? building.locks : [], [
+          Locks.nodeBuildsLock,
+        ]);
+        assert.isFalse(isLockKey("unit:vol_x"));
+        assert.isFalse(isLockKey("node:backups"));
+      }),
     ),
   );
 
   it.effect(
     "takes a volume's durable lock only outside a start's check-to-container-start window",
     () =>
-      onNode((node0) =>
-        node0.boot(registry({ test: done }))(
-          Effect.gen(function* () {
-            const { admin, paper, volume } = yield* scene();
-            const startLocks = yield* VolumeStartLocks;
-            const inside = yield* Deferred.make<void>();
-            const release = yield* Deferred.make<void>();
-            // What a start does under the barrier: its busy check, then an engine start.
-            const start = yield* startLocks
-              .withVolumes(
-                [volume],
-                Effect.gen(function* () {
-                  const checked = yield* held;
-                  yield* Deferred.succeed(inside, undefined);
-                  yield* Deferred.await(release);
-                  const starting = yield* held;
-                  return { checked, starting };
-                }),
-              )
-              .pipe(Effect.forkChild);
-            yield* Deferred.await(inside);
-            const submitted = yield* submit(admin, paper, ["test"], {
-              locks: [Locks.volumeLock(volume)],
-              autoRun: false,
-            }).pipe(Effect.forkChild({ startImmediately: true }));
-            // The store is bun:sqlite, synchronous: these turns would see the submit committed
-            // were it not waiting at the barrier.
-            yield* Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
-            const meanwhile = yield* held;
-            yield* Deferred.succeed(release, undefined);
-            const window = yield* Fiber.join(start);
-            yield* Fiber.join(submitted);
-            assert.deepStrictEqual(window, { checked: [], starting: [] });
-            assert.deepStrictEqual(meanwhile, []);
-            yield* expect(held, [Locks.volumeLock(volume)]);
-            yield* expect(startLocks.held, []);
-          }),
-        ),
+      booted(registry({ test: done }))(({ admin, paper, volume }) =>
+        Effect.gen(function* () {
+          const startLocks = yield* VolumeStartLocks;
+          const inside = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          // What a start does under the barrier: its busy check, then an engine start.
+          const start = yield* startLocks
+            .withVolumes(
+              [volume],
+              Effect.gen(function* () {
+                const checked = yield* held;
+                yield* Deferred.succeed(inside, undefined);
+                yield* Deferred.await(release);
+                const starting = yield* held;
+                return { checked, starting };
+              }),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(inside);
+          const submitted = yield* submit(admin, paper, ["test"], {
+            locks: [Locks.volumeLock(volume)],
+            autoRun: false,
+          }).pipe(Effect.forkChild({ startImmediately: true }));
+          // The store is bun:sqlite, synchronous: these turns would see the submit committed
+          // were it not waiting at the barrier.
+          yield* Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
+          const meanwhile = yield* held;
+          yield* Deferred.succeed(release, undefined);
+          const window = yield* Fiber.join(start);
+          yield* Fiber.join(submitted);
+          assert.deepStrictEqual(window, { checked: [], starting: [] });
+          assert.deepStrictEqual(meanwhile, []);
+          yield* expect(held, [Locks.volumeLock(volume)]);
+          yield* expect(startLocks.held, []);
+        }),
       ),
   );
 
   it.effect(
     "admits units against the catalog: each unit counted once, while it runs or is held",
     () =>
-      onNode((node0) =>
-        node0.boot(registry({}))(
-          Effect.gen(function* () {
-            const { org, paper, lobby } = yield* scene();
-            const commits = yield* CommitCoordinator;
-            const inTx = <A, E>(body: Effect.Effect<A, E, Tx>) =>
-              commits.commit(Effect.map(body, (result) => ({ result })));
-            const limits = (cpuMillis: number, memoryMiB: number) => ({
-              cpuMillis,
-              memoryMiB,
-              pidsLimit: 512,
-            });
-            const setState = (unit: Ids.UnitId, state: string) =>
-              TestStore.write(
-                WriteSql.use(
-                  (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${unit}`,
-                ),
-              );
-            yield* TestStore.write(
+      booted(registry({}))(({ org, paper, lobby }) =>
+        Effect.gen(function* () {
+          const commits = yield* CommitCoordinator;
+          const inTx = <A, E>(body: Effect.Effect<A, E, Tx>) =>
+            commits.commit(Effect.map(body, (result) => ({ result })));
+          const limits = (cpuMillis: number, memoryMiB: number) => ({
+            cpuMillis,
+            memoryMiB,
+            pidsLimit: 512,
+          });
+          const setState = (unit: Ids.UnitId, state: string) =>
+            TestStore.write(
               WriteSql.use(
-                (sql) => sql`
+                (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${unit}`,
+              ),
+            );
+          yield* TestStore.write(
+            WriteSql.use(
+              (sql) => sql`
                   UPDATE unit SET limits_json = CASE id
                     WHEN ${paper} THEN json_object('cpuMillis', 6000, 'memoryMiB', 4096, 'pidsLimit', 512)
                     ELSE json_object('cpuMillis', 3000, 'memoryMiB', 512, 'pidsLimit', 512) END
                   WHERE id IN (${paper}, ${lobby})
                 `,
-              ),
-            );
-            const admitLobby = inTx(BudgetUsage.admitUnit(lobby, limits(3000, 512)));
-            yield* setState(paper, "running");
-            const held = yield* Ids.make("op");
-            yield* inTx(
-              Journal.insertOperation({
-                id: held,
-                kind: "test",
-                actor: "system",
-                scope: Locks.unitLock(paper),
-                input: {},
-                steps: [],
-                now: 0,
-              }),
-            );
-            yield* TestStore.write(
-              WriteSql.use(
-                (sql) =>
-                  sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at) VALUES (${Locks.unitLock(paper)}, ${held}, 0)`,
-              ),
-            );
-            // Running and held at once, paper counts once; lobby still fits in the remaining 2000m.
-            const cpuExceeded = yield* Effect.flip(admitLobby);
-            assert.deepInclude(cpuExceeded, {
-              _tag: "BudgetExceeded",
-              resource: "cpu",
-              available: 2000,
-            });
-            yield* inTx(BudgetUsage.admitUnit(lobby, limits(2000, 512)));
-            // Stopped but still held by an operation, paper keeps counting.
-            yield* setState(paper, "stopped");
-            yield* expect(
-              Effect.map(Effect.flip(admitLobby), (error) => error._tag),
-              "BudgetExceeded",
-            );
-            yield* setState(lobby, "running");
-            const memExceeded = yield* Effect.flip(
-              inTx(BudgetUsage.admitWork(org, { cpuMillis: 0, memoryBytes: 4096 * MiB })),
-            );
-            assert.deepInclude(memExceeded, {
-              _tag: "BudgetExceeded",
-              resource: "memory",
-              available: 3584 * MiB,
-            });
-            // Over its budget, a running unit may still shrink, but not grow.
-            yield* setState(paper, "running");
-            yield* TestStore.write(
-              WriteSql.use(
-                (sql) => sql`UPDATE organisation SET budget_cpu_millis = 1000 WHERE id = ${org}`,
-              ),
-            );
-            yield* inTx(BudgetUsage.admitGrowth(paper, limits(5000, 4096), limits(6000, 4096)));
-            yield* expect(
-              inTx(BudgetUsage.admitGrowth(paper, limits(7000, 4096), limits(6000, 4096))).pipe(
-                Effect.flip,
-                Effect.map((error) => error._tag),
-              ),
-              "BudgetExceeded",
-            );
-          }),
-        ),
+            ),
+          );
+          const admitLobby = inTx(BudgetUsage.admitUnit(lobby, limits(3000, 512)));
+          yield* setState(paper, "running");
+          const held = yield* Ids.make("op");
+          yield* inTx(
+            Journal.insertOperation({
+              id: held,
+              kind: "test",
+              actor: "system",
+              scope: Locks.unitLock(paper),
+              input: {},
+              steps: [],
+              now: 0,
+            }),
+          );
+          yield* TestStore.write(
+            WriteSql.use(
+              (sql) =>
+                sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at) VALUES (${Locks.unitLock(paper)}, ${held}, 0)`,
+            ),
+          );
+          // Running and held at once, paper counts once; lobby still fits in the remaining 2000m.
+          const cpuExceeded = yield* Effect.flip(admitLobby);
+          assert.deepInclude(cpuExceeded, {
+            _tag: "BudgetExceeded",
+            resource: "cpu",
+            available: 2000,
+          });
+          yield* inTx(BudgetUsage.admitUnit(lobby, limits(2000, 512)));
+          // Stopped but still held by an operation, paper keeps counting.
+          yield* setState(paper, "stopped");
+          yield* expect(
+            Effect.map(Effect.flip(admitLobby), (error) => error._tag),
+            "BudgetExceeded",
+          );
+          yield* setState(lobby, "running");
+          const memExceeded = yield* Effect.flip(
+            inTx(BudgetUsage.admitWork(org, { cpuMillis: 0, memoryBytes: 4096 * MiB })),
+          );
+          assert.deepInclude(memExceeded, {
+            _tag: "BudgetExceeded",
+            resource: "memory",
+            available: 3584 * MiB,
+          });
+          // Over its budget, a running unit may still shrink, but not grow.
+          yield* setState(paper, "running");
+          yield* TestStore.write(
+            WriteSql.use(
+              (sql) => sql`UPDATE organisation SET budget_cpu_millis = 1000 WHERE id = ${org}`,
+            ),
+          );
+          yield* inTx(BudgetUsage.admitGrowth(paper, limits(5000, 4096), limits(6000, 4096)));
+          yield* expect(
+            inTx(BudgetUsage.admitGrowth(paper, limits(7000, 4096), limits(6000, 4096))).pipe(
+              Effect.flip,
+              Effect.map((error) => error._tag),
+            ),
+            "BudgetExceeded",
+          );
+        }),
       ),
   );
 
   it.effect("checks before writing, inside the submit's transaction", () =>
-    onNode((node0) =>
-      node0.boot(registry({ step: done }))(
-        Effect.gen(function* () {
-          const { admin, paper } = yield* scene();
-          const operationRunner = yield* OperationRunner;
-          const restart = { unit: paper };
-          const refused = yield* operationRunner
-            .submit(admin, "power.restart", restart, {
-              ...submission(paper, ["step"]),
-              beforeInsert: () => Effect.fail(StepFailed.make({ reason: "stale" })),
-            })
-            .pipe(Effect.flip);
-          assert.strictEqual(refused._tag, "StepFailed");
-          yield* expect(held, []);
-          const readDb = yield* ReadDb;
-          const none = yield* readDb.read(Journal.listActive);
-          assert.deepStrictEqual(none, []);
-
-          const actors = yield* Ref.make<ReadonlyArray<string>>([]);
-          const id = yield* operationRunner.submit(admin, "power.restart", restart, {
+    booted(registry({ step: done }))(({ admin, paper, runner: operationRunner }) =>
+      Effect.gen(function* () {
+        const restart = { unit: paper };
+        const refused = yield* operationRunner
+          .submit(admin, "power.restart", restart, {
             ...submission(paper, ["step"]),
-            beforeInsert: (actor) =>
-              Effect.andThen(
-                ReadSql.use((sql) => sql`SELECT id FROM operation`),
-                Ref.update(actors, (all) => [...all, actor.kind]),
-              ),
-          });
-          const finished = yield* operationRunner.awaitOperation(id);
-          assert.strictEqual(finished.state, "done");
-          yield* expect(Ref.get(actors), ["person"]);
-        }),
-      ),
+            beforeInsert: () => Effect.fail(StepFailed.make({ reason: "stale" })),
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(refused._tag, "StepFailed");
+        yield* expect(held, []);
+        const readDb = yield* ReadDb;
+        const none = yield* readDb.read(Journal.listActive);
+        assert.deepStrictEqual(none, []);
+
+        const actors = yield* Ref.make<ReadonlyArray<string>>([]);
+        const id = yield* operationRunner.submit(admin, "power.restart", restart, {
+          ...submission(paper, ["step"]),
+          beforeInsert: (actor) =>
+            Effect.andThen(
+              ReadSql.use((sql) => sql`SELECT id FROM operation`),
+              Ref.update(actors, (all) => [...all, actor.kind]),
+            ),
+        });
+        const finished = yield* operationRunner.awaitOperation(id);
+        assert.strictEqual(finished.state, "done");
+        yield* expect(Ref.get(actors), ["person"]);
+      }),
     ),
   );
 
   it.effect("resumes unfinished operations in the order they were made, whatever their IDs", () =>
-    onNode((node0) =>
-      node0.boot(registry({ step: done }))(
-        Effect.gen(function* () {
-          // Short IDs from a scrambled counter: the earlier operation's ID sorts last.
-          const [earlier, later] = ["op_zt9k7m", "op_0k7m4t"];
-          yield* TestStore.write(
-            WriteSql.use(
-              (sql) => sql`
+    booted(registry({ step: done }))(() =>
+      Effect.gen(function* () {
+        // Short IDs from a scrambled counter: the earlier operation's ID sorts last.
+        const [earlier, later] = ["op_zt9k7m", "op_0k7m4t"];
+        yield* TestStore.write(
+          WriteSql.use(
+            (sql) => sql`
                 INSERT INTO operation (id, kind, actor, state, scope, created_at)
                 VALUES (${later}, 'x', 'system', 'running', 'node', 2),
                   (${earlier}, 'x', 'system', 'running', 'node', 1)
               `,
-            ),
-          );
-          const readDb = yield* ReadDb;
-          const active = yield* readDb.read(Journal.listActive);
-          assert.deepStrictEqual(active, [earlier, later]);
-          yield* TestStore.write(
-            WriteSql.use((sql) => sql`DELETE FROM operation WHERE kind = 'x'`),
-          );
-        }),
-      ),
+          ),
+        );
+        const readDb = yield* ReadDb;
+        const active = yield* readDb.read(Journal.listActive);
+        assert.deepStrictEqual(active, [earlier, later]);
+        yield* TestStore.write(WriteSql.use((sql) => sql`DELETE FROM operation WHERE kind = 'x'`));
+      }),
     ),
   );
 
   it.effect("drives an operation whose submitter is interrupted while it commits", () =>
-    onNode((node0) =>
-      node0.boot(registry({ step: done }))(
-        Effect.gen(function* () {
-          const { admin, paper } = yield* scene();
-          const operationRunner = yield* OperationRunner;
-          const inserted = yield* Deferred.make<Ids.OperationId>();
-          const gate = yield* Deferred.make<void>();
-          const submitting = yield* Effect.forkChild(
-            submit(admin, paper, ["step"], {
-              afterInsert: (id) =>
-                Deferred.succeed(inserted, id).pipe(
-                  Effect.andThen(Deferred.await(gate)),
-                  Effect.as([]),
-                ),
-            }),
-          );
-          const id = yield* Deferred.await(inserted);
-          const interrupting = yield* Effect.forkChild(Fiber.interrupt(submitting));
-          yield* Effect.yieldNow;
-          yield* Deferred.succeed(gate, undefined);
-          yield* Fiber.join(interrupting);
-          const finished = yield* operationRunner.awaitOperation(id);
-          assert.strictEqual(finished.state, "done");
-          yield* expect(held, []);
-        }),
-      ),
+    booted(registry({ step: done }))(({ admin, paper, runner: operationRunner }) =>
+      Effect.gen(function* () {
+        const inserted = yield* Deferred.make<Ids.OperationId>();
+        const gate = yield* Deferred.make<void>();
+        const submitting = yield* Effect.forkChild(
+          submit(admin, paper, ["step"], {
+            afterInsert: (id) =>
+              Deferred.succeed(inserted, id).pipe(
+                Effect.andThen(Deferred.await(gate)),
+                Effect.as([]),
+              ),
+          }),
+        );
+        const id = yield* Deferred.await(inserted);
+        const interrupting = yield* Effect.forkChild(Fiber.interrupt(submitting));
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(interrupting);
+        const finished = yield* operationRunner.awaitOperation(id);
+        assert.strictEqual(finished.state, "done");
+        yield* expect(held, []);
+      }),
     ),
   );
 
@@ -1359,14 +1364,13 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               "running:done,done",
               "done:done,done",
             ]);
-            const queries = yield* OperationQueries;
+            const queries = OperationQueries;
             const seen = yield* queries.get(admin, id);
             assert.isTrue(isCursor(seen.cursor));
             assert.strictEqual(seen.value.kind, "test");
             assert.isTrue(Str.startsWith("person:")(seen.value.actor));
             // A role that runs servers but reads no configuration still reads their operations.
-            const roles = yield* Roles;
-            const switcher = yield* roles.create(admin, org, {
+            const switcher = yield* Roles.create(admin, org, {
               name: "Switcher",
               permissions: ["power.control", "power.update"],
             });
@@ -2382,18 +2386,16 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
       registry({
         stuck: { destructive: true, run: () => StepFailed.make({ reason: "needs a decision" }) },
       }),
-      (failReadAt) =>
+      ({ admin, paper, runner, failReadAt }) =>
         Effect.gen(function* () {
-          const { admin, paper } = yield* scene();
-          const operationRunner = yield* OperationRunner;
           const id = yield* submit(admin, paper, ["stuck"]);
-          assert.strictEqual((yield* operationRunner.awaitOperation(id)).state, "needs_attention");
+          assert.strictEqual((yield* runner.awaitOperation(id)).state, "needs_attention");
           // Read #1 is recover()'s lookup; read #2 is drive()'s initial journal read after commit.
           yield* failReadAt(2);
-          const interrupted = yield* operationRunner.recover(admin, id, "abandon");
+          const interrupted = yield* runner.recover(admin, id, "abandon");
           assert.strictEqual(interrupted.state, "needs_attention");
           assert.deepStrictEqual(interrupted.phase, { _tag: "attention" });
-          const abandoned = yield* operationRunner.recover(admin, id, "abandon");
+          const abandoned = yield* runner.recover(admin, id, "abandon");
           assert.strictEqual(abandoned.state, "cancelled");
           yield* expect(held, []);
         }),
@@ -2408,10 +2410,8 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             attempt === 1 ? WorkerUnstoppable.make({ containerId: "copy-worker" }) : Effect.void,
         },
       }),
-      (failReadAt) =>
+      ({ admin, paper, runner, failReadAt }) =>
         Effect.gen(function* () {
-          const { admin, paper } = yield* scene();
-          const runner = yield* OperationRunner;
           const id = yield* submit(admin, paper, ["copy"], { kind: "volume.backup" });
           yield* expect(Effect.map(runner.awaitOperation(id), stateOf), "needs_attention");
           yield* failReadAt(2);
@@ -2425,20 +2425,18 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   );
 
   it.effect("resumes every other operation when one cannot be read back", () =>
-    onFlakyReads(registry({ copy: done }), (failReadAt) =>
+    onFlakyReads(registry({ copy: done }), ({ admin, paper, lobby, runner, failReadAt }) =>
       Effect.gen(function* () {
-        const { admin, paper, lobby } = yield* scene();
-        const operationRunner = yield* OperationRunner;
         const first = yield* submit(admin, paper, ["copy"], { autoRun: false });
         // Submitted later, so resumed later.
         yield* TestClock.adjust("1 millis");
         const second = yield* submit(admin, lobby, ["copy"], { autoRun: false });
         // Read #1 lists them; read #2 is the first one's adoption.
         yield* failReadAt(2);
-        yield* expect(operationRunner.resumeAll, [second]);
-        yield* expect(Effect.map(operationRunner.awaitOperation(second), stateOf), "done");
-        yield* expect(operationRunner.resumeAll, [first]);
-        yield* expect(Effect.map(operationRunner.awaitOperation(first), stateOf), "done");
+        yield* expect(runner.resumeAll, [second]);
+        yield* expect(Effect.map(runner.awaitOperation(second), stateOf), "done");
+        yield* expect(runner.resumeAll, [first]);
+        yield* expect(Effect.map(runner.awaitOperation(first), stateOf), "done");
         yield* expect(held, []);
       }),
     ),

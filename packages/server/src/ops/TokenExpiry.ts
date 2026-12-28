@@ -19,21 +19,18 @@ import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 import { type Statement } from "effect/sql";
 
-import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import * as Alerts from "./AlertService.ts";
+import * as Alerts from "./Alerts.ts";
 
 const EVERY = Duration.minutes(10);
 const WARN_WITHIN = Duration.toMillis(Duration.days(7));
@@ -169,33 +166,23 @@ const settle = Effect.fn("TokenExpiry.settle")(function* (
   return [...ended, ...Arr.flatten(raised)];
 });
 
-interface Shape {
-  /** Checks every token once, raising and ending alerts. */
-  readonly pass: Effect.Effect<void, CommitFailure>;
-  /**
-   * Checks `token` at once, as one whose expiry just changed: extended past the warning, its
-   * warning ends; brought into it, one is raised.
-   */
-  readonly settleToken: (token: Ids.TokenId) => Effect.Effect<void, CommitFailure>;
-  readonly start: Effect.Effect<void, never, Scope.Scope>;
-}
+/** Checks every token once, raising and ending alerts. */
+export const pass = CommitCoordinator.use((commits) =>
+  commits.commit(
+    Effect.gen(function* () {
+      const sql = yield* ReadSql;
+      const now = yield* Clock.currentTimeMillis;
+      return { result: undefined, events: yield* settle(now, sql`1 = 1`, sql`1 = 1`) };
+    }),
+  ),
+).pipe(Effect.withSpan("TokenExpiry.pass"));
 
-export class TokenExpiry extends Context.Service<TokenExpiry, Shape>()("alloco/ops/TokenExpiry") {}
-
-const make = Effect.gen(function* () {
-  const commits = yield* CommitCoordinator;
-
-  const pass: Shape["pass"] = commits
-    .commit(
-      Effect.gen(function* () {
-        const sql = yield* ReadSql;
-        const now = yield* Clock.currentTimeMillis;
-        return { result: undefined, events: yield* settle(now, sql`1 = 1`, sql`1 = 1`) };
-      }),
-    )
-    .pipe(Effect.withSpan("TokenExpiry.pass"));
-
-  const settleToken: Shape["settleToken"] = (token) =>
+/**
+ * Checks `token` at once, as one whose expiry just changed: extended past the warning, its
+ * warning ends; brought into it, one is raised.
+ */
+export const settleToken = (token: Ids.TokenId) =>
+  CommitCoordinator.use((commits) =>
     commits.commit(
       Effect.gen(function* () {
         const sql = yield* ReadSql;
@@ -207,17 +194,13 @@ const make = Effect.gen(function* () {
         );
         return { result: undefined, events };
       }),
-    );
-
-  const start: Shape["start"] = pass.pipe(
-    Effect.catchCause((cause) => Effect.logWarning("token expiry pass failed", cause)),
-    Effect.andThen(Effect.sleep(EVERY)),
-    Loops.forever,
-    Background.forkScoped,
-    Effect.asVoid,
+    ),
   );
 
-  return TokenExpiry.of({ pass, settleToken, start });
-});
-
-export const layer = Layer.effect(TokenExpiry, make);
+export const start = pass.pipe(
+  Effect.catchCause((cause) => Effect.logWarning("token expiry pass failed", cause)),
+  Effect.andThen(Effect.sleep(EVERY)),
+  Loops.forever,
+  Background.forkScoped,
+  Effect.asVoid,
+);

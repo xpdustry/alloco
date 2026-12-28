@@ -18,23 +18,19 @@ import {
   answers,
   answersProblem,
   bodyAs,
-  inviteBob,
+  createOrg,
+  createRole,
+  joinAs,
+  openEvents,
   type Send,
-  signIn,
   typeOf,
-  watch,
   withAdmin,
   withApi,
 } from "./TestHttp.ts";
 
-type Live = Effect.Success<ReturnType<typeof watch>>;
+type Live = Effect.Success<ReturnType<typeof openEvents>>;
 
-const open = Effect.fn("EventsAll.open")(function* (send: Send, cookie: string) {
-  const live = yield* Effect.flatMap(send.get("/v1/events?scope=all", cookie), watch);
-  const first = yield* live.next;
-  assert.strictEqual(first, ": open");
-  return live;
-});
+const open = (send: Send, cookie: string) => openEvents(send, "all", cookie);
 
 const until = Effect.fn("EventsAll.until")(function* (live: Live, type: string, needle: string) {
   const seen: Array<string> = [];
@@ -45,11 +41,6 @@ const until = Effect.fn("EventsAll.until")(function* (live: Live, type: string, 
   }
   return seen;
 });
-
-const makeOrg = (send: Send, cookie: string, name: string) =>
-  send
-    .post("/v1/orgs", cookie, { name, budget: TestAccess.ADMIN.budget })
-    .pipe(bodyAs(Access.Organisation));
 
 const makeProject = (send: Send, cookie: string, org: Ids.OrgId, name: string) =>
   send.post(`/v1/orgs/${org}/projects`, cookie, { name }).pipe(bodyAs(Catalog.Project));
@@ -117,12 +108,10 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
   it.effect(
     "tells of several organisations on one stream, and never of one the caller is not in",
     withAdmin(function* ({ send, cookie }, { org }) {
-      const second = yield* makeOrg(send, cookie, "second");
-      const hidden = yield* makeOrg(send, cookie, "hidden");
-      yield* inviteBob(send, cookie, Access.orgScope(org));
-      const bob = yield* signIn(send, "bob");
-      const me = yield* send.get("/v1/me", bob).pipe(bodyAs(Access.Me));
-      yield* grant(send, cookie, me.person.id, second.id);
+      const second = yield* createOrg(send, cookie, "second");
+      const hidden = yield* createOrg(send, cookie, "hidden");
+      const { cookie: bob, membership } = yield* joinAs(send, cookie, Access.orgScope(org));
+      yield* grant(send, cookie, membership.person.id, second.id);
       const live = yield* open(send, bob);
 
       const secret = yield* makeProject(send, cookie, hidden.id, "secret");
@@ -141,22 +130,21 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
   it.effect(
     "stays open without an organisation, and follows one the caller joins and then loses",
     withAdmin(function* ({ send, cookie }, { org }) {
-      const first = yield* inviteBob(send, cookie, Access.orgScope(org));
-      const bob = yield* signIn(send, "bob");
-      const me = yield* send.get("/v1/me", bob).pipe(bodyAs(Access.Me));
+      const { cookie: bob, membership: first } = yield* joinAs(send, cookie, Access.orgScope(org));
+      const bobId = first.person.id;
       yield* answers(send.delete(`/v1/memberships/${first.id}`, cookie), 204);
       const live = yield* open(send, bob);
 
-      const membership = yield* grant(send, cookie, me.person.id, org);
-      yield* until(live, "capabilities.invalidated", me.person.id);
+      const membership = yield* grant(send, cookie, bobId, org);
+      yield* until(live, "capabilities.invalidated", bobId);
       const joined = yield* makeProject(send, cookie, org, "joined");
       yield* until(live, "resource.changed", joined.id);
 
       yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
-      yield* until(live, "capabilities.invalidated", me.person.id);
+      yield* until(live, "capabilities.invalidated", bobId);
       const after = yield* makeProject(send, cookie, org, "after");
-      const other = yield* makeOrg(send, cookie, "other");
-      yield* grant(send, cookie, me.person.id, other.id);
+      const other = yield* createOrg(send, cookie, "other");
+      yield* grant(send, cookie, bobId, other.id);
       const elsewhere = yield* makeProject(send, cookie, other.id, "elsewhere");
       const seen = yield* until(live, "resource.changed", elsewhere.id);
       assert.isFalse(Arr.some(seen, Str.includes(after.id)));
@@ -166,12 +154,11 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
   it.effect(
     "tells whoever sees every organisation of a new one, and then of what happens in it",
     withAdmin(function* ({ send, cookie }, { org }) {
-      yield* inviteBob(send, cookie, Access.orgScope(org));
-      const bob = yield* signIn(send, "bob");
+      const { cookie: bob } = yield* joinAs(send, cookie, Access.orgScope(org));
       const admins = yield* open(send, cookie);
       const bobs = yield* open(send, bob);
 
-      const created = yield* makeOrg(send, cookie, "created");
+      const created = yield* createOrg(send, cookie, "created");
       yield* until(admins, "resource.changed", created.id);
       const inside = yield* makeProject(send, cookie, created.id, "inside");
       yield* until(admins, "resource.changed", inside.id);
@@ -185,8 +172,7 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
   it.effect(
     "tells all members when the node is renamed, only node readers when its health changes",
     withAdmin(function* ({ send, cookie }, { org }) {
-      yield* inviteBob(send, cookie, Access.orgScope(org));
-      const bob = yield* signIn(send, "bob");
+      const { cookie: bob } = yield* joinAs(send, cookie, Access.orgScope(org));
       const admins = yield* open(send, cookie);
       const bobs = yield* open(send, bob);
 
@@ -214,11 +200,8 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
   it.effect(
     "tells of removed invites only to whoever may read the members of their organisation or the node",
     withAdmin(function* ({ send, cookie }, { org }) {
-      const reader = yield* send
-        .post(`/v1/orgs/${org}/roles`, cookie, { name: "Reader", permissions: ["settings.read"] })
-        .pipe(bodyAs(Access.Role));
-      yield* inviteBob(send, cookie, Access.orgScope(org), reader.id);
-      const bob = yield* signIn(send, "bob");
+      const reader = yield* createRole(send, cookie, org, "Reader", ["settings.read"]);
+      const { cookie: bob } = yield* joinAs(send, cookie, Access.orgScope(org), reader.id);
       const admins = yield* open(send, cookie);
       const bobs = yield* open(send, bob);
       const finished = Effect.fn("EventsAll.finished")(function* (scope: Access.Scope) {
@@ -257,8 +240,7 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
   it.effect(
     "tells a member of a recipe their organisation allows, until it is deleted",
     withAdmin(function* ({ send, cookie }, { org }) {
-      yield* inviteBob(send, cookie, Access.orgScope(org));
-      const bob = yield* signIn(send, "bob");
+      const { cookie: bob } = yield* joinAs(send, cookie, Access.orgScope(org));
       const bobs = yield* open(send, bob);
 
       const allowed = yield* makeRecipe(send, cookie, "allowed");

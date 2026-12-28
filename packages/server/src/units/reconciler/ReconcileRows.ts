@@ -15,10 +15,11 @@ import * as Schema from "effect/Schema";
 import * as Deps from "#catalog/StartDependencyGraph.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { edges } from "#catalog/UnitRows.ts";
-import * as Alerts from "#ops/AlertService.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import * as Holds from "#ops/Holds.ts";
 import * as Locks from "#ops/Locks.ts";
 import { checkedBy } from "#recipes/RecipeRevisions.ts";
+import * as History from "#store/History.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -673,42 +674,22 @@ export const setWanted = (unitId: Ids.UnitId, wanted: "running" | "stopped", at:
     ),
   );
 
-const encodeDetail = Schema.encodeEffect(
-  Schema.fromJsonString(
-    Schema.Record(
-      Schema.String,
-      Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]),
-    ),
-  ),
-);
-
-export const appendHistory = Effect.fn("ReconcileRows.appendHistory")(function* (entry: {
+export const appendHistory = (entry: {
   readonly unitId: Ids.UnitId;
   readonly actor: string;
   readonly verb: HistoryVerbs.Verb;
   readonly detail: Readonly<Record<string, string | number | boolean | null>>;
   readonly at: number;
   readonly operationId?: Ids.OperationId | null | undefined;
-}) {
-  const sql = yield* WriteSql;
-  const id = yield* Ids.make("aud");
-  const detail = yield* Effect.orDie(encodeDetail(entry.detail));
-  yield* sql`
-    INSERT INTO history_entry
-      (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json, operation_id)
-    SELECT ${id}, ${entry.at}, p.organisation_id, u.project_id, u.id, ${entry.actor},
-      ${entry.verb}, ${detail}, ${entry.operationId ?? null}
-    FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${entry.unitId}
-  `;
-  return {
-    type: "history.appended",
-    at: DateTime.makeUnsafe(entry.at),
-    scope: Access.unitScope(entry.unitId),
-    resourceId: id,
-    revision: null,
-    data: { entryId: id },
-  } satisfies Events.EventDraft;
-});
+}) =>
+  History.append({
+    target: { kind: "unit", id: entry.unitId },
+    actor: entry.actor,
+    verb: entry.verb,
+    detail: entry.detail,
+    at: entry.at,
+    operationId: entry.operationId,
+  });
 
 export const lockedByOther = (unitId: Ids.UnitId, operationId: Ids.OperationId | null) =>
   Effect.map(Holds.holderOf(unitId), (holder) => holder !== null && holder !== operationId);

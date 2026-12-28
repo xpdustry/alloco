@@ -17,13 +17,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { type Statement } from "effect/sql";
 
+import { BudgetExceeded } from "#ops/OperationErrors.ts";
 import { freeUnder, joinBytes, SplitSum } from "#store/ByteTotals.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound, Conflict } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
-
-import { VolumeBudgetExceeded } from "./StorageErrors.ts";
 
 export const DEFAULT_VOLUMES_DIR = "/srv/alloco/volumes";
 
@@ -426,10 +425,11 @@ export const checkBudget = Effect.fn("Volumes.checkBudget")(function* (
   `.pipe(Rows.one(HeldRow));
   const available = freeUnder(budget, joinBytes(held.mib, held.rest));
   if (capBytes > available) {
-    return yield* VolumeBudgetExceeded.make({
-      requestedBytes: capBytes,
-      availableBytes: available,
-      budgetBytes: budget,
+    return yield* BudgetExceeded.make({
+      resource: "disk",
+      requested: capBytes,
+      available,
+      budget,
     });
   }
 });

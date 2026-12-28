@@ -3,9 +3,9 @@ import * as Schema from "effect/Schema";
 
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 
+import { CopySource, Measured, StorePhase, Unsaved } from "./BackupMachines.ts";
 import { BackupKind } from "./BackupRecords.ts";
 import { StoredDestination } from "./BackupTargets.ts";
-import { CopySource, Measured, StorePhase, Unsaved } from "./VolumeMachines.ts";
 
 export const STEPS = OperationSteps.BACKUP;
 

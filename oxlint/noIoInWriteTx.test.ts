@@ -37,10 +37,11 @@ describe("alloco/no-io-in-write-tx", () => {
     `
     function* make() {
       const store = yield* BackupStore;
+      const ips = yield* CloudflareIps;
       const dns = yield* CloudflareDns;
-      yield* authorizer.runNeeding(p, () => store.get(key), () => dns.list());
+      yield* authorizer.runNeeding(p, () => Effect.all([store.get(key), ips.fetchRanges]), () => dns.list());
     }`,
-    2,
+    3,
   );
   rule.invalid(
     "checks record and step writes",

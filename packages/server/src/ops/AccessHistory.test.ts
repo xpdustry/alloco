@@ -3,11 +3,11 @@ import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 
-import { Memberships } from "#access/MembershipService.ts";
+import { Memberships } from "#access/Memberships.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { Roles } from "#access/RoleService.ts";
+import * as Roles from "#access/Roles.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Tokens } from "#access/TokenService.ts";
+import * as Tokens from "#access/Tokens.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
@@ -18,7 +18,7 @@ const changes = Effect.fn("AccessHistoryTest.changes")(function* (
   scope: Access.Scope,
   search?: string,
 ) {
-  const queries = yield* History.HistoryQueries;
+  const queries = History;
   const { value } = yield* queries.list(principal, {
     scope,
     category: "access",
@@ -26,7 +26,7 @@ const changes = Effect.fn("AccessHistoryTest.changes")(function* (
     limit: 50,
   });
   return value.items;
-}, Effect.provide(History.layer));
+});
 
 layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) => {
   it.effect("records one multi-place invitation and acceptance without ever storing its code", () =>
@@ -88,10 +88,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) =
       TestAccess.world(({ admin, org }) =>
         Effect.gen(function* () {
           const memberships = yield* Memberships;
-          const roles = yield* Roles;
           const scope = Access.orgScope(org);
           const user = yield* TestAccess.staff(admin, "sara", Access.NODE_VIEWER_ROLE_ID);
-          const role = yield* roles.duplicate(admin, org, Access.VIEWER_ROLE_ID, "Support");
+          const role = yield* Roles.duplicate(admin, org, Access.VIEWER_ROLE_ID, "Support");
           const grant = yield* memberships.grant(admin, {
             scope,
             person: user.person.id,
@@ -99,7 +98,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) =
           });
           yield* memberships.update(admin, grant.id, { role: Access.OPERATOR_ROLE_ID });
           yield* memberships.remove(admin, grant.id);
-          yield* roles.delete(admin, org, role.id);
+          yield* Roles.delete(admin, org, role.id);
           const rows = yield* changes(admin, scope, "sara");
           assert.sameMembers(
             rows.map((row) => row.verb),
@@ -125,12 +124,11 @@ layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) =
     () =>
       TestAccess.world(({ admin, org }) =>
         Effect.gen(function* () {
-          const roles = yield* Roles;
-          const made = yield* roles.create(admin, org, {
+          const made = yield* Roles.create(admin, org, {
             name: "Keeper",
             permissions: ["files.write", "console.read"],
           });
-          yield* roles.update(admin, org, made.id, {
+          yield* Roles.update(admin, org, made.id, {
             name: "Keeper",
             permissions: ["console.send", "files.read"],
             revision: made.revision,
@@ -173,7 +171,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) =
               ),
             ),
           );
-          const queries = yield* History.HistoryQueries;
+          const queries = History;
           const scope = Access.unitScope(unit);
           const page = (before?: Ids.HistoryEntryId) =>
             Effect.map(queries.list(admin, { scope, before, limit: 2 }), ({ value }) => value);
@@ -193,7 +191,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) =
             ["aud_0k7m4t", "aud_k7m4t9"],
             "a start right after a restart's stop is part of the restart",
           );
-        }).pipe(Effect.provide(History.layer)),
+        }),
       ),
   );
 
@@ -202,17 +200,16 @@ layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) =
     () =>
       TestAccess.world(({ admin }) =>
         Effect.gen(function* () {
-          const tokens = yield* Tokens;
           const grants: ReadonlyArray<Access.TokenGrant> = [
             { scope: Access.NODE_SCOPE, roleId: Access.NODE_VIEWER_ROLE_ID },
           ];
-          const { token, secret } = yield* tokens.mint(admin, {
+          const { token, secret } = yield* Tokens.mint(admin, {
             expiresAt: null,
             name: "laptop",
             grants,
           });
-          yield* tokens.update(admin, token.id, { name: "new name" });
-          yield* tokens.revoke(admin, token.id);
+          yield* Tokens.update(admin, token.id, { name: "new name" });
+          yield* Tokens.revoke(admin, token.id);
           const rows = yield* changes(admin, Access.NODE_SCOPE);
           assert.sameMembers(
             rows.map((row) => row.verb),

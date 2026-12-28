@@ -14,7 +14,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { binDirOf, shellQuote } from "./InstallSettings.ts";
-import * as Update from "./Update.ts";
 
 /** What `Marker` looks like. A release that changes it must refuse a newer one, as this does. */
 const FORMAT = 1;
@@ -39,6 +38,12 @@ export type LaunchSettings = typeof LaunchSettings.Type;
 export const LaunchSettingsJson = Schema.fromJsonString(LaunchSettings);
 
 export type Role = "candidate" | "previous";
+
+export const resumeDirection = (boots: Role, accepted: boolean, back: boolean) => {
+  if (boots === "previous") return "previous";
+  if (accepted) return "accepted";
+  return back ? "previous" : "candidate";
+};
 
 /**
  * Builds the ticket stored in `ALLOCO_UPDATE_ID` and the `alloco.update` label so `BootGuard`
@@ -194,7 +199,7 @@ export const direction = Effect.fnUntraced(function* (
   back: boolean,
 ) {
   const accepted = marker.boots === "candidate" && (yield* isAccepted(dataDir, marker));
-  return Update.direction(marker.boots, accepted, back);
+  return resumeDirection(marker.boots, accepted, back);
 });
 
 const status = {

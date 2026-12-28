@@ -24,7 +24,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import * as BuildDisks from "./BuildDisks.ts";
 import * as BuildLogs from "./BuildLogs.ts";
-import * as Builds from "./BuildService.ts";
+import * as Builds from "./Builds.ts";
 import * as BuildSteps from "./BuildSteps.ts";
 import * as FakeBuildKit from "./FakeBuildKit.ts";
 import * as RegistryAuths from "./RegistryAuths.ts";

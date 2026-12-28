@@ -5,19 +5,6 @@ import * as Schema from "effect/Schema";
 /** Re-exported host faults so `api/` can map storage errors without importing `host/`. */
 export type { HostFsError, QuotaError, SymlinkRefused } from "@alloco/runtime/host/HostErrors.ts";
 
-export class VolumeBudgetExceeded extends Schema.TaggedError<VolumeBudgetExceeded>()(
-  "VolumeBudgetExceeded",
-  {
-    requestedBytes: Schema.Int,
-    availableBytes: Schema.Int,
-    budgetBytes: Schema.Int,
-  },
-) {
-  override get message() {
-    return `disk: ${this.requestedBytes} bytes requested, ${this.availableBytes} of ${this.budgetBytes} available`;
-  }
-}
-
 export class VolumeHasBackups extends Schema.TaggedError<VolumeHasBackups>()("VolumeHasBackups", {
   backups: Schema.Int,
 }) {
@@ -69,16 +56,6 @@ export class SeedCapExceeded extends Schema.TaggedError<SeedCapExceeded>()("Seed
 }
 
 export type TemplateError = TemplateSyntax.TemplateError;
-
-export class KeyPatchError extends Schema.TaggedError<KeyPatchError>()("KeyPatchError", {
-  target: Schema.String,
-  key: Schema.String,
-  detail: Schema.String,
-}) {
-  override get message() {
-    return `${this.target} ${this.key}: ${this.detail}`;
-  }
-}
 
 export class FilesPathRefused extends Schema.TaggedError<FilesPathRefused>()("FilesPathRefused", {
   path: Schema.String,
@@ -197,17 +174,6 @@ export class CompressionUnconfirmed extends Schema.TaggedError<CompressionUnconf
 ) {
   override get message() {
     return `Could not confirm whether ${this.archive} was created. Check the folder before trying again. ${this.output}`;
-  }
-}
-
-/** Asked to stop, an operation that is no compression, or is not at it now. */
-export class NotCompressing extends Schema.TaggedError<NotCompressing>()("NotCompressing", {
-  state: Schema.String,
-}) {
-  override get message() {
-    return this.state === "running"
-      ? "This operation cannot be stopped now."
-      : `This operation is ${this.state}. There is nothing left to stop.`;
   }
 }
 

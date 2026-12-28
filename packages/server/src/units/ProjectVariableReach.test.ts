@@ -11,9 +11,9 @@ import * as Schema from "effect/Schema";
 
 import { Forbidden } from "#access/AccessErrors.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Projects } from "#catalog/ProjectService.ts";
-import { Units } from "#catalog/UnitService.ts";
-import { Variables } from "#catalog/VariableService.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
 import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import * as TestStore from "#store/TestStore.ts";

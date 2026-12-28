@@ -1,3 +1,5 @@
+import { Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -5,17 +7,166 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 
 import { CommitCoordinator } from "#store/Commit.ts";
 import { KeyRing } from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
+import * as Rows from "#store/Rows.ts";
+import { Secrets } from "#store/Secrets.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
+import type { CaddySyncOptions } from "./CaddySync.ts";
 import { type CaddyFailure, CaddyError } from "./DomainErrors.ts";
 import * as Release from "./GatewayRelease.ts";
 import * as GatewaySettings from "./GatewaySettings.ts";
 import { scrub, type GatewayStatusStore } from "./GatewayStatus.ts";
+
+// ---------------------------------------------------------------------------
+// Fences
+// ---------------------------------------------------------------------------
+
+const FenceRow = Schema.Struct({
+  kind: Schema.Literals(["address", "hostname"]),
+  value: Schema.String,
+  revision: Schema.Int,
+});
+
+export type FenceRow = typeof FenceRow.Type;
+
+const selectFences = ReadSql.use(
+  (sql) => sql`SELECT kind, value, revision FROM gateway_fence ORDER BY kind, value`,
+).pipe(Rows.all(FenceRow));
+
+const escaped = (text: string) => Str.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&")(text);
+
+/** Matches `value` as a complete IP address or hostname token in `config` (avoids prefix/suffix false positives). */
+export const names = (config: string, value: string) =>
+  new RegExp(`(?<![\\w.*-])${escaped(value)}(?![\\w-]|\\.\\w)`, "iu").test(config);
+
+/** Returns fences at or below `revision` that no longer appear in Caddy's observed `running` config. */
+export const lifted = (
+  fences: ReadonlyArray<FenceRow>,
+  revision: number,
+  running: string | null,
+): ReadonlyArray<FenceRow> =>
+  Arr.filter(
+    fences,
+    (fence) => fence.revision <= revision && (running === null || !names(running, fence.value)),
+  );
+
+const countOf = (fences: ReadonlyArray<FenceRow>) => ({
+  addresses: Arr.filter(fences, (fence) => fence.kind === "address").length,
+  hostnames: Arr.filter(fences, (fence) => fence.kind === "hostname").length,
+});
+
+// ---------------------------------------------------------------------------
+// Snapshots
+// ---------------------------------------------------------------------------
+
+const ClaimRow = Schema.Struct({
+  id: Ids.DomainClaimId,
+  hostname: Schema.String,
+  acme_state: Schema.Literals(["waiting_for_dns", "active"]),
+  origin_lock: Schema.Literals([0, 1]),
+  unit_id: Schema.String,
+  bridge_ip: Schema.String,
+  container_port: Schema.Int,
+  credential: Schema.NullOr(Ids.SecretVersionId),
+  redirect_to: Schema.NullOr(Schema.String),
+  redirect_status: Schema.NullOr(Schema.Literals([301, 302, 307, 308])),
+  redirect_preserve_path: Schema.NullOr(Schema.Literals([0, 1])),
+});
+
+const PathRow = Schema.Struct({
+  claim_id: Ids.DomainClaimId,
+  path: Schema.String,
+  strip_prefix: Schema.Literals([0, 1]),
+  unit_id: Schema.String,
+  bridge_ip: Schema.String,
+  container_port: Schema.Int,
+});
+
+type PathRow = typeof PathRow.Type;
+
+type RouteRow = typeof ClaimRow.Type & { readonly paths: ReadonlyArray<PathRow> };
+
+interface Snapshot {
+  readonly revision: number;
+  readonly settings: GatewaySettings.Settings;
+  readonly routes: ReadonlyArray<RouteRow>;
+  readonly fences: ReadonlyArray<FenceRow>;
+  /** Token version of the panel's DNS-01 integration. */
+  readonly panelCredential: Ids.SecretVersionId | null;
+}
+
+/** Selects only `active` claims so `waiting_for_dns` domains never decrypt DNS credentials. */
+const selectClaims = ReadSql.use(
+  (sql) => sql`
+    SELECT d.id, d.hostname, d.acme_state, d.origin_lock, u.id AS unit_id, u.bridge_ip,
+      p.container_port, i.credential_secret_version_id AS credential,
+      d.redirect_to, d.redirect_status, d.redirect_preserve_path
+    FROM domain_claim d
+    JOIN unit_port p ON p.id = d.port_id
+    JOIN unit u ON u.id = p.unit_id AND u.deleted_at IS NULL
+    LEFT JOIN integration i ON i.id = d.dns_integration_id
+    WHERE d.kind = 'http' AND d.acme_state = 'active'
+    ORDER BY d.hostname
+  `,
+).pipe(Rows.all(ClaimRow));
+
+/**
+ * Path routes of active claims to live HTTP ports of the claim's own organisation: a route whose
+ * target left it is never rendered, whatever let it be stored.
+ */
+const selectPaths = ReadSql.use(
+  (sql) => sql`
+    SELECT r.claim_id, r.path, r.strip_prefix, tu.id AS unit_id, tu.bridge_ip, tp.container_port
+    FROM domain_route r
+    JOIN domain_claim d ON d.id = r.claim_id AND d.kind = 'http' AND d.acme_state = 'active'
+      AND d.redirect_to IS NULL
+    JOIN unit_port dp ON dp.id = d.port_id
+    JOIN unit du ON du.id = dp.unit_id
+    JOIN project dj ON dj.id = du.project_id
+    JOIN unit_port tp ON tp.id = r.port_id AND tp.http = 1 AND tp.protocol = 'tcp'
+    JOIN unit tu ON tu.id = tp.unit_id AND tu.deleted_at IS NULL
+    JOIN project tj ON tj.id = tu.project_id AND tj.organisation_id = dj.organisation_id
+    ORDER BY r.claim_id, r.path
+  `,
+).pipe(Rows.all(PathRow));
+
+const selectRoutes = Effect.zipWith(selectClaims, selectPaths, (claims, paths) =>
+  Arr.map(claims, (claim): RouteRow => ({
+    ...claim,
+    paths: Arr.filter(paths, (path) => path.claim_id === claim.id),
+  })),
+);
+
+const CredentialRow = Schema.Struct({ credential: Schema.NullOr(Ids.SecretVersionId) });
+
+const selectCredential = (integration: Ids.IntegrationId | null) =>
+  integration === null
+    ? Effect.succeed(null)
+    : ReadSql.use(
+        (sql) => sql`
+          SELECT credential_secret_version_id AS credential FROM integration
+          WHERE id = ${integration}
+        `,
+      ).pipe(
+        Rows.oneOption(CredentialRow),
+        Effect.map((row) => (row._tag === "None" ? null : row.value.credential)),
+      );
+
+const tlsLogBeside = (accessLog: string) =>
+  `${accessLog.slice(0, accessLog.lastIndexOf("/"))}/tls.log`;
+
+// ---------------------------------------------------------------------------
+// Caddy Loads & Runtime
+// ---------------------------------------------------------------------------
 
 /** One config tried on Caddy: running it, refused, or not reached. */
 export type Tried =
@@ -39,25 +190,150 @@ interface Recovered {
   readonly release: Option.Option<Released>;
 }
 
-interface CaddyLoadsDependencies {
+interface GatewaySyncDependencies {
+  readonly options: CaddySyncOptions;
   readonly installation: string;
   readonly proxyToken: Redacted.Redacted<string>;
-  readonly trackLoad: GatewayStatusStore["trackLoad"];
-  readonly lastRead: GatewayStatusStore["lastRead"];
-  readonly observe: GatewayStatusStore["observe"];
+  readonly statusStore: GatewayStatusStore;
 }
 
-export const makeCaddyLoads = Effect.fnUntraced(function* ({
+export const makeGatewaySync = Effect.fnUntraced(function* ({
+  options,
   installation,
   proxyToken,
-  trackLoad,
-  lastRead,
-  observe,
-}: CaddyLoadsDependencies) {
+  statusStore: { stale, takeRead, state, trackLoad, lastRead, observe },
+}: GatewaySyncDependencies) {
   const readDb = yield* ReadDb;
+  const secrets = yield* Secrets;
   const keyRing = yield* KeyRing;
   const commits = yield* CommitCoordinator;
   const caddy = yield* Caddy;
+
+  const accessLog = options.accessLog ?? GatewayConfig.ACCESS_LOG;
+  const tlsLog = options.tlsLog ?? tlsLogBeside(accessLog);
+
+  const readSnapshot = readDb
+    .snapshotRead(
+      "gateway",
+      Effect.gen(function* () {
+        const stored = yield* GatewaySettings.read;
+        const routes = yield* selectRoutes;
+        const fences = yield* selectFences;
+        const panelCredential =
+          stored.settings.panelHostname === null
+            ? null
+            : yield* selectCredential(stored.settings.panelDnsIntegrationId);
+        return { stored, routes, fences, panelCredential };
+      }),
+    )
+    .pipe(
+      Effect.map(({ value }): Snapshot => ({
+        revision: value.stored.revision,
+        settings: value.stored.settings,
+        routes: value.routes,
+        fences: value.fences,
+        panelCredential: value.panelCredential,
+      })),
+    );
+
+  const desiredOf = Effect.fn("CaddySync.desiredOf")(function* (snapshot: Snapshot) {
+    const ids = Arr.dedupe([
+      ...(snapshot.panelCredential === null ? [] : [snapshot.panelCredential]),
+      ...Arr.flatMap(snapshot.routes, (row) => (row.credential === null ? [] : [row.credential])),
+    ]);
+    const opened = yield* Effect.forEach(
+      ids,
+      (id) => Effect.map(secrets.decryptVersion(id), (token) => [id, token] as const),
+      { concurrency: 1 },
+    );
+    const tokens = new Map(opened);
+    const domains = Arr.map(snapshot.routes, (row): GatewayConfig.DomainRoute => ({
+      hostname: row.hostname,
+      upstream: { ip: row.bridge_ip, port: row.container_port, unit: row.unit_id },
+      acmeState: row.acme_state,
+      dnsToken: row.credential === null ? null : (tokens.get(row.credential) ?? null),
+      originLock: row.origin_lock === 1,
+      redirect:
+        row.redirect_to === null || row.redirect_status === null
+          ? null
+          : {
+              to: row.redirect_to,
+              status: row.redirect_status,
+              preservePath: row.redirect_preserve_path === 1,
+            },
+      paths: Arr.map(row.paths, (path) => ({
+        path: path.path,
+        upstream: { ip: path.bridge_ip, port: path.container_port, unit: path.unit_id },
+        stripPrefix: path.strip_prefix === 1,
+      })),
+    }));
+    const desired: GatewayConfig.Desired = {
+      installation,
+      adminSocket: options.adminSocket,
+      panel: {
+        hostname: snapshot.settings.panelHostname,
+        port: options.panelPort,
+        proxyToken,
+        dnsToken:
+          snapshot.panelCredential === null ? null : (tokens.get(snapshot.panelCredential) ?? null),
+        originLock: snapshot.settings.panelOriginLock,
+      },
+      cloudflare: snapshot.settings.cloudflare?.ranges ?? [],
+      domains,
+      accessLog,
+      tlsLog,
+      gatewayPorts: options.gatewayPorts,
+    };
+    return {
+      desired,
+      secrets: [Redacted.value(proxyToken), ...Arr.map([...tokens.values()], Redacted.value)],
+    };
+  });
+
+  /**
+   * Deletes fences matching the exact revision read, preserving any fence bumped by a newer drop,
+   * and all of them once `gateway` restarted: what it ran says nothing of what runs now.
+   */
+  const unfence = (fences: ReadonlyArray<FenceRow>) =>
+    commits
+      .commit(
+        WriteSql.use((sql) =>
+          Effect.forEach(
+            fences,
+            (fence) => sql`
+              DELETE FROM gateway_fence
+              WHERE kind = ${fence.kind} AND value = ${fence.value} AND revision = ${fence.revision}
+            `,
+            { concurrency: 1, discard: true },
+          ),
+        ).pipe(
+          Effect.andThen(stale),
+          Effect.filterOrFail(
+            (replaced) => !replaced,
+            () => CaddyError.make({ operation: "read", detail: "the gateway restarted since" }),
+          ),
+          Effect.as({ result: true }),
+        ),
+      )
+      .pipe(
+        Effect.catch((error) =>
+          Effect.as(Effect.logWarning("gateway fences not lifted", error), false),
+        ),
+      );
+
+  const liftFences = Effect.fn("CaddySync.liftFences")(function* (snapshot: Snapshot) {
+    const read = yield* takeRead;
+    const lifting = Option.match(read, {
+      onNone: (): ReadonlyArray<FenceRow> => [],
+      onSome: (running) => lifted(snapshot.fences, snapshot.revision, running),
+    });
+    const done = lifting.length > 0 && (yield* unfence(lifting));
+    const left = done
+      ? Arr.filter(snapshot.fences, (fence) => !lifting.includes(fence))
+      : snapshot.fences;
+    yield* Ref.update(state, (current) => ({ ...current, fenced: countOf(left) }));
+  });
+
   const send = (config: Redacted.Redacted<string>) => trackLoad(caddy.load(config));
 
   /** The overlaid config Caddy last refused, skipped for `REFUSED_RETRY` or until `resync` clears it. */
@@ -363,5 +639,14 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
     return tried;
   });
 
-  return { describe, settleReleased, tryBare, tryOverlay, forgetRefusals };
+  return {
+    readSnapshot,
+    desiredOf,
+    liftFences,
+    describe,
+    settleReleased,
+    tryBare,
+    tryOverlay,
+    forgetRefusals,
+  };
 });

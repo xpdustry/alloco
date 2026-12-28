@@ -13,7 +13,6 @@ import { noRawBytesUnits } from "./noRawBytesUnits.ts";
 import { noRawWriteTx } from "./noRawWriteTx.ts";
 import { noUnmaskedOutput } from "./noUnmaskedOutput.ts";
 import { noUnredactedSecretLog } from "./noUnredactedSecretLog.ts";
-import { serviceModuleShape } from "./serviceModuleShape.ts";
 import { wireSchemaIdentifier } from "./wireSchemaIdentifier.ts";
 
 RuleTester.describe = describe;
@@ -121,191 +120,6 @@ tester.run("namespace-library-imports", namespaceLibraryImports, {
   ],
 });
 
-const SERVICE = `
-import * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-
-export interface Shape {
-  readonly ping: Effect.Effect<void>;
-}
-
-export class Logger extends Context.Service<Logger, Shape>()("alloco/observability/Logger") {}
-
-const make = Effect.succeed({ ping: Effect.void } satisfies Shape);
-
-export const layer = Layer.effect(Logger, make);
-export const layerFake = Layer.succeed(Logger, { ping: Effect.void });
-`;
-
-tester.run("service-module-shape", serviceModuleShape, {
-  valid: [
-    { code: SERVICE, filename: "packages/core/src/observability/Logger.ts" },
-    {
-      code: SERVICE.replace("alloco/observability/Logger", "alloco/cli/Logger"),
-      filename: "packages/cli/src/Logger.ts",
-    },
-    {
-      code: SERVICE.replace("alloco/observability/Logger", "alloco/units/Logger"),
-      filename: "packages/server/src/units/reconciler/Logger.ts",
-    },
-    {
-      code: SERVICE.replace(
-        "const make = Effect.succeed({ ping: Effect.void } satisfies Shape);\n",
-        "",
-      )
-        .replace("Layer.effect(Logger, make)", "Layer.effect(Logger, Live.make({ level: 1 }))")
-        .replace(
-          'import * as Layer from "effect/Layer";',
-          'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
-        ),
-      filename: "packages/core/src/observability/Logger.ts",
-    },
-    {
-      code: SERVICE.replace(
-        "const make = Effect.succeed({ ping: Effect.void } satisfies Shape);\n",
-        "",
-      )
-        .replace(
-          "export const layer = Layer.effect(Logger, make);",
-          "export const layer = (level: number) => Layer.effect(Logger, Live.make({ level })).pipe(Layer.provide(dep));",
-        )
-        .replace(
-          'import * as Layer from "effect/Layer";',
-          'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
-        ),
-      filename: "packages/core/src/observability/Logger.ts",
-    },
-    { code: SERVICE, filename: "oxlint/fixture.ts" },
-    { code: `export class Plain extends Base {}`, filename: "packages/server/src/store/Plain.ts" },
-  ],
-  invalid: [
-    {
-      code: SERVICE,
-      filename: "packages/server/src/store/Logger.ts",
-      errors: [{ message: /Name the service "alloco\/store\/Logger"/u }],
-    },
-    {
-      code: SERVICE.replace(`"alloco/observability/Logger"`, "`alloco/observability/Logger`"),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /Name the service/u }],
-    },
-    {
-      code: SERVICE.replace(
-        "Context.Service<Logger, Shape>",
-        "Context.Service<Logger, { readonly ping: Effect.Effect<void> }>",
-      ),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /Declare `interface Shape`/u }],
-    },
-    {
-      code: SERVICE.replace("export class Logger", "class Logger"),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: "Export Logger." }],
-    },
-    {
-      code: SERVICE.replace("const make = ", "const build = ").replace(", make)", ", build)"),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /const make/u }],
-    },
-    {
-      code: SERVICE.replace(
-        "const make = Effect.succeed({ ping: Effect.void } satisfies Shape);\n",
-        "",
-      )
-        .replace("Layer.effect(Logger, make)", "Layer.effect(Logger, Live.make)")
-        .replace(
-          'import * as Layer from "effect/Layer";',
-          'import * as Layer from "effect/Layer";\nimport type * as Live from "./Live.ts";',
-        ),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /const make/u }],
-    },
-    {
-      code: SERVICE.replace(
-        "const make = Effect.succeed({ ping: Effect.void } satisfies Shape);\n",
-        "",
-      )
-        .replace("Layer.effect(Logger, make)", "Layer.effect(Logger, Live.build)")
-        .replace(
-          'import * as Layer from "effect/Layer";',
-          'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
-        ),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /const make/u }],
-    },
-    {
-      code: SERVICE.replace(
-        "const make = Effect.succeed({ ping: Effect.void } satisfies Shape);\n",
-        "",
-      ).replace(
-        "export class Logger",
-        "const make = Effect.succeed({ ping: Effect.void });\nexport class Logger",
-      ),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /const make/u }],
-    },
-    {
-      code: SERVICE.replace(
-        "const make = Effect.succeed({ ping: Effect.void } satisfies Shape);\n",
-        "",
-      )
-        .replace(
-          "Layer.effect(Logger, make)",
-          "Layer.effect(Logger, Effect.map(Ref.make(0), (ref) => ({ ping: Ref.set(ref, 1) })))",
-        )
-        .replace(
-          'import * as Layer from "effect/Layer";',
-          'import * as Layer from "effect/Layer";\nimport * as Ref from "effect/Ref";',
-        ),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /const make/u }],
-    },
-    {
-      code: SERVICE.replace(
-        "const make = Effect.succeed({ ping: Effect.void } satisfies Shape);\n",
-        "",
-      )
-        .replace(
-          "export const layer = Layer.effect(Logger, make);",
-          "export const helper = Live.make(), layer = Layer.effect(Logger, Effect.succeed({ ping: Effect.void }));",
-        )
-        .replace(
-          'import * as Layer from "effect/Layer";',
-          'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
-        ),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /const make/u }],
-    },
-    {
-      code: SERVICE.replace(
-        "const make = Effect.succeed({ ping: Effect.void } satisfies Shape);\n",
-        "",
-      )
-        .replace(
-          "Layer.effect(Logger, make)",
-          "Layer.effect(Logger, Effect.map(Live.make(), (x) => x))",
-        )
-        .replace(
-          'import * as Layer from "effect/Layer";',
-          'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
-        ),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /const make/u }],
-    },
-    {
-      code: SERVICE.replace("export const layer = ", "export const live = "),
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: /export const layer/u }],
-    },
-    {
-      code: `${SERVICE}\nexport class Other extends Context.Service<Other, Shape>()("alloco/observability/Other") {}`,
-      filename: "packages/core/src/observability/Logger.ts",
-      errors: [{ message: "One service per module: move Other into its own file." }],
-    },
-  ],
-});
-
 tester.run("no-authorized-assertion", noAuthorizedAssertion, {
   valid: [
     {
@@ -396,7 +210,7 @@ tester.run("no-direct-caddy-load", noDirectCaddyLoad, {
   invalid: [
     {
       code: `caddy.load(config);`,
-      filename: "packages/server/src/domains/DomainService.ts",
+      filename: "packages/server/src/domains/Domains.ts",
       errors: [{ message: /Caddy sync/u }],
     },
     { code: `this.caddyClient.load(config);`, errors: 1 },

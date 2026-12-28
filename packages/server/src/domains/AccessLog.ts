@@ -66,12 +66,6 @@ export interface Page {
   readonly next: string | null;
 }
 
-interface Shape {
-  readonly read: (unitId: string, query: Query) => Effect.Effect<Page>;
-}
-
-export class AccessLog extends Context.Service<AccessLog, Shape>()("alloco/domains/AccessLog") {}
-
 /** Most bytes, decompressed, one read scans before it hands back a cursor. */
 const SCAN_BYTES = 64 * 1024 * 1024;
 /**
@@ -553,7 +547,7 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
     return { requests: scan.requests, next: null };
   });
 
-  const read: Shape["read"] = (unitId, query) =>
+  const read = (unitId: string, query: Query): Effect.Effect<Page> =>
     reads.withPermits(1)(
       Effect.gen(function* () {
         // The live file is read first, so nothing is lost by starting over; it rolls every 25 MiB.
@@ -564,7 +558,12 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
       }),
     );
 
-  return AccessLog.of({ read });
+  return { read };
 });
+
+export class AccessLog extends Context.Service<
+  AccessLog,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/domains/AccessLog") {}
 
 export const layer = (options: Options = {}) => Layer.effect(AccessLog, make(options));

@@ -8,7 +8,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as GatewayConfig from "./CaddyConfig.ts";
-import * as Cloudflare from "./Cloudflare.ts";
+import * as CloudflareIps from "./CloudflareIps.ts";
 import * as GatewayPorts from "./GatewayPorts.ts";
 import * as TestCloudflare from "./TestCloudflare.ts";
 
@@ -53,7 +53,8 @@ const matchesSet = (set: unknown, host: string, peer: string): boolean =>
   isRecord(set) &&
   Object.entries(set).every(([matcher, value]) => {
     if (matcher === "host") return stringsOf(value).includes(host);
-    if (matcher === "remote_ip") return Cloudflare.contains(stringsOf(at(value, "ranges")), peer);
+    if (matcher === "remote_ip")
+      return CloudflareIps.contains(stringsOf(at(value, "ranges")), peer);
     if (matcher === "not") return !listOf(value).some((inner) => matchesSet(inner, host, peer));
     throw new Error(`no evaluator for the ${matcher} matcher`);
   });
@@ -330,7 +331,7 @@ describe("domains/CaddyConfig", () => {
   );
 
   it.effect(
-    "trusts Cloudflare for the client IP, strips the header from others, locks origins",
+    "trusts CloudflareIps for the client IP, strips the header from others, locks origins",
     () =>
       Effect.gen(function* () {
         const edge = [...TestCloudflare.V4, ...TestCloudflare.V6];
@@ -388,7 +389,7 @@ describe("domains/CaddyConfig", () => {
       }),
   );
 
-  it.effect("issues the panel's certificate over DNS-01 and locks it to Cloudflare's edge", () =>
+  it.effect("issues the panel's certificate over DNS-01 and locks it to CloudflareIps's edge", () =>
     Effect.gen(function* () {
       const panel = {
         hostname: "panel.example.com",
@@ -908,7 +909,7 @@ describe("domains/CaddyConfig routing", () => {
         assert.deepInclude(
           handlerFor(config, hostname, "203.0.113.7"),
           { handler: "static_response", status_code: 403, close: true },
-          `${hostname} refuses a peer outside Cloudflare`,
+          `${hostname} refuses a peer outside CloudflareIps`,
         );
         const edge = "173.245.48.7";
         const handle = listOf(at(tenantRoute(config, hostname), "handle"));

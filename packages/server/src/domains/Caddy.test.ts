@@ -16,7 +16,7 @@ import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Caddy from "./Caddy.ts";
-import * as Cloudflare from "./Cloudflare.ts";
+import * as CloudflareIps from "./CloudflareIps.ts";
 import * as TestCloudflare from "./TestCloudflare.ts";
 
 interface Seen {
@@ -224,7 +224,7 @@ describe("domains/Cloudflare", () => {
   layer(TestCloudflare.layer(), { buildPerTest: true })((it) => {
     it.effect("fetches both published lists", () =>
       Effect.gen(function* () {
-        const cloudflare = yield* Cloudflare.Cloudflare;
+        const cloudflare = yield* CloudflareIps.CloudflareIps;
         const ranges = yield* cloudflare.fetchRanges;
         assert.deepStrictEqual(ranges, { v4: TestCloudflare.V4, v6: TestCloudflare.V6 });
       }),
@@ -251,7 +251,7 @@ describe("domains/Cloudflare", () => {
     },
   ])("refuses $name", ({ url, status, body, detail }) =>
     Effect.gen(function* () {
-      const cloudflare = yield* Cloudflare.Cloudflare;
+      const cloudflare = yield* CloudflareIps.CloudflareIps;
       const error = yield* Effect.flip(cloudflare.fetchRanges);
       assert.deepStrictEqual({ url: error.url, detail: error.detail }, { url, detail });
     }).pipe(
@@ -288,19 +288,19 @@ describe("domains/Cloudflare", () => {
       "1:2:3:4:5:6:7:1.2.3.4/128",
       "10.0.0.0/08",
     ];
-    for (const cidr of valid) assert.isDefined(Cloudflare.parseCidr(cidr), cidr);
-    for (const cidr of invalid) assert.isUndefined(Cloudflare.parseCidr(cidr), cidr);
+    for (const cidr of valid) assert.isDefined(CloudflareIps.parseCidr(cidr), cidr);
+    for (const cidr of invalid) assert.isUndefined(CloudflareIps.parseCidr(cidr), cidr);
     const edge = [...TestCloudflare.V4, ...TestCloudflare.V6];
-    assert.isTrue(Cloudflare.contains(edge, "173.245.63.255"));
-    assert.isFalse(Cloudflare.contains(edge, "173.245.64.0"));
-    assert.isTrue(Cloudflare.contains(edge, "2606:4700:0:1::7"));
-    assert.isTrue(Cloudflare.contains(edge, "2606:4700:0:1:0:0:0:7"), "eight groups, no `::`");
-    assert.isFalse(Cloudflare.contains(edge, "2606:4701::1"));
-    assert.isFalse(Cloudflare.contains(edge, "not an address"));
-    assert.isTrue(Cloudflare.contains(["2001:db8::c000:200/127"], "2001:db8::192.0.2.1"));
-    assert.deepStrictEqual(Cloudflare.parseList("2400:CB00::/32\n", "v6"), ["2400:cb00::/32"]);
+    assert.isTrue(CloudflareIps.contains(edge, "173.245.63.255"));
+    assert.isFalse(CloudflareIps.contains(edge, "173.245.64.0"));
+    assert.isTrue(CloudflareIps.contains(edge, "2606:4700:0:1::7"));
+    assert.isTrue(CloudflareIps.contains(edge, "2606:4700:0:1:0:0:0:7"), "eight groups, no `::`");
+    assert.isFalse(CloudflareIps.contains(edge, "2606:4701::1"));
+    assert.isFalse(CloudflareIps.contains(edge, "not an address"));
+    assert.isTrue(CloudflareIps.contains(["2001:db8::c000:200/127"], "2001:db8::192.0.2.1"));
+    assert.deepStrictEqual(CloudflareIps.parseList("2400:CB00::/32\n", "v6"), ["2400:cb00::/32"]);
     assert.strictEqual(
-      Cloudflare.parseList("10.0.0.0/8", "v6"),
+      CloudflareIps.parseList("10.0.0.0/8", "v6"),
       '"10.0.0.0/8" is not an IPv6 network',
     );
   });

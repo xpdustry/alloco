@@ -22,7 +22,7 @@ const IMAGE = "/img";
 
 const EXPLICIT = "run the server as an explicit numeric uid and gid instead";
 
-export interface AppUser {
+interface AppUser {
   readonly uid: Ownership.ContainerUid;
   readonly gid: Ownership.ContainerGid;
 }

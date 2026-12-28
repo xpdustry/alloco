@@ -3,7 +3,7 @@ import { describe } from "vitest";
 import { noRawContextCapture, noRawFork, noRawLoop } from "./noRawFibers.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
-const SERVICE = "packages/server/src/domains/DomainService.ts";
+const SERVICE = "packages/server/src/domains/Domains.ts";
 
 describe("alloco/no-raw-fork", () => {
   const rule = ruleHarness(noRawFork, { filename: SERVICE });

@@ -26,7 +26,7 @@ import { reserveOf } from "./DiskRoom.ts";
 import { KeyPatches } from "./KeyPatches.ts";
 import { ManagedFiles } from "./ManagedFiles.ts";
 import * as TestFiles from "./TestFiles.ts";
-import * as Files from "./UnitFilesService.ts";
+import * as UnitFiles from "./UnitFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeRows from "./VolumeRows.ts";
 import { VolumeWrites } from "./VolumeWrites.ts";
@@ -98,21 +98,25 @@ const HOST_WRITERS: ReadonlyArray<{
   readonly path: string;
   readonly write: (
     scene: Scene,
-  ) => Effect.Effect<void, never, Files.Files | ManagedFiles | KeyPatches | OperationRunner>;
+  ) => Effect.Effect<
+    void,
+    never,
+    UnitFiles.UnitFiles | ManagedFiles | Effect.Services<typeof KeyPatches> | OperationRunner
+  >;
 }> = [
   {
-    writer: "a Files save",
+    writer: "a UnitFiles save",
     path: "saved.txt",
     write: Effect.fn("save")(function* ({ admin, paper }) {
-      const files = yield* Files.Files;
+      const files = yield* UnitFiles.UnitFiles;
       yield* Effect.orDie(files.writeFile(admin, paper, "/data/saved.txt", encoder.encode("a")));
     }),
   },
   {
-    writer: "a Files folder",
+    writer: "a UnitFiles folder",
     path: "made",
     write: Effect.fn("mkdir")(function* ({ admin, paper }) {
-      const files = yield* Files.Files;
+      const files = yield* UnitFiles.UnitFiles;
       yield* Effect.orDie(files.mkdir(admin, paper, "/data/made"));
     }),
   },
@@ -122,7 +126,7 @@ const HOST_WRITERS: ReadonlyArray<{
     write: Effect.fn("upload")(function* ({ admin, paper }) {
       yield* Effect.orDie(
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* UnitFiles.UnitFiles;
           const upload = yield* files.createUpload(admin, paper, "/data/uploaded.bin", 4);
           yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abcd"));
           const landing = yield* files.completeUpload(admin, upload.id);
@@ -191,7 +195,7 @@ layer(TestStore.platform, { buildPerTest: true })("shared volume writers", (it) 
     onShared(({ admin, paper, directory }) =>
       Effect.gen(function* () {
         const host = yield* FakeHostControl;
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         const patches = yield* KeyPatches;
         const theirs = { uid: hostUid(OTHER.uid), gid: hostGid(OTHER.uid) };
         yield* host.addFile(`${directory}/start.sh`, encoder.encode("#!/bin/sh"), {
@@ -235,7 +239,7 @@ layer(TestStore.platform, { buildPerTest: true })("shared volume writers", (it) 
   it.effect("an extract and a hand-over write as the share group", () =>
     onShared(({ admin, paper }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         yield* files.writeFile(admin, paper, "/data/world.zip", encoder.encode("zip"));
         const extracting = yield* files.extractArchive(
           admin,
@@ -268,7 +272,7 @@ layer(TestStore.platform, { buildPerTest: true })("shared volume writers", (it) 
     ),
   );
 
-  it.effect("a key patch waits for a Files save and stays within the volume's room", () =>
+  it.effect("a key patch waits for a UnitFiles save and stays within the volume's room", () =>
     onShared(({ admin, paper, volume, directory }) =>
       Effect.gen(function* () {
         const patches = yield* KeyPatches;
@@ -279,7 +283,7 @@ layer(TestStore.platform, { buildPerTest: true })("shared volume writers", (it) 
           format: "properties",
           entries: [{ key: "motd", value: "hi" }],
         });
-        // A Files save holds the volume's serial write: the patch neither reads nor writes meanwhile.
+        // A UnitFiles save holds the volume's serial write: the patch neither reads nor writes meanwhile.
         const saving = yield* Deferred.make<void>();
         const saved = yield* Deferred.make<void>();
         const save = yield* Effect.forkChild(
@@ -316,7 +320,7 @@ layer(TestStore.platform, { buildPerTest: true })("shared volume writers", (it) 
     onShared(({ admin, paper }) =>
       Effect.gen(function* () {
         const host = yield* FakeHostControl;
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         yield* host.setStorage(
           VOLUMES,
           Option.some({
