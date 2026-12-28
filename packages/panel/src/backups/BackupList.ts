@@ -4,8 +4,10 @@ import type { Html } from "effect/ui/html";
 
 import type { Gate } from "../operations/accessChecks.ts";
 import { Badge } from "../ui/Badge.ts";
+import { PlainButton } from "../ui/Button.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { Icon } from "../ui/Icons.ts";
+import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import { formatExact, RelativeTime } from "../ui/RelativeTime.ts";
 import { withSecrets } from "./backupAccess.ts";
@@ -57,6 +59,39 @@ const actionsOf = (backup: Backup, rights: BackupRights, now: number): ReadonlyA
   ];
 };
 
+const Warnings = <M>(h: Html.H<M>, { id, includesManagedFiles, saveUnconfirmed }: Backup) => {
+  const warnings = [
+    saveUnconfirmed ? "The server did not confirm that it saved" : null,
+    includesManagedFiles ? "With managed files, which may contain secret values" : null,
+  ].filter((warning) => warning !== null);
+  if (warnings.length === 0) return null;
+  return InfoPopover(h, {
+    key: `warnings:${id}`,
+    view: (popover) =>
+      h.span.class("contents").children(
+        popover
+          .trigger({
+            element: PlainButton(h).class(
+              "relative rounded-sm text-warning-foreground focus-ring after:absolute after:-inset-2 pointer-coarse:after:-inset-3.5",
+            ),
+          })
+          .attr("aria-label", warnings.join(". "))
+          .children(Icon(h, "alert", "size-3.5")),
+        popover
+          .portal(h.div)
+          ?.children(
+            popover
+              .positioner(h.div.class(INFO_POSITIONER))
+              .children(
+                popover
+                  .popup(h.div.class(INFO_POPUP.note))
+                  .children(warnings.map((warning) => h.p.key(warning).children(warning))),
+              ),
+          ) ?? null,
+      ),
+  });
+};
+
 const BackupRow = <M>(
   h: Html.H<M>,
   backup: Backup,
@@ -70,10 +105,10 @@ const BackupRow = <M>(
   const now = DateTime.toEpochMillis(options.now);
   const status = statusOf(backup, now);
   const facts = [
+    RelativeTime(h, { key: `created:${id}`, props: { at: createdAt } }),
     KINDS[kind].label,
-    destinationLabel(backup.destination),
+    backup.destination.kind === "local" ? null : destinationLabel(backup.destination),
     sizeBytes === null ? null : DataSize(h, { key: `size:${id}`, bytes: sizeBytes }),
-    backup.includesManagedFiles ? "with managed files, which may contain secret values" : null,
   ].filter((fact) => fact !== null);
   return h.li
     .key(id)
@@ -84,21 +119,18 @@ const BackupRow = <M>(
         .class("min-w-0 flex-1 text-xs wrap-anywhere text-muted-foreground")
         .children(
           h.div
-            .class("flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-foreground")
+            .class("flex items-center gap-2 text-sm text-foreground")
             .children(
               h.span.class("font-medium").children(volume.name),
-              RelativeTime(h, { key: `created:${id}`, props: { at: createdAt } }),
               status.label === "Ready"
                 ? null
                 : Badge(h, { variant: status.variant }).children(status.label),
+              Warnings(h, backup),
             ),
           h.p(...facts.flatMap((fact, at) => (at === 0 ? [fact] : [", ", fact]))),
           expiresAt === null || backup.state !== "done" || isExpired(backup, now)
             ? null
             : h.p("Expires ", RelativeTime(h, { key: `expires:${id}`, props: { at: expiresAt } })),
-          backup.saveUnconfirmed
-            ? h.p.class("text-warning-foreground").children("Save not confirmed")
-            : null,
         ),
       Menu(h, {
         key: `menu:${id}`,
