@@ -20,18 +20,12 @@ export interface FileFrame {
 }
 
 /** An open file has a phone's header to itself: `styles/screenHeader.css` hides the page's own. */
-export const FileHeader = <
-  M,
-  const B extends View.Children<M>,
-  const A extends View.Children<M>,
-  const P extends View.Children<M>,
->(
+export const FileHeader = <M, const A extends View.Children<M>, const P extends View.Children<M>>(
   h: Html.H<M>,
   { path, phone, up, artwork }: FileFrame,
   options: {
     readonly unsaved?: boolean;
     readonly readOnly?: boolean;
-    readonly back: B;
     readonly actions: A;
     /** At most two round controls. */
     readonly phoneActions: P;
@@ -43,7 +37,6 @@ export const FileHeader = <
     return PaneBar(h, "@container gap-1")
       .key("file-bar")
       .children(
-        options.back,
         h.div.class("min-w-0 flex-1 pr-1").children(
           CopyValue(h, {
             key: "path",

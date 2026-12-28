@@ -7,14 +7,15 @@ import { Mount, UiSchema } from "effect/ui";
 
 import { stringsIn } from "../browser/jsonText.ts";
 import { plural } from "../ui/format.ts";
-import { isWritable, movesInto, nameOf } from "./filePaths.ts";
+import { holds, isWritable, mountAt, movesInto, nameOf } from "./filePaths.ts";
 
 /** Never plain text, which the editor would take as typing. */
 const ENTRIES = "application/x-alloco-entries";
 
 export const DragSignal = UiSchema.TaggedEnum({
   Started: { paths: Schema.Array(Schema.String) },
-  Over: { folder: Schema.NullOr(Schema.String), row: Schema.Boolean },
+  /** `folder` takes the drop. `into` opens when the drag rests on it, even where nothing can drop. */
+  Over: { folder: Schema.NullOr(Schema.String), into: Schema.NullOr(Schema.String) },
   Ended: {},
   DroppedEntries: { paths: Schema.Array(Schema.String), folder: Schema.String },
   DroppedFiles: {
@@ -38,6 +39,9 @@ const carries = (event: DragEvent, type: string) =>
   event.dataTransfer?.types.includes(type) === true;
 
 const isOverText = (event: DragEvent) => closest(event, "[contenteditable=true]") !== null;
+
+/** How far a drag moves before a folder that came to it, not the other way round, can open. */
+const NUDGE = 8;
 
 /** The browser's own drag picture is the whole row. */
 const label = (transfer: DataTransfer, paths: ReadonlyArray<string>) => {
@@ -69,15 +73,42 @@ const attach = (
   const { signal } = listeners;
   let dragged: ReadonlyArray<string> = [];
   let over: string | null = null;
-  const report = (folder: string | null, row = false) => {
-    if (folder === over) return;
+  let into: string | null = null;
+  let listed: string | undefined;
+  let last = { x: 0, y: 0 };
+  /** Where the drag was when the list changed under it. */
+  let still: typeof last | null = null;
+  const report = (folder: string | null, opens: string | null) => {
+    if (folder === over && opens === into) return;
     over = folder;
-    emit(DragSignal.Over({ folder, row }));
+    into = opens;
+    emit(DragSignal.Over({ folder, into }));
+  };
+  const opened = (event: DragEvent) => {
+    const { mounts, enabled } = rules();
+    const folder = closest(event, "[data-drop]")?.dataset["drop"];
+    const list = root.querySelector<HTMLElement>("section[data-drop]")?.dataset["drop"];
+    const at = { x: event.clientX, y: event.clientY };
+    const zone =
+      enabled &&
+      folder !== undefined &&
+      mountAt(mounts, folder) !== undefined &&
+      !dragged.some((path) => holds(path, folder))
+        ? folder
+        : null;
+    if (list !== listed) still = listed === undefined ? null : last;
+    if (still !== null && Math.hypot(at.x - still.x, at.y - still.y) > NUDGE) still = null;
+    listed = list;
+    last = at;
+    return still === null ? zone : null;
   };
   const finish = () => {
-    if (dragged.length === 0 && over === null) return;
+    if (dragged.length === 0 && over === null && into === null) return;
     dragged = [];
     over = null;
+    into = null;
+    still = null;
+    listed = undefined;
     emit(DragSignal.Ended());
   };
   const targetOf = (event: DragEvent) => {
@@ -92,9 +123,7 @@ const attach = (
       : carries(event, ENTRIES) && movesInto(mounts, dragged, folder) !== null
         ? ("move" as const)
         : null;
-    return effect === null
-      ? null
-      : { folder, effect, row: zone.getAttribute("role") === "treeitem" };
+    return effect === null ? null : { folder, effect };
   };
   root.addEventListener(
     "dragstart",
@@ -109,23 +138,25 @@ const attach = (
     },
     { signal },
   );
-  root.addEventListener(
-    "dragover",
-    (event) => {
-      if (event.dataTransfer === null || (carries(event, "Files") && isOverText(event))) return;
-      const target = targetOf(event);
-      report(target?.folder ?? null, target?.row ?? false);
-      if (target === null && !carries(event, "Files")) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = target?.effect ?? "none";
-    },
-    { signal },
-  );
+  // An element that comes up under a still pointer is only entered, and a drop can follow at once.
+  const accept = (event: DragEvent) => {
+    if (event.dataTransfer === null || (carries(event, "Files") && isOverText(event))) return;
+    if (!carries(event, "Files") && !carries(event, ENTRIES)) return;
+    const target = targetOf(event);
+    report(target?.folder ?? null, opened(event));
+    if (target === null && !carries(event, "Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = target?.effect ?? "none";
+  };
+  root.addEventListener("dragenter", accept, { signal });
+  root.addEventListener("dragover", accept, { signal });
   root.addEventListener(
     "dragleave",
     (event) => {
-      if (!(event.relatedTarget instanceof Node && root.contains(event.relatedTarget)))
-        report(null);
+      if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
+      still = null;
+      listed = undefined;
+      report(null, null);
     },
     { signal },
   );
@@ -144,8 +175,10 @@ const attach = (
     },
     { signal },
   );
-  // A row removed while it is dragged never reports the end from inside the workspace.
+  // A row removed while it is dragged never reports the end from inside the workspace, or at all.
+  // No pointer event comes during a drag, so the next one means that it is over.
   root.ownerDocument.addEventListener("dragend", finish, { signal });
+  root.ownerDocument.addEventListener("pointermove", finish, { signal });
   return listeners;
 };
 

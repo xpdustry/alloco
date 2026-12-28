@@ -178,7 +178,7 @@ const EntryRow = (
   return h.tr
     .key(entry.name)
     .class(
-      "relative border-b border-border/60 last:border-b-0 hover:bg-accent/40 data-dragged:opacity-50 data-landed:not-data-over:animate-landed data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary data-selected:not-data-over:bg-primary/8 motion-safe:transition-colors @max-lg:flex @max-lg:flex-wrap @max-lg:items-center @max-lg:gap-x-3 @max-lg:gap-y-1.5 @max-lg:py-2 @max-lg:pr-14 @max-lg:pl-19 @max-lg:[&>td]:h-auto @max-lg:[&>td]:px-0",
+      "relative border-b border-border/60 last:border-b-0 hover:bg-accent/40 data-dragged:opacity-50 data-landed:not-data-over:animate-landed data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary data-selected:not-data-over:bg-primary/8 motion-safe:transition-colors @max-lg:flex @max-lg:flex-wrap @max-lg:items-center @max-lg:gap-x-3 @max-lg:gap-y-1.5 @max-lg:py-2 @max-lg:pr-14 @max-lg:pl-19 @max-xs:gap-x-1 @max-xs:pr-12 @max-lg:[&>td]:h-auto @max-lg:[&>td]:px-0",
     )
     .attrs({
       draggable: drag === "" ? undefined : "true",
@@ -452,7 +452,7 @@ export const SelectionBar = (
   return h.div
     .key("selection")
     .class(
-      "absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs phone:in-[[data-panel-page]]:bg-background @lg:left-10 pointer-coarse:h-11.25",
+      "absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs @max-xs:gap-x-0 @max-xs:px-1 phone:in-[[data-panel-page]]:bg-background @lg:left-10 pointer-coarse:h-11.25",
     )
     .attrs({ role: "group", "aria-label": "Selected items" })
     .children(

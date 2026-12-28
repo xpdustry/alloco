@@ -24,6 +24,8 @@ export const MenuEntry = Schema.Struct({
   label: Schema.String,
   /** Shown at the end of the entry, such as a count. */
   detail: Schema.optionalKey(Schema.String),
+  /** A circle after the detail that shows how full the entry is, from 0 to 1. */
+  fill: Schema.optionalKey(Schema.Finite),
   icon: Schema.optionalKey(IconName),
   mark: Schema.optionalKey(MenuMark),
   danger: Schema.optionalKey(Schema.Boolean),
@@ -56,6 +58,26 @@ const MarkOf = <M>(h: Html.H<M>, { icon, mark }: MenuEntry) => {
       : OrganisationMark(h, { ...mark.organisation, small: true });
   }
   return icon === undefined ? null : Icon(h, icon);
+};
+
+const CIRCUMFERENCE = 2 * Math.PI * 5;
+
+const FillRing = <M>(h: Html.H<M>, part: number) => {
+  const circle = { cx: "7", cy: "7", r: "5", fill: "none", stroke: "currentColor" };
+  return h.svg
+    .class(
+      "size-4 shrink-0 -rotate-90",
+      part >= 0.95 ? "text-destructive" : part >= 0.8 ? "text-warning" : "text-muted-foreground",
+    )
+    .attrs({ viewBox: "0 0 14 14", "aria-hidden": "true" })
+    .children(
+      h.circle.attrs({ ...circle, "stroke-opacity": "0.25", "stroke-width": "2" }),
+      h.circle.attrs({
+        ...circle,
+        "stroke-width": "2",
+        "stroke-dasharray": `${Math.min(1, part) * CIRCUMFERENCE} ${CIRCUMFERENCE}`,
+      }),
+    );
 };
 
 const MenuMessage = UiSchema.TaggedEnum({
@@ -162,8 +184,8 @@ export const Menu = Html.component({
               )
               .attr("data-slot", "dropdown-menu-content")
               .children(
-                (model.drawn ? entries : []).flatMap((entry) => [
-                  entry.separated === true
+                (model.drawn ? entries : []).flatMap((entry, at) => [
+                  entry.separated === true && at > 0
                     ? h.div
                         .key(`before:${entry.value}`)
                         .class("-mx-1 my-1 h-px bg-border")
@@ -213,6 +235,7 @@ export const Menu = Html.component({
                         : h.span
                             .class("ml-5 text-xs text-muted-foreground tabular-nums")
                             .children(entry.detail),
+                      entry.fill === undefined ? null : FillRing(h, entry.fill),
                       entry.checked === true || entry.current === true || entry.ticked === true
                         ? Icon(h, "check", "ml-auto opacity-70")
                         : null,

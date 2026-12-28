@@ -2,7 +2,7 @@ import type { Files, Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
-import { Command, type Query, type View } from "effect/ui";
+import { Command, type Query } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
@@ -30,7 +30,7 @@ import {
 import { DownloadFiles } from "./fileDownloads.ts";
 import { FileMark } from "./FileGlyph.ts";
 import { nextSort, sortEntries, toggleSelected } from "./fileListing.ts";
-import { crumbsOf, joinPath, mountAt, nameOf } from "./filePaths.ts";
+import { crumbsOf, hides, joinPath, mountAt, nameOf } from "./filePaths.ts";
 import type { FileProblem } from "./fileProblem.ts";
 import { ListFiles } from "./filesApi.ts";
 import { FolderDialogs } from "./folderDialogs.ts";
@@ -50,7 +50,6 @@ import {
   SortBar,
   sortFor,
 } from "./folderTable.ts";
-import { hides } from "./treeRows.ts";
 
 type Entry = Files.FileEntry;
 type Element = Html.H<FolderMessage>;
@@ -84,18 +83,12 @@ const rowsOf = (listing: Files.FileListing, model: FolderModel, props: FolderPro
 const NESTED = "@max-md:w-8 @max-md:px-0";
 const TOP = "@max-xs:w-8 @max-xs:px-0";
 
-const FolderPath = <const B extends View.Children<FolderMessage>>(
-  h: Element,
-  props: FolderProps,
-  phone: boolean,
-  back: B,
-) => {
+const FolderPath = (h: Element, props: FolderProps, phone: boolean) => {
   const { folder, mounts, over } = props;
   const root = mountAt(mounts, folder)?.target ?? folder;
   const steps = crumbsOf(root, folder);
   const current = steps.at(-1);
   const top = { name: root, path: root };
-  const parent = steps.at(-2) ?? top;
   const parents = [top, ...steps.slice(0, -1)];
   const copy = CopyValue(h, {
     key: "folder-path",
@@ -114,42 +107,26 @@ const FolderPath = <const B extends View.Children<FolderMessage>>(
     )
     .attr("aria-label", "Folder path")
     .children(
-      phone ? null : back,
       phone || current === undefined
         ? null
-        : [
-            parents.length > 1
-              ? Menu(h, {
-                  key: "parents",
-                  props: {
-                    label: "Parent folders",
-                    ghost: true,
-                    align: "start",
-                    entries: parents
-                      .toReversed()
-                      .map(({ name, path }) => ({ value: path, label: name, icon: "folder" })),
-                  },
-                  onEmit: { Picked: ({ value }) => FolderMessage.OpenedFolder({ path: value }) },
-                  slots: { trigger: null, footer: null },
-                })
-              : null,
-            PlainButton(h)
-              .key("parent")
-              .class(
-                "touch-pad truncate rounded px-1 text-muted-foreground focus-ring hover:bg-muted hover:text-foreground data-over:bg-primary/15 data-over:text-foreground data-over:outline-2 data-over:outline-primary",
-                parents.length > 1 ? "hidden max-w-1/3 @md:inline-block" : "max-w-1/3 shrink-0",
-              )
-              .attrs({
-                "data-drop": parent.path,
-                "data-over": over === parent.path ? "true" : undefined,
-              })
-              .on("click", FolderMessage.OpenedFolder({ path: parent.path }))
+        : parents.map(({ name, path }) =>
+            h.span
+              .key(`crumb:${path}`)
+              .class("flex min-w-0 items-center gap-1")
               .children(
-                h.span.class("@max-md:sr-only").children(parent.name),
-                Icon(h, "chevronLeft", "@md:hidden"),
+                PlainButton(h)
+                  .class(
+                    "touch-pad min-w-0 truncate rounded px-1 text-muted-foreground focus-ring hover:bg-muted hover:text-foreground data-over:bg-primary/15 data-over:text-foreground data-over:outline-2 data-over:outline-primary data-over:outline-solid",
+                  )
+                  .attrs({
+                    "data-drop": path,
+                    "data-over": over === path ? "true" : undefined,
+                  })
+                  .on("click", FolderMessage.OpenedFolder({ path }))
+                  .children(name),
+                Icon(h, "chevronRight", "size-3 shrink-0 text-muted-foreground"),
               ),
-            Icon(h, "chevronRight", "size-3 shrink-0 text-muted-foreground @max-md:hidden"),
-          ],
+          ),
       copy,
     );
 };
@@ -320,7 +297,6 @@ export const FolderBrowser = Html.component({
   model: FolderModel,
   message: FolderMessage,
   events: FolderEvents,
-  slots: ["back"],
   reads: { viewport: Viewport },
   queries: {
     listing: {
@@ -578,7 +554,7 @@ export const FolderBrowser = Html.component({
         PaneBar(h, "gap-1 phone:gap-0")
           .key("bar")
           .children(
-            FolderPath(h, h.props, phone, [h.slots.back]),
+            FolderPath(h, h.props, phone),
             Button(h, {
               variant: "ghost",
               size: "toolbar-icon",
@@ -594,7 +570,6 @@ export const FolderBrowser = Html.component({
             }),
             NewMenu(h, h.props, nested, phone),
             Upload(h, h.props, nested, phone),
-            phone ? h.slots.back : null,
           ),
         view === null || current === null
           ? Unread(h, listing)

@@ -12,21 +12,21 @@ import { UpdatePin } from "../account/accountCommands.ts";
 import { deniedBecause, type Gate, gateOf, type AccessAnswers } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
-import { CheckAccess } from "../api/sharedQueries.ts";
+import { CheckAccess, GetVolumeUsage } from "../api/sharedQueries.ts";
 import { followChoice, KeepChoice } from "../browser/localChoices.ts";
 import { LookAt } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
-import { Pane, PaneBar } from "../ui/Card.ts";
+import { Card, Pane, PaneBar } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
+import { GroupHead } from "../ui/Group.ts";
 import { Icon, type IconName, Spinner } from "../ui/Icons.ts";
 import { failureNotice, notice, undoTaskNotice } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { ExplorerSplit } from "./ExplorerSplit.ts";
 import { moveId, movedWords, MoveFiles } from "./fileCommands.ts";
 import { FileDragging } from "./fileDragging.ts";
 import { notablesOf, pathsOf } from "./fileFilters.ts";
@@ -37,8 +37,6 @@ import { FilesLive } from "./filesLive.ts";
 import { FilesMessage, FilesModel, FilesProps, ManagedAsking } from "./filesProtocol.ts";
 import { FileTransferBar } from "./FileTransferBar.ts";
 import { FileTransfers } from "./fileTransfers.ts";
-import { FileTree } from "./FileTree.ts";
-import { askedIn, ManageMenu, TreeHead, TreeToggle } from "./FileTreeHeader.ts";
 import { HoldFiles } from "./fileUploads.ts";
 import { FolderBrowser } from "./FolderBrowser.ts";
 import { ReadKeptDraft } from "./keptDrafts.ts";
@@ -47,11 +45,10 @@ import { ManagedFileDialog } from "./ManagedFileDialog.ts";
 import { ManagedFileView } from "./ManagedFileView.ts";
 import { ManagedKeysAside } from "./ManagedKeysAside.ts";
 import { OpenFile } from "./OpenFile.ts";
-import { openedFor, toggled } from "./treeRows.ts";
+import { askedIn, ManageMenu, PlaceMenu } from "./placeMenus.ts";
 import { ListManagedFiles } from "./unitManagedFilesApi.ts";
 
 const DOTTED = "alloco_files_dotted";
-const TREE = "alloco_files_tree";
 const HOLD = Duration.millis(700);
 const LANDED = Duration.seconds(4);
 
@@ -98,7 +95,7 @@ const notablesIn = ({ managed, patches, me }: Reads, unitId: Ids.UnitId) =>
 const stateOf = (reads: Reads, { unitId, search }: FilesProps) => {
   const mounts = mountsIn(reads, unitId);
   const notables = notablesIn(reads, unitId);
-  return { mounts, notables, place: placeOf(mounts, search, pathsOf(notables, "all")) };
+  return { mounts, notables, place: placeOf(mounts, search, pathsOf(notables)) };
 };
 
 type Listing = AsyncResult.AsyncResult<Files.FileListing, unknown>;
@@ -129,7 +126,7 @@ const seekDraft = (
     !settled ||
     known?.path === file ||
     foundIn(reads.beside, place) !== null ||
-    pathsOf(notables, "all").includes(file)
+    pathsOf(notables).includes(file)
     ? null
     : ReadKeptDraft.make({ person, unitId: props.unitId, path: file }).pipe(
         Command.map((draft) => FilesMessage.ReadDraft({ path: file, kept: draft !== null })),
@@ -144,28 +141,14 @@ const managedRead = ({ access, managed, patches }: Reads, unitId: Ids.UnitId) =>
   return AsyncResult.isSuccess(managed) && AsyncResult.isSuccess(patches) ? "read" : "loading";
 };
 
-const HoldOver = Command.make("HoldOver", { args: { folder: Schema.String } }, ({ folder }) =>
-  Effect.as(Effect.sleep(HOLD), FilesMessage.HeldOver({ folder })),
+const HoldOver = Command.make(
+  "HoldOver",
+  { args: { round: Schema.Finite, folder: Schema.String } },
+  (held) => Effect.as(Effect.sleep(HOLD), FilesMessage.HeldOver(held)),
 );
 
 const Unland = Command.make("Unland", { args: { round: Schema.Finite } }, ({ round }) =>
   Effect.as(Effect.sleep(LANDED), FilesMessage.Unlanded({ round })),
-);
-
-/** Hiding or showing the tree removes the button that did it, so its counterpart takes the focus. */
-const FocusTreeToggle = Command.make(
-  "FocusTreeToggle",
-  { args: { shown: Schema.Boolean } },
-  ({ shown }) =>
-    Effect.yieldNow.pipe(
-      Effect.andThen(
-        Effect.sync(() =>
-          document
-            .querySelector<HTMLElement>(`[data-explorer-toggle="${shown ? "hide" : "show"}"]`)
-            ?.focus({ preventScroll: true }),
-        ),
-      ),
-    ),
 );
 
 const visit = (path: string, folder: boolean) =>
@@ -245,7 +228,6 @@ const OffVolume = (
     readonly folder: string;
     readonly browsable: boolean;
     readonly manage: Gate;
-    readonly treeShown: boolean;
   },
 ) =>
   h.section
@@ -254,7 +236,6 @@ const OffVolume = (
     .attr("aria-label", options.folder)
     .children(
       PaneBar(h, "gap-1 phone:gap-0").children(
-        TreeToggle(h, options.treeShown),
         h.div.class("min-w-0 flex-1 pr-1").children(
           CopyValue(h, {
             key: "path",
@@ -267,13 +248,13 @@ const OffVolume = (
         ? EmptyState(h, {
             icon: "folder",
             title: "Not on a volume",
-            description: "Only files managed by Alloco appear here.",
+            description: "Managed files and key patches are in the Go to menu.",
           })
         : EmptyState(h, {
             icon: "lock",
             title: "Managed files only",
             description:
-              "You can view this server's configuration, but not its volume files. The tree only shows managed files and key patches.",
+              "You can view this server's configuration, but not its volume files. Managed files and key patches are in the Go to menu.",
           }),
     );
 
@@ -347,7 +328,6 @@ export const FilesPanelNoDeps = Html.component({
         asksFor(gateOf(queries.access, checksFor(unitId).read))
           ? { params: { unitId } }
           : undefined,
-      onChange: (result) => (AsyncResult.isSuccess(result) ? FilesMessage.ReadRoots() : undefined),
     },
     managed: {
       query: ListManagedFiles,
@@ -362,6 +342,15 @@ export const FilesPanelNoDeps = Html.component({
         asksFor(gateOf(queries.access, checksFor(unitId).seeConfig))
           ? { params: { unitId } }
           : undefined,
+    },
+    usages: {
+      queryMany: GetVolumeUsage,
+      args: ({ props, queries }) =>
+        props.readsUsage
+          ? (retainedQueryValue(queries.roots)?.mounts ?? []).map(({ volumeId }) => ({
+              params: { volumeId },
+            }))
+          : [],
     },
     beside: {
       query: ListFiles,
@@ -379,16 +368,12 @@ export const FilesPanelNoDeps = Html.component({
   },
 }).make({
   init: () => ({
-    open: [],
     known: null,
-    paned: null,
-    needle: "",
-    filter: "all" as const,
     dotted: true,
-    treeShown: true,
-    flipping: false,
     dragged: [],
     over: null,
+    hold: 0,
+    dragFrom: null,
     landed: { round: 0, paths: [] },
     picked: null,
     uploaded: null,
@@ -401,21 +386,8 @@ export const FilesPanelNoDeps = Html.component({
     props.search === previous.search ? undefined : FilesMessage.ChangedPlace(),
   update: {
     ChangedPlace: ($) => {
-      const { mounts, place } = stateOf($.queries, $.props);
-      const roots = mounts.map(({ target }) => target);
-      return $.evolve({
-        paned: true,
-        known: foundIn($.queries.beside, place) ?? $.model.known,
-        open: openedFor($.model.open, roots, place.file ?? place.folder, place.file === null),
-      });
-    },
-    ReadRoots: ($) => {
-      if ($.model.open.length > 0) return $.model;
-      const { mounts, place } = stateOf($.queries, $.props);
-      const roots = mounts.map(({ target }) => target);
-      return $.evolve({
-        open: openedFor([], roots, place.file ?? place.folder, place.file === null),
-      });
+      const { place } = stateOf($.queries, $.props);
+      return $.evolve({ known: foundIn($.queries.beside, place) ?? $.model.known });
     },
     ReadListing: ($) => {
       const found = foundIn($.queries.beside, stateOf($.queries, $.props).place);
@@ -432,49 +404,26 @@ export const FilesPanelNoDeps = Html.component({
     Opened: ($, { path, folder }) => $.run(visit(path, folder)),
     OpenedCopy: ($, { path }) =>
       $.run(LookAt.make({ search: searchFor(path, false), unguarded: true }).pipe(Command.asNoop)),
-    PickedRow: ($, { path, folder, unfold }) => {
-      const { mounts, place } = stateOf($.queries, $.props);
-      const roots = mounts.map(({ target }) => target);
-      const next = $.evolve({
-        paned: true,
-        open: folder
-          ? toggled(openedFor($.model.open, roots, path, false), path, unfold)
-          : $.model.open,
-      });
-      return (place.file ?? place.folder) === path ? next : next.run(visit(path, folder));
-    },
-    ToggledFolder: ($, { path, unfold }) =>
-      $.evolve({ open: (open) => toggled(open, path, unfold) }),
-    ClickedFold: ($) => $.evolve({ open: [] }),
-    ShowedPane: ($, { paned }) => $.evolve({ paned }),
-    ChangedNeedle: ($, { needle }) => $.evolve({ needle }),
-    PickedFilter: ($, { filter }) => $.evolve({ filter }),
     ReadDotted: ($, { on }) => $.evolve({ dotted: on }),
     PickedDotted: ($, { on }) =>
       $.run(KeepChoice.make({ key: DOTTED, value: on ? "on" : "off" }).pipe(Command.asNoop)),
-    ReadTree: ($, { shown }) =>
-      $.model.flipping
-        ? $.evolve({ treeShown: shown, flipping: false }).run(
-            FocusTreeToggle.make({ shown }).pipe(Command.asNoop),
-          )
-        : $.evolve({ treeShown: shown }),
-    ClickedTree: ($) =>
-      $.evolve({ flipping: true }).run(
-        KeepChoice.make({ key: TREE, value: $.model.treeShown ? "off" : "on" }).pipe(
-          Command.asNoop,
-        ),
-      ),
     Dragged: ($, { signal }) => {
       switch (signal._tag) {
         case "Started":
-          return $.evolve({ dragged: signal.paths });
-        case "Ended":
-          return $.evolve({ dragged: [], over: null });
-        case "Over": {
-          const next = $.evolve({ over: signal.folder });
-          return signal.folder === null || !signal.row || $.model.open.includes(signal.folder)
+          return $.evolve({ dragged: signal.paths, dragFrom: null });
+        case "Ended": {
+          const { dragFrom, hold } = $.model;
+          const next = $.evolve({ dragged: [], over: null, hold: hold + 1, dragFrom: null });
+          return dragFrom === null || dragFrom === stateOf($.queries, $.props).place.folder
             ? next
-            : next.run(HoldOver.make({ folder: signal.folder }));
+            : next.run(visit(dragFrom, true));
+        }
+        case "Over": {
+          const round = $.model.hold + 1;
+          const next = $.evolve({ over: signal.folder, hold: round });
+          return signal.into === null
+            ? next
+            : next.run(HoldOver.make({ round, folder: signal.into }));
         }
         case "DroppedEntries": {
           const moves = movesInto(mountsIn($.queries, $.props.unitId), signal.paths, signal.folder);
@@ -482,7 +431,7 @@ export const FilesPanelNoDeps = Html.component({
           const moving = moveOf(moves, stateOf($.queries, $.props).place, $.props.unitId);
           return moving._tag === "Refused"
             ? $.send(ToastProvider, moving.notice)
-            : $.run(moving.command);
+            : $.evolve({ dragFrom: null }).run(moving.command);
         }
         case "DroppedFiles": {
           const next = $.run(
@@ -503,8 +452,14 @@ export const FilesPanelNoDeps = Html.component({
         }
       }
     },
-    HeldOver: ($, { folder }) =>
-      $.model.over === folder ? $.evolve({ open: (open) => toggled(open, folder, true) }) : $.model,
+    HeldOver: ($, { round, folder }) => {
+      const { place } = stateOf($.queries, $.props);
+      if ($.model.hold !== round || place.file !== null || place.folder === folder) return $.model;
+      const { dragged, dragFrom } = $.model;
+      return $.evolve({ dragFrom: dragged.length === 0 ? null : (dragFrom ?? place.folder) }).run(
+        visit(folder, true),
+      );
+    },
     PickedMoves: ($, { moves }) => {
       const moving = moveOf(moves, stateOf($.queries, $.props).place, $.props.unitId);
       return moving._tag === "Refused"
@@ -578,7 +533,6 @@ export const FilesPanelNoDeps = Html.component({
   },
   subscriptions: ({ props }) => [
     followChoice(DOTTED, (value) => FilesMessage.ReadDotted({ on: value !== "off" })),
-    followChoice(TREE, (value) => FilesMessage.ReadTree({ shown: value !== "off" })),
     Subscription.make(
       "transfers",
       Stream.unwrap(Effect.map(FileTransfers, ({ changes }) => changes(props.unitId))).pipe(
@@ -593,7 +547,7 @@ export const FilesPanelNoDeps = Html.component({
     ),
   ],
   view: (h, model) => {
-    const { unitId, projectId, readable, readsUsage, up, artwork } = h.props;
+    const { unitId, projectId, readable, up, artwork } = h.props;
     const reads = h.queries;
     const { access, roots } = reads;
     const phone = h.reads.viewport.shell === "phone";
@@ -605,7 +559,7 @@ export const FilesPanelNoDeps = Html.component({
     const kept = managedRead(reads, unitId);
     const manage = manageGate(config, kept);
     const { mounts, notables, place } = stateOf(reads, h.props);
-    const extra = pathsOf(notables, "all");
+    const extra = pathsOf(notables);
     const loading =
       mayRead.state === "checking" ||
       (browsable && !AsyncResult.isSuccess(roots)) ||
@@ -613,23 +567,23 @@ export const FilesPanelNoDeps = Html.component({
     const { asking } = model;
     const workspace = () => {
       const { file, folder } = place;
-      const paned = model.paned ?? (mounts.length === 1 || place.linked);
       const known = model.known?.path === file ? model.known : null;
       const { found, waiting } = lookedUp(reads.beside, place, mounts, known);
       const shown =
         found !== null || waiting || (file !== null && extra.includes(file)) ? file : null;
       const notable = notables.find(({ path }) => path === shown);
-      const alone = phone && shown !== null;
-      const covered = alone ? "hidden" : "@max-xl/files:hidden";
-      const takesDrops = write.allowed;
-      const back = [TreeToggle(h, model.treeShown)];
+      const usages = new Map(
+        reads.usages.flatMap(({ args, result }) => {
+          const usage = retainedQueryValue(result)?.usage;
+          return usage === undefined ? [] : [[args.params.volumeId, usage] as const];
+        }),
+      );
       const openPane = (path: string) => {
         const frame = { unitId, path, pinned: notable?.pinned === true, up, artwork };
         const close = () => FilesMessage.Opened({ path: folder, folder: true });
         const events = {
           Closed: close,
           ToggledPin: () => FilesMessage.ToggledPin({ path }),
-          AskedTree: () => FilesMessage.ShowedPane({ paned: false }),
         };
         if (notable !== undefined && notable.managed !== null)
           return ManagedFileView(h, {
@@ -642,7 +596,6 @@ export const FilesPanelNoDeps = Html.component({
               write: config,
             },
             onEmit: events,
-            slots: { back },
           });
         const patch = notable?.patch ?? null;
         const { uploaded } = model;
@@ -680,162 +633,130 @@ export const FilesPanelNoDeps = Html.component({
                   }),
                 PickedFiles: ({ files, as }) => FilesMessage.PickedFiles({ folder, files, as }),
               },
-              slots: { back },
             }),
             patch === null
               ? null
               : ManagedKeysAside(h, { key: "keys", props: { unitId, patch, write: config } }),
           );
       };
-      return Pane(
-        h,
-        cn(
-          "flex h-0 min-h-0 grow flex-col overflow-hidden own-scroller desk:min-h-96",
-          alone && "border-b-0!",
-        ),
-      )
-        .key("workspace")
-        .onMount(
-          FileDragging({ mounts, enabled: takesDrops }).pipe(
-            Mount.map((signal) => FilesMessage.Dragged({ signal })),
+      return [
+        // An open file has a phone's whole screen.
+        phone && shown !== null
+          ? null
+          : h.div
+              .key("head")
+              .class("@container/group phone:px-4 phone:pt-4")
+              .children(
+                GroupHead(h, {
+                  id: h.id("files"),
+                  icon: "folder",
+                  title: "Files",
+                  actions: [PlaceMenu(h, mounts, usages, notables, { file: shown, folder })],
+                }),
+              ),
+        (shown === null ? Card : Pane)(
+          h,
+          cn(
+            "flex h-0 min-h-0 grow flex-col overflow-hidden own-scroller desk:min-h-96",
+            shown === null ? "phone:mx-3.75 phone:mb-4" : "phone:border-b-0!",
           ),
         )
-        .children(
-          ExplorerSplit(h, {
-            key: "split",
-            props: {
-              phone,
-              closed: !model.treeShown && !alone,
-              treeClass: paned ? covered : "",
-            },
-            slots: {
-              tree: [
-                ...TreeHead(h, model, { notables, manage }),
-                FileTree(h, {
-                  key: "tree",
-                  props: {
-                    unitId,
-                    mounts,
-                    open: model.open,
-                    selected: shown ?? folder,
-                    needle: model.needle,
-                    filter: model.filter,
-                    dotted: model.dotted,
-                    notables,
-                    readsUsage,
-                    draggable: takesDrops && !phone,
-                    dragged: model.dragged,
-                    over: model.over,
-                    landed: model.landed.paths,
-                  },
-                  onEmit: {
-                    Toggled: ({ path, unfold }) => FilesMessage.ToggledFolder({ path, unfold }),
-                    Picked: ({ row, unfold }) =>
-                      FilesMessage.PickedRow({ path: row.path, folder: row.folder, unfold }),
-                    ShowedHidden: () => FilesMessage.PickedDotted({ on: true }),
-                  },
-                }),
-              ],
-              pane: [
-                h.div
-                  .key("pane")
-                  .class(
-                    cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto", !paned && covered),
-                  )
-                  .attr("data-dockless", paned && shown !== null ? "" : undefined)
-                  .children(
-                    shown === null ? null : openPane(shown),
-                    isOnVolume(mounts, folder)
-                      ? h.div
-                          .key("folder")
-                          .class(shown === null ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden")
-                          .children(
-                            FolderBrowser(h, {
-                              key: "folder",
-                              props: {
-                                unitId,
-                                folder,
-                                mounts,
-                                write: writeAt(write, mounts, folder),
-                                manage,
-                                dotted: model.dotted,
-                                kept: extra,
-                                dragged: model.dragged,
-                                over: model.over,
-                                landed: model.landed.paths,
-                                busy: model.busy,
-                              },
-                              onEmit: {
-                                OpenedFolder: ({ path }) =>
-                                  FilesMessage.Opened({ path, folder: true }),
-                                OpenedFile: ({ path }) =>
-                                  FilesMessage.Opened({ path, folder: false }),
-                                PickedFiles: ({ folder: into, files }) =>
-                                  FilesMessage.PickedFiles({ folder: into, files }),
-                                PickedMoves: ({ moves }) => FilesMessage.PickedMoves({ moves }),
-                                PickedManaged: ({ action }) => askedIn(action, folder),
-                                ToggledDotted: () =>
-                                  FilesMessage.PickedDotted({ on: !model.dotted }),
-                              },
-                              slots: { back },
-                            }),
-                          )
-                      : null,
-                    shown !== null || isOnVolume(mounts, folder)
-                      ? null
-                      : OffVolume(h, { folder, browsable, manage, treeShown: model.treeShown }),
-                  ),
-              ],
-            },
-          }),
-          FileTransferBar(h, {
-            key: "transfers",
-            props: { unitId, picked: model.picked },
-            onEmit: { Uploaded: ({ files }) => FilesMessage.Uploaded({ files }) },
-          }),
-        );
+          .key("workspace")
+          .onMount(
+            FileDragging({ mounts, enabled: write.allowed }).pipe(
+              Mount.map((signal) => FilesMessage.Dragged({ signal })),
+            ),
+          )
+          .children(
+            h.div
+              .key("pane")
+              .class("flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto")
+              .attr("data-dockless", shown !== null ? "" : undefined)
+              .children(
+                shown === null ? null : openPane(shown),
+                isOnVolume(mounts, folder)
+                  ? h.div
+                      .key("folder")
+                      .class(shown === null ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden")
+                      .children(
+                        FolderBrowser(h, {
+                          key: "folder",
+                          props: {
+                            unitId,
+                            folder,
+                            mounts,
+                            write: writeAt(write, mounts, folder),
+                            manage,
+                            dotted: model.dotted,
+                            kept: extra,
+                            dragged: model.dragged,
+                            over: model.over,
+                            landed: model.landed.paths,
+                            busy: model.busy,
+                          },
+                          onEmit: {
+                            OpenedFolder: ({ path }) => FilesMessage.Opened({ path, folder: true }),
+                            OpenedFile: ({ path }) => FilesMessage.Opened({ path, folder: false }),
+                            PickedFiles: ({ folder: into, files }) =>
+                              FilesMessage.PickedFiles({ folder: into, files }),
+                            PickedMoves: ({ moves }) => FilesMessage.PickedMoves({ moves }),
+                            PickedManaged: ({ action }) => askedIn(action, folder),
+                            ToggledDotted: () => FilesMessage.PickedDotted({ on: !model.dotted }),
+                          },
+                        }),
+                      )
+                  : null,
+                shown !== null || isOnVolume(mounts, folder)
+                  ? null
+                  : OffVolume(h, { folder, browsable, manage }),
+              ),
+            FileTransferBar(h, {
+              key: "transfers",
+              props: { unitId, picked: model.picked },
+              onEmit: { Uploaded: ({ files }) => FilesMessage.Uploaded({ files }) },
+            }),
+          ),
+      ];
     };
     const screen = () => {
-      if (browsable && AsyncResult.isFailure(roots)) return RootsFailed(h, roots);
-      if (loading) return FilePlaceholder(h);
+      if (browsable && AsyncResult.isFailure(roots)) return [RootsFailed(h, roots)];
+      if (loading) return [FilePlaceholder(h)];
       if (mounts.length > 0 || notables.length > 0) return workspace();
-      return kept === "unread" ? null : NoVolumes(h, { readable, browsable, manage });
+      return kept === "unread" ? [] : [NoVolumes(h, { readable, browsable, manage })];
     };
-    return h.div
-      .class("@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 desk:-mb-7")
-      .children(
-        kept === "unread" ? ManagedUnread(h, [reads.managed, reads.patches]) : null,
-        screen(),
-        asking?._tag === "File"
-          ? ManagedFileDialog(h, {
-              key: `file:${model.asks}`,
-              props: {
-                open: model.asked,
+    return h.div.class("flex min-h-0 min-w-0 flex-1 flex-col gap-3 desk:-mb-7").children(
+      kept === "unread" ? ManagedUnread(h, [reads.managed, reads.patches]) : null,
+      ...screen(),
+      asking?._tag === "File"
+        ? ManagedFileDialog(h, {
+            key: `file:${model.asks}`,
+            props: {
+              open: model.asked,
+              unitId,
+              projectId,
+              folder: asking.folder,
+              file: null,
+              files: retainedQueryValue(reads.managed)?.files ?? [],
+            },
+            onEmit: { Closed: () => FilesMessage.ClosedManaged() },
+          })
+        : null,
+      asking?._tag === "Keys"
+        ? KeyPatchDialog(h, {
+            key: `keys:${model.asks}`,
+            props: {
+              open: model.asked,
+              subject: {
                 unitId,
-                projectId,
-                folder: asking.folder,
-                file: null,
-                files: retainedQueryValue(reads.managed)?.files ?? [],
+                patch: null,
+                target: asking.target,
+                fixed: asking.fixed,
               },
-              onEmit: { Closed: () => FilesMessage.ClosedManaged() },
-            })
-          : null,
-        asking?._tag === "Keys"
-          ? KeyPatchDialog(h, {
-              key: `keys:${model.asks}`,
-              props: {
-                open: model.asked,
-                subject: {
-                  unitId,
-                  patch: null,
-                  target: asking.target,
-                  fixed: asking.fixed,
-                },
-              },
-              onEmit: { Closed: () => FilesMessage.ClosedManaged() },
-            })
-          : null,
-      );
+            },
+            onEmit: { Closed: () => FilesMessage.ClosedManaged() },
+          })
+        : null,
+    );
   },
 });
 

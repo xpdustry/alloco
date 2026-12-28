@@ -84,7 +84,6 @@ export const OpenFileEvents = UiSchema.TaggedEnum({
   Closed: {},
   Opened: { path: Schema.String },
   ToggledPin: {},
-  AskedTree: {},
   AskedKeys: {},
   PickedFiles: { files: Schema.Array(Schema.instanceOf(File)), as: Schema.String },
 });

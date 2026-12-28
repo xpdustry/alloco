@@ -9,7 +9,12 @@ export const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/")) |
 export const joinPath = (folder: string, name: string) =>
   name === "" ? folder : folder === "/" ? `/${name}` : `${folder}/${name}`;
 
-const holds = (folder: string, path: string) =>
+/** Whether a dotted name is left out while hidden files are. */
+export const hides = (path: string, kept: ReadonlyArray<string>) =>
+  nameOf(path).startsWith(".") &&
+  !kept.some((each) => each === path || each.startsWith(`${path}/`));
+
+export const holds = (folder: string, path: string) =>
   path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
 export const mountAt = (mounts: Mounts, path: string) =>

@@ -133,7 +133,6 @@ test(
   { tag: "@touch" },
   async ({ page, node }) => {
     await manageKeys(page);
-    // A pin too, so the explorer's filters take a row of their own.
     await patchJson<{ pins: { files: Array<unknown> } }>(page, "**/v1/me", (json) => {
       json.pins.files = [{ unitId: node.paper, path: "/data/eula.txt" }];
     });

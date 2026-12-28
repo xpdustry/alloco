@@ -547,7 +547,10 @@ const reachedTab = (asked: ServerTab, refused: (tab: ServerTab) => string | null
 const aboveFolder = (unit: Catalog.Unit, search: string, orgId: Ids.OrgId | null) => {
   const mounts = unit.config?.mounts ?? [];
   const above = folderAbove(mounts, search);
-  if (above === null) return null;
+  if (above === null)
+    return linkOf(search).file === null
+      ? null
+      : { to: paths.server(unit.id, "files", orgId), label: "Files" };
   const query = above === mounts[0]?.target ? "" : searchFor(above, true);
   return { to: `${paths.server(unit.id, "files", orgId)}${query}`, label: above };
 };

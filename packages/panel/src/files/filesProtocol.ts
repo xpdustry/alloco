@@ -5,7 +5,6 @@ import { UiSchema } from "effect/ui";
 import { Artwork } from "../ui/Imprime.ts";
 import { Problem } from "../ui/problem.ts";
 import { DragSignal } from "./fileDragging.ts";
-import { FileFilter } from "./fileFilters.ts";
 import { FileProblem } from "./fileProblem.ts";
 import { PickedUploads } from "./FileTransferBar.ts";
 import { HeldFile } from "./fileUploads.ts";
@@ -20,28 +19,15 @@ const Picked = Schema.Array(Schema.instanceOf(File));
 
 export const FilesMessage = UiSchema.TaggedEnum({
   ChangedPlace: {},
-  ReadRoots: {},
   ReadListing: {},
   LearnedPerson: {},
   ReadDraft: { path: Schema.String, kept: Schema.Boolean },
   Opened: { path: Schema.String, folder: Schema.Boolean },
   OpenedCopy: { path: Schema.String },
-  PickedRow: {
-    path: Schema.String,
-    folder: Schema.Boolean,
-    unfold: Schema.Boolean,
-  },
-  ToggledFolder: { path: Schema.String, unfold: Schema.Boolean },
-  ClickedFold: {},
-  ShowedPane: { paned: Schema.Boolean },
-  ChangedNeedle: { needle: Schema.String },
-  PickedFilter: { filter: FileFilter },
   ReadDotted: { on: Schema.Boolean },
   PickedDotted: { on: Schema.Boolean },
-  ReadTree: { shown: Schema.Boolean },
-  ClickedTree: {},
   Dragged: { signal: DragSignal },
-  HeldOver: { folder: Schema.String },
+  HeldOver: { round: Schema.Finite, folder: Schema.String },
   PickedMoves: { moves: Schema.Array(Files.FileRename) },
   SucceededMove: { moves: Schema.Array(Files.FileRename) },
   FailedMove: { problem: FileProblem },
@@ -72,20 +58,17 @@ export const FilesProps = Schema.Struct({
 export type FilesProps = typeof FilesProps.Type;
 
 export const FilesModel = Schema.Struct({
-  open: Schema.Array(Schema.String),
   /** The last file found in its folder: it stays on show once it is deleted there. */
   known: Schema.NullOr(
     Schema.Struct({ path: Schema.String, size: Schema.Finite, hidden: Schema.Boolean }),
   ),
-  /** Where there is no room for both, whether the pane shows instead of the tree. */
-  paned: Schema.NullOr(Schema.Boolean),
-  needle: Schema.String,
-  filter: FileFilter,
   dotted: Schema.Boolean,
-  treeShown: Schema.Boolean,
-  flipping: Schema.Boolean,
   dragged: Schema.Array(Schema.String),
   over: Schema.NullOr(Schema.String),
+  /** Counts the folders a drag has been over, so only a hold on the last one opens it. */
+  hold: Schema.Finite,
+  /** Where a drag that opened folders started: giving it up leads back there. */
+  dragFrom: Schema.NullOr(Schema.String),
   landed: Schema.Struct({ round: Schema.Finite, paths: Schema.Array(Schema.String) }),
   picked: Schema.NullOr(PickedUploads),
   uploaded: Schema.NullOr(

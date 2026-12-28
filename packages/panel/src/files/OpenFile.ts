@@ -332,7 +332,6 @@ const OpenFileNoDeps = Html.component({
   model: OpenFileModel,
   message: OpenFileMessage,
   events: OpenFileEvents,
-  slots: ["back"],
   reads: { viewport: Viewport },
   queries: {
     file: {
@@ -563,8 +562,6 @@ const OpenFileNoDeps = Html.component({
           return $.run(keepWrap(!wrapOf($.model, $.reads.viewport.shell === "phone")));
         case "pin":
           return $.emit(OpenFileEvents.ToggledPin());
-        case "tree":
-          return $.emit(OpenFileEvents.AskedTree());
         case "keys":
           return $.emit(OpenFileEvents.AskedKeys());
         case "restart": {
@@ -741,7 +738,6 @@ const OpenFileNoDeps = Html.component({
           {
             unsaved,
             readOnly: kind === "large",
-            back: [h.slots.back],
             onClose: OpenFileMessage.ClickedClose(),
             actions: [
               (kind === "text" || kind === "large") && model.size !== null

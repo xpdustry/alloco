@@ -69,7 +69,7 @@ const { definition: StopManagingFileConfirm } = makeConfirmAction({
   done: ({ file }) => `Stopped managing ${file.target}`,
 });
 
-const ManagedEvents = UiSchema.TaggedEnum({ Closed: {}, ToggledPin: {}, AskedTree: {} });
+const ManagedEvents = UiSchema.TaggedEnum({ Closed: {}, ToggledPin: {} });
 
 const keepsOnDisk = "Alloco fills in this file's variables and";
 
@@ -142,7 +142,6 @@ const phoneEntriesOf = (
       icon: pinned ? "pinOff" : "pin",
       separated: true,
     },
-    { value: "tree", label: "Show file tree", icon: "tree" },
   ];
 };
 
@@ -236,7 +235,6 @@ export const ManagedFileView = Html.component({
   }),
   message: ManagedMessage,
   events: ManagedEvents,
-  slots: ["back"],
   reads: { viewport: Viewport },
   queries: {
     volumes: {
@@ -290,8 +288,6 @@ export const ManagedFileView = Html.component({
         }
         case "pin":
           return $.emit(ManagedEvents.ToggledPin());
-        case "tree":
-          return $.emit(ManagedEvents.AskedTree());
         case "remove":
           return $.evolve({ asking: "remove" });
         default:
@@ -342,7 +338,6 @@ export const ManagedFileView = Html.component({
           h,
           { path: target, phone, up, artwork },
           {
-            back: [h.slots.back],
             onClose: ManagedMessage.ClickedClose(),
             actions: [
               PinToggleButton(h, pinned, ManagedMessage.PickedAction({ action: "pin" })),
