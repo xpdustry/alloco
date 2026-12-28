@@ -304,7 +304,6 @@ const fill = async (page: Page) => {
 };
 
 const FILTERED: Readonly<Record<string, (node: WorkerNode) => string>> = {
-  "Filter projects and servers": (node) => node.orgPath,
   "Filter by name or status": (node) => node.projectPath,
   "Search volumes": (node) => `${node.projectPath}/volumes`,
   "Search recipes": () => "/recipes",
@@ -339,7 +338,7 @@ for (const [search, pathOf] of Object.entries(FILTERED)) {
   });
 }
 
-for (const [search, pathOf] of Object.entries(FILTERED).slice(0, 2)) {
+for (const [search, pathOf] of Object.entries(FILTERED).slice(0, 1)) {
   test(`holds still as a state empties “${search}”`, { tag: "@mobile" }, async ({ page, node }) => {
     await patchJson<{ units: Array<Schemas["Unit"]> }>(page, "**/v1/projects/*/units", (json) => {
       json.units = json.units.filter(({ observedState }) => observedState === "running");

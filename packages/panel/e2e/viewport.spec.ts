@@ -133,10 +133,10 @@ test("puts the dock out of reach while typing, and hands Jump its focus back @ph
   page,
   node,
 }) => {
-  await page.goto(node.orgPath);
+  await page.goto(node.projectPath);
   const dock = page.getByRole("navigation", { name: "Main", exact: true });
   const jump = dock.getByRole("button", { name: "Jump to server" });
-  await page.getByRole("textbox", { name: "Filter projects and servers" }).focus();
+  await page.getByRole("textbox", { name: "Filter by name or status" }).focus();
   const at = await boxOf(dock.getByRole("link", { name: "Recipes" }));
   await setSimulatedKeyboard(page, KEYBOARD);
   await expect(dock).toBeHidden();

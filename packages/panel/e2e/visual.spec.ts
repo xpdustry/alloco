@@ -1,13 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { expectCompactTarget } from "./compact.ts";
-import {
-  boxOf,
-  holdRoute,
-  isCompactViewport,
-  patchJson,
-  setSimulatedKeyboardHeight,
-} from "./harness.ts";
+import { boxOf, isCompactViewport, patchJson, setSimulatedKeyboardHeight } from "./harness.ts";
 import {
   assertCleanLayout,
   assertSurfaceConsistency,
@@ -119,8 +113,6 @@ test("keeps Fleet links, meter fills and selected views visible in forced colour
   const view = page.getByRole("group", { name: "Project view" });
   const active = view.getByRole("button", { pressed: true });
   const inactive = view.getByRole("button", { pressed: false });
-  await page.keyboard.press("/");
-  await expect(page.locator("[data-quick-filter]")).toHaveCSS("outline-style", "solid");
   await active.focus();
   await expect(active).toHaveCSS("outline-style", "solid");
   const background = await inactive.evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -173,7 +165,7 @@ test("keeps local filters steady and clear targets separate @mobile", async ({
   isMobile,
 }) => {
   if (!isMobile) {
-    await checkQuickFilter(page, node.orgPath);
+    await checkQuickFilter(page, node.projectPath);
     return;
   }
 
@@ -181,9 +173,7 @@ test("keeps local filters steady and clear targets separate @mobile", async ({
   await page.goto(node.orgPath);
   await waitUntilSettled(page);
   const picker = page.getByRole("group", { name: "Project view" });
-  const filter = page.locator("[data-quick-filter]");
   const menu = page.getByRole("button", { name: /Filter by state/u });
-  await expect(filter).toHaveCSS("height", "32px");
   await expect(menu).toHaveCSS("height", "32px");
   const resting = await boxOf(picker);
   await menu.click();
@@ -569,29 +559,6 @@ test("lays out narrow volume details, aligns policy and copy targets, and expand
   await expect(row.getByRole("link", { name: server })).toBeVisible();
   await expect(copyPath).toBeVisible();
   await expect(row.getByRole("button", { name: "Copy volume name" })).toBeVisible();
-});
-
-test("keeps what was typed when project pins change in another tab @phone", async ({
-  page,
-  node,
-}) => {
-  const connect = await holdRoute(page, "**/v1/events?**");
-  const pin = (pinned: boolean) =>
-    node.call("PUT", "/v1/me/pins", { pin: { projectId: node.project }, pinned });
-  await page.goto("/");
-  const filter = page.getByRole("textbox", { name: "Filter projects and servers" });
-  await filter.fill("pap");
-  try {
-    await pin(true);
-    const answered = page.waitForResponse("**/v1/me");
-    connect();
-    await answered;
-    await waitUntilSettled(page);
-    await expect(filter).toHaveValue("pap");
-    await expect(filter).toBeFocused();
-  } finally {
-    await pin(false);
-  }
 });
 
 test("aligns budget controls, centres ticks, preserves Unlimited precision, and resists scroll drags @phone", async ({

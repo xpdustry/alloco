@@ -98,24 +98,6 @@ test("signs in for a short while without Remember me, and keeps that choice @mob
   await expect(page.getByRole("checkbox", { name: "Remember me" })).not.toBeChecked();
 });
 
-test("filters projects and opens a matching server from Home", async ({ page }) => {
-  await openHome(page);
-  const main = page.getByRole("main");
-  const filter = main.getByRole("textbox", { name: "Filter projects and servers" });
-  const project = main.getByRole("link", { name: "survival", exact: true });
-  await expect(project).toBeVisible();
-  await page.keyboard.press("/");
-  await expect(filter).toBeFocused();
-  await filter.fill("no-matching-project-or-server");
-  await expect(main.getByText(/No projects or servers match/u)).toBeVisible();
-  await filter.press("Escape");
-  await expect(project).toBeVisible();
-  await filter.fill("PAPER");
-  await expect(main.getByRole("link", { name: /^paper(?:, | )/u })).toBeVisible();
-  await filter.press("Enter");
-  await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
-});
-
 test("keeps one dock from Fleet to a server, and steps aside for the command bar @phone", async ({
   page,
 }) => {

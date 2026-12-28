@@ -17,22 +17,8 @@ import { ProjectCount, ProjectReadings } from "./ProjectReadings.ts";
 export interface ProjectOptions {
   readonly shown: Shown;
   readonly orgId: Ids.OrgId;
-  readonly needle: string;
   readonly pinned: boolean;
 }
-
-export const Highlight = <M>(h: Html.H<M>, text: string, needle: string) => {
-  const at = needle === "" ? -1 : text.toLowerCase().indexOf(needle);
-  return at < 0
-    ? [text]
-    : [
-        text.slice(0, at),
-        h.mark
-          .class("rounded-xs bg-primary/30 text-foreground")
-          .children(text.slice(at, at + needle.length)),
-        text.slice(at + needle.length),
-      ];
-};
 
 export const SEGMENT: Readonly<Record<Tone, string>> = {
   ok: "bg-success-foreground/75",
@@ -116,7 +102,7 @@ const tileBody = <M>(h: Html.H<M>, options: ProjectOptions) => {
 };
 
 export const ProjectCard = <M>(h: Html.H<M>, options: ProjectOptions) => {
-  const { shown, orgId, needle, pinned } = options;
+  const { shown, orgId, pinned } = options;
   const { project, units } = shown.summary;
   const tone = attentionTone(units);
   return Card(
@@ -138,7 +124,7 @@ export const ProjectCard = <M>(h: Html.H<M>, options: ProjectOptions) => {
           .class(
             "flex min-w-0 flex-1 text-base font-semibold tracking-heading outline-none after:absolute after:inset-0 after:z-1 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
           )
-          .children(h.span.class("min-w-0 truncate").children(Highlight(h, project.name, needle))),
+          .children(h.span.class("min-w-0 truncate").children(project.name)),
         pinned ? PinnedIcon(h) : null,
         ProjectCount(h, {
           key: `count-${shown.summary.project.id}`,
@@ -151,7 +137,7 @@ export const ProjectCard = <M>(h: Html.H<M>, options: ProjectOptions) => {
 };
 
 const ProjectRow = <M>(h: Html.H<M>, options: ProjectOptions) => {
-  const { shown, orgId, needle, pinned } = options;
+  const { shown, orgId, pinned } = options;
   const { summary } = shown;
   const { project, units } = summary;
   const tone = attentionTone(units);
@@ -174,7 +160,7 @@ const ProjectRow = <M>(h: Html.H<M>, options: ProjectOptions) => {
             .class(
               "min-w-0 truncate text-sm font-semibold tracking-heading outline-none after:absolute after:inset-y-1 after:right-12 after:left-2 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring",
             )
-            .children(Highlight(h, project.name, needle)),
+            .children(project.name),
           pinned ? PinnedIcon(h) : null,
         ),
         h.div
