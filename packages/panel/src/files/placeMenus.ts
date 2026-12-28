@@ -90,9 +90,9 @@ export const PlaceMenu = (
             ...(at === 0 ? { heading: "Volumes" } : {}),
             value: target,
             label: target,
-            note: volumeName,
+            note: readOnly ? `${volumeName}, read-only` : volumeName,
             ...fullness(usages.get(volumeId)),
-            icon: readOnly ? "lock" : "storage",
+            icon: "storage",
             current: file === null && target === folder,
           })),
           ...GROUPS.flatMap(({ heading, icon, holds }) =>
