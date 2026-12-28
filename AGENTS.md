@@ -51,3 +51,11 @@ CI picks the suites a PR needs in `.github/scripts/plan-ci.mjs`.
 - Fakes are not proof. Try runtime, quota and network changes on a real Linux VM, and panel changes in a browser, with screenshots.
 - Comment only what code cannot say: a limit of the kernel, SQLite, a protocol or another outside tool, a public API description, or an issue link.
 - Write plain, direct English: "does not have", not "holds no". An error says what failed and what to do next, one idea per sentence.
+
+## Naming & services
+
+- Name each server module after its domain or primary export, using plural nouns for collections and omitting `Service` (`Backups.ts`, `Units.ts`, `People.ts`). `Test*.ts` and `Fake*.ts` harnesses are exempt.
+- Use `Context.Service` only for shared state, scoped lifetimes, one-time startup work, or replaceable ports (tag `"alloco/<domain>/<ClassName>"`). Infer `Shape` from `make` on single-implementation services; write an explicit `interface Shape` when there is a second implementation (including a disabled/no-op one) or a type invariant inference would lose.
+- Stateless domain logic is a plain Effect module: top-level functions, or an `Effect.gen` factory yielded once per handler group (do not wrap functions in `Effect.succeed({...})`).
+- Role suffixes: `<Domain>Steps.ts` for durable `OperationRunner` handlers in `StepRegistry.ts`, `<Domain>Rows.ts` for SQLite queries (`store/Rows.ts` is the generic decoder), `<Domain>Layer.ts` for layer wiring, and `*Guard.ts` for admission or safety checks. Keep `Machine.define` tables paired with their owner and `*.model.test.ts`.
+- Server code calls a server a `Unit` and a user a `Person` / `People` (never `Server*` or `User*`). Alias colliding `@alloco/contract` namespaces `as Wire`. Check `oxlint/` path rules and `packages/labs/` imports when moving or renaming server files.
