@@ -7,6 +7,8 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as EffectLogger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
@@ -28,11 +30,12 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
-import { CaddySync } from "./CaddySync.ts";
+import { CaddySync, layer as syncLayer } from "./CaddySync.ts";
 import { GatewayCertificates } from "./Certificates.ts";
 import { Domains } from "./DomainService.ts";
 import * as FakeCaddy from "./FakeCaddy.ts";
 import { stateOf } from "./GatewayStatus.ts";
+import * as RouteSignal from "./RouteSignal.ts";
 import * as TestCloudflare from "./TestCloudflare.ts";
 
 const {
@@ -1668,6 +1671,42 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           const routes = yield* lastRoutes;
           assert.deepStrictEqual(hostsOf(routes.at(-1)), ["play.example.com"]);
         }).pipe(TestStore.boot(stack(directory, dns, { offline: true })));
+      }),
+    );
+
+    it.effect("warns about a failed Cloudflare refresh without marking the gateway down", () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const warnings: Array<unknown> = [];
+        const capture = EffectLogger.make(({ message }) => {
+          warnings.push(Array.isArray(message) ? message[0] : message);
+        });
+        const gateway = syncLayer({
+          panelPort: PANEL_PORT,
+          adminSocket: "/run/caddy.sock",
+          checkEvery: null,
+        }).pipe(
+          Layer.provideMerge(RouteSignal.layer),
+          Layer.provideMerge(FakeCaddy.layer()),
+          Layer.provide(TestCloudflare.layer({})),
+          Layer.provideMerge(TestCatalog.zone(directory, {})),
+        );
+        yield* Effect.gen(function* () {
+          const sync = yield* CaddySync;
+          yield* (yield* FakeCaddy.FakeCaddyControl).nextAttempt;
+          yield* sync.reconcileNow;
+          yield* sync.forget;
+          warnings.length = 0;
+          yield* TestClock.adjust("12 hours");
+          assert.include(warnings, "Cloudflare ranges could not be refreshed");
+          const status = yield* sync.resync;
+          assert.strictEqual(stateOf(status), "synced");
+          assert.isNull(status.lastError);
+          assert.strictEqual(status.failures, 0);
+        }).pipe(
+          TestStore.boot(gateway),
+          Effect.provideService(EffectLogger.CurrentLoggers, new Set([capture])),
+        );
       }),
     );
 

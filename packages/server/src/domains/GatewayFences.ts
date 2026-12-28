@@ -49,14 +49,14 @@ const countOf = (fences: ReadonlyArray<FenceRow>) => ({
 });
 
 interface GatewayFencesDependencies {
-  readonly gateways: GatewayStatusStore["gateways"];
-  readonly lastRead: GatewayStatusStore["lastRead"];
+  readonly stale: GatewayStatusStore["stale"];
+  readonly takeRead: GatewayStatusStore["takeRead"];
   readonly state: GatewayStatusStore["state"];
 }
 
 export const makeGatewayFences = Effect.fnUntraced(function* ({
-  gateways,
-  lastRead,
+  stale,
+  takeRead,
   state,
 }: GatewayFencesDependencies) {
   const commits = yield* CommitCoordinator;
@@ -65,7 +65,7 @@ export const makeGatewayFences = Effect.fnUntraced(function* ({
    * Deletes fences matching the exact revision read, preserving any fence bumped by a newer drop,
    * and all of them once `gateway` restarted: what it ran says nothing of what runs now.
    */
-  const unfence = (fences: ReadonlyArray<FenceRow>, gateway: number) =>
+  const unfence = (fences: ReadonlyArray<FenceRow>) =>
     commits
       .commit(
         WriteSql.use((sql) =>
@@ -78,9 +78,9 @@ export const makeGatewayFences = Effect.fnUntraced(function* ({
             { concurrency: 1, discard: true },
           ),
         ).pipe(
-          Effect.andThen(Ref.get(gateways)),
+          Effect.andThen(stale),
           Effect.filterOrFail(
-            (now) => now === gateway,
+            (replaced) => !replaced,
             () => CaddyError.make({ operation: "read", detail: "the gateway restarted since" }),
           ),
           Effect.as({ result: true }),
@@ -93,13 +93,12 @@ export const makeGatewayFences = Effect.fnUntraced(function* ({
       );
 
   const liftFences = Effect.fn("CaddySync.liftFences")(function* (snapshot: Snapshot) {
-    const gateway = yield* Ref.get(gateways);
-    const read = yield* Ref.getAndSet(lastRead, Option.none());
+    const read = yield* takeRead;
     const lifting = Option.match(read, {
       onNone: (): ReadonlyArray<FenceRow> => [],
       onSome: (running) => lifted(snapshot.fences, snapshot.revision, running),
     });
-    const done = lifting.length > 0 && (yield* unfence(lifting, gateway));
+    const done = lifting.length > 0 && (yield* unfence(lifting));
     const left = done
       ? Arr.filter(snapshot.fences, (fence) => !lifting.includes(fence))
       : snapshot.fences;

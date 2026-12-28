@@ -13,6 +13,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
 import { type CaddyFailure, CaddyError } from "./DomainErrors.ts";
+import * as Release from "./GatewayRelease.ts";
 import * as GatewaySettings from "./GatewaySettings.ts";
 import { scrub, type GatewayStatusStore } from "./GatewayStatus.ts";
 
@@ -41,6 +42,7 @@ interface Recovered {
 interface CaddyLoadsDependencies {
   readonly installation: string;
   readonly proxyToken: Redacted.Redacted<string>;
+  readonly trackLoad: GatewayStatusStore["trackLoad"];
   readonly lastRead: GatewayStatusStore["lastRead"];
   readonly observe: GatewayStatusStore["observe"];
 }
@@ -48,6 +50,7 @@ interface CaddyLoadsDependencies {
 export const makeCaddyLoads = Effect.fnUntraced(function* ({
   installation,
   proxyToken,
+  trackLoad,
   lastRead,
   observe,
 }: CaddyLoadsDependencies) {
@@ -55,6 +58,7 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
   const keyRing = yield* KeyRing;
   const commits = yield* CommitCoordinator;
   const caddy = yield* Caddy;
+  const send = (config: Redacted.Redacted<string>) => trackLoad(caddy.load(config));
 
   /** The overlaid config Caddy last refused, skipped for `REFUSED_RETRY` or until `resync` clears it. */
   const refusedOverlay = yield* Ref.make<
@@ -160,16 +164,6 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
     message: error._tag === "CaddyOffline" ? error.message : error.detail,
   });
 
-  /** Loads `config`. Unless Caddy refuses it, what Caddy runs is unknown until it is read again. */
-  const send = (config: Redacted.Redacted<string>) =>
-    Effect.result(caddy.load(config)).pipe(
-      Effect.tap((result) =>
-        Result.isFailure(result) && result.failure._tag === "CaddyRejected"
-          ? Effect.void
-          : Ref.set(lastRead, Option.none()),
-      ),
-    );
-
   /**
    * Caddy reuses a log file's open writer across a config reload, with the rotation it was opened
    * with, so a changed rotation takes effect only once a load has left the file out. When the config
@@ -183,7 +177,7 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
     config: GatewayConfig.Rendered,
     secretValues: ReadonlyArray<string>,
   ) {
-    const read = yield* Ref.get(lastRead);
+    const read = yield* lastRead;
     const held = Option.getOrNull(Option.flatMap(read, Option.fromNullishOr));
     if (held === null) return;
     const desired = Redacted.value(config.json);
@@ -194,15 +188,14 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
     const prior = yield* Ref.get(released);
     const hash = Option.isSome(prior) ? prior.value.hash : GatewayConfig.hashOf(held);
     const stepHash = GatewayConfig.hashOf(step);
+    if (hash === undefined || stepHash === undefined) return;
     const saved = yield* Effect.result(
       setReleased(
-        hash === undefined || stepHash === undefined
-          ? Option.none()
-          : Option.some({
-              hash,
-              config: Option.isSome(prior) ? prior.value.config : Redacted.make(held),
-              step: stepHash,
-            }),
+        Option.some({
+          hash,
+          config: Option.isSome(prior) ? prior.value.config : Redacted.make(held),
+          step: stepHash,
+        }),
       ),
     );
     if (Result.isFailure(saved)) {
@@ -232,27 +225,34 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
   ) {
     const held = yield* Ref.get(released);
     if (Option.isNone(held)) return Result.succeed(undefined);
+    const rollback = Release.next(Release.saved(held.value), { _tag: "Refused", at: 0 });
+    if (rollback._tag !== "rollback") return Result.succeed(undefined);
     const result = yield* send(held.value.config);
-    // Caddy may have run the load whose reply was lost: what it runs says whether the logs are back.
-    const back =
-      Result.isSuccess(result) ||
-      (yield* Effect.result(observe).pipe(Effect.map(Result.getOrUndefined))) === held.value.hash;
-    if (back) {
-      yield* dropReleased();
-      yield* Effect.logWarning("gateway log files put back: Caddy refused the new config", {
-        detail: refusal,
-      });
-      return Result.succeed(undefined);
+    const after = Result.isSuccess(result)
+      ? Release.next(rollback, { _tag: "Restored", at: 0 })
+      : yield* Effect.result(observe).pipe(
+          Effect.map((seen) =>
+            Result.isFailure(seen)
+              ? rollback
+              : Release.next(rollback, { _tag: "Seen", running: seen.success, at: 0 }),
+          ),
+        );
+    if (Result.isFailure(result) && after._tag !== "clear") {
+      const detail = scrub(describe(result.failure).message, secretValues);
+      return Result.fail(
+        result.failure._tag === "CaddyOffline"
+          ? result.failure
+          : CaddyError.make({
+              operation: "load",
+              detail: `Caddy refused the config (${refusal}), and the log files it let go could not be put back: ${detail}`,
+            }),
+      );
     }
-    const detail = scrub(describe(result.failure).message, secretValues);
-    return Result.fail(
-      result.failure._tag === "CaddyOffline"
-        ? result.failure
-        : CaddyError.make({
-            operation: "load",
-            detail: `Caddy refused the config (${refusal}), and the log files it let go could not be put back: ${detail}`,
-          }),
-    );
+    yield* dropReleased();
+    yield* Effect.logWarning("gateway log files put back: Caddy refused the new config", {
+      detail: refusal,
+    });
+    return Result.succeed(undefined);
   });
 
   /**
@@ -261,7 +261,13 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
    */
   const settleReleased = Effect.fn("CaddySync.settleReleased")(function* (running: string | null) {
     const was = yield* Ref.get(released);
-    yield* dropReleased(Option.filter(was, (release) => release.step === running));
+    yield* dropReleased(
+      Option.filter(
+        was,
+        (release) =>
+          Release.next(Release.saved(release), { _tag: "Seen", running, at: 0 })._tag === "saved",
+      ),
+    );
   });
 
   /** Brings Caddy to `config`, unless it already runs it. */
@@ -307,7 +313,7 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
     running: string | null,
     secretValues: ReadonlyArray<string>,
   ) {
-    const read = yield* Ref.get(lastRead);
+    const read = yield* lastRead;
     const held = Option.getOrNull(Option.flatMap(read, Option.fromNullishOr));
     if (
       held === null ||

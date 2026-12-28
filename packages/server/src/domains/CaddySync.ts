@@ -114,7 +114,10 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
   const {
-    gateways,
+    runPass,
+    takeRead,
+    stale,
+    trackLoad,
     lastRead,
     state,
     observe,
@@ -124,7 +127,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     forget,
     claimRestart,
   } = yield* makeGatewayStatus;
-  const { liftFences } = yield* makeGatewayFences({ gateways, lastRead, state });
+  const { liftFences } = yield* makeGatewayFences({ stale, takeRead, state });
   const installation = yield* installationId;
   const proxyToken = options.proxyToken ?? Redacted.make(Crypto.randomBase64Url(32));
   const { readSnapshot, desiredOf } = yield* makeGatewaySnapshots({
@@ -135,6 +138,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const { describe, settleReleased, tryBare, tryOverlay, forgetRefusals } = yield* makeCaddyLoads({
     installation,
     proxyToken,
+    trackLoad,
     lastRead,
     observe,
   });
@@ -241,7 +245,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       yield* settled(wanted, waiting);
       return yield* fail(before.failure);
     }
-    const read = yield* Effect.map(Ref.get(lastRead), Option.getOrNull);
+    const read = yield* Effect.map(lastRead, Option.getOrNull);
     const owner = Identity.whose(installation, { config: read });
     // A config no marker proves this installation's is configured over, as an empty one is: say
     // what was seen, once, since it may be somebody's.
@@ -300,14 +304,16 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   });
 
   const pass: Effect.Effect<Outcome> = Effect.gen(function* () {
-    yield* Ref.set(lastRead, Option.none());
     const snapshot = yield* readSnapshot;
     const { desired, secrets: secretValues } = yield* desiredOf(snapshot);
     const overlay = yield* readOverlay;
     const outcome = yield* converge(snapshot.revision, desired, overlay, secretValues);
     yield* liftFences(snapshot);
     return outcome;
-  }).pipe(Effect.catch((error) => Effect.as(recordError(error, [], true), "transient" as const)));
+  }).pipe(
+    Effect.catch((error) => Effect.as(recordError(error, [], true), "transient" as const)),
+    runPass,
+  );
 
   /** Coalesces concurrent callers so the last arrival runs one trailing pass under the mutex. */
   const reconcileWith = (force: boolean): Effect.Effect<Outcome> =>
@@ -368,7 +374,11 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   if (options.cloudflareEvery !== null) {
     const every = options.cloudflareEvery ?? Duration.hours(12);
     yield* refreshCloudflare.pipe(
-      Effect.catch((error) => recordError(error, [], false)),
+      Effect.catch((error) =>
+        Effect.logWarning("Cloudflare ranges could not be refreshed", {
+          detail: error._tag === "CloudflareFetchError" ? error.detail : error._tag,
+        }),
+      ),
       Effect.withSpan("CaddySync.refreshCloudflare", { root: true }),
       Effect.andThen(Effect.sleep(every)),
       Loops.forever,

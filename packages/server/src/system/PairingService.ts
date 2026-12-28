@@ -12,6 +12,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 
+import { next, type State } from "./PairingLifecycle.ts";
 import { PairingInvalid, PairingsFull } from "./SystemErrors.ts";
 
 interface Shape {
@@ -39,8 +40,6 @@ interface Shape {
 export class Pairings extends Context.Service<Pairings, Shape>()("alloco/system/Pairings") {}
 
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
-/** An approval near the deadline still leaves the CLI this long to collect. */
-const CLAIM_GRACE_MS = 60 * 1000;
 export const MAX_PER_ADDRESS = 10;
 export const MAX_PAIRINGS = 100;
 
@@ -49,19 +48,13 @@ const CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
 const CODE_LENGTH = 8;
 const POLL_KEY_BYTES = 32;
 
-type State =
-  | { readonly _tag: "pending" }
-  | { readonly _tag: "minting" }
-  | { readonly _tag: "denied" }
-  | { readonly _tag: "approved"; readonly created: Redacted.Redacted<Access.AgentTokenCreated> };
-
 interface Pairing {
   readonly code: string;
   readonly name: string;
   readonly address: string;
   readonly requestedAt: number;
-  expiresAt: number;
   state: State;
+  created?: Redacted.Redacted<Access.AgentTokenCreated>;
 }
 
 const lettersOf = (code: string) => code.toUpperCase().replaceAll(/[^A-Z]/gu, "");
@@ -74,18 +67,29 @@ const make = () => {
 
   const live = Effect.map(Clock.currentTimeMillis, (now) => {
     for (const [key, pairing] of pairings) {
-      // Approval reserves this entry until the transaction settles. A concurrent poll
-      // must not drop the only place that can deliver the minted credential.
-      if (pairing.state._tag !== "minting" && pairing.expiresAt <= now) pairings.delete(key);
+      if (next(pairing.state, { _tag: "Expire", at: now })._tag === "closed") {
+        pairings.delete(key);
+      }
     }
     return now;
   });
 
-  const waiting = Effect.fn("Pairings.waiting")(function* (code: string) {
-    yield* live;
+  const waiting = Effect.fn("Pairings.waiting")(function* (
+    code: string,
+    action?: "Approve" | "Deny",
+  ) {
+    const at = yield* live;
     const letters = lettersOf(code);
     for (const pairing of pairings.values()) {
-      if (pairing.code === letters && pairing.state._tag === "pending") return pairing;
+      if (pairing.code !== letters) continue;
+      if (action === undefined) {
+        if (pairing.state._tag === "pending") return pairing;
+        break;
+      }
+      const state = next(pairing.state, { _tag: action, at });
+      if (state === pairing.state) break;
+      pairing.state = state;
+      return pairing;
     }
     return yield* PairingInvalid.make({});
   });
@@ -107,7 +111,7 @@ const make = () => {
           ? Array.from(pairings.values())
           : [];
     if (blocking.length > 0) {
-      const freeAt = Math.min(...blocking.map((each) => each.expiresAt));
+      const freeAt = Math.min(...blocking.map((each) => each.state.expiresAt));
       return yield* PairingsFull.make({
         retryAfterSeconds: Math.max(1, Math.ceil((freeAt - now) / 1000)),
       });
@@ -118,14 +122,13 @@ const make = () => {
       name,
       address,
       requestedAt: now,
-      expiresAt: now + PAIRING_TTL_MS,
-      state: { _tag: "pending" },
+      state: { _tag: "pending", expiresAt: now + PAIRING_TTL_MS },
     };
     pairings.set(Crypto.sha256Hex(pollKey), pairing);
     return {
       code: shown(pairing.code),
       pollKey,
-      expiresAt: DateTime.makeUnsafe(pairing.expiresAt),
+      expiresAt: DateTime.makeUnsafe(pairing.state.expiresAt),
     };
   });
 
@@ -134,45 +137,38 @@ const make = () => {
       name: pairing.name,
       address: pairing.address === "unknown" ? null : pairing.address,
       requestedAt: DateTime.makeUnsafe(pairing.requestedAt),
-      expiresAt: DateTime.makeUnsafe(pairing.expiresAt),
+      expiresAt: DateTime.makeUnsafe(pairing.state.expiresAt),
     }));
 
   // Uninterruptible: a browser that leaves mid-mint must not strand a token whose secret is lost.
   const approve: Shape["approve"] = (code, mint) =>
     Effect.uninterruptible(
       Effect.gen(function* () {
-        const pairing = yield* waiting(code);
-        pairing.state = { _tag: "minting" };
-        const created = yield* mint.pipe(
-          Effect.onExit((exit) =>
-            Effect.sync(() => {
-              if (Exit.isFailure(exit)) pairing.state = { _tag: "pending" };
-            }),
-          ),
-        );
-        const now = yield* Clock.currentTimeMillis;
-        pairing.expiresAt = Math.max(pairing.expiresAt, now + CLAIM_GRACE_MS);
-        pairing.state = { _tag: "approved", created: Redacted.make(created) };
-        return created.token;
+        const pairing = yield* waiting(code, "Approve");
+        const result = yield* Effect.exit(mint);
+        const at = yield* Clock.currentTimeMillis;
+        if (Exit.isSuccess(result)) pairing.created = Redacted.make(result.value);
+        pairing.state = next(pairing.state, {
+          _tag: Exit.isFailure(result) ? "Failed" : "Minted",
+          at,
+        });
+        return (yield* result).token;
       }),
     );
 
-  const deny: Shape["deny"] = (code) =>
-    Effect.map(waiting(code), (pairing) => {
-      pairing.state = { _tag: "denied" };
-    });
+  const deny: Shape["deny"] = (code) => Effect.asVoid(waiting(code, "Deny"));
 
   const claim: Shape["claim"] = Effect.fn("Pairings.claim")(function* (pollKey) {
-    yield* live;
+    const at = yield* live;
     const key = Crypto.sha256Hex(Redacted.value(pollKey));
     const pairing = pairings.get(key);
     if (pairing === undefined) return yield* PairingInvalid.make({});
     const { state } = pairing;
-    if (state._tag === "pending" || state._tag === "minting") return { status: "pending" };
+    if (next(state, { _tag: "Poll", at })._tag !== "closed") return { status: "pending" };
     pairings.delete(key);
-    return state._tag === "denied"
-      ? { status: "denied" }
-      : { status: "approved", created: Redacted.value(state.created) };
+    return state._tag === "approved" && pairing.created !== undefined
+      ? { status: "approved", created: Redacted.value(pairing.created) }
+      : { status: "denied" };
   });
 
   return Pairings.of({ start, preview, approve, deny, claim });

@@ -5,6 +5,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Scheduler from "effect/Scheduler";
 
 import { Caddy } from "./Caddy.ts";
@@ -26,7 +27,7 @@ it.effect("reads again what a restart overtook, whenever it comes during the rea
         certificate: () => Effect.succeed({ state: "pending" }),
       });
       const status = yield* makeGatewayStatus.pipe(Effect.provideService(Caddy, caddy));
-      const reading = yield* Effect.forkChild(status.observe);
+      const reading = yield* Effect.forkChild(status.runPass(Effect.result(status.observe)));
       yield* Effect.forEach(
         Arr.makeBy(yields, () => Effect.yieldNow),
         (one) => one,
@@ -38,8 +39,9 @@ it.effect("reads again what a restart overtook, whenever it comes during the rea
       running = NEW;
       yield* status.forget;
       const answer = yield* Fiber.join(reading);
-      answers.add(answer);
-      const last = yield* Ref.get(status.lastRead);
+      assert.isTrue(Result.isSuccess(answer));
+      answers.add(Result.getOrThrow(answer));
+      const last = yield* status.lastRead;
       const read = Option.getOrNull(last);
       const { appliedHash } = yield* Ref.get(status.state);
       const label = `after ${yields} yields`;

@@ -615,10 +615,8 @@ const goBack = Effect.fn("Updater.goBack")(function* (run: Run, marker: Marker) 
   return yield* end(back, marker);
 }, failedAs("rollback"));
 
-/** From wherever the marker says the update is, to its end. */
+/** Tries the candidate while rollback is still possible. */
 const goOn = Effect.fn("Updater.goOn")(function* (run: Run, marker: Marker) {
-  if (marker.boots === "previous") return yield* goBack(run, marker);
-  if (yield* UpdateRecord.isAccepted(run.dataDir, marker)) return yield* end(run, marker);
   let current = marker;
   const failure = yield* Effect.gen(function* () {
     if (current.copies === null) current = yield* handOver(run, current);
@@ -666,20 +664,24 @@ export const resume = Effect.fn("Updater.resume")(function* (
     yield* UpdateRecord.readLast(dataDir);
     return yield* refuseRun(`Nothing to resume: ${dataDir} has no update under way.`);
   }
-  if (
-    options.back === true &&
-    marker.value.boots === "candidate" &&
-    (yield* UpdateRecord.isAccepted(dataDir, marker.value))
-  ) {
+  const next = yield* UpdateRecord.direction(dataDir, marker.value, options.back === true);
+  if (options.back === true && next === "accepted") {
     return yield* refuseRun(
       `${marker.value.to.version} was accepted, so nothing can go back. Finish the update with \`alloco update resume\`.`,
     );
   }
-  const isBack = options.back === true || marker.value.boots === "previous";
-  const failure = marker.value.failure ?? (isBack ? "Someone went back by hand." : null);
+  const failure =
+    marker.value.failure ?? (next === "previous" ? "Someone went back by hand." : null);
   // Written anew in any case: the run that wrote it may have ended before the disk confirmed it.
-  const boots = isBack ? "previous" : "candidate";
+  const boots = next === "accepted" ? "candidate" : next;
   const run = yield* runOf(options);
   const again = yield* mark(run, { ...marker.value, boots, failure });
-  return yield* goOn(run, again);
+  switch (next) {
+    case "previous":
+      return yield* goBack(run, again);
+    case "accepted":
+      return yield* end(run, again);
+    case "candidate":
+      return yield* goOn(run, again);
+  }
 }, Effect.scoped);

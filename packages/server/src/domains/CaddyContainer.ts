@@ -42,6 +42,9 @@ import { GatewayRuntimeFailed } from "./DomainErrors.ts";
 import * as Identity from "./DomainIdentity.ts";
 import * as Limits from "./GatewayLimits.ts";
 import * as GatewayPorts from "./GatewayPorts.ts";
+import * as Restarts from "./GatewayRestarts.ts";
+
+export { MAX_ADMIN_RESTARTS } from "./GatewayRestarts.ts";
 
 interface Observation {
   readonly container: System.GatewayContainer;
@@ -196,29 +199,6 @@ const HEAL_RETRY = Schedule.exponential(Duration.seconds(1)).pipe(
 );
 
 const RECHECK_EVERY = Duration.seconds(30);
-/** Threshold before restarting a running gateway whose admin socket is unresponsive. */
-const UNRESPONSIVE_AFTER = Duration.minutes(2);
-/** Restarts in a row for one silence; each waits twice as long as the last before it. */
-export const MAX_ADMIN_RESTARTS = 3;
-/**
- * How long the admin socket must answer every pass before restarts rearm: a Caddy that answers
- * briefly after each restart, then goes deaf again, would otherwise be restarted forever.
- */
-const RECOVERED_AFTER = Duration.minutes(15);
-
-interface AdminRestarts {
-  /** Restarts made since the admin socket last answered for `RECOVERED_AFTER`. */
-  readonly inRow: number;
-  /** When alloco stopped restarting after `MAX_ADMIN_RESTARTS`. */
-  readonly heldSince: number | null;
-}
-
-const ARMED: AdminRestarts = { inRow: 0, heldSince: null };
-
-/** Silence to wait out after the `inRow`-th restart before the next one: 2, 4, 8 minutes. */
-const restartWait = (inRow: number) =>
-  Duration.times(UNRESPONSIVE_AFTER, 2 ** Math.max(inRow - 1, 0));
-
 const WATCHED = ["start", "die", "destroy"];
 
 const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
@@ -234,9 +214,9 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   /** What only runs while holding `changing`. */
   type Changing<S> = Lease.Locked<typeof LockOrder.Locks.gatewayRuntime, void, S>;
   const lastRestart = yield* Ref.make<System.GatewayRestart | null>(null);
-  const adminRestarts = yield* Ref.make(ARMED);
-  const heldSince = Effect.map(Ref.get(adminRestarts), ({ heldSince: held }) =>
-    held === null ? null : DateTime.makeUnsafe(held),
+  const adminRestarts = yield* Ref.make<Restarts.Budget>(Restarts.armed);
+  const heldSince = Effect.map(Ref.get(adminRestarts), (budget) =>
+    budget._tag === "held" ? DateTime.makeUnsafe(budget.since) : null,
   );
 
   /** Filters gateway containers through `Identity.whose` so foreign installations are never touched. */
@@ -440,6 +420,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     lease: Changing<S>,
     id: ContainerId,
     unreachableSince: number,
+    attempt: Extract<Restarts.Budget, { _tag: "armed" }>,
   ) {
     yield* lease.value;
     if ((yield* describe(id)).state !== "running") return;
@@ -451,11 +432,8 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
       at: DateTime.makeUnsafe(now),
       reason: `its admin socket answered nothing since ${since}`,
     });
-    const restart = yield* Ref.modify(adminRestarts, (current) => [
-      current.inRow + 1,
-      { inRow: current.inRow + 1, heldSince: null },
-    ]);
-    yield* logger.emit("gateway.admin.unresponsive", { since, restart }, "warn");
+    yield* Ref.set(adminRestarts, attempt);
+    yield* logger.emit("gateway.admin.unresponsive", { since, restart: attempt.inRow }, "warn");
     yield* engine.stopContainer(id, { timeoutSeconds: STOP_SECONDS });
     yield* ensureDirectories;
     yield* engine.startContainer(id);
@@ -468,8 +446,9 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
    */
   const ensureRunning: Shape["ensureRunning"] = locked((lease) =>
     Effect.gen(function* () {
-      const before = yield* Ref.getAndSet(adminRestarts, ARMED);
-      if (before.heldSince !== null) {
+      const before = yield* Ref.getAndSet(adminRestarts, Restarts.armed);
+      const attempt = Restarts.next(before, { _tag: "Sync", at: 0 });
+      if (attempt._tag === "armed" && attempt.inRow > 0) {
         const { unreachableSince } = yield* caddySync.status;
         const found = yield* single;
         if (
@@ -478,7 +457,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
           found.labels[Label.spec] === specLabel &&
           stateOf(found) === "running"
         ) {
-          yield* restartSilent(lease, found.id, unreachableSince);
+          yield* restartSilent(lease, found.id, unreachableSince, attempt);
           return yield* describe(found.id);
         }
       }
@@ -530,49 +509,40 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     );
   });
 
-  /**
-   * Restarts a running gateway whose admin socket has been unresponsive for `UNRESPONSIVE_AFTER`,
-   * backing off between restarts. After `MAX_ADMIN_RESTARTS` it holds: a gateway that keeps
-   * serving traffic is not cut off forever for a socket a restart does not fix. Decides and
-   * restarts under `changing`, so a Sync gateway's rearm is never overwritten by a stale count.
-   */
   const restartUnresponsive = changing.use((lease) =>
     Effect.gen(function* () {
       const { unreachableSince, answeringSince } = yield* caddySync.status;
-      const now = yield* Clock.currentTimeMillis;
+      const at = yield* Clock.currentTimeMillis;
+      const before = yield* Ref.get(adminRestarts);
       if (unreachableSince === null) {
-        const recovered =
-          answeringSince !== null &&
-          !Duration.isLessThan(Duration.millis(now - answeringSince), RECOVERED_AFTER);
-        if (recovered) yield* Ref.set(adminRestarts, ARMED);
+        if (answeringSince !== null) {
+          yield* Ref.set(
+            adminRestarts,
+            Restarts.next(before, { _tag: "Answered", at, since: answeringSince }),
+          );
+        }
         return;
       }
-      const { inRow, heldSince: held } = yield* Ref.get(adminRestarts);
-      if (held !== null) return;
-      if (Duration.isLessThan(Duration.millis(now - unreachableSince), UNRESPONSIVE_AFTER)) return;
       const previous = yield* Ref.get(lastRestart);
-      if (
-        inRow > 0 &&
-        previous !== null &&
-        Duration.isLessThan(
-          Duration.millis(now - DateTime.toEpochMillis(previous.at)),
-          restartWait(inRow),
-        )
-      ) {
-        return;
-      }
-      if (inRow >= MAX_ADMIN_RESTARTS) {
-        yield* Ref.set(adminRestarts, { inRow, heldSince: now });
+      const attempt = Restarts.next(before, {
+        _tag: "Silent",
+        at,
+        since: unreachableSince,
+        previous: previous === null ? null : DateTime.toEpochMillis(previous.at),
+      });
+      if (attempt === before) return;
+      if (attempt._tag === "held") {
+        yield* Ref.set(adminRestarts, attempt);
         const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
         return yield* logger.emit(
           "gateway.admin.restarts_held",
-          { since, restarts: inRow },
+          { since, restarts: Restarts.MAX_ADMIN_RESTARTS },
           "warn",
         );
       }
       const found = yield* single;
       if (found === undefined || stateOf(found) !== "running") return;
-      yield* restartSilent(lease, found.id, unreachableSince);
+      yield* restartSilent(lease, found.id, unreachableSince, attempt);
       yield* caddySync.resync;
     }),
   );
