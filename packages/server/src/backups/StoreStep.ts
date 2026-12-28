@@ -37,6 +37,7 @@ import type { Destination } from "./store/BackupDestination.ts";
 import * as Prune from "./store/BackupRetentionPruner.ts";
 import { BackupStore } from "./store/BackupStore.ts";
 import { encodeDestination, backupsOfPolicy, readBackup, type deleter } from "./StoredBackups.ts";
+import { Backup, into } from "./VolumeMachines.ts";
 
 const EXPORT_KEPT_MS = Retention.EXPORT_KEPT_HOURS * 60 * 60 * 1000;
 
@@ -130,18 +131,15 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
           const subject = `volume:${volume.id}`;
           const exported = input.kind === "export";
           const expiresAt = exported ? now + EXPORT_KEPT_MS : null;
-          if (written === null) {
-            yield* sql`
-              UPDATE backup SET state = 'failed', finished_at = ${now}, expires_at = ${expiresAt}
-              WHERE id = ${backup}
-            `;
-          } else {
-            yield* sql`
-              UPDATE backup SET state = 'done', size_bytes = ${written.bytes},
-                sha256 = ${written.sha256}, finished_at = ${now}, expires_at = ${expiresAt}
-              WHERE id = ${backup}
-            `;
-          }
+          const state = written === null ? "failed" : "done";
+          const size =
+            written === null
+              ? sql``
+              : sql`size_bytes = ${written.bytes}, sha256 = ${written.sha256},`;
+          yield* sql`
+            UPDATE backup SET state = ${state}, ${size} finished_at = ${now}, expires_at = ${expiresAt}
+            WHERE id = ${backup}
+          `;
           if (exported && written !== null) {
             // Exports copied later than this one keep it from being the latest.
             yield* sql`
@@ -161,13 +159,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
           return {
             result: undefined,
             events: [
-              yield* backupChanged(
-                volume.projectId,
-                backup,
-                written === null ? "failed" : "done",
-                written?.bytes ?? null,
-                now,
-              ),
+              yield* backupChanged(volume.projectId, backup, state, written?.bytes ?? null, now),
               ...alerts,
             ],
           };
@@ -216,8 +208,6 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
     snapshot: NonNullable<CopySource["snapshot"]>,
     checkpoint: StepDefinitions.Checkpoint<typeof StoreState.Type>,
   ) {
-    const packed = yield* checkpoint.read;
-    if (Option.isSome(packed)) return;
     const what =
       input.kind === "safety"
         ? "the safety backup before this restore"
@@ -247,7 +237,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
       })
       .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
     yield* packs.withPermits(1)(packing);
-    yield* checkpoint.write({ phase: "packed" });
+    yield* checkpoint.write({ _tag: "packed" });
     yield* host.removeTree(`${directory}/${SNAPSHOT}`);
   }, Effect.scoped);
 
@@ -283,21 +273,29 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
     input: typeof StoreInput.Type,
     volume: CopySource,
     key: string,
+    state: "checking" | "packing" | "packed",
     checkpoint: StepDefinitions.Checkpoint<typeof StoreState.Type>,
   ) {
     const archiveKey = `${input.backupId}/${ARCHIVE}`;
     const whole = upload(input, volume, key, archiveKey, store.get(scratch, archiveKey));
+    if (state === "packed") return yield* whole;
     const { snapshot } = volume;
-    if (snapshot === undefined) return yield* whole;
-    const packing = pack(context, input, snapshot, checkpoint);
+    if (snapshot === undefined) return yield* Effect.die("Expected a snapshot to pack");
     // A replacement worker truncates an earlier archive, even on the same attempt after reboot.
-    const waitForPack =
-      input.destination.kind === "local" ||
-      context.attempt > 1 ||
-      (yield* Effect.map(store.head(scratch, archiveKey), Option.isSome));
-    if (waitForPack) {
-      return yield* Effect.andThen(packing, whole);
-    }
+    const inspect = Effect.gen(function* () {
+      const archive = yield* store.head(scratch, archiveKey);
+      const mode = yield* into(
+        Backup,
+        { _tag: "checking" },
+        { _tag: Option.isSome(archive) ? "Present" : "Missing" },
+        "packing",
+        "streaming",
+      );
+      return mode._tag;
+    });
+    const mode = state === "checking" ? yield* inspect : state;
+    const packing = pack(context, input, snapshot, checkpoint);
+    if (mode === "packing") return yield* Effect.andThen(packing, whole);
     const packed = yield* Deferred.make<void>();
     const archive = store.follow(scratch, archiveKey, Deferred.await(packed));
     const [, written] = yield* Effect.all(
@@ -319,10 +317,10 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
       beforeIdx: context.stepIdx,
       matches: (stepInput) => stepInput.backupId === input.backupId,
     });
-    if (Option.isNone(state) || state.value.phase !== "copied") {
+    if (Option.isNone(state) || state.value._tag !== "copied") {
       return yield* StepFailed.make({ reason: `backup ${input.backupId} was never copied` });
     }
-    return state.value.source;
+    return state.value;
   });
 
   const runStore = Effect.fn("BackupSteps.store")(function* (
@@ -331,14 +329,38 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
     checkpoint: StepDefinitions.Checkpoint<typeof StoreState.Type>,
   ) {
     const existing = yield* readDb.read(readBackup(input.backupId));
-    const volume = yield* copiedSource(context, input);
-    if (Option.isNone(existing) || existing.value.state !== "done") {
+    const copied = yield* copiedSource(context, input);
+    const volume = copied.source;
+    const packed = yield* checkpoint.read;
+    const state = yield* into(
+      Backup,
+      copied,
+      {
+        _tag: "Inspect",
+        done: Option.exists(existing, (row) => row.state === "done"),
+        packed: Option.isSome(packed),
+        local: input.destination.kind === "local",
+        retry: context.attempt > 1,
+      },
+      "done",
+      "packed",
+      "checking",
+      "packing",
+    );
+    if (state._tag !== "done") {
       // A retry keeps the key its first attempt recorded.
       const key = Option.isSome(existing)
         ? existing.value.object_key
         : yield* objectKeyOf(volume.id, input.backupId);
       yield* insertRunning(context, input, volume, key);
-      const written = yield* packAndUpload(context, input, volume, key, checkpoint).pipe(
+      const written = yield* packAndUpload(
+        context,
+        input,
+        volume,
+        key,
+        state._tag,
+        checkpoint,
+      ).pipe(
         // Interrupted, the step runs again after a restart. Anything else ends it, a defect too.
         Effect.tapCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.void : finish(context, volume, input, null),

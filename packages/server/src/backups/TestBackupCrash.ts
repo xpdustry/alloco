@@ -52,6 +52,7 @@ import { Projects } from "#catalog/ProjectService.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/UnitService.ts";
 import * as FakeCloudflareDns from "#domains/FakeCloudflareDns.ts";
+import { volumeLock } from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestCrash from "#ops/TestCrash.ts";
 import * as TestOps from "#ops/TestOps.ts";
@@ -78,6 +79,7 @@ import * as BackupScratch from "./BackupScratch.ts";
 import { Backups } from "./BackupService.ts";
 import * as BackupsLayer from "./BackupService.ts";
 import * as BackupSteps from "./BackupSteps.ts";
+import { STEPS } from "./BackupStepStates.ts";
 import * as BackupStore from "./store/BackupStore.ts";
 import * as S3Reach from "./store/S3Reach.ts";
 import { PART_BYTES } from "./store/S3Store.ts";
@@ -641,6 +643,23 @@ const finished = Effect.fn("finished")(function* (
   known: ReadonlyArray<Ids.OperationId>,
 ) {
   const operationRunner = yield* OperationRunner;
+  // Recovery may already be running. A single SQLite read sees one side of each commit.
+  const inconsistent = yield* TestAccess.select`
+    SELECT id, interrupted_write, restore_safety_id FROM volume
+    WHERE id = ${scene.volume} AND (
+      interrupted_write ->> '$.operation' IS NOT (
+        SELECT operation_id FROM operation_step
+        WHERE tag = ${STEPS.replace} AND checkpoint_json ->> '$.state.phase' = 'writing'
+          AND checkpoint_json ->> '$.input.volumeId' = ${scene.volume}
+      )
+      OR (interrupted_write IS NULL) != (restore_safety_id IS NULL)
+      OR (interrupted_write IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM operation_lock WHERE resource_key = ${volumeLock(scene.volume)}
+          AND operation_id = volume.interrupted_write ->> '$.operation'
+      ))
+    )
+  `;
+  assert.deepStrictEqual(inconsistent, [], "the write marker, safety pin, lock and journal agree");
   const operations = yield* operationsOf(scenario);
   const started = Arr.findFirst(operations, (id) => !known.includes(id));
   const stopped = Option.isSome(started)
