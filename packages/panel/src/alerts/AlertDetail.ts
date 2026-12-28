@@ -25,14 +25,14 @@ const Action = Schema.Literals(["acknowledge", "resolve", "start"]);
 type Action = typeof Action.Type;
 
 const DONE: Readonly<Record<Action, string>> = {
-  acknowledge: "Alert acknowledged",
-  resolve: "Alert resolved",
+  acknowledge: "Notification acknowledged",
+  resolve: "Notification resolved",
   start: "Starting the server",
 };
 
 const FAILURES: Readonly<Record<Action, string>> = {
-  acknowledge: "Could not acknowledge the alert",
-  resolve: "Could not resolve the alert",
+  acknowledge: "Could not acknowledge the notification",
+  resolve: "Could not resolve the notification",
   start: "Could not start the server",
 };
 
@@ -170,7 +170,14 @@ export const AlertDetail = Html.component({
               .class(OPEN_LINK)
               .attr("aria-label", `Open ${server.name}`)
               .children("Open"),
-        open && settle.allowed
+        open && alert.kind === "master_key_not_backed_up"
+          ? Link(h, `${paths.node("system")}?section=master-key`)
+              .class(OPEN_LINK)
+              .children("Go to master key")
+          : null,
+        open &&
+          settle.allowed &&
+          (alert.kind !== "master_key_not_backed_up" || alert.acknowledgedAt === null)
           ? alert.acknowledgedAt === null
             ? Button(h, {
                 size: "sm",

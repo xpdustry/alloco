@@ -7,11 +7,19 @@ import type { IconName } from "../ui/Icons.ts";
 
 type Alert = Alerts.Alert;
 
-export type FaultGroup = "halted" | "failed" | "tokens" | "full" | "timeout";
+export type FaultGroup = "recovery" | "halted" | "failed" | "tokens" | "full" | "timeout";
 
-const GROUPS: ReadonlyArray<FaultGroup> = ["halted", "failed", "tokens", "full", "timeout"];
+const GROUPS: ReadonlyArray<FaultGroup> = [
+  "recovery",
+  "halted",
+  "failed",
+  "tokens",
+  "full",
+  "timeout",
+];
 
 export const GROUP_LABELS: Readonly<Record<FaultGroup, string>> = {
+  recovery: "Recovery",
   halted: "Halted",
   failed: "Failed",
   tokens: "API tokens",
@@ -25,6 +33,7 @@ interface FaultLook {
 }
 
 const LOOKS: Readonly<Record<Alerts.AlertKind, FaultLook>> = {
+  master_key_not_backed_up: { group: "recovery", icon: "key" },
   crash_loop_halted: { group: "halted", icon: "halted" },
   backup_failed: { group: "failed", icon: "storage" },
   certificate_failed: { group: "failed", icon: "shield" },
@@ -73,6 +82,8 @@ export const startedWithout = (alert: Pick<Alert, "summary" | "detail">): string
 
 const subjectOf = (alert: Alert, places: Places): string => {
   switch (alert.kind) {
+    case "master_key_not_backed_up":
+      return "Master key";
     case "certificate_failed":
       return after("domain:", alert.subject) ?? alert.subject;
     case "backup_failed":
@@ -93,6 +104,8 @@ const subjectOf = (alert: Alert, places: Places): string => {
 
 const whatOf = (alert: Alert): string => {
   switch (alert.kind) {
+    case "master_key_not_backed_up":
+      return "not backed up";
     case "crash_loop_halted":
       return "crash loop";
     case "backup_failed":
@@ -159,9 +172,9 @@ export const grouped = (faults: ReadonlyArray<Fault>) =>
 
 const isUnseen = ({ alert }: Fault) => alert === null || alert.acknowledgedAt === null;
 
-const isUrgent = (fault: Fault) => fault.group === "halted" && isUnseen(fault);
+const isUrgent = (fault: Fault) => fault.severity === "critical" && isUnseen(fault);
 
-/** `urgentKey` changes for every new halted server, so an animation keyed by it plays again. */
+/** `urgentKey` changes for every new critical notification, so an animation keyed by it plays again. */
 export const faultSummaryOf = (faults: ReadonlyArray<Fault>) => ({
   unseen: faults.filter(isUnseen).length,
   urgentKey: faults

@@ -14,6 +14,7 @@ const isUnitId = Schema.is(Ids.UnitId);
 const isProjectId = Schema.is(Ids.ProjectId);
 
 const GROUPS: Readonly<Record<FaultGroup, { readonly icon: IconName; readonly tone: string }>> = {
+  recovery: { icon: "key", tone: "bg-warning-surface text-warning-foreground" },
   halted: { icon: "halted", tone: "bg-destructive/15 text-destructive-foreground" },
   failed: { icon: "halted", tone: "bg-destructive/15 text-destructive-foreground" },
   tokens: { icon: "key", tone: "bg-warning/15 text-warning" },

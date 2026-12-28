@@ -1,41 +1,35 @@
-import * as Layer from "effect/Layer";
+import { Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Component, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { AccountOrgNodeClient, GetMasterKey } from "../account/shared/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { CheckAccess } from "../api/sharedQueries.ts";
 import { Asked, ask, ShellDialogs } from "../shell/ShellDialogs.ts";
 import { Button } from "../ui/Button.ts";
 import { Icon } from "../ui/Icons.ts";
-import { MASTER_KEY_CHECK } from "./MasterKeyDialog.ts";
+import { GetNotifications } from "./alertsApi.ts";
 
-const Message = UiSchema.TaggedEnum({ ClickedSave: {}, ClickedLater: {} });
+const Message = UiSchema.TaggedEnum({
+  ClickedLater: { id: Ids.AlertId },
+  ClickedSave: {},
+});
 
-/** Shown to node admins until one of them saved the master key. "Later" hides it until a reload. */
-const MasterKeyReminderNoDeps = Html.component({
-  name: "MasterKeyReminder",
-  model: Schema.Struct({ later: Schema.Boolean }),
+export const AlertBanner = Html.component({
+  name: "AlertBanner",
+  model: Schema.Struct({ dismissed: Schema.NullOr(Ids.AlertId) }),
   message: Message,
-  queries: {
-    gates: { query: CheckAccess, args: () => ({ checks: [MASTER_KEY_CHECK] }) },
-    status: {
-      query: GetMasterKey,
-      args: ({ queries }) => (gateOf(queries.gates, MASTER_KEY_CHECK).allowed ? {} : undefined),
-    },
-  },
+  queries: { notifications: { query: GetNotifications, args: () => ({}) } },
 }).make({
-  init: () => ({ later: false }),
+  init: () => ({ dismissed: null }),
   update: {
+    ClickedLater: ($, { id }) => $.set({ dismissed: id }),
     ClickedSave: ($) => $.send(ShellDialogs, ask(Asked.SaveMasterKey())),
-    ClickedLater: ($) => $.set({ later: true }),
   },
-  view: (h, { later }) => {
-    const status = retainedQueryValue(h.queries.status);
-    if (later || status === null || status.masterKeyBackedUpAt !== null)
-      return h.div.attr("hidden", "");
+  view: (h, { dismissed }) => {
+    const warning = retainedQueryValue(h.queries.notifications)?.alerts.find(
+      (alert) => alert.kind === "master_key_not_backed_up" && alert.id !== dismissed,
+    );
+    if (warning === undefined) return h.div.attr("hidden", "");
     return h.section
       .class(
         "relative z-20 shrink-0 border-b border-warning-border bg-warning-surface pt-safe desk:rounded-t-xl",
@@ -58,7 +52,7 @@ const MasterKeyReminderNoDeps = Html.component({
               Button(h, {
                 size: "sm",
                 variant: "ghost",
-                onPress: Message.ClickedLater(),
+                onPress: Message.ClickedLater({ id: warning.id }),
                 children: ["Later"],
               }),
               Button(h, {
@@ -72,11 +66,3 @@ const MasterKeyReminderNoDeps = Html.component({
       );
   },
 });
-
-export const MasterKeyReminder = MasterKeyReminderNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(CheckAccess.layerLive, GetMasterKey.layerLive).pipe(
-      Layer.provide(AccountOrgNodeClient.layer),
-    ),
-  ),
-);

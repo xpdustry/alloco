@@ -149,7 +149,7 @@ export const PanelPalette = Html.component({
             {
               id: paths.feed(orgId, "alerts"),
               group: "Pages",
-              label: "Alerts",
+              label: "Notifications",
               icon: "bell",
               keywords: "faults",
             },

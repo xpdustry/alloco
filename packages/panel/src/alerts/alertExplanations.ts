@@ -22,6 +22,8 @@ const expiry = (alert: Alerts.Alert) =>
 
 export const explanationOf = (alert: Alerts.Alert, subject: string): string => {
   switch (alert.kind) {
+    case "master_key_not_backed_up":
+      return "Without the master key, a restored database cannot decrypt its secrets.";
     case "crash_loop_halted": {
       const crashes = alert.detail["crashes"];
       const count = typeof crashes === "number" ? crashes : alert.occurrences;

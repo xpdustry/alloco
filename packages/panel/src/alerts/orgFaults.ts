@@ -1,18 +1,18 @@
-import type { Ids } from "@alloco/contract";
+import type { Alerts, Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 
 import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ListOperations } from "../operations/operationsApi.ts";
 import { type Places, placeQueries, placesOf } from "../operations/placeChoices.ts";
-import { ListAlerts } from "./alertsApi.ts";
+import { GetNotifications, ListAlerts } from "./alertsApi.ts";
 import { alertFault, operationFault } from "./faultSummary.ts";
 
 interface Within {
   readonly props: { readonly orgId: Ids.OrgId };
 }
 
-/** An organisation's open alerts and stuck operations, and the alerts on the reader's own account. */
+/** An organisation's open alerts and stuck operations, and the alerts on the node and the reader's account. */
 export const orgFaultQueries = {
   me: placeQueries.me,
   orgs: placeQueries.orgs,
@@ -25,7 +25,7 @@ export const orgFaultQueries = {
     query: ListAlerts,
     args: ({ props }: Within) => ({ scope: `org:${props.orgId}`, state: "open" }) as const,
   },
-  own: { query: ListAlerts, args: () => ({ scope: null, state: "open" }) as const },
+  notifications: { query: GetNotifications, args: () => ({}) },
   stuck: {
     query: ListOperations,
     args: ({ props }: Within) =>
@@ -38,17 +38,17 @@ type AlertsRead = Read<Parameters<typeof alertFault>[0]>;
 
 type Reads = Parameters<typeof placesOf>[0] & {
   readonly alerts: AlertsRead;
-  readonly own: AlertsRead;
+  readonly notifications: AsyncResult.AsyncResult<Alerts.Notifications, unknown>;
   readonly stuck: Read<Parameters<typeof operationFault>[0]>;
 };
 
 export const orgFaultsOf = (reads: Reads) => {
   const places: Places = placesOf(reads);
-  const { alerts, own, stuck } = reads;
+  const { alerts, notifications, stuck } = reads;
   const failed = AsyncResult.isFailure(alerts)
     ? alerts
-    : AsyncResult.isFailure(own)
-      ? own
+    : AsyncResult.isFailure(notifications)
+      ? notifications
       : AsyncResult.isFailure(stuck)
         ? stuck
         : undefined;
@@ -56,7 +56,7 @@ export const orgFaultsOf = (reads: Reads) => {
     places,
     faults: [
       ...(retainedQueryValue(alerts)?.items ?? []),
-      ...(retainedQueryValue(own)?.items.filter(({ scope }) => scope.startsWith("person:")) ?? []),
+      ...(retainedQueryValue(notifications)?.alerts ?? []),
     ]
       .map((alert) => alertFault(alert, places))
       .concat(
@@ -64,7 +64,9 @@ export const orgFaultsOf = (reads: Reads) => {
           operationFault(operation, places),
         ),
       ),
-    pending: [alerts, own, stuck].some((read) => AsyncResult.isInitial<unknown, unknown>(read)),
+    pending: [alerts, notifications, stuck].some((read) =>
+      AsyncResult.isInitial<unknown, unknown>(read),
+    ),
     failure: failed === undefined ? null : failed.cause,
   };
 };

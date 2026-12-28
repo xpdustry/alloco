@@ -18,6 +18,7 @@ import {
   ListTokens,
 } from "../account/shared/accountOrgNodeApi.ts";
 import { ViewAsBanner } from "../account/ViewAsBanner.ts";
+import { AlertBanner } from "../alerts/AlertBanner.ts";
 import { CONNECTING, Liveness, LiveEvents } from "../api/LiveEvents.ts";
 import { GetUnit, ListOrganisations, QueriesLive } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
@@ -64,10 +65,6 @@ import { WorkspaceSheet } from "./WorkspaceSwitch.ts";
 
 const AskedDialogs = Component.lazy("AskedDialogs", () =>
   import("./AskedDialogs.ts").then((module) => module.AskedDialogs),
-);
-
-const MasterKeyReminder = Component.lazy("MasterKeyReminder", () =>
-  import("../node/MasterKeyReminder.ts").then((module) => module.MasterKeyReminder),
 );
 
 const LAST_ORG = "alloco_last_org";
@@ -411,10 +408,7 @@ const ShellNoDeps = Html.component({
                 .children(
                   me.viewing === null ? null : ViewAsBanner(h, { key: "view-as" }),
                   me.viewing === null && me.node.includes("node.settings")
-                    ? MasterKeyReminder(h, {
-                        key: "master-key",
-                        fallback: () => h.div.attr("hidden", ""),
-                      })
+                    ? AlertBanner(h, { key: "alert-banner" })
                     : null,
                   phone
                     ? noticed

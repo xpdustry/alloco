@@ -207,7 +207,7 @@ for (const motion of ["no-preference", "reduce"] as const) {
         await checkFolds(page.getByRole("main"), path, seen);
       }
       await page
-        .getByRole("button", { name: /alerts/iu })
+        .getByRole("button", { name: /notifications/iu })
         .first()
         .click();
       await shown(page.getByRole("dialog"));

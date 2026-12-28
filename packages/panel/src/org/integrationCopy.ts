@@ -207,7 +207,7 @@ export const INTEGRATION_PROVIDERS: ReadonlyArray<IntegrationProvider> = [
     plural: "channels",
     brand: "discord",
     icon: "bell",
-    placeholder: "Alerts channel",
+    placeholder: "Notifications channel",
   },
 ];
 
