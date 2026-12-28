@@ -35,6 +35,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 import * as BudgetUsage from "./BudgetUsage.ts";
+import * as Holds from "./Holds.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
 import { StepFailed, StepRefused } from "./OperationErrors.ts";
@@ -1060,21 +1061,33 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           const take = (id: Ids.OperationId, keys: ReadonlyArray<Locks.ResourceLockKey>) =>
             commits.commit(Effect.as(Locks.acquire(id, keys, 0), { result: undefined }));
 
-          yield* take(first, [Locks.unitLock(paper), Locks.volumeLock(volume)]);
+          const shared = Locks.volumeLock(volume);
+          const owner = (yield* ReadDb).read(Locks.ownerOf(shared));
+          const original = [Locks.unitLock(paper), shared];
+          const next = [Locks.unitLock(lobby), shared];
+          yield* take(first, original);
           yield* take(first, [Locks.unitLock(paper)]);
-          const busy = yield* Effect.flip(
-            take(second, [Locks.unitLock(lobby), Locks.volumeLock(volume), Locks.unitLock(paper)]),
-          );
+          const busy = yield* Effect.flip(take(second, [...next, Locks.unitLock(paper)]));
           assert.strictEqual(busy._tag, "OperationBusy");
-          assert.deepStrictEqual(busy._tag === "OperationBusy" ? busy.locks : [], [
-            Locks.unitLock(paper),
-            Locks.volumeLock(volume),
-          ]);
-          yield* expect(held, [Locks.unitLock(paper), Locks.volumeLock(volume)]);
+          assert.deepStrictEqual(busy._tag === "OperationBusy" ? busy.locks : [], original);
+          yield* expect(held, original);
 
-          yield* TestStore.write(WriteSql.use((sql) => sql`DELETE FROM operation_lock`));
-          yield* take(second, [Locks.unitLock(lobby), Locks.volumeLock(volume)]);
-          yield* expect(held, [Locks.unitLock(lobby), Locks.volumeLock(volume)]);
+          const transfer = Holds.release(first, 1).pipe(
+            Effect.andThen(Locks.acquire(second, next, 1)),
+            Effect.as({ result: undefined }),
+          );
+          const rollback = StepRefused.make({ reason: "refused after taking the locks" });
+          yield* expect(
+            Effect.flip(commits.commit(Effect.tap(transfer, () => Effect.fail(rollback)))),
+            rollback,
+          );
+          yield* expect(held, original);
+          yield* expect(owner, first);
+
+          yield* commits.commit(transfer);
+          yield* commits.commit(Effect.as(Holds.release(first, 2), { result: undefined }));
+          yield* expect(held, next);
+          yield* expect(owner, second);
           yield* take(first, [Locks.nodeBuildsLock]);
           const building = yield* Effect.flip(take(second, [Locks.nodeBuildsLock]));
           assert.deepStrictEqual(building._tag === "OperationBusy" ? building.locks : [], [

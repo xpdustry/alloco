@@ -108,7 +108,10 @@ export interface OperationRecord {
   readonly steps: ReadonlyArray<StepRecord>;
 }
 
-const phaseOf = ({ state, resolution }: typeof OperationRow.Type): Lifecycle.State => {
+export const phaseOf = ({
+  state,
+  resolution,
+}: Pick<typeof OperationRow.Type, "state" | "resolution">): Lifecycle.State => {
   if (resolution === "abandoning") return { _tag: "abandoning" };
   if (resolution !== null)
     return { _tag: state === "running" ? "ending" : "blocked", failed: resolution === "failed" };
@@ -292,11 +295,16 @@ const storedState: Readonly<Record<Lifecycle.State["_tag"], Events.OperationStat
   cancelled: "cancelled",
 };
 
-const resolutionOf = (phase: Lifecycle.State) => {
+const resolutionOf = (phase: Lifecycle.State): typeof OperationRow.Type.resolution => {
   if (phase._tag === "abandoning") return "abandoning";
   if (phase._tag === "blocked" || phase._tag === "ending")
     return phase.failed ? "failed" : "cancelled";
   return null;
+};
+
+export const storedPhase = (phase: Lifecycle.State, now: number) => {
+  const state = storedState[phase._tag];
+  return { state, resolution: resolutionOf(phase), finished_at: isFinal(state) ? now : null };
 };
 
 const record = (
@@ -318,7 +326,7 @@ export const enter = Effect.fnUntraced(function* (
 ) {
   const { id } = current;
   const { next, event } = move;
-  const state = storedState[next._tag];
+  const { state, resolution, finished_at } = storedPhase(next, now);
   if (state === "failed" || state === "cancelled") yield* cancelOpenSteps(id, now);
   if (current.phase._tag !== next._tag || error !== undefined) {
     const sql = yield* WriteSql;
@@ -329,7 +337,7 @@ export const enter = Effect.fnUntraced(function* (
     const changed = yield* sql`
       UPDATE operation
       SET state = ${state}, error = ${message},
-          resolution = ${resolutionOf(next)}, finished_at = ${isFinal(state) ? now : null}
+          resolution = ${resolution}, finished_at = ${finished_at}
       WHERE id = ${id} AND finished_at IS NULL AND state = ${current.state}
         AND resolution IS ${resolutionOf(current.phase)}
       RETURNING id
