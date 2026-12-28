@@ -268,18 +268,16 @@ const assembly = Effect.fn("Files.uploadAssembly")(function* (
             Effect.as(Option.none<never>()),
             Effect.catchTags({ Conflict: (error) => Effect.succeedSome(error) }),
           );
-          const at = yield* Clock.currentTimeMillis;
           const decision = Landing.transition(
             { _tag: phase },
             {
               _tag: Option.isSome(conflict) ? "Conflict" : "Allowed",
-              at,
             },
           );
           if (Option.isSome(conflict)) {
             if (decision._tag !== "compare") return yield* conflict.value;
             const same = yield* hasStaged(row, located);
-            const verdict = Landing.transition(decision, { _tag: same ? "Same" : "Different", at });
+            const verdict = Landing.transition(decision, { _tag: same ? "Same" : "Different" });
             if (verdict._tag !== "landed") return yield* conflict.value;
           } else {
             if (decision._tag !== "landing")
@@ -291,7 +289,7 @@ const assembly = Effect.fn("Files.uploadAssembly")(function* (
             WriteSql.use((sql) =>
               Effect.as(sql`UPDATE upload SET completed_at = ${now} WHERE id = ${row.id}`, {
                 result: undefined,
-                checkpoint: completed("landing", now),
+                checkpoint: completed("landing"),
               }),
             ),
           );

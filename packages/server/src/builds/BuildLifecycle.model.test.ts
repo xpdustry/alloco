@@ -21,7 +21,7 @@ it("keeps the first build result and allows cancellation until the deploy is sav
     *steps(build) {
       if (!build.saved) yield ["cancel", { ...build, cancel_requested_at: 1 }];
       for (const proposed of results) {
-        const result = settle(build, proposed, 2);
+        const result = settle(build, proposed);
         if (build.outcome !== null) {
           assert.isNull(result, "a second result cannot overwrite the first");
           continue;

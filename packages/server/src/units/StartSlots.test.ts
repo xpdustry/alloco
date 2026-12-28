@@ -76,7 +76,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
               if (id !== next.id) return;
               const expired = memories.get(first.id);
               assert.isDefined(expired);
-              memories.set(first.id, Supervision.extended(expired, 5, 10));
+              memories.set(first.id, Supervision.extended(expired, 5));
             }),
           mono: Effect.andThen(Deferred.succeed(reading, undefined), Deferred.await(clock)),
         });

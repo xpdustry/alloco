@@ -43,10 +43,10 @@ export const StartSlot = Machine.define({
   },
   signals: {
     Queue: { withinMs: Schema.Finite },
-    Grant: {},
-    Start: { withinMs: Schema.Finite },
+    Grant: { at: Schema.Int },
+    Start: { at: Schema.Int, withinMs: Schema.Finite },
     Release: {},
-    Waiting: { recoveredBy: Schema.Finite },
+    Waiting: { at: Schema.Int, recoveredBy: Schema.Finite },
     Resumed: { pausedMs: Schema.Finite },
   },
   on: {
@@ -100,16 +100,16 @@ export const StartSlot = Machine.define({
 
 export type Slot = Machine.State<typeof StartSlot>;
 export const free = (readyBy: number | null = null): Slot => ({ _tag: "none", readyBy });
-export const released = (slot: Slot, at: number) =>
-  slot._tag === "none" ? slot : StartSlot.transition(slot, { _tag: "Release", at });
+export const released = (slot: Slot) =>
+  slot._tag === "none" ? slot : StartSlot.transition(slot, { _tag: "Release" });
 
 export const expire = (slot: Slot, at: number) =>
   slot._tag === "held"
     ? StartSlot.transition(slot, { _tag: "Waiting", at, recoveredBy: slot.readyBy })
     : slot;
 
-export const ready = (slot: Slot, at: number) => ({
-  slot: released(slot, at),
+export const ready = (slot: Slot) => ({
+  slot: released(slot),
   probedAt: null,
   probeSeq: null,
 });

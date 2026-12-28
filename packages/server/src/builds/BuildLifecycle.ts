@@ -49,12 +49,12 @@ export const phaseOf = (row: Recorded) => {
   const phase = row.outcome ?? "running";
   return row.cancel_requested_at === null
     ? phase
-    : Build.transition({ _tag: phase }, { _tag: "Cancel", at: row.cancel_requested_at })._tag;
+    : Build.transition({ _tag: phase }, { _tag: "Cancel" })._tag;
 };
 
-export const settle = (row: Recorded, proposed: Outcome, at: number): Outcome | null => {
+export const settle = (row: Recorded, proposed: Outcome): Outcome | null => {
   const phase = phaseOf(row);
-  const next = Build.transition({ _tag: phase }, { _tag: proposed.outcome, at })._tag;
+  const next = Build.transition({ _tag: phase }, { _tag: proposed.outcome })._tag;
   if (next === phase) return null;
   return next === proposed.outcome
     ? proposed

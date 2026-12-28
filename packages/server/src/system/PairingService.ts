@@ -78,7 +78,7 @@ const make = () => {
     code: string,
     action?: "Approve" | "Deny",
   ) {
-    const at = yield* live;
+    yield* live;
     const letters = lettersOf(code);
     for (const pairing of pairings.values()) {
       if (pairing.code !== letters) continue;
@@ -86,7 +86,7 @@ const make = () => {
         if (pairing.state._tag === "pending") return pairing;
         break;
       }
-      const state = next(pairing.state, { _tag: action, at });
+      const state = next(pairing.state, { _tag: action });
       if (state === pairing.state) break;
       pairing.state = state;
       return pairing;
@@ -146,12 +146,13 @@ const make = () => {
       Effect.gen(function* () {
         const pairing = yield* waiting(code, "Approve");
         const result = yield* Effect.exit(mint);
-        const at = yield* Clock.currentTimeMillis;
-        if (Exit.isSuccess(result)) pairing.created = Redacted.make(result.value);
-        pairing.state = next(pairing.state, {
-          _tag: Exit.isFailure(result) ? "Failed" : "Minted",
-          at,
-        });
+        if (Exit.isSuccess(result)) {
+          const at = yield* Clock.currentTimeMillis;
+          pairing.created = Redacted.make(result.value);
+          pairing.state = next(pairing.state, { _tag: "Minted", at });
+        } else {
+          pairing.state = next(pairing.state, { _tag: "Failed" });
+        }
         return (yield* result).token;
       }),
     );
@@ -159,12 +160,12 @@ const make = () => {
   const deny: Shape["deny"] = (code) => Effect.asVoid(waiting(code, "Deny"));
 
   const claim: Shape["claim"] = Effect.fn("Pairings.claim")(function* (pollKey) {
-    const at = yield* live;
+    yield* live;
     const key = Crypto.sha256Hex(Redacted.value(pollKey));
     const pairing = pairings.get(key);
     if (pairing === undefined) return yield* PairingInvalid.make({});
     const { state } = pairing;
-    if (next(state, { _tag: "Poll", at })._tag !== "closed") return { status: "pending" };
+    if (next(state, { _tag: "Poll" })._tag !== "closed") return { status: "pending" };
     pairings.delete(key);
     return state._tag === "approved" && pairing.created !== undefined
       ? { status: "approved", created: Redacted.value(pairing.created) }

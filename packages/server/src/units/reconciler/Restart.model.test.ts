@@ -29,7 +29,7 @@ it("keeps crash backoff and failed starts independent through resets and retries
     maxStates: 1000,
     *steps(state) {
       for (const reset of ["Admit", "Ran", "LostRun", "ClearDeadline"] as const) {
-        const next = Restart.transition(state, { _tag: reset, at: tenMinutes });
+        const next = Restart.transition(state, { _tag: reset });
         const clearCrashes = reset === "LostRun" || reset === "Admit";
         const clearRetries = reset === "Ran" || reset === "Admit";
         assert.deepStrictEqual(

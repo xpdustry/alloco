@@ -134,7 +134,6 @@ export const makeOperationTransitions = Effect.gen(function* () {
           const move = yield* Lifecycle.plan(
             operation,
             releaseRequest(operation.kind, Journal.currentStep(operation)),
-            now,
           );
           if (move._tag === "Stayed") return yield* Effect.die(move.reason);
           yield* Journal.enter(operation, move, now);
@@ -164,7 +163,7 @@ export const makeOperationTransitions = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const current = yield* readOrDie(operationId);
         const signal = typeof event === "function" ? event(current) : event;
-        const move = yield* Lifecycle.plan(current, signal, now);
+        const move = yield* Lifecycle.plan(current, signal);
         if (move._tag === "Stayed") {
           if (signal._tag === "Resume") return { result: current, events: [] };
           return yield* Effect.die(move.reason);

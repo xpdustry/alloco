@@ -9,10 +9,10 @@ it.effect("every lifecycle branch is reachable and ending is irreversible", () =
   Effect.gen(function* () {
     const report = yield* TestPlanner.check(Operation, {
       events: [true, false].flatMap((value) => [
-        { _tag: "ReleaseLocks", standalone: value, copied: value, at: 0 },
-        { _tag: "Failed", destructive: value, at: 0 },
-        { _tag: "Completed", verified: value, at: 0 },
-        { _tag: "Cleaned", vacant: value, at: 0 },
+        { _tag: "ReleaseLocks", standalone: value, copied: value },
+        { _tag: "Failed", destructive: value },
+        { _tag: "Completed", verified: value },
+        { _tag: "Cleaned", vacant: value },
       ]),
     });
     assert.deepStrictEqual(report.problems, []);
@@ -21,19 +21,17 @@ it.effect("every lifecycle branch is reachable and ending is irreversible", () =
   }),
 );
 
-it.effect("only a standalone backup with a committed copy may release locks early", () =>
-  Effect.gen(function* () {
-    for (const standalone of [true, false]) {
-      for (const copied of [true, false]) {
-        const move = yield* Operation.plan(
-          { _tag: "running" },
-          { _tag: "ReleaseLocks", standalone, copied, at: 0 },
-        );
-        assert.strictEqual(move._tag, standalone && copied ? "Moved" : "Stayed");
-      }
+it("only a standalone backup with a committed copy may release locks early", () => {
+  for (const standalone of [true, false]) {
+    for (const copied of [true, false]) {
+      const move = Operation.decide(
+        { _tag: "running" },
+        { _tag: "ReleaseLocks", standalone, copied },
+      );
+      assert.strictEqual(move._tag, standalone && copied ? "Moved" : "Stayed");
     }
-  }),
-);
+  }
+});
 
 it("plans the active step and preserves cleanup obligations when the plan changes", () => {
   const step = (idx: number, state: Journal.StepRecord["state"]): Journal.StepRecord => ({

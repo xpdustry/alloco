@@ -93,7 +93,7 @@ const exit = (history: History, oom: boolean, delivery: keyof typeof deliveries)
     if (plan.action._tag === "start") {
       assert.isTrue(closed);
       assert.isBelow(generation, 3, "the third crash should halt");
-      return { generation, at, wakes, memory: ran(memory, at) };
+      return { generation, at, wakes, memory: ran(memory) };
     }
     if (rows.state === "halted") {
       assert.isTrue(closed);

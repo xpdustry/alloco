@@ -1,6 +1,7 @@
 import { Ids } from "@alloco/contract";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
@@ -9,7 +10,7 @@ import * as UnitProbes from "../UnitProbes.ts";
 import type { Options } from "../UnitReconciler.ts";
 import * as Decisions from "./Decisions.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
-import { now, type ReconcilerState } from "./ReconcilerState.ts";
+import type { ReconcilerState } from "./ReconcilerState.ts";
 import { ready } from "./StartSlot.ts";
 
 const NOT_CAPTURED: Decisions.ProbeAnswer = {
@@ -108,21 +109,16 @@ export const makeReadinessChecks = Effect.fnUntraced(function* ({
     if (answer === null) return;
     const said = run.probe;
     if (!answer.ok && said !== null && !said.ok && said.detail === answer.detail) return;
-    const clock = yield* now;
+    const at = yield* Clock.currentTimeMillis;
     yield* recordFor(
       unitId,
-      ReconcileRows.recordReadiness(
-        unitId,
-        run.runId,
-        { ready: answer.ok, probe: answer },
-        clock.wall,
-      ),
+      ReconcileRows.recordReadiness(unitId, run.runId, { ready: answer.ok, probe: answer }, at),
     );
     if (!answer.ok) return;
     const memory = memoryOf(unitId);
     memories.set(unitId, {
       ...memory,
-      ...ready(memory.slot, clock.mono),
+      ...ready(memory.slot),
     });
     yield* wakeWaiting;
     yield* wake(unitId);

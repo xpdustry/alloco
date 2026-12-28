@@ -94,8 +94,8 @@ export const Restart = Machine.define({
   },
   signals: {
     Admit: {},
-    Crash: { lasted: Schema.Finite },
-    FailedStart: {},
+    Crash: { at: Schema.Int, lasted: Schema.Finite },
+    FailedStart: { at: Schema.Int },
     ClearDeadline: {},
     Ran: {},
     LostRun: {},

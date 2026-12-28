@@ -111,7 +111,6 @@ export const makeManagedFileLanding = Effect.fnUntraced(function* ({
           const sql = yield* WriteSql;
           const result = Protection.transition(state, {
             _tag: "Written",
-            at: 0,
             here: (yield* markHere) !== null,
           });
           if (result._tag !== "commit") return { result: undefined };
@@ -132,7 +131,7 @@ export const makeManagedFileLanding = Effect.fnUntraced(function* ({
      */
     const unmark = Effect.fn("ManagedFiles.unmark")(
       function* (state: Writing, pending: ReadonlyArray<number>) {
-        const failed = Protection.transition(state, { _tag: "Failed", at: 0 });
+        const failed = Protection.transition(state, { _tag: "Failed" });
         if (failed._tag !== "compare") return;
         const there = yield* host.readFile(directory, relPath, { maxBytes: content.length }).pipe(
           Effect.map(Option.map((read) => read.content)),
@@ -142,8 +141,7 @@ export const makeManagedFileLanding = Effect.fnUntraced(function* ({
           }),
         );
         const same = Option.isSome(there) && sameBytes(there.value, content);
-        if (Protection.transition(failed, { _tag: "Compared", at: 0, same })._tag !== "revert")
-          return;
+        if (Protection.transition(failed, { _tag: "Compared", same })._tag !== "revert") return;
         yield* commits.commit(
           Effect.gen(function* () {
             const sql = yield* WriteSql;

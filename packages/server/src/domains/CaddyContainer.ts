@@ -447,7 +447,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   const ensureRunning: Shape["ensureRunning"] = locked((lease) =>
     Effect.gen(function* () {
       const before = yield* Ref.getAndSet(adminRestarts, Restarts.armed);
-      const attempt = Restarts.next(before, { _tag: "Sync", at: 0 });
+      const attempt = Restarts.next(before, { _tag: "Sync" });
       if (attempt._tag === "armed" && attempt.inRow > 0) {
         const { unreachableSince } = yield* caddySync.status;
         const found = yield* single;

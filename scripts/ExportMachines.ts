@@ -53,12 +53,12 @@ const isMachine = (value: unknown): value is Exportable =>
   value !== null &&
   "id" in value &&
   typeof value.id === "string" &&
-  (("table" in value && "plan" in value) ||
+  "decide" in value &&
+  typeof value.decide === "function" &&
+  ("table" in value ||
     ("rules" in value &&
       Array.isArray(value.rules) &&
-      value.rules.every((name: unknown) => typeof name === "string") &&
-      "decide" in value &&
-      typeof value.decide === "function"));
+      value.rules.every((name: unknown) => typeof name === "string")));
 
 const main = Effect.gen(function* () {
   const args = process.argv.slice(2);

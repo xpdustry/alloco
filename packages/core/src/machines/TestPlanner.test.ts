@@ -1,18 +1,19 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import * as Machine from "./Machine.ts";
 import { Latch, restore } from "./TestMachines.ts";
 import * as TestPlanner from "./TestPlanner.ts";
 
-const ping = Machine.question("ping", { Pong: {} });
+const ping = { Pong: {} };
 
 /** `Echoing` is never reached, one branch is never taken, and no state leads anywhere. */
 const Odd = Machine.define({
   id: "Odd",
   initial: "Pinging",
   states: {
-    Pinging: { data: { n: Machine.at }, about: "asks forever", asks: ping },
+    Pinging: { data: { n: Schema.Int }, about: "asks forever", asks: ping },
     Echoing: { data: {}, about: "asks forever too", asks: ping },
     Lonely: { data: {}, about: "nothing moves here", final: true },
   },
@@ -53,7 +54,7 @@ describe("TestPlanner", () => {
         "Waiting never took Knock to Trying, if knocked hard",
       ]);
       const given = yield* TestPlanner.check(Latch, {
-        events: [{ _tag: "Knock", times: 3, at: 0 }],
+        events: [{ _tag: "Knock", times: 3 }],
       });
       assert.deepStrictEqual(given.problems, []);
     }),
@@ -61,11 +62,11 @@ describe("TestPlanner", () => {
 
   it.effect("names the move that loses a fact", () =>
     Effect.gen(function* () {
-      const refused = [{ _tag: "write.Refused", mutated: false, at: 0 }];
+      const refused = [{ _tag: "Writing.Refused", mutated: false }];
       const { problems } = yield* TestPlanner.check(restore(true, true), { events: refused });
       assert.deepStrictEqual(problems, [
-        "Restore in Writing got Refused: the move to Untouched loses the fact touched, after fetch.Fetched, write.Refused",
-        "Writing never took write.Refused to Untouched, if the attempt changed nothing",
+        "Restore in Writing got Refused: the move to Untouched loses the fact touched, after Fetching.Fetched, Writing.Refused",
+        "Writing never took Refused to Untouched, if the attempt changed nothing",
       ]);
     }),
   );
@@ -78,7 +79,7 @@ describe("TestPlanner", () => {
         assert.deepStrictEqual(problems, [
           "Echoing is never reached",
           "Lonely is never reached",
-          "Pinging never took ping.Pong to Echoing, if never",
+          "Pinging never took Pong to Echoing, if never",
           "Pinging never reaches a final or a waiting state",
           "Echoing never reaches a final or a waiting state",
         ]);

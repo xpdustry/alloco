@@ -29,7 +29,6 @@ const observe = (
     follows: source === "compatible",
     undo,
     buildError: withdrawn ? "cancelled" : null,
-    at: 1,
   };
   const next = Deploy.transition(
     checkpoint,
@@ -58,14 +57,14 @@ it("keeps the first image pin and saves only a deploy still wanted at commit", (
       if (checkpoint._tag !== "saved") yield ["withdraw build", { ...state, withdrawn: true }];
       yield ["newer deploy lands", { ...state, newer: true }];
       for (const imageDigest of ["a", "b"]) {
-        const next = Deploy.transition(checkpoint, { _tag: "Pin", imageDigest, at: 0 });
+        const next = Deploy.transition(checkpoint, { _tag: "Pin", imageDigest });
         if (checkpoint._tag === "requested")
           assert.deepStrictEqual(next, { _tag: "pinned", imageDigest });
         else assert.strictEqual(next, checkpoint, "a retry keeps its pin");
         yield [`pin ${imageDigest}`, { ...state, checkpoint: next }];
       }
       if (checkpoint._tag !== "requested") {
-        const next = Deploy.transition(checkpoint, { _tag: "Resolve", at: 0 });
+        const next = Deploy.transition(checkpoint, { _tag: "Resolve" });
         if (checkpoint._tag === "pinned")
           assert.deepStrictEqual(next, { _tag: "resolved", imageDigest: checkpoint.imageDigest });
         else assert.strictEqual(next, checkpoint, "resolve only once");

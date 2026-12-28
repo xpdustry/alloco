@@ -34,7 +34,14 @@ const Pairing = Machine.define({
     denied: { data: open, about: "request refused", waits: "collection or expiry" },
     closed: { data: open, about: "poll key consumed or expired", final: true },
   },
-  signals: { Approve: {}, Deny: {}, Minted: {}, Failed: {}, Poll: {}, Expire: {} },
+  signals: {
+    Approve: {},
+    Deny: {},
+    Minted: { at: Schema.Int },
+    Failed: {},
+    Poll: {},
+    Expire: { at: Schema.Int },
+  },
   on: {
     pending: {
       Approve: { to: "minting", data: deadline },

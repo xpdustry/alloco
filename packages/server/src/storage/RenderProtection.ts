@@ -67,5 +67,5 @@ export const Protection = Machine.define({
 });
 
 export const claim = (marked: boolean | null, secret: boolean) =>
-  Protection.transition({ _tag: "checking" }, { _tag: "Claim", marked, secret, at: 0 });
+  Protection.transition({ _tag: "checking" }, { _tag: "Claim", marked, secret });
 export type Writing = Extract<Machine.State<typeof Protection>, { _tag: "writing" | "raised" }>;

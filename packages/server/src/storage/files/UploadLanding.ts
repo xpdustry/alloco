@@ -47,11 +47,11 @@ export const Landing = Machine.define({
 
 export const phaseOf = (row: { readonly landing: 0 | 1; readonly completed_at: number | null }) => {
   const phase = row.landing === 1 ? "landing" : "staged";
-  return row.completed_at === null ? phase : completed(phase, row.completed_at);
+  return row.completed_at === null ? phase : completed(phase);
 };
 
-export const completed = (phase: "staged" | "landing", at: number) => {
-  const next = Landing.transition({ _tag: phase }, { _tag: "Completed", at });
+export const completed = (phase: "staged" | "landing") => {
+  const next = Landing.transition({ _tag: phase }, { _tag: "Completed" });
   if (next._tag !== "landed") throw new Error("Upload did not finish");
   return next._tag;
 };

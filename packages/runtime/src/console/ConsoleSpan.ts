@@ -24,4 +24,4 @@ const Span = Machine.define({
 export type Phase = Machine.State<typeof Span>["_tag"];
 
 export const after = (phase: Phase, signal: Machine.Signal<typeof Span>["_tag"]) =>
-  Span.transition({ _tag: phase }, { _tag: signal, at: 0 })._tag;
+  Span.transition({ _tag: phase }, { _tag: signal })._tag;

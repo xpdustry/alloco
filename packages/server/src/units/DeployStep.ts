@@ -95,7 +95,7 @@ const stillWanted = Effect.fn("DeployStep.stillWanted")(function* (
   state: Ready | { readonly _tag: "requested" },
 ) {
   const { facts } = yield* observe(operationId, input);
-  const decision = Deploy.transition(state, { _tag: "Check", ...facts, at: 0 });
+  const decision = Deploy.transition(state, { _tag: "Check", ...facts });
   if (decision._tag === "cancelled") return yield* calledOff(decision.reason);
 });
 
@@ -125,7 +125,6 @@ export const make = Effect.gen(function* () {
     const checkpoint = Deploy.transition(state, {
       _tag: "Save",
       ...facts,
-      at: now,
       upToDate: held?.image === image && held.imageDigest === state.imageDigest,
     });
     if (checkpoint._tag === "cancelled") return yield* calledOff(checkpoint.reason);
@@ -197,7 +196,7 @@ export const make = Effect.gen(function* () {
         let state = kept;
         if (state._tag === "requested") {
           const imageDigest = input.imageDigest ?? (yield* pinned(projectId, image));
-          const next = Deploy.transition(state, { _tag: "Pin", imageDigest, at: 0 });
+          const next = Deploy.transition(state, { _tag: "Pin", imageDigest });
           if (next._tag !== "pinned") return yield* Effect.die("Missing image pin");
           yield* checkpoint.write(next);
           state = next;
@@ -215,7 +214,7 @@ export const make = Effect.gen(function* () {
             state.imageDigest,
             input.workerImage,
           );
-          const next = Deploy.transition(state, { _tag: "Resolve", at: 0 });
+          const next = Deploy.transition(state, { _tag: "Resolve" });
           if (next._tag !== "resolved") return yield* Effect.die("Missing image user");
           state = { ...next, user };
           yield* checkpoint.write(state);
