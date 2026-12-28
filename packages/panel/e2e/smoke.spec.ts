@@ -1390,10 +1390,13 @@ test("saves a variable once however often Save is pressed, never over a change m
   await set("original\nsecond line", null);
   refusals.push({ method: "POST", path: vars, status: 409 });
   // The first save is held until both clicks landed, so the second cannot slip in after it.
+  // So is the read of their change, or the dialog would know of it and offer to replace it.
   let posts = 0;
+  let theirs = false;
   const held = Promise.withResolvers<void>();
   await page.route(`**${vars}`, async (route) => {
-    if (route.request().method() === "POST" && ++posts === 1) await held.promise;
+    const first = route.request().method() === "POST" ? ++posts === 1 : theirs;
+    if (first) await held.promise;
     await route.continue();
   });
   try {
@@ -1405,6 +1408,7 @@ test("saves a variable once however often Save is pressed, never over a change m
     await expect(value).toHaveValue("original\nsecond line");
     await value.fill("mine\nsecond line");
     // Someone else changes it while this dialog is open.
+    theirs = true;
     await set("theirs", (await read())?.revision ?? null);
     await dialog.getByRole("button", { name: "Save", exact: true }).dblclick();
     held.resolve();
@@ -2837,7 +2841,7 @@ const movesOf = (page: Page) => {
   return moves;
 };
 
-test("drags a selection into a folder, through folders and up the path, and undoes it", async ({
+test("drags a selection into a folder, through folders and up the path, and undoes it @firefox", async ({
   page,
   node,
 }) => {
@@ -2901,9 +2905,12 @@ test("drags a selection into a folder, through folders and up the path, and undo
 
   // Held over a folder, it opens, and so does the next one, but only once the pointer goes to it.
   moves.length = 0;
+  // Firefox spends the first move on starting the drag.
   const hold = async (target: Locator) => {
     const box = await boxOf(target);
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.move(x + 1, y);
   };
   const grab = async (name: string) => {
     await row(name).hover();

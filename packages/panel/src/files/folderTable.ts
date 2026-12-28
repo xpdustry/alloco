@@ -293,7 +293,7 @@ const SORTS = [
 ] as const satisfies ReadonlyArray<{ by: SortKey; label: string; className: string }>;
 
 const HEAD =
-  "sticky top-screen z-10 column-head bg-card cell-inset text-left whitespace-nowrap after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border phone:in-[[data-panel-page]]:bg-background";
+  "sticky top-screen z-10 column-head bg-card cell-inset text-left whitespace-nowrap after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border";
 
 const SortHead = (
   h: Element,
@@ -452,12 +452,12 @@ export const SelectionBar = (
   return h.div
     .key("selection")
     .class(
-      "absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs @max-xs:gap-x-0 @max-xs:px-1 phone:in-[[data-panel-page]]:bg-background @lg:left-10 pointer-coarse:h-11.25",
+      "absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs @max-xs:gap-x-0 @max-xs:px-1 @lg:left-10 pointer-coarse:h-11.25",
     )
     .attrs({ role: "group", "aria-label": "Selected items" })
     .children(
       h.span
-        .class("px-1 whitespace-nowrap tabular-nums")
+        .class("px-1 whitespace-nowrap tabular-nums @max-xs:px-0.5")
         .attr("role", "status")
         .children(`${entries.length}`, h.span.class("@max-lg:sr-only").children(" selected")),
       entries.length === total
@@ -508,6 +508,7 @@ export const SelectionBar = (
         variant: "ghost",
         size: "toolbar-icon",
         label: "Clear selection",
+        className: "@max-xs:mr-0",
         onPress: FolderMessage.ClearedSelection(),
         children: [Icon(h, "close")],
       }),

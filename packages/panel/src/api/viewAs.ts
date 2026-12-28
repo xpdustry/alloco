@@ -73,7 +73,7 @@ const isHeldBack = (method: string, path: string) => {
   return !(method === "POST" && PREVIEW.test(path));
 };
 
-const isAboutSession = (path: string) => path === "/v1/events" || path.startsWith("/v1/me");
+const isAboutSession = (path: string) => /^\/v1\/(?:events|me)(?:\/|$)/u.test(path);
 
 const pathOf = (url: string) => new URL(url, globalThis.location.href).pathname;
 

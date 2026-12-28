@@ -279,7 +279,7 @@ const lookedUp = (
   known: ReturnType<typeof foundIn>,
 ) => ({
   found: foundIn(beside, place) ?? known,
-  waiting: place.file !== null && isOnVolume(mounts, place.file) && AsyncResult.isInitial(beside),
+  waiting: place.file !== null && isOnVolume(mounts, place.folder) && AsyncResult.isInitial(beside),
 });
 
 type Read = AsyncResult.AsyncResult<unknown, unknown>;
@@ -434,7 +434,7 @@ export const FilesPanelNoDeps = Html.component({
             : $.evolve({ dragFrom: null }).run(moving.command);
         }
         case "DroppedFiles": {
-          const next = $.run(
+          const next = $.evolve({ dragFrom: null }).run(
             HoldFiles.make({ folder: signal.folder, files: signal.files }).pipe(
               Command.map((files) => FilesMessage.HeldFiles({ folder: signal.folder, files })),
             ),
@@ -455,10 +455,7 @@ export const FilesPanelNoDeps = Html.component({
     HeldOver: ($, { round, folder }) => {
       const { place } = stateOf($.queries, $.props);
       if ($.model.hold !== round || place.file !== null || place.folder === folder) return $.model;
-      const { dragged, dragFrom } = $.model;
-      return $.evolve({ dragFrom: dragged.length === 0 ? null : (dragFrom ?? place.folder) }).run(
-        visit(folder, true),
-      );
+      return $.evolve({ dragFrom: $.model.dragFrom ?? place.folder }).run(visit(folder, true));
     },
     PickedMoves: ($, { moves }) => {
       const moving = moveOf(moves, stateOf($.queries, $.props).place, $.props.unitId);
@@ -658,7 +655,7 @@ export const FilesPanelNoDeps = Html.component({
           h,
           cn(
             "flex h-0 min-h-0 grow flex-col overflow-hidden own-scroller desk:min-h-96",
-            shown === null ? "phone:mx-3.75 phone:mb-4" : "phone:border-b-0!",
+            shown === null ? "phone:mx-3.75 phone:mb-4 phone:min-h-80" : "phone:border-b-0!",
           ),
         )
           .key("workspace")
