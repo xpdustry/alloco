@@ -52,8 +52,6 @@ export const { definition: MountVolumeDialog, Message: MountVolumeDialogMessage 
   submitLabel: "Save",
   words: { volumeId: "volume", target: "mount path", readOnly: "read-only mode" },
   nameOf: ({ unit }) => unit.name,
-  revisionOf: ({ unit }) => unit.revision,
-  freshen: ({ unit }, latest) => ({ ...latest, unit }),
   draftOf: () => ({ volumeId: "", target: "", readOnly: false }),
   fields: (draft, subject) => {
     const volume = pickedVolume(draft, subject);
@@ -122,7 +120,6 @@ export const { definition: MoveMountDialog } = makeUnitDialog({
   submitLabel: "Save",
   words: { target: "mount path" },
   nameOf: ({ unit }) => unit.name,
-  revisionOf: ({ unit }) => unit.revision,
   draftOf: ({ mount }) => ({ target: mount.target }),
   fields: (draft, { unit, mount }) => [
     {
@@ -181,7 +178,6 @@ export const { definition: MountChangeDialog } = makeUnitDialog({
   submitLabel: "Save",
   words: {},
   nameOf: ({ unit }) => unit.name,
-  revisionOf: ({ unit }) => unit.revision,
   freshen: ({ mount, change }, { unit }) => ({ unit, mount, change }),
   startsReady: () => true,
   draftOf: () => ({}),
@@ -251,7 +247,6 @@ export const { definition: CreateVolumeDialog } = makeUnitDialog({
   submitLabel: "Create volume",
   words: { name: "name", capGiB: "disk limit", uid: "owner UID", gid: "owner GID" },
   nameOf: () => "the volume",
-  revisionOf: () => null,
   startsReady: ({ name }) => name !== "",
   freshen: (base, { budget }) => ({ ...base, budget }),
   draftOf: ({ name }) => ({ name, capGiB: "10", uid: "", gid: "" }),
@@ -344,8 +339,6 @@ export const { definition: ResizeVolumeDialog } = makeUnitDialog({
   submitLabel: "Save limit",
   words: { capGiB: "disk limit" },
   nameOf: ({ volume }) => volume.name,
-  revisionOf: ({ volume }) => volume.revision,
-  freshen: ({ volume }, { usage, budget }) => ({ volume, usage, budget }),
   draftOf: ({ volume }) => ({ capGiB: capText(volume.capBytes) }),
   fields: (draft, { volume, usage, budget }) => [
     { kind: "disk", key: "usage", volume, usage },

@@ -15,7 +15,7 @@ import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { Disclosure } from "../ui/Disclosure.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
-import { problemOf } from "../ui/problem.ts";
+import { CodedProblem, codedProblemOf, problemOf } from "../ui/problem.ts";
 import { diffLines } from "../ui/textLineDiff.ts";
 import { saveUnit, savedWords } from "./unitEditDialogs.ts";
 import { UnitFormDialog } from "./UnitFormDialog.ts";
@@ -30,7 +30,7 @@ import {
   movePlanOf,
   type MovingUnit,
 } from "./unitRecipeMove.ts";
-import { CodedProblem, codedProblemOf, isSaved, SaveStep } from "./unitSectionsApi.ts";
+import { isSaved, SaveStep } from "./unitSectionsApi.ts";
 import { recipeValueField } from "./unitVariableDraft.ts";
 import { ListProjectVariables, ListUnitVariables } from "./unitVariablesApi.ts";
 import { UnitYamlDiff } from "./UnitYamlDiff.ts";

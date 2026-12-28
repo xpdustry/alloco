@@ -30,7 +30,7 @@ const typed = (value: string) =>
   });
 
 describe("VariableDialog", () => {
-  it.effect("says that the value changed before it replaces it", () =>
+  it.effect("replaces the value that someone else saved meanwhile", () =>
     Effect.gen(function* () {
       const props = { open: true, subject, mayRestart: false };
       const story = yield* Story.make(VariableDialog, props);
@@ -39,9 +39,6 @@ describe("VariableDialog", () => {
       story.props({
         ...props,
         subject: { ...subject, own: [testVariable({ value: "theirs", revision: 3 })] },
-      });
-      assert.deepInclude(story.model.rebased, {
-        detail: "Current value: theirs. Save to replace it with your value.",
       });
       story.send(save);
       assert.deepStrictEqual(story.pending[0]?.command.args, {

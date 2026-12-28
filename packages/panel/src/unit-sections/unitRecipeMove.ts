@@ -8,7 +8,7 @@ import {
 import * as Equal from "effect/Equal";
 import * as Result from "effect/Result";
 
-import { listWords } from "./unitDraftRebase.ts";
+import { listWords } from "../ui/format.ts";
 import { fixedNames, type RecipeVariable, recipeVariables } from "./unitRecipeFacts.ts";
 import { recipeValueProblem } from "./unitVariableDraft.ts";
 

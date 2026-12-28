@@ -104,3 +104,18 @@ export const problemUnder = (title: string, problem: Problem): Problem => {
     points: [],
   };
 };
+
+export const CodedProblem = Schema.Struct({
+  ...Problem.fields,
+  code: Schema.NullOr(Schema.String),
+});
+export type CodedProblem = typeof CodedProblem.Type;
+
+const decodeCode = Schema.decodeUnknownOption(Schema.Struct({ code: Schema.String }));
+
+export const codedProblemOf = (error: unknown): CodedProblem => ({
+  ...problemOf(error),
+  code: Option.match(decodeCode(error), { onNone: () => null, onSome: ({ code }) => code }),
+});
+
+export const isStale = ({ code }: CodedProblem) => code === "stale_revision";

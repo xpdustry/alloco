@@ -6,7 +6,7 @@ import { Command, UiHttpApi } from "effect/ui";
 
 import { follows, followsUnit } from "../api/follows.ts";
 import { lasting } from "../api/Mutations.ts";
-import { CodedProblem, codedProblemOf } from "./unitSectionsApi.ts";
+import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { UnitStorageClient, unitStorageContract } from "./unitVolumesApi.ts";
 
 export class ListManagedFiles extends UiHttpApi.QueryService<ListManagedFiles>()(

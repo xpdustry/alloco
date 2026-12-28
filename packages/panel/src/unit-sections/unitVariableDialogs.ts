@@ -38,8 +38,9 @@ const TAKES = {
 const overrides = ({ key }: VariableDraft, { action, inherited }: Subject) =>
   action === "override" || (action === "add" && inherited.some((variable) => variable.key === key));
 
-const movedNotice = (latest: Subject) => {
+const movedNotice = (latest: Subject, base: Subject) => {
   const now = editedVariable(latest);
+  if (now?.revision === editedVariable(base)?.revision) return null;
   if (now === null)
     return {
       title: `${latest.key} was removed`,
@@ -154,12 +155,8 @@ export const { definition: VariableDialog, Message: VariableDialogMessage } = ma
   words: { key: "name", secret: "secret setting", value: "value", generate: "value" },
   nameOf: ({ key }) => (key === "" ? "The variable" : key),
   draftOf: variableDraftOf,
-  revisionOf: (subject) => editedVariable(subject)?.revision ?? null,
   moved: movedNotice,
-  freshen: (base, latest) =>
-    base.action === "edit"
-      ? { ...latest, action: base.action, key: base.key, own: base.own }
-      : latest,
+  freshen: ({ action, key }, latest) => (action === "edit" ? { ...latest, action, key } : latest),
   startsReady: ({ action }) => action === "override",
   fields: fieldsOf,
   problemIn: (draft, subject) =>

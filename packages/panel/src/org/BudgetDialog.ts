@@ -1,5 +1,4 @@
 import { Access, Bytes, Ids, Runtime } from "@alloco/contract";
-import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import { Command, UiSchema } from "effect/ui";
@@ -16,6 +15,7 @@ import { Button, PlainButton } from "../ui/Button.ts";
 import { Callout } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { FoldPanel } from "../ui/Fold.ts";
+import { follow, type Held, heldOf, openProblem } from "../ui/formDraft.ts";
 import { CheckboxControl } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
@@ -30,15 +30,29 @@ import {
 import { amountWithUnit } from "./budgetUsage.ts";
 import { BudgetNotSaved, FitBudget } from "./orgCommands.ts";
 
-const EMPTY: BudgetDraft = { cpuMillis: null, memoryMiB: null, diskMiB: null };
+const seed = ({ budget }: Access.Organisation) => draftOf(budget);
+
+const currentOf = (
+  {
+    form,
+    saving,
+  }: { readonly form: Held<Access.Organisation, BudgetDraft>; readonly saving: boolean },
+  latest: Access.Organisation,
+) =>
+  saving
+    ? form
+    : follow(form, latest, {
+        name: latest.name,
+        seed,
+        words: { cpuMillis: "CPU", memoryMiB: "memory", diskMiB: "disk" },
+      });
 
 const BudgetDialogMessage = UiSchema.TaggedEnum({
-  Opened: { organisation: Access.Organisation },
+  Opened: {},
   ChangedDraft: { draft: BudgetDraft },
   ToggledStop: { unitId: Ids.UnitId },
   ClickedSuggest: { stops: Schema.Array(Ids.UnitId) },
   ToggledList: {},
-  ClickedReload: {},
   Submitted: { budget: Schema.NullOr(Access.Budget), stop: Schema.Array(Ids.UnitId) },
   SucceededSave: {},
   FailedSave: { problem: BudgetNotSaved },
@@ -132,8 +146,7 @@ export const BudgetDialog = Html.component({
     holders: Schema.Array(Holder),
   }),
   model: Schema.Struct({
-    base: Schema.NullOr(Access.Organisation),
-    draft: BudgetDraft,
+    form: heldOf(Access.Organisation, BudgetDraft),
     picked: Schema.Array(Ids.UnitId),
     listed: Schema.Boolean,
     saving: Schema.Boolean,
@@ -149,27 +162,27 @@ export const BudgetDialog = Html.component({
     },
   },
 }).make({
-  init: () => ({
-    base: null,
-    draft: EMPTY,
+  init: ({ props: { organisation } }) => ({
+    form: { base: organisation, draft: seed(organisation), notice: null },
     picked: [],
     listed: false,
     saving: false,
     problem: null,
   }),
-  onPropsChange: ({ open, organisation }, previous) =>
-    open && !previous.open ? Message.Opened({ organisation }) : undefined,
+  onPropsChange: ({ open }, previous) => (open && !previous.open ? Message.Opened() : undefined),
   update: {
-    Opened: ($, { organisation }) =>
+    Opened: ($) =>
       $.set({
-        base: organisation,
-        draft: draftOf(organisation.budget),
+        form: { base: $.props.organisation, draft: seed($.props.organisation), notice: null },
         picked: [],
         listed: false,
         saving: false,
         problem: null,
       }),
-    ChangedDraft: ($, { draft }) => ($.model.saving ? $.model : $.evolve({ draft })),
+    ChangedDraft: ($, { draft }) =>
+      $.model.saving
+        ? $.model
+        : $.evolve({ form: { ...currentOf($.model, $.props.organisation), draft } }),
     ToggledStop: ($, { unitId }) =>
       $.evolve({
         picked: (picked) =>
@@ -177,16 +190,11 @@ export const BudgetDialog = Html.component({
       }),
     ClickedSuggest: ($, { stops }) => $.evolve({ picked: stops }),
     ToggledList: ($) => $.evolve({ listed: (listed) => !listed }),
-    ClickedReload: ($) =>
-      $.evolve({
-        base: $.props.organisation,
-        draft: draftOf($.props.organisation.budget),
-        problem: null,
-      }),
     Submitted: ($, { budget, stop }) => {
-      const { base, saving } = $.model;
-      if (saving || base === null || budget === null) return $.model;
-      return $.evolve({ saving: true, problem: null }).run(
+      if ($.model.saving || budget === null) return $.model;
+      const form = currentOf($.model, $.props.organisation);
+      const { base } = form;
+      return $.evolve({ form: { ...form, notice: null }, saving: true, problem: null }).run(
         FitBudget.make({ orgId: base.id, revision: base.revision, budget, stop }).pipe(
           thenRefetched,
           Command.match({
@@ -212,9 +220,12 @@ export const BudgetDialog = Html.component({
     },
     ClickedClose: ($) => $.emit(BudgetDialogEvents.Closed()),
   },
-  view: (h, { base, draft, picked, listed, saving, problem }) => {
+  view: (h, model) => {
+    const { picked, listed, saving } = model;
     const { open, organisation, held, holders } = h.props;
-    const budget = budgetOf(draft, base?.budget);
+    const { base, draft, notice: said } = currentOf(model, organisation);
+    const problem = openProblem(model.problem, model.form.base, base);
+    const budget = budgetOf(draft, base.budget);
     const over = held !== null && budget !== null && isOver(shortfallOf(held, budget, []));
     const stopping = over ? holders.filter(({ id }) => picked.includes(id)) : [];
     const shortfall = held === null || budget === null ? null : shortfallOf(held, budget, stopping);
@@ -222,7 +233,6 @@ export const BudgetDialog = Html.component({
     const failures = new Map(problem?.failedStops.map(({ unitId, reason }) => [unitId, reason]));
     const failed = over ? holders.filter(({ id }) => picked.includes(id) && failures.has(id)) : [];
     const gateFor = (id: Ids.UnitId) => gateOf(h.queries.gates, stopCheck(id));
-    const moved = base !== null && !saving && !Equal.equals(base, organisation);
     const foldable = listed || (over && holders.length > 0);
     const words = shortfall === null ? "" : headroomWords(shortfall);
     const advice =
@@ -238,30 +248,19 @@ export const BudgetDialog = Html.component({
           ? "Save budget"
           : `Stop ${stopping.length} ${stopping.length === 1 ? "server" : "servers"} & save`,
       saving,
-      ready: budget !== null && !moved,
+      ready: budget !== null,
       problem,
       on: {
         submit: Message.Submitted({
-          budget: moved ? null : budget,
+          budget,
           stop: stopping.map(({ id }) => id),
         }),
         close: Message.ClickedClose(),
       },
       body: () => [
-        moved
-          ? Callout(h, {
-              tone: "warning",
-              title: "Someone else changed this organisation",
-              children: [h.p("Load their version to continue. Your changes are discarded.")],
-              actions: [
-                Button(h, {
-                  size: "sm",
-                  onPress: Message.ClickedReload(),
-                  children: ["Load their version"],
-                }),
-              ],
-            })
-          : null,
+        said === null
+          ? null
+          : Callout(h, { tone: "warning", title: said.title, children: [h.p(said.detail)] }),
         BudgetFields(h, {
           key: "fields",
           props: { draft, disabled: saving },

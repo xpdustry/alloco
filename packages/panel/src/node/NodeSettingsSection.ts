@@ -178,6 +178,15 @@ const NodeSettingsForm = settingsForm({
   saved: System.NodeSettings,
   draft: NodeSettingsDraft,
   seed: nodeSettingsDraftOf,
+  words: {
+    nodeName: "the node name",
+    logLevel: "the log level",
+    keepSystemBackups: "the backups kept",
+    otlpEndpoint: "the OTLP endpoint",
+    headers: "the OTLP headers",
+    gatewayCores: "the gateway's CPU",
+    gatewayMemoryGiB: "the gateway's memory",
+  },
   blockedBy,
   changes: (draft, base) =>
     blockedBy(draft) !== null || Struct.keys(nodeSettingsUpdateOf(draft, base)).length > 0,

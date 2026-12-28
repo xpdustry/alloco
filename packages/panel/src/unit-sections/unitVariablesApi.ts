@@ -7,12 +7,8 @@ import { Command, UiHttpApi } from "effect/ui";
 
 import { follows } from "../api/follows.ts";
 import { lasting } from "../api/Mutations.ts";
-import {
-  CodedProblem,
-  codedProblemOf,
-  UnitSectionsClient,
-  unitSectionsContract,
-} from "./unitSectionsApi.ts";
+import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
+import { UnitSectionsClient, unitSectionsContract } from "./unitSectionsApi.ts";
 
 const catalog = { ...unitSectionsContract, group: "catalog" } as const;
 

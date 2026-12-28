@@ -247,8 +247,6 @@ export const { definition: ClaimDomainDialog } = makeUnitDialog({
     originLock: "origin lock",
   },
   nameOf: ({ unit }) => unit.name,
-  revisionOf: () => null,
-  freshen: (_, latest) => latest,
   draftOf: () => EMPTY_CLAIM,
   fields: (draft, subject) => {
     const target = targetOf(draft, subject);
@@ -464,8 +462,6 @@ export const { definition: EditDomainDialog, Message: EditDomainDialogMessage } 
     routes: "path routes",
   },
   nameOf: ({ domain }) => domain.hostname,
-  revisionOf: () => null,
-  freshen: ({ domain }, latest) => ({ ...latest, domain }),
   draftOf: ({ domain }) => domainEditDraftOf(domain),
   fields: (draft, subject) => {
     const { domain, zones } = subject;
@@ -565,8 +561,6 @@ export const { definition: MoveDomainDialog } = makeUnitDialog({
   submitLabel: "Save",
   words: { integration: "integration" },
   nameOf: ({ domain }) => domain.hostname,
-  revisionOf: () => null,
-  freshen: ({ domain }, latest) => ({ ...latest, domain }),
   draftOf: ({ domain }) => ({ integration: domain.dnsIntegrationId }),
   fields: (draft, { domain, zones }) => {
     const choices = zoneChoices(zones, domain.hostname, domain.dnsIntegrationId);

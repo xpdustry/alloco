@@ -23,7 +23,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Group } from "../ui/Group.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
-import { Problem } from "../ui/problem.ts";
+import { codedProblemOf, Problem } from "../ui/problem.ts";
 import { SortedTable } from "../ui/SortedTable.ts";
 import { DomainRow } from "./DomainRow.ts";
 import { ADDRESS_COLUMN } from "./networkTable.ts";
@@ -40,7 +40,7 @@ import {
 } from "./unitNetworkApi.ts";
 import { gateOfRight, onUnitScope, rightsOf } from "./unitRights.ts";
 import { sectionColumn, UnitSectionRead } from "./UnitSectionRead.ts";
-import { codedProblemOf, UnitContextLive, UnitSectionsClient } from "./unitSectionsApi.ts";
+import { UnitContextLive, UnitSectionsClient } from "./unitSectionsApi.ts";
 
 const DomainStep = Schema.Literals(["claim", "edit", "release", "verify"]);
 

@@ -15,12 +15,8 @@ import {
   ListIntegrations,
   ListPorts,
 } from "../api/sharedQueries.ts";
-import {
-  CodedProblem,
-  codedProblemOf,
-  UnitSectionsClient,
-  unitSectionsContract,
-} from "./unitSectionsApi.ts";
+import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
+import { UnitSectionsClient, unitSectionsContract } from "./unitSectionsApi.ts";
 
 class UnitNetworkApi extends HttpApi.make("alloco")
   .add(GatewayGroup)

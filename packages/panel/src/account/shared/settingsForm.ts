@@ -10,22 +10,25 @@ import { returnFocusToForm } from "../../browser/focusReturn.ts";
 import { Announce } from "../../ui/Announcer.ts";
 import { Button, PlainButton } from "../../ui/Button.ts";
 import { InlineCallout, ProblemBanner } from "../../ui/Callout.ts";
+import {
+  type FieldWords,
+  follow,
+  type FormNotice,
+  type Held,
+  heldOf,
+  openProblem,
+} from "../../ui/formDraft.ts";
 import { Glide } from "../../ui/Glide.ts";
 import { notice } from "../../ui/notices.ts";
-import { Problem, problemOf } from "../../ui/problem.ts";
+import { CodedProblem, codedProblemOf, type Problem } from "../../ui/problem.ts";
 import { FormOrder, holdUnsaved, SaveUnsaved, SettleUnsaved } from "../../ui/UnsavedForms.ts";
 
 export const thenRefetched = Command.afterRefetch("5 seconds");
 
-export interface Held<Saved, Draft> {
-  readonly base: Saved;
-  readonly draft: Draft;
-}
-
 export const editOf = <Saved, Draft>(
   live: Saved,
   seed: (saved: Saved) => Draft,
-  held: Held<Saved, Draft> | null,
+  held: Pick<Held<Saved, Draft>, "base" | "draft"> | null,
 ) => {
   if (held === null) return { base: live, draft: seed(live), dirty: false, moved: false };
   const base = Equal.equals(seed(live), seed(held.base)) ? live : held.base;
@@ -61,6 +64,8 @@ export const UnsavedForm = <M, const C extends View.Children<M>>(
     readonly frozen: boolean;
     /** Someone else changed these settings since the edit began. */
     readonly moved: boolean;
+    /** The edits were merged with a change that someone else saved. */
+    readonly notice?: FormNotice | null;
     readonly problem: Problem | null;
     readonly onSubmit: M;
     readonly onRestart: M;
@@ -98,6 +103,17 @@ export const UnsavedForm = <M, const C extends View.Children<M>>(
                 ],
               })
             : null,
+          options.notice === undefined || options.notice === null || options.frozen
+            ? null
+            : h.div
+                .key("merged")
+                .onMount(Reveal())
+                .children(
+                  InlineCallout(h, {
+                    tone: "warning",
+                    text: `${options.notice.title}. ${options.notice.detail}`,
+                  }),
+                ),
           options.problem === null
             ? null
             : h.div
@@ -108,7 +124,7 @@ export const UnsavedForm = <M, const C extends View.Children<M>>(
       PlainButton(h).attrs({ type: "submit", hidden: "" }),
     );
 
-export const settingsForm = <Saved, Draft, R, RowsR>(options: {
+export const settingsForm = <Saved, Draft extends object, R, RowsR>(options: {
   readonly name: string;
   /** What the pill calls these settings: the group's title. */
   readonly what: string;
@@ -116,6 +132,7 @@ export const settingsForm = <Saved, Draft, R, RowsR>(options: {
   readonly saved: Schema.Codec<Saved, unknown>;
   readonly draft: Schema.Codec<Draft, unknown>;
   readonly seed: (saved: Saved) => Draft;
+  readonly words: FieldWords<Draft>;
   readonly blockedBy?: (draft: Draft, base: Saved) => string | null;
   readonly changes?: (draft: Draft, base: Saved) => boolean;
   readonly save: (base: Saved, draft: Draft) => Command.Unmatched<unknown, unknown, R, "Effect">;
@@ -135,48 +152,50 @@ export const settingsForm = <Saved, Draft, R, RowsR>(options: {
     Submitted: {},
     Ordered: { order: FormOrder },
     SucceededSave: {},
-    FailedSave: { problem: Problem },
+    FailedSave: { problem: CodedProblem },
   });
-  const current = (live: Saved, held: Held<Saved, Draft> | null) => {
-    const edit = editOf(live, options.seed, held);
-    const { draft, base } = edit;
+  const rules = { name: options.what, seed: options.seed, words: options.words };
+  const current = (live: Saved, typed: Held<Saved, Draft> | null) => {
+    const held =
+      typed === null
+        ? { base: live, draft: options.seed(live), notice: null }
+        : follow(typed, live, rules);
+    const { base, draft } = held;
     return {
-      ...edit,
+      ...held,
       blocked: options.blockedBy?.(draft, base) ?? null,
-      dirty: edit.dirty && (options.changes?.(draft, base) ?? true),
+      dirty: !Equal.equals(draft, options.seed(base)) && (options.changes?.(draft, base) ?? true),
     };
   };
   const Form = Html.component({
     name: options.name,
     props: Schema.Struct({ saved: options.saved, locked: Schema.Boolean }),
     model: Schema.Struct({
-      held: Schema.NullOr(Schema.Struct({ base: options.saved, draft: options.draft })),
+      held: Schema.NullOr(heldOf(options.saved, options.draft)),
       frozen: Schema.Boolean,
-      problem: Schema.NullOr(Problem),
+      problem: Schema.NullOr(CodedProblem),
     }),
     message: Message,
   }).make({
     init: () => ({ held: null, frozen: false, problem: null }),
     update: {
-      Edited: ($, { draft }) =>
-        $.model.frozen
-          ? $.model
-          : $.evolve({
-              held: { base: editOf($.props.saved, options.seed, $.model.held).base, draft },
-              problem: null,
-            }),
+      Edited: ($, { draft }) => {
+        if ($.model.frozen) return $.model;
+        const { base, notice: said } = current($.props.saved, $.model.held);
+        return $.evolve({ held: { base, draft, notice: said }, problem: null });
+      },
       Submitted: ($) => {
-        const { dirty, moved, blocked } = current($.props.saved, $.model.held);
+        const { dirty, blocked } = current($.props.saved, $.model.held);
         if (blocked !== null) return $.run(Announce.make({ text: blocked }).pipe(Command.asNoop));
-        return dirty && !moved && !$.props.locked
+        return dirty && !$.props.locked
           ? $.run(SaveUnsaved.make({ names: [options.what] }).pipe(Command.asNoop))
           : $.model;
       },
       Ordered: ($, { order }) => {
         if (order === "discard") return $.set({ held: null, frozen: false, problem: null });
         if (order === "freeze") return $.evolve({ frozen: true });
-        const { base, draft, dirty, moved, blocked } = current($.props.saved, $.model.held);
-        if ($.props.locked || !dirty || moved || blocked !== null)
+        const { base, draft, dirty, blocked } = current($.props.saved, $.model.held);
+        if ($.props.locked || !dirty || blocked !== null)
           return $.evolve({ frozen: false }).run(
             SettleUnsaved.make({ name: options.what }).pipe(Command.asNoop),
           );
@@ -184,7 +203,7 @@ export const settingsForm = <Saved, Draft, R, RowsR>(options: {
           options.save(base, draft).pipe(
             Command.match({
               onSuccess: () => Message.SucceededSave(),
-              onFailure: (error) => Message.FailedSave({ problem: problemOf(error) }),
+              onFailure: (error) => Message.FailedSave({ problem: codedProblemOf(error) }),
             }),
           ),
         );
@@ -199,22 +218,23 @@ export const settingsForm = <Saved, Draft, R, RowsR>(options: {
         ),
     },
     subscriptions: ({ model, props }) => {
-      const { dirty, moved, blocked } = current(props.saved, model.held);
+      const { dirty, blocked } = current(props.saved, model.held);
       const unsaved = holdUnsaved({
         name: options.what,
         dirty,
-        blocked: blocked !== null || moved,
+        blocked: blocked !== null,
         onOrder: (order) => Message.Ordered({ order }),
       });
       return [...expecting([model.frozen], () => model.frozen), ...unsaved];
     },
     view: (h, model) => {
-      const { base, draft, moved } = current(h.props.saved, model.held);
+      const { base, draft, notice: said } = current(h.props.saved, model.held);
       return UnsavedForm(h, {
         name: options.what,
         frozen: model.frozen,
-        moved,
-        problem: model.problem,
+        moved: false,
+        notice: said,
+        problem: openProblem(model.problem, model.held?.base ?? base, base),
         onSubmit: Message.Submitted(),
         onRestart: Message.Ordered({ order: "discard" }),
         children: options.rows(h, {

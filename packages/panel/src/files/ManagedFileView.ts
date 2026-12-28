@@ -20,13 +20,13 @@ import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import { notice } from "../ui/notices.ts";
+import { CodedProblem } from "../ui/problem.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import {
   ChangeManagedFile,
   ListManagedFiles,
   PreviewManagedFile,
 } from "../unit-sections/unitManagedFilesApi.ts";
-import { CodedProblem } from "../unit-sections/unitSectionsApi.ts";
 import { EditorFindBar, NO_FIND } from "./EditorFindBar.ts";
 import { EditorAction, EditorFind, EditorMatches, EditorStep } from "./editorProtocol.ts";
 import { FileHeader, PinToggleButton, WrapToggleButton } from "./fileHeader.ts";

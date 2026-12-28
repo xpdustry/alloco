@@ -5,3 +5,7 @@ export const cores = (value: number) => {
 
 export const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
+
+const conjunction = new Intl.ListFormat("en", { type: "conjunction" });
+
+export const listWords = (words: ReadonlyArray<string>) => conjunction.format(words);

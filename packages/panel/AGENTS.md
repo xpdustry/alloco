@@ -25,6 +25,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 | Card group, header & rows              | `Group` / `GroupHead` (`src/ui/Group.ts`), `Card` (`src/ui/Card.ts`)                                 |
 | Full-bleed tool (console, logs, files) | `Pane` + `PaneBar` (`src/ui/Card.ts`), `Page` with `pane`                                            |
 | Sections that each load by themselves  | `Together`, and `Awaited` for one that waits for a permission (`src/ui/Together.ts`)                 |
+| Edits of something already saved       | `settingsForm`, `makeUnitDialog`, or `follow` (`src/ui/formDraft.ts`) in a form of its own           |
 | Settings forms & rows                  | `TextRow`, `SwitchRow`, `SelectRow`, `ControlRow`, `WideRow` (`src/ui/FormRows.ts`), `holdUnsaved`   |
 | Typed multi-value inputs               | `ValueList` (`src/ui/ValueList.ts`)                                                                  |
 | Actions & menus                        | `Button`, `GatedButton`, `Menu`, `ToolbarToggle`, `RemoveButton`                                     |
@@ -41,6 +42,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 
 - **Reads:** a read goes stale only through events. Spread `follows(...topics)` in the query, or `followsUnit` when it is about one server (`src/api/follows.ts`). `LiveEvents` turns events into those keys, so never invalidate by hand for a change on the node.
 - **Failed reads:** failed or loading is not empty. Keep the last value with `retainedQueryValue`, and show failures with `ProblemBanner`.
+- **Edits:** never block a form because someone else saved. `follow` keeps the typed fields on top of the latest value and says what changed.
 - **Going places:** the shell keeps the last screen for up to 500 ms, until the next one can show its heading. List what a heading reads in `src/shell/arrivals.ts`, and provide those reads in `src/shell/Shell.ts`, not in the screen.
 - **Phone or desktop:** `public/boot.js` picks the shell. Use `phone:` and `desk:` for the frame, never `md:`. Use `sm:`, `lg:` and container queries for how dense the content is. Keep one component tree, so a draft survives a rotation.
 - **New pages:** the phone's dock has destinations only, and there is no menu drawer. Give a feature a place on a screen. Settings pages have no tabs of their own.

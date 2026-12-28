@@ -14,12 +14,13 @@ import { AskToLeave } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
 import { Callout, InlineCallout, ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
+import { rebaseDraft, rebasedNotice } from "../ui/formDraft.ts";
 import { Icon } from "../ui/Icons.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { notice } from "../ui/notices.ts";
+import { CodedProblem, isStale } from "../ui/problem.ts";
 import { FIELD_LABEL, TextField } from "../ui/TextField.ts";
 import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
-import { rebaseDraft, rebasedNotice } from "../unit-sections/unitDraftRebase.ts";
 import { UnitCheckbox } from "../unit-sections/unitFormFields.ts";
 import {
   FILE_WORDS,
@@ -30,7 +31,6 @@ import {
   TEMPLATE_HINT,
 } from "../unit-sections/unitManagedFileDraft.ts";
 import { ChangeManagedFile, PreviewManagedFile } from "../unit-sections/unitManagedFilesApi.ts";
-import { CodedProblem, isStale } from "../unit-sections/unitSectionsApi.ts";
 import { EditorStep } from "./editorProtocol.ts";
 import { isShellScript } from "./shellScript.ts";
 import { VariablePicker } from "./VariablePicker.ts";

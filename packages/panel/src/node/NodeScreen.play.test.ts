@@ -189,6 +189,32 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
     }),
   );
 
+  it.effect("merges a refused edit with what someone else saved", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* play.type(amount("Starts at once"), "8");
+      const theirs = { ...starts, readyTimeoutSeconds: 600, revision: 2 };
+      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      const update = "PUT /v1/system/starts";
+      const stale = `{"type":"about:blank","title":"Stale","status":409,"code":"stale_revision"}`;
+      yield* node.answer(update, Effect.succeed({ status: 409, body: stale }));
+      yield* Effect.flatMap(UnsavedForms, ({ save }) => save(["Starts"]));
+      yield* pass(100);
+      yield* play.expect(Locator.text(/Starts changed while you were editing/u)).toHaveCount(1);
+      yield* play.expect(amount("Starts at once")).toHaveValue("8");
+
+      const saved = { ...theirs, maxConcurrentStarts: 8, revision: 3 };
+      yield* node.answer(update, bodyOf(System.RevisedStartSettings, saved));
+      yield* Effect.flatMap(UnsavedForms, ({ save }) => save(["Starts"]));
+      yield* pass(100);
+      const [, sent = ""] = yield* node.bodiesOf(update);
+      for (const part of [`"maxConcurrentStarts":8`, `"readyTimeoutSeconds":600`, `"revision":2`])
+        assert.include(sent, part);
+    }),
+  );
+
   it.effect("keeps an edited setting while the node refuses to refresh it", () =>
     Effect.gen(function* () {
       yield* answerNode;
