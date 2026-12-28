@@ -1,8 +1,8 @@
 import type { Events, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import { Query } from "effect/ui";
 
-export const FleetTag = Query.Tag("fleet");
+/** The key that every live read follows. */
+export const EVERYTHING = "everything";
 
 export type Topic =
   | Events.ResourceKind
@@ -12,13 +12,6 @@ export type Topic =
   | "history"
   | "operation"
   | "run";
-
-export interface Change {
-  readonly topic: Topic | "everything";
-  /** The resource and what it belongs to. */
-  readonly ids: ReadonlyArray<string>;
-  readonly resource: string | null;
-}
 
 const TOPIC_OF_PREFIX: Readonly<Record<Ids.Prefix, Topic>> = {
   alr: "alert",
@@ -61,12 +54,12 @@ const isPrefix = (prefix: string): prefix is Ids.Prefix => Object.hasOwn(TOPIC_O
 const idsOf = ({ resourceId, scope }: Events.CommittedEvent) =>
   Arr.dedupe([resourceId, scope.slice(scope.indexOf(":") + 1)].filter((id) => id !== null));
 
-const topicOfDeleted = (id: string | null): Change["topic"] => {
+const topicOfDeleted = (id: string | null): Topic | typeof EVERYTHING => {
   const prefix = id?.slice(0, id.indexOf("_")) ?? "";
-  return isPrefix(prefix) ? TOPIC_OF_PREFIX[prefix] : "everything";
+  return isPrefix(prefix) ? TOPIC_OF_PREFIX[prefix] : EVERYTHING;
 };
 
-const topicOf = (event: Events.CommittedEvent): Change["topic"] => {
+const topicOf = (event: Events.CommittedEvent): Topic | typeof EVERYTHING => {
   switch (event.type) {
     case "unit.state":
     case "unit.start.failed":
@@ -87,12 +80,15 @@ const topicOf = (event: Events.CommittedEvent): Change["topic"] => {
       return topicOfDeleted(event.resourceId);
     case "rights.changed":
     case "capabilities.invalidated":
-      return "everything";
+      return EVERYTHING;
   }
 };
 
-export const changeOf = (event: Events.CommittedEvent): Change => ({
-  topic: topicOf(event),
-  ids: idsOf(event),
-  resource: event.resourceId,
-});
+/** The keys that an event invalidates. See `follows` for the reads that hold them. */
+export const keysOf = (event: Events.CommittedEvent): ReadonlyArray<string> => {
+  const topic = topicOf(event);
+  if (topic === EVERYTHING) return [EVERYTHING];
+  const units = idsOf(event).filter((id) => id.startsWith("unt_"));
+  const about = Arr.isReadonlyArrayNonEmpty(units) ? units : ["*"];
+  return [topic, ...about.map((id) => `${topic}:${id}`)];
+};

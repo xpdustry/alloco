@@ -392,8 +392,8 @@ const MembershipDialogNoDeps = Html.component({
 export const MembershipDialog = MembershipDialogNoDeps.pipe(
   Component.provide(
     Layer.mergeAll(
-      ListPeople.layerLive,
-      ListRoles.layerLive,
+      ListPeople.layer,
+      ListRoles.layer,
       ListMemberships.layerLive,
       CheckAccess.layerLive,
       GrantMembership.layerLasting,

@@ -167,7 +167,7 @@ export const ActiveSessionsSectionNoDeps = Html.component({
 
 export const ActiveSessionsSection = ActiveSessionsSectionNoDeps.pipe(
   Component.provide(
-    Layer.mergeAll(ListSessions.layerLive, RevokeSession.layerLasting).pipe(
+    Layer.mergeAll(ListSessions.layer, RevokeSession.layerLasting).pipe(
       Layer.provide(AccountOrgNodeClient.layer),
     ),
   ),

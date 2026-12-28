@@ -11,7 +11,6 @@ import { ReadClock } from "../ui/RelativeTime.ts";
 import { MintToken } from "./accountCommands.ts";
 import { AgentTokenDialogMessage as Message, AgentTokenDialogNoDeps } from "./AgentTokenDialog.ts";
 import { TokenRequest } from "./agentTokenForm.ts";
-import { cursor } from "./shared/TestAccount.ts";
 import { acme, answered, directory, night, web } from "./shared/TestDirectory.ts";
 
 const now = DateTime.makeUnsafe("2026-12-26T12:00:00Z");
@@ -28,7 +27,6 @@ const opened = Effect.map(
         const { args } = story.queryInfo.find((each) => each.name === name) ?? {};
         if (!isChecks(args)) continue;
         story.loaded(name, {
-          cursor,
           answers: args.checks.map((check) => ({
             check,
             decision: {

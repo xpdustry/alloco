@@ -38,4 +38,4 @@ export const GrantDirectoryReader = Html.component({
   parts: (p) => grantDirectoryOf(p.queries),
 });
 
-export const GrantDirectoryLive = Layer.mergeAll(ListRoles.layerLive, CheckAccess.layerLive);
+export const GrantDirectoryLive = Layer.mergeAll(ListRoles.layer, CheckAccess.layerLive);

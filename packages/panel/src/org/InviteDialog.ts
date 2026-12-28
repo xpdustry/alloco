@@ -408,7 +408,7 @@ const InviteDialogNoDeps = Html.component({
 export const InviteDialog = InviteDialogNoDeps.pipe(
   Component.provide(
     Layer.mergeAll(
-      ListRoles.layerLive,
+      ListRoles.layer,
       CheckAccess.layerLive,
       CreateInvite.layerLasting,
       WithdrawInvite.layerLasting,

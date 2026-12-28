@@ -4,8 +4,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Query } from "effect/ui";
 
+import { follows } from "../api/follows.ts";
 import { SharedClient } from "../api/sharedQueries.ts";
-import { live, tracked } from "../api/tracked.ts";
 import { diskOf } from "./metrics.ts";
 
 const Disk = Schema.Struct({
@@ -19,7 +19,7 @@ export class MeasureDisk extends Query.Service<MeasureDisk>()("panel/MeasureDisk
   args: { projectId: Ids.ProjectId, volumeIds: Schema.Array(Ids.VolumeId) },
   success: Schema.NullOr(Schema.Union([Disk, Schema.Literal("incomplete")])),
   error: Schema.Never,
-  ...live,
+  ...follows("volume"),
   refetchInterval: "1 minute",
 }) {
   static readonly layer = MeasureDisk.toLayer(
@@ -38,10 +38,5 @@ export class MeasureDisk extends Query.Service<MeasureDisk>()("panel/MeasureDisk
           ),
     ),
   );
-  static readonly layerLive = tracked(MeasureDisk, {
-    shape: "list",
-    topics: ["volume"],
-    ids: (_, { volumeIds }) => volumeIds,
-    cursor: () => null,
-  }).pipe(Layer.provide(MeasureDisk.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = MeasureDisk.layer.pipe(Layer.provide(SharedClient.layer));
 }

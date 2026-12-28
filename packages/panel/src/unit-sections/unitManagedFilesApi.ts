@@ -4,34 +4,24 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
+import { follows, followsUnit } from "../api/follows.ts";
 import { lasting } from "../api/Mutations.ts";
-import { live, tracked } from "../api/tracked.ts";
 import { CodedProblem, codedProblemOf } from "./unitSectionsApi.ts";
 import { UnitStorageClient, unitStorageContract } from "./unitVolumesApi.ts";
 
 export class ListManagedFiles extends UiHttpApi.QueryService<ListManagedFiles>()(
   "panel/ListManagedFiles",
-  { ...unitStorageContract, endpoint: "listManagedFiles", ...live },
-) {
-  static readonly layerLive = tracked(ListManagedFiles, {
-    shape: "one",
-    topics: ["unit"],
-    ids: ({ files }, { params }) => [params.unitId, ...files.map(({ id }) => id)],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListManagedFiles.layer));
-}
+  { ...unitStorageContract, endpoint: "listManagedFiles", ...followsUnit("unit") },
+) {}
 
 export class PreviewManagedFile extends UiHttpApi.QueryService<PreviewManagedFile>()(
   "panel/PreviewManagedFile",
-  { ...unitStorageContract, endpoint: "previewManagedFile", ...live },
-) {
-  static readonly layerLive = tracked(PreviewManagedFile, {
-    shape: "list",
-    topics: ["variables", "port", "domain", "unit"],
-    ids: (_, { params }) => [params.unitId],
-    cursor: () => null,
-  }).pipe(Layer.provide(PreviewManagedFile.layer));
-}
+  {
+    ...unitStorageContract,
+    endpoint: "previewManagedFile",
+    ...follows("variables", "port", "domain", "unit"),
+  },
+) {}
 
 const FileChange = Schema.Union([
   Schema.Struct({ op: Schema.Literal("create"), ...Runtime.ManagedFileCreate.fields }),
@@ -91,7 +81,7 @@ export class ChangeManagedFile extends Command.Service<ChangeManagedFile>()(
 }
 
 export const UnitManagedFilesApiLive = Layer.mergeAll(
-  ListManagedFiles.layerLive,
-  PreviewManagedFile.layerLive,
+  ListManagedFiles.layer,
+  PreviewManagedFile.layer,
   ChangeManagedFile.layerLasting,
 ).pipe(Layer.provide(UnitStorageClient.layer));

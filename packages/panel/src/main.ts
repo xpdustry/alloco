@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Scheduler from "effect/Scheduler";
 import { BrowserHost, HtmlScheduler } from "effect/ui/html";
 
+import { ReadsInFlight } from "./api/ReadsInFlight.ts";
 import { layerFetch } from "./api/viewAs.ts";
 import { App } from "./App.ts";
 import { keepExtensionsUsable } from "./browser/extensionLayers.ts";
@@ -29,7 +30,7 @@ watchReveals();
 const { router, first } = browserRouter(globalThis.window);
 
 const BrowserLive = Layer.mergeAll(
-  layerFetch,
+  ReadsInFlight.layer.pipe(Layer.provide(layerFetch)),
   Notices.layer,
   Navigation.layer(router),
   Screen.layer,

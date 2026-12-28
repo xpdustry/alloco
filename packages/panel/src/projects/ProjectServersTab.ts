@@ -479,6 +479,6 @@ export const ProjectServersTab = ProjectServersTabNoDeps.pipe(
     GoTo.layer,
     RankServers.layer,
     ListPorts.layerLive,
-    ListDomains.layerLive.pipe(Layer.provide(UnitNetworkClient.layer)),
+    ListDomains.layer.pipe(Layer.provide(UnitNetworkClient.layer)),
   ]),
 );

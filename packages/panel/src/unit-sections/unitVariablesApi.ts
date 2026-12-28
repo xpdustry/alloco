@@ -5,8 +5,8 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
+import { follows } from "../api/follows.ts";
 import { lasting } from "../api/Mutations.ts";
-import { live, tracked } from "../api/tracked.ts";
 import {
   CodedProblem,
   codedProblemOf,
@@ -18,27 +18,13 @@ const catalog = { ...unitSectionsContract, group: "catalog" } as const;
 
 export class ListUnitVariables extends UiHttpApi.QueryService<ListUnitVariables>()(
   "panel/ListUnitVariables",
-  { ...catalog, endpoint: "listUnitVariables", ...live },
-) {
-  static readonly layerLive = tracked(ListUnitVariables, {
-    shape: "list",
-    topics: ["variables", "port", "domain", "unit"],
-    ids: ({ variables }, { params }) => [params.unitId, ...variables.map(({ id }) => id)],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListUnitVariables.layer));
-}
+  { ...catalog, endpoint: "listUnitVariables", ...follows("variables", "port", "domain", "unit") },
+) {}
 
 export class ListProjectVariables extends UiHttpApi.QueryService<ListProjectVariables>()(
   "panel/ListProjectVariables",
-  { ...catalog, endpoint: "listProjectVariables", ...live },
-) {
-  static readonly layerLive = tracked(ListProjectVariables, {
-    shape: "list",
-    topics: ["variables"],
-    ids: ({ variables }, { params }) => [params.projectId, ...variables.map(({ id }) => id)],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListProjectVariables.layer));
-}
+  { ...catalog, endpoint: "listProjectVariables", ...follows("variables") },
+) {}
 
 const VariableChange = Schema.Union([
   Schema.Struct({
@@ -121,8 +107,8 @@ export class RevealSecret extends Command.Service<RevealSecret>()("panel/RevealS
 }
 
 export const UnitVariablesApiLive = Layer.mergeAll(
-  ListUnitVariables.layerLive,
-  ListProjectVariables.layerLive,
+  ListUnitVariables.layer,
+  ListProjectVariables.layer,
   EditVariable.layerLasting,
   RevealSecret.layer,
 );

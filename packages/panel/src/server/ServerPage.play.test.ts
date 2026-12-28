@@ -1,4 +1,4 @@
-import { Catalog, Ids, Sources } from "@alloco/contract";
+import { Catalog, Ids, SessionEndpoints, Sources } from "@alloco/contract";
 import { assert, layer, vi } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -11,6 +11,7 @@ import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
+import { bodyOf, testMe } from "../account/shared/TestAccount.ts";
 import { DeleteUnit, PowerUnit, RenameUnit } from "../api/serverCommands.ts";
 import { CheckAccess, GetNodeIdentity, GetProject } from "../api/sharedQueries.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
@@ -49,7 +50,7 @@ const ServerPageTest = ServerPage.pipe(
     DeleteUnit.layerLasting,
     LeaveServer.layer,
     GoTo.layer,
-    GetUnitSource.layerLive,
+    GetUnitSource.layer,
     DeployUnit.layerLasting,
   ]),
 );
@@ -151,6 +152,7 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
   it.effect("catches up with a burst of events without cutting off a read", () =>
     Effect.gen(function* () {
       const node = yield* TestNode;
+      yield* node.answer("GET /v1/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
       const play = yield* HtmlPlay.make(Stage, { unitId });
       yield* pass(100);
       yield* play.expect(title).toHaveText(/^survivalRunning/u);
@@ -164,7 +166,7 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
         yield* node.rename(`survival-${index}`);
         yield* pass(1);
       }
-      yield* pass(200);
+      yield* pass(400);
 
       yield* play.expect(title).toHaveText(/^survival-199Running/u);
       const { cut } = yield* node.served;

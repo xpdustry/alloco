@@ -24,7 +24,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Query, UiHttpApi } from "effect/ui";
 
-import { CursorSync } from "../api/CursorSync.ts";
+import { follows, polls } from "../api/follows.ts";
 import { lasting } from "../api/Mutations.ts";
 import { GetFleet, ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
 import {
@@ -40,7 +40,6 @@ import {
   ListVolumes,
   SetRecipePolicy,
 } from "../api/sharedQueries.ts";
-import { live, tracked } from "../api/tracked.ts";
 import { AskToLeave } from "../navigation/Navigation.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
@@ -91,20 +90,9 @@ export class GetBuild extends UiHttpApi.QueryService<GetBuild>()("panel/GetBuild
   ...contract,
   group: "builds",
   endpoint: "getBuild",
-  ...live,
-  refetchInterval: (result) =>
-    Option.match(result._tag === "Success" ? Option.some(result.value) : Option.none(), {
-      onNone: () => undefined,
-      onSome: ({ build }) => (isActiveBuild(build.state) ? ACTIVE_POLL : undefined),
-    }),
-}) {
-  static readonly layerLive = tracked(GetBuild, {
-    shape: "one",
-    topics: ["build"],
-    ids: ({ build }, { params }) => [params.buildId, build.projectId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetBuild.layer));
-}
+  ...follows("build"),
+  refetchInterval: polls(({ build }) => (isActiveBuild(build.state) ? ACTIVE_POLL : undefined)),
+}) {}
 
 export class ListBuilds extends Query.InfiniteService<ListBuilds>()("panel/ListBuilds", {
   args: { projectId: Ids.ProjectId, deployable: Schema.Boolean },
@@ -114,41 +102,28 @@ export class ListBuilds extends Query.InfiniteService<ListBuilds>()("panel/ListB
   error: Problem,
   cursor: Ids.BuildId,
   next: ({ nextBefore }) => Option.fromNullishOr(nextBefore),
-  ...live,
-  refetchInterval: (result) =>
-    result._tag === "Success" &&
-    result.value.some(({ builds }) => builds.some(({ state }) => isActiveBuild(state)))
+  ...follows("build"),
+  refetchInterval: polls((pages) =>
+    pages.some(({ builds }) => builds.some(({ state }) => isActiveBuild(state)))
       ? ACTIVE_POLL
       : undefined,
+  ),
 }) {
   static readonly layerLive = ListBuilds.toLayer(
     Effect.gen(function* () {
       const client = yield* ProjectsRecipesClient;
-      const sync = yield* CursorSync;
       return (args, before) => {
         const { projectId, deployable } = args;
-        return sync.track(
-          {
-            shape: "partition",
-            group: ListBuilds.key,
-            topics: ["build"],
-            asked: [projectId],
-            ids: ({ builds }) => [projectId, ...builds.map(({ id }) => id)],
-            cursor: ({ cursor }) => cursor,
-            key: `${ListBuilds.key}/${projectId}/${deployable}/${Option.getOrElse(before, () => "")}`,
-            target: ListBuilds.entry(args),
-          },
-          client.builds
-            .listBuilds({
-              params: { projectId },
-              query: {
-                limit: deployable ? DEPLOYABLE_PAGE : PAGE,
-                ...(deployable ? { deployable } : {}),
-                ...(Option.isSome(before) ? { before: before.value } : {}),
-              },
-            })
-            .pipe(Effect.mapError(problemOf)),
-        );
+        return client.builds
+          .listBuilds({
+            params: { projectId },
+            query: {
+              limit: deployable ? DEPLOYABLE_PAGE : PAGE,
+              ...(deployable ? { deployable } : {}),
+              ...(Option.isSome(before) ? { before: before.value } : {}),
+            },
+          })
+          .pipe(Effect.mapError(problemOf));
       };
     }),
   );
@@ -441,7 +416,7 @@ export class GenerateSecret extends Command.Service<GenerateSecret>()("panel/Gen
 
 const Queries = Layer.mergeAll(
   GetProject.layerLive,
-  GetBuild.layerLive,
+  GetBuild.layer,
   ListBuilds.layerLive,
   WatchBuildLog.layer,
   CheckAccess.layerLive,

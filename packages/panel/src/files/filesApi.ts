@@ -4,8 +4,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, Query, UiHttpApi } from "effect/ui";
 
+import { followsUnit } from "../api/follows.ts";
 import { lasting } from "../api/Mutations.ts";
-import { live, tracked } from "../api/tracked.ts";
 import { nameOf } from "./filePaths.ts";
 import { FileProblem, fileProblemOf } from "./fileProblem.ts";
 import { FilesApi, FilesClient } from "./filesHttpClient.ts";
@@ -17,15 +17,8 @@ export class ListFileRoots extends UiHttpApi.QueryService<ListFileRoots>()("pane
   ...contract,
   group: "files",
   endpoint: "listFileRoots",
-  ...live,
-}) {
-  static readonly layerLive = tracked(ListFileRoots, {
-    shape: "one",
-    topics: ["unit", "volume"],
-    ids: ({ mounts }, { params }) => [params.unitId, ...mounts.map(({ volumeId }) => volumeId)],
-    cursor: () => null,
-  }).pipe(Layer.provide(ListFileRoots.layer));
-}
+  ...followsUnit("unit", "volume"),
+}) {}
 
 export class ListFiles extends UiHttpApi.QueryService<ListFiles>()("panel/ListFiles", {
   ...contract,
@@ -60,15 +53,8 @@ export class SearchFile extends Query.Service<SearchFile>()("panel/SearchFile", 
 
 export class ListKeyPatches extends UiHttpApi.QueryService<ListKeyPatches>()(
   "panel/ListKeyPatches",
-  { ...contract, group: "storage", endpoint: "listKeyPatches", ...live },
-) {
-  static readonly layerLive = tracked(ListKeyPatches, {
-    shape: "one",
-    topics: ["unit"],
-    ids: (_, { params }) => [params.unitId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListKeyPatches.layer));
-}
+  { ...contract, group: "storage", endpoint: "listKeyPatches", ...followsUnit("unit") },
+) {}
 
 const FileRef = { unitId: Ids.UnitId, path: Schema.String };
 

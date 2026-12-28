@@ -146,8 +146,8 @@ const READS = [
   { name: "the budget", path: "budget", reads: 32, shows: 0 },
 ] as const;
 
-/** Today: 15 to 17. A screen that hears none of the backups reads nothing. */
-const BACKUP_READS = { least: 5, most: 28 };
+/** Today: 4. A screen that hears none of the backups reads nothing. */
+const BACKUP_READS = { least: 2, most: 12 };
 
 test.describe("on a node whose servers restart and back up", () => {
   test.use({ baseURL: LIVELY.url });

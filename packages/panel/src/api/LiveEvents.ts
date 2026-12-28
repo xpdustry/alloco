@@ -4,13 +4,13 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { Sse } from "effect/encoding";
-import * as FiberSet from "effect/FiberSet";
 import { HttpClient } from "effect/http";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import { Reactivity } from "effect/reactivity";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -19,9 +19,9 @@ import { Query } from "effect/ui";
 import { PageBuild, reloadFor } from "../browser/pageBuild.ts";
 import { notice, Notices } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
-import { changeOf, FleetTag } from "./changes.ts";
-import { CursorSync } from "./CursorSync.ts";
+import { EVERYTHING, keysOf } from "./changes.ts";
 import { jittered } from "./jittered.ts";
+import { ReadsInFlight } from "./ReadsInFlight.ts";
 import { eyesOf, GetMe } from "./session.ts";
 
 export const Liveness = Schema.Struct({
@@ -36,6 +36,13 @@ const LIVE: Liveness = { state: "live", since: null };
 /** The node sends a heartbeat every 15 seconds. */
 const SILENCE = Duration.seconds(40);
 const CONNECT = Duration.seconds(10);
+
+/** Events come in bursts, and one read answers for all of them. */
+const GATHER = Duration.millis(200);
+/** While they keep coming, a screen reads again about once a second. */
+const PAUSE = Duration.seconds(1);
+/** After it, a read that never ends no longer holds up the others. */
+const LONGEST_READ = Duration.seconds(10);
 
 const FIRST_WAIT = Duration.seconds(1);
 const LONGEST_WAIT = Duration.seconds(30);
@@ -92,7 +99,6 @@ export class LiveEvents extends Context.Service<
   LiveEvents,
   {
     readonly follow: Stream.Stream<Liveness>;
-    readonly fleetReads: FiberSet.FiberSet;
     readonly readings: Stream.Stream<Reading>;
   }
 >()("panel/LiveEvents") {
@@ -101,17 +107,17 @@ export class LiveEvents extends Context.Service<
     Effect.gen(function* () {
       const http = yield* Effect.map(HttpClient.HttpClient, HttpClient.filterStatusOk);
       const cache = yield* Query.Cache;
-      const sync = yield* CursorSync;
-      // Effect UI restarts in-flight queries on invalidation. Let the current snapshot land
-      // before refreshing it once for all the events that arrived during the read.
-      const fleetReads = yield* FiberSet.make();
-      const refreshFleet = yield* Latch.make();
+      const { invalidate } = yield* Reactivity.Reactivity;
+      const { landed } = yield* ReadsInFlight;
+      const changed = yield* Ref.make<ReadonlySet<string>>(new Set());
+      const waiting = yield* Latch.make();
       yield* Effect.gen(function* () {
-        yield* refreshFleet.await;
-        yield* Effect.sleep("200 millis");
-        yield* FiberSet.awaitEmpty(fleetReads);
-        yield* refreshFleet.close;
-        yield* cache.invalidate(FleetTag);
+        yield* waiting.await;
+        yield* Effect.sleep(GATHER);
+        yield* landed.pipe(Effect.timeoutOption(LONGEST_READ));
+        yield* waiting.close;
+        yield* invalidate([...(yield* Ref.getAndSet(changed, new Set()))]);
+        yield* Effect.sleep(PAUSE);
       }).pipe(Effect.forever, Effect.forkScoped);
       const readings = yield* PubSub.sliding<Reading>(1024);
       const notices = yield* Notices;
@@ -137,8 +143,8 @@ export class LiveEvents extends Context.Service<
         const me = yield* identify;
         const before = yield* Ref.getAndSet(eyes, eyesOf(me));
         if (before !== null && before !== eyesOf(me)) return yield* StreamReset.make();
-        yield* sync.reopen(me.cursor);
         yield* Ref.set(cursor, me.cursor);
+        yield* invalidate([EVERYTHING]);
         return yield* StreamReset.make();
       });
 
@@ -150,18 +156,13 @@ export class LiveEvents extends Context.Service<
         if (event.type === "reset") return yield* startOver(event.data.buildId);
         if (event.type === "unit.metrics")
           return yield* PubSub.publish(readings, { ...event.data, unitId: event.resourceId });
-        const change = changeOf(event);
-        if (change.topic === "everything" || change.topic === "access")
-          yield* cache.invalidate(FleetTag);
-        else if (
-          change.topic === "project" ||
-          change.topic === "unit" ||
-          change.topic === "recipe" ||
-          change.topic === "organisation" ||
-          (change.topic === "operation" && event.scope.startsWith("unit:"))
-        )
-          yield* refreshFleet.open;
-        yield* sync.advance(event.id, change);
+        const keys = keysOf(event);
+        // What someone may see changed, so a read in flight is already wrong.
+        if (keys.includes(EVERYTHING)) yield* invalidate(keys);
+        else {
+          yield* Ref.update(changed, (before) => new Set([...before, ...keys]));
+          yield* waiting.open;
+        }
         return yield* Ref.set(cursor, event.id);
       });
 
@@ -174,19 +175,24 @@ export class LiveEvents extends Context.Service<
         else
           yield* GetMe.get({}).pipe(
             Effect.provideContext(viewer),
-            Effect.flatMap((me) => Ref.set(eyes, eyesOf(me))),
+            Effect.flatMap((me) =>
+              Effect.andThen(
+                Ref.set(eyes, eyesOf(me)),
+                Ref.update(cursor, (at) => at ?? me.cursor),
+              ),
+            ),
             Effect.ignore,
           );
-        const after = (yield* Ref.get(cursor)) ?? (yield* sync.oldest);
+        const after = yield* Ref.get(cursor);
         const response = yield* http
           .get("/v1/events", { urlParams: { scope: "all", ...(after === null ? {} : { after }) } })
           .pipe(Effect.timeout(CONNECT));
         yield* Ref.set(announced, null);
         yield* Ref.set(cutAt, null);
-        // The first stream replays changes since /me, which precedes the first Fleet read.
-        if (opening !== "initial" || after === null) yield* cache.invalidate(FleetTag);
+        // The first cursor is that of /me, which every other read waits for, so the node replays what they missed.
+        // It does not replay the loss of access while the stream was cut.
+        if (opening === "resume" || after === null) yield* invalidate([EVERYTHING]);
         yield* tell(LIVE);
-        yield* sync.retryUnread;
         yield* response.stream.pipe(
           Stream.timeoutOrElse({
             duration: SILENCE,
@@ -202,9 +208,7 @@ export class LiveEvents extends Context.Service<
       });
 
       const refused = (status: number) =>
-        status === 401
-          ? cache.invalidate(GetMe)
-          : Effect.andThen(sync.retryAll, cache.invalidate(FleetTag));
+        status === 401 ? cache.invalidate(GetMe) : invalidate([EVERYTHING]);
 
       const cut = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -257,7 +261,6 @@ export class LiveEvents extends Context.Service<
 
       return LiveEvents.of({
         follow: Stream.callback((states) => follow((state) => Queue.offer(states, state))),
-        fleetReads,
         readings: Stream.fromPubSub(readings),
       });
     }),

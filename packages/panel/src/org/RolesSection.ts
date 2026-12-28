@@ -480,7 +480,7 @@ const RolesSectionNoDeps = Html.component({
 export const RolesSection = RolesSectionNoDeps.pipe(
   Component.provide(
     Layer.mergeAll(
-      ListRoles.layerLive,
+      ListRoles.layer,
       ListMemberships.layerLive,
       CheckAccess.layerLive,
       UpdateRole.layerLasting,
