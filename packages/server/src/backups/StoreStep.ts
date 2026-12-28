@@ -131,10 +131,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
           const subject = `volume:${volume.id}`;
           const exported = input.kind === "export";
           const expiresAt = exported ? now + EXPORT_KEPT_MS : null;
-          const state =
-            written === null
-              ? "failed"
-              : (yield* into(Backup, { _tag: "packed" }, { _tag: "Stored" }, "done"))._tag;
+          const state = written === null ? "failed" : "done";
           const size =
             written === null
               ? sql``
@@ -208,7 +205,6 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
   const pack = Effect.fn("BackupSteps.pack")(function* (
     context: StepDefinitions.StepContext,
     input: typeof StoreInput.Type,
-    mode: "packing" | "streaming",
     snapshot: NonNullable<CopySource["snapshot"]>,
     checkpoint: StepDefinitions.Checkpoint<typeof StoreState.Type>,
   ) {
@@ -241,8 +237,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
       })
       .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
     yield* packs.withPermits(1)(packing);
-    const packed = yield* into(Backup, { _tag: mode }, { _tag: "Packed" }, "packed");
-    yield* checkpoint.write(packed);
+    yield* checkpoint.write({ _tag: "packed" });
     yield* host.removeTree(`${directory}/${SNAPSHOT}`);
   }, Effect.scoped);
 
@@ -299,7 +294,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
       return mode._tag;
     });
     const mode = state === "checking" ? yield* inspect : state;
-    const packing = pack(context, input, mode, snapshot, checkpoint);
+    const packing = pack(context, input, snapshot, checkpoint);
     if (mode === "packing") return yield* Effect.andThen(packing, whole);
     const packed = yield* Deferred.make<void>();
     const archive = store.follow(scratch, archiveKey, Deferred.await(packed));

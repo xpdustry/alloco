@@ -79,12 +79,7 @@ export const into = Effect.fnUntraced(function* <
 const saving = { unsaved: Unsaved };
 const measured = { measured: Measured };
 const copied = { source: CopySource };
-const pack = Machine.question("pack", { Packed: {} });
-const packing = {
-  Packed: { to: "packed" },
-  Unknown: { stay: "the snapshot stays until the archive commits" },
-} as const;
-
+/** The final states select how to store the copy. The store step owns upload and cleanup. */
 export const Backup = Machine.define({
   id: "VolumeBackup",
   initial: "saving",
@@ -116,13 +111,9 @@ export const Backup = Machine.define({
       about: "a worker may have left an archive in scratch",
       asks: Machine.question("inspect", { Present: {}, Missing: {} }),
     },
-    packing: { data: {}, about: "finish compression before uploading", asks: pack },
-    streaming: { data: {}, about: "upload while the first archive grows", asks: pack },
-    packed: {
-      data: {},
-      about: "upload the complete archive",
-      asks: Machine.question("upload", { Stored: {} }),
-    },
+    packing: { data: {}, about: "finish compression before uploading", final: true },
+    streaming: { data: {}, about: "upload while the first archive grows", final: true },
+    packed: { data: {}, about: "upload the complete archive", final: true },
     done: { data: {}, about: "the verified backup is recorded and scratch can go", final: true },
   },
   signals: {},
@@ -171,9 +162,9 @@ export const Backup = Machine.define({
       Missing: { to: "streaming" },
       Unknown: { stay: "a replacement worker can truncate an earlier archive" },
     },
-    packing,
-    streaming: packing,
-    packed: { Stored: { to: "done" }, Unknown: { stay: "retry with the recorded key" } },
+    packing: {},
+    streaming: {},
+    packed: {},
     done: {},
   },
 });
