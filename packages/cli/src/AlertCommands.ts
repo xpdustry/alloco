@@ -41,13 +41,16 @@ const alertRow = (alert: Alerts.Alert, now: DateTime.DateTime) => [
   alert.summary,
 ];
 
+const alertTable = (alerts: ReadonlyArray<Alerts.Alert>, now: DateTime.DateTime, empty: string) =>
+  Render.table(
+    HEADERS,
+    Arr.map(alerts, (alert) => alertRow(alert, now)),
+    empty,
+  );
+
 const showAlerts = (empty: string) =>
   Render.answer(Alerts.AlertList, (list, now) => [
-    ...Render.table(
-      HEADERS,
-      Arr.map(Arr.sort(list.alerts, mostUrgent), (alert) => alertRow(alert, now)),
-      empty,
-    ),
+    ...alertTable(Arr.sort(list.alerts, mostUrgent), now, empty),
     ...(list.nextBefore === null ? [] : [`(older: --before ${list.nextBefore})`]),
   ]);
 
@@ -113,6 +116,15 @@ const alertList = Command.make(
   ),
 );
 
+const notifications = Command.make("notifications", {}, () =>
+  Calls.read(
+    (api) => api.alerts.getNotifications(),
+    Render.answer(Alerts.Notifications, ({ alerts }, now) =>
+      alertTable(alerts, now, "no notifications"),
+    ),
+  ),
+).pipe(Command.withDescription("Show up to 25 open alerts each for the node and your account"));
+
 const WRITES =
   "Needs power.control where the alert is filed; an alert about the node, node.settings";
 
@@ -132,11 +144,11 @@ const alertResolve = Command.make("resolve", { alert: alertArgument }, ({ alert 
   ),
 ).pipe(
   Command.withDescription(
-    `Close an alert by hand; if its condition happens again, that raises a new one. ${WRITES}`,
+    `Close an alert by hand. A new occurrence raises a new alert. The master key alert closes only when you confirm a saved key. ${WRITES}`,
   ),
 );
 
 export const alert = Command.make("alert").pipe(
   Command.withDescription("Read, acknowledge and resolve alerts"),
-  Command.withSubcommands([alertList, alertAcknowledge, alertResolve]),
+  Command.withSubcommands([alertList, notifications, alertAcknowledge, alertResolve]),
 );

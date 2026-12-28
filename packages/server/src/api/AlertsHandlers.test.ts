@@ -272,6 +272,52 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
   );
 
   it.effect(
+    "only a person who can save the master key sees its alert, which only confirmation resolves",
+    withAlerts(function* ({ send, cookie, node, act }) {
+      const minted = yield* send
+        .post("/v1/me/tokens", cookie, {
+          expiresAt: null,
+          name: "agent",
+          grants: [{ scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID }],
+        })
+        .pipe(bodyAs(Created));
+      const token = { bearer: minted.secret };
+      const admin = yield* send.get("/v1/events?scope=all", cookie).pipe(Effect.flatMap(watch));
+      const agent = yield* send("/v1/events?scope=all", token).pipe(Effect.flatMap(watch));
+      const key = yield* TestOps.alerted("node", "node", 5000, "master_key_not_backed_up");
+      const alerts = (path: string) =>
+        send(path, token).pipe(
+          bodyAs(Alerts.AlertList),
+          Effect.map(({ alerts }) => Arr.map(alerts, (alert) => alert.id)),
+        );
+      assert.deepStrictEqual(yield* alerts("/v1/alerts?scope=node"), [node]);
+      assert.deepStrictEqual(yield* alerts(`/v1/alerts?before=${key}`), []);
+      for (const verb of ["acknowledge", "resolve"]) {
+        yield* answersProblem(send(`/v1/alerts/${key}/${verb}`, { ...token, method: "POST" }), 404);
+      }
+      yield* answersProblem(act(key, "resolve"), 403);
+      yield* answers(act(key, "acknowledge"), 200);
+      const notifications = (who: { cookie: string } | { bearer: string }) =>
+        send("/v1/notifications", who).pipe(
+          bodyAs(Alerts.Notifications),
+          Effect.map(({ alerts }) => Arr.map(alerts, (alert) => alert.id)),
+        );
+      assert.deepStrictEqual(yield* notifications({ cookie }), [key, node]);
+      assert.deepStrictEqual(yield* notifications(token), [node]);
+      yield* answers(act(node, "resolve"), 200);
+      assert.deepStrictEqual(yield* nextChange(admin), [key, "open"]);
+      assert.deepStrictEqual(yield* nextChange(agent), [node, "resolved"]);
+
+      for (let i = 0; i < 25; i++) {
+        yield* TestOps.alerted("node", `domain:${i}.example`, 6000 + i, "certificate_failed");
+      }
+      const busy = yield* notifications({ cookie });
+      assert.lengthOf(busy, 25);
+      assert.include(busy, key);
+    }),
+  );
+
+  it.effect(
     "refuses an agent that only reads an alert the change, and hides the node's",
     withAlerts(function* ({ send, cookie, org, late, node, idsOf }) {
       const minted = yield* send

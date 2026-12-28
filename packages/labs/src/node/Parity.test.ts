@@ -37,6 +37,7 @@ const DRAFT = not("The panel previews a file's text while a person edits it.");
 const PANEL_LINK = not("Panel navigation resolves short links. Agents already have full IDs.");
 
 const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Coverage }>> = {
+  "alerts.getNotifications": { cli: "alert notifications", mcp: "alloco_notifications_get" },
   "alerts.listAlerts": { cli: "alert list", mcp: "alloco_alerts_list" },
   "alerts.acknowledgeAlert": { cli: "alert acknowledge", mcp: "alloco_alert_update" },
   "alerts.resolveAlert": { cli: "alert resolve", mcp: "alloco_alert_update" },

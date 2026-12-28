@@ -10,6 +10,10 @@ const AlertParams = { alertId: Ids.AlertId };
 
 export class AlertsGroup extends HttpApiGroup.make("alerts")
   .add(
+    HttpApiEndpoint.get("getNotifications", "/notifications", {
+      success: Alerts.Notifications,
+      error: SharedRefusals,
+    }),
     HttpApiEndpoint.get("listAlerts", "/alerts", {
       query: {
         scope: Schema.optional(Alerts.AlertScope),

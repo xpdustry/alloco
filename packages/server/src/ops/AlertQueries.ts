@@ -3,6 +3,7 @@
  * and resolve it. Whoever may read operations on an alert's scope reads it; changing it takes
  * `power.control` where it is filed, or the node's own rule for an alert about the node.
  *
+ * Only someone who can save the master key sees its alert. Confirming the backup resolves it.
  * An alert filed on a person's own account is theirs alone, as their tokens are: they read it and
  * change it signed in as themselves. A token of theirs reads only the one about itself, and
  * someone seeing the node as them reads none.
@@ -16,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { Forbidden } from "#access/AccessErrors.ts";
 import * as Policy from "#access/AccessPolicy.ts";
 import {
   Authorizer,
@@ -48,6 +50,9 @@ interface AlertFilter {
 }
 
 interface Shape {
+  readonly notifications: (
+    principal: PrincipalLoader.Principal,
+  ) => Effect.Effect<Seen<ReadonlyArray<Wire.Alert>>, ReadFailure>;
   readonly list: (
     principal: PrincipalLoader.Principal,
     filter: AlertFilter,
@@ -57,9 +62,11 @@ interface Shape {
    * whoever may, and lacks the write, is refused.
    */
   readonly acknowledge: Change;
-  /** Ends the alert by hand, for whoever may `acknowledge` it. */
+  /** Ends an alert by hand unless its condition requires confirmation. */
   readonly resolve: Change;
 }
+
+type Action = "acknowledge" | "resolve";
 
 type Change = (
   principal: PrincipalLoader.Principal,
@@ -72,7 +79,11 @@ export class AlertQueries extends Context.Service<AlertQueries, Shape>()(
 
 const ALERTS: Filed = { table: "alert", scope: "scope", at: "raised_at", tie: "id" };
 const IdRow = Schema.Struct({ id: Ids.AlertId });
-const FiledRow = Schema.Struct({ scope: Wire.AlertScope, subject: Schema.String });
+const FiledRow = Schema.Struct({
+  kind: Wire.AlertKind,
+  scope: Wire.AlertScope,
+  subject: Schema.String,
+});
 
 /** The caller's own account, where its alerts are filed: none for someone seeing it as another. */
 const ownScope = (viewer: Viewer) =>
@@ -86,6 +97,14 @@ const isPersonal = (scope: string): scope is Personal => scope.startsWith("perso
 export const readsPersonal = (viewer: Viewer, scope: string, subject: string) =>
   scope === ownScope(viewer) &&
   (viewer.actor.kind === "person" || subject === `token:${viewer.actor.tokenId}`);
+
+export const readsKeyAlert = (viewer: Viewer) =>
+  viewer.viewing === null
+    ? Effect.map(
+        viewer.decide({ action: "masterKey.manage", targets: {} }),
+        ({ status }) => status === "allow",
+      )
+    : Effect.succeed(false);
 
 const loadPage = (filter: AlertFilter, viewer: Viewer) => (allowedJson: string, limit: number) =>
   ReadSql.use((sql) =>
@@ -101,12 +120,17 @@ const loadPage = (filter: AlertFilter, viewer: Viewer) => (allowedJson: string, 
         viewer.actor.kind === "token"
           ? sql`(i.scope NOT GLOB 'person:*' OR i.subject = ${`token:${viewer.actor.tokenId}`})`
           : sql`1 = 1`;
+      const key =
+        (filter.scope !== undefined && filter.scope !== "node") || (yield* readsKeyAlert(viewer))
+          ? sql`1 = 1`
+          : sql`i.kind <> 'master_key_not_backed_up'`;
       const ids = yield* newestPerScope(
         ALERTS,
         allowedJson,
         filter.before,
-        sql.and([state, personal]),
+        state,
         limit,
+        sql.and([personal, key]),
       );
       if (Option.isNone(ids)) return [];
       return yield* sql`
@@ -145,13 +169,27 @@ const seesOf =
  * Where a change to the alert is weighed: its scope, or the project of a deleted unit it is filed
  * on. Fails as not found for an alert the viewer may not read, as for one that does not exist.
  */
-const weighedOn = Effect.fn("AlertQueries.weighedOn")(function* (viewer: Viewer, id: Ids.AlertId) {
+const weighedOn = Effect.fn("AlertQueries.weighedOn")(function* (
+  viewer: Viewer,
+  id: Ids.AlertId,
+  action: Action,
+) {
   const sql = yield* ReadSql;
-  const found = yield* sql`SELECT scope, subject FROM alert WHERE id = ${id}`.pipe(
+  const found = yield* sql`SELECT kind, scope, subject FROM alert WHERE id = ${id}`.pipe(
     Rows.oneOption(FiledRow),
   );
   if (Option.isNone(found)) return yield* NotFound.make({ resource: id });
-  const { scope, subject } = found.value;
+  const { kind, scope, subject } = found.value;
+  if (kind === "master_key_not_backed_up") {
+    if (!(yield* readsKeyAlert(viewer))) return yield* NotFound.make({ resource: id });
+    if (action === "resolve") {
+      return yield* Forbidden.make({
+        action: "node.alerts.update",
+        reason: "Confirm the master key backup to resolve this alert.",
+        missing: [],
+      });
+    }
+  }
   const reads = isPersonal(scope)
     ? readsPersonal(viewer, scope, subject)
     : yield* readsOperationsOn(viewer, scope);
@@ -168,6 +206,31 @@ const weighedOn = Effect.fn("AlertQueries.weighedOn")(function* (viewer: Viewer,
 
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
+
+  const notifications: Shape["notifications"] = (principal) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.gen(function* () {
+        const sql = yield* ReadSql;
+        const own = ownScope(viewer);
+        const limit = 25;
+        const personal = yield* pageOver(
+          own === undefined ? [] : [own],
+          loadPage({ scope: own, state: "open", limit }, viewer),
+          limit,
+        );
+        const ids = Arr.map(personal.items, (row) => row.id);
+        if (yield* readsOperationsOn(viewer, "node")) {
+          const key = yield* readsKeyAlert(viewer);
+          const node = yield* sql`
+            SELECT id FROM alert WHERE scope = 'node' AND resolved_at IS NULL
+              AND (${key ? 1 : 0} OR kind <> 'master_key_not_backed_up')
+            ORDER BY kind = 'master_key_not_backed_up' DESC, raised_at DESC, id DESC LIMIT ${limit}
+          `.pipe(Rows.all(IdRow));
+          for (const row of node) ids.push(row.id);
+        }
+        return yield* Alerts.byIds(ids, seesOf(viewer));
+      }),
+    );
 
   const list: Shape["list"] = (principal, filter) =>
     authorizer.read(principal, (viewer) =>
@@ -193,23 +256,17 @@ const make = Effect.gen(function* () {
     );
 
   /**
-   * Commits `change` to the alert for a caller who may read it and holds the write. The read is
+   * Commits a change to the alert for a caller who may read it and holds the write. The read is
    * settled first, so an alert the caller cannot read is not found whatever else they hold, and
    * again in the commit that decides the write: a revocation committed meanwhile leaves the alert
    * as it was.
    */
   const changing =
-    (
-      change: (
-        id: Ids.AlertId,
-        actor: Access.Actor,
-        now: number,
-      ) => ReturnType<typeof Alerts.resolveById>,
-    ): Change =>
+    (action: Action): Change =>
     (principal, id) =>
       Effect.gen(function* () {
         const { value: scope } = yield* authorizer.read(principal, (viewer) =>
-          weighedOn(viewer, id),
+          weighedOn(viewer, id, action),
         );
         const apply = Effect.fn("AlertQueries.apply")(function* (proof: {
           readonly actor: PrincipalLoader.Caller;
@@ -218,8 +275,11 @@ const make = Effect.gen(function* () {
           const loaded = yield* PrincipalLoader.loadSubject(principal, now);
           // The read above filed what this one leans on.
           const viewer = yield* Policy.viewerOf(loaded, now);
-          yield* weighedOn(viewer, id);
-          const events = yield* change(id, PrincipalLoader.actorKey(proof.actor), now);
+          yield* weighedOn(viewer, id, action);
+          const events =
+            action === "acknowledge"
+              ? yield* Alerts.acknowledge(id, PrincipalLoader.actorKey(proof.actor), now)
+              : yield* Alerts.resolveById(id, now);
           const found = yield* Alerts.byIds([id], seesOf(viewer));
           const after = Arr.head(found);
           if (Option.isNone(after)) return yield* NotFound.make({ resource: id });
@@ -235,8 +295,9 @@ const make = Effect.gen(function* () {
 
   return AlertQueries.of({
     list,
-    acknowledge: changing(Alerts.acknowledge),
-    resolve: changing((id, _actor, now) => Alerts.resolveById(id, now)),
+    notifications,
+    acknowledge: changing("acknowledge"),
+    resolve: changing("resolve"),
   });
 });
 

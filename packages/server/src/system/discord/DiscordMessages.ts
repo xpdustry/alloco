@@ -57,7 +57,8 @@ const KINDS: Readonly<Record<Alerts.AlertKind, string>> = {
   volume_near_full: "Volume nearly full",
   ready_timeout: "Not ready in time",
   dependency_ready_timeout: "Started without its dependencies",
-  // Filed on a person's own account, never on an organisation's: no webhook is sent these.
+  // Node and personal alerts never go to an organisation's webhook.
+  master_key_not_backed_up: "Master key not backed up",
   token_expiring: "API token expiring",
   token_expired: "API token expired",
 };

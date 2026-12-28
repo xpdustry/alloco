@@ -15,6 +15,8 @@ import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer, type ReadFailure, type Refusal, type RunFailure } from "#access/Authorizer.ts";
 import { appendNodeHistory } from "#access/PeopleService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import * as Alerts from "#ops/AlertService.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import * as KeyFile from "#store/KeyFile.ts";
 import { KeyRing } from "#store/KeyRing.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -44,6 +46,34 @@ interface Shape {
 export class MasterKey extends Context.Service<MasterKey, Shape>()("alloco/system/MasterKey") {}
 
 const StatusRow = Schema.Struct({ id: Schema.String, at: Schema.NullOr(Schema.Int) });
+
+const BACKUP_ALERT = "master_key_not_backed_up";
+
+export const ensureBackupAlert = CommitCoordinator.use(({ commit }) =>
+  commit(
+    Effect.gen(function* () {
+      const sql = yield* WriteSql;
+      const missing = yield* sql`
+        SELECT count(*) AS count FROM installation
+        WHERE master_key_backed_up_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM alert WHERE kind = ${BACKUP_ALERT} AND subject = 'node' AND resolved_at IS NULL
+        )
+      `.pipe(Rows.count);
+      if (missing === 0) return { result: undefined };
+      const opened = yield* Alerts.raise({
+        kind: BACKUP_ALERT,
+        scope: "node",
+        subject: "node",
+        severity: "critical",
+        summary:
+          "Save your master key. Without it, a restored database cannot decrypt its secrets.",
+        detail: {},
+        at: yield* Clock.currentTimeMillis,
+      });
+      return { result: undefined, events: [opened] };
+    }),
+  ),
+);
 
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
@@ -126,6 +156,7 @@ const make = Effect.gen(function* () {
           result: yield* read,
           events: [
             appended,
+            ...(yield* Alerts.resolve(BACKUP_ALERT, "node", now)),
             ...Arr.map(["master_key", "node_health"] as const, (kind) =>
               resourceChanged({ scope: "node", resourceId: null, revision: null, kind, now }),
             ),

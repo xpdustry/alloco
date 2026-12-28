@@ -26,7 +26,7 @@ import * as Str from "effect/String";
 import { type Check, Authorizer, type Viewer } from "#access/Authorizer.ts";
 import { hasPins } from "#access/PinService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { readsPersonal } from "#ops/AlertQueries.ts";
+import { readsKeyAlert, readsPersonal } from "#ops/AlertQueries.ts";
 import * as Recipes from "#recipes/RecipeService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -218,6 +218,9 @@ const familyOf = (event: Events.CommittedEvent): Family | null => {
 };
 
 const reads = (granted: ReadonlySet<string>, event: Events.CommittedEvent) => {
+  if (event.type === "alert.changed" && event.data.kind === "master_key_not_backed_up") {
+    return granted.has("masterKey@node");
+  }
   const family = familyOf(event);
   return family === null || granted.has(`${family}@${event.scope}`);
 };
@@ -234,18 +237,14 @@ const checksOf = (scope: string): ReadonlyArray<readonly [string, Check]> => {
     : [];
 };
 
-const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
-  Effect.map(
-    Effect.forEach(
-      Arr.flatMap(scopes, checksOf),
-      ([granted, check]) =>
-        Effect.map(viewer.decide(check), (decision) =>
-          decision.status === "allow" ? [granted] : [],
-        ),
-      { concurrency: 1 },
-    ),
-    (granted) => new Set(Arr.flatten(granted)),
-  );
+const readsOf = Effect.fnUntraced(function* (viewer: Viewer, scopes: ReadonlyArray<string>) {
+  const granted = new Set<string>();
+  for (const [key, check] of Arr.flatMap(scopes, checksOf)) {
+    if ((yield* viewer.decide(check)).status === "allow") granted.add(key);
+  }
+  if (scopes.includes("node") && (yield* readsKeyAlert(viewer))) granted.add("masterKey@node");
+  return granted;
+});
 
 const isScope = Schema.is(Access.TenantScope);
 const IdRow = Schema.Struct({ id: Schema.String });
