@@ -1,15 +1,18 @@
+import { Ids, OperationSteps } from "@alloco/contract";
 import type { Progress } from "@alloco/core/machines/Machine.ts";
 import { explore } from "@alloco/core/machines/TestStateSpace.ts";
 import { assert, it } from "@effect/vitest";
+import * as Option from "effect/Option";
 
-import type { StepRecord } from "./Journal.ts";
+import * as Journal from "./Journal.ts";
+import { canTake } from "./Locks.ts";
 import { Operation, type State } from "./OperationLifecycle.ts";
+import { releaseRequest } from "./OperationTransitions.ts";
 
 interface Snapshot {
   readonly phase: State;
-  readonly step: StepRecord["state"];
+  readonly step: Journal.StepRecord["state"];
   readonly progress: Progress;
-  readonly owner: "held" | "free" | "other";
   readonly protectedCopy: boolean;
   readonly discarded: boolean;
 }
@@ -18,24 +21,25 @@ const initial: Snapshot = {
   phase: { _tag: "running" },
   step: "running",
   progress: "fresh",
-  owner: "held",
   protectedCopy: false,
   discarded: false,
 };
 
+const copyStep = (step: Snapshot["step"], copied: boolean): Journal.StepRecord => ({
+  idx: 0,
+  tag: OperationSteps.BACKUP.copy,
+  state: step,
+  checkpoint: { input: {}, state: { phase: copied ? "copied" : "measured" } },
+  writers: [],
+  attempts: 1,
+  deadlineAt: null,
+  startedAt: null,
+  finishedAt: null,
+});
+
 const drive = (snapshot: Snapshot): Snapshot => {
   const { phase, step, progress, discarded } = snapshot;
-  const record: StepRecord = {
-    idx: 0,
-    tag: "copy",
-    state: step,
-    checkpoint: { input: {} },
-    writers: [],
-    attempts: 1,
-    deadlineAt: null,
-    startedAt: null,
-    finishedAt: null,
-  };
+  const record = copyStep(step, snapshot.protectedCopy);
   const action = Operation.next(phase, [record], progress);
   switch (action._tag) {
     case "Wait":
@@ -76,25 +80,6 @@ const drive = (snapshot: Snapshot): Snapshot => {
   }
 };
 
-const release = function* (snapshot: Snapshot): Generator<readonly [string, Snapshot]> {
-  for (const standalone of [false, true]) {
-    for (const copied of [false, true]) {
-      const move = Operation.decide(snapshot.phase, {
-        _tag: "ReleaseLocks",
-        standalone,
-        copied,
-        at: 0,
-      });
-      assert.strictEqual(move._tag === "Moved", standalone && copied);
-      if (move._tag === "Moved")
-        yield [
-          "release locks",
-          { ...snapshot, owner: "free", protectedCopy: standalone && copied },
-        ];
-    }
-  }
-};
-
 const recovery = function* (fresh: Snapshot): Generator<readonly [string, Snapshot]> {
   const { phase, step } = fresh;
   if (phase._tag === "attention" || phase._tag === "blocked") {
@@ -115,34 +100,92 @@ const recovery = function* (fresh: Snapshot): Generator<readonly [string, Snapsh
   }
 };
 
-it("orders verification, lock release and cleanup across crashes, retry and abandonment", () => {
-  explore<Snapshot>({
-    initial: [initial],
-    maxStates: 200,
-    *steps(snapshot) {
-      const { phase, step, owner } = snapshot;
-      const fresh = { ...snapshot, progress: "fresh" } as const;
-      yield ["crash", fresh];
-      yield ["drive", drive(snapshot)];
-      if (owner === "free")
-        yield ["competing operation takes lock", { ...snapshot, owner: "other" }];
-      if (phase._tag === "running" && step === "running") {
-        for (const destructive of [false, true]) {
-          const failed = Operation.transition(phase, { _tag: "Failed", destructive, at: 0 });
-          yield [
-            destructive ? "fail during write" : "fail before write",
-            { ...fresh, phase: failed, step: destructive ? "needs_attention" : "failed" },
-          ];
+const ids = {
+  backup: Ids.OperationId.make("op_00000000000000000000000001"),
+  restore: Ids.OperationId.make("op_00000000000000000000000002"),
+};
+type Actor = keyof typeof ids;
+
+interface World {
+  readonly backup: Snapshot | null;
+  readonly restore: Snapshot | null;
+  readonly owner: Ids.OperationId | null;
+}
+
+const restart = (snapshot: Snapshot | null): Snapshot | null => {
+  if (snapshot === null) return null;
+  const phase = Journal.phaseOf(Journal.storedPhase(snapshot.phase, 1));
+  assert.deepStrictEqual(phase, snapshot.phase);
+  return { ...snapshot, phase, progress: "fresh" };
+};
+
+const advance = function* (
+  actor: Actor,
+  snapshot: Snapshot,
+): Generator<readonly [string, Snapshot]> {
+  const { phase, step } = snapshot;
+  const fresh = { ...snapshot, progress: "fresh" } as const;
+  yield ["drive", drive(snapshot)];
+  yield* recovery(fresh);
+  if (phase._tag !== "running" || step !== "running") return;
+  for (const destructive of [false, true]) {
+    const failed = Operation.transition(phase, { _tag: "Failed", destructive, at: 0 });
+    yield [
+      destructive ? "fail during write" : "fail before write",
+      { ...fresh, phase: failed, step: destructive ? "needs_attention" : "failed" },
+    ];
+  }
+  if (snapshot.protectedCopy) return;
+  for (const copied of [false, true]) {
+    const event = releaseRequest(`volume.${actor}`, Option.some(copyStep(step, copied)));
+    const move = Operation.decide(phase, { ...event, at: 0 });
+    assert.strictEqual(move._tag === "Moved", actor === "backup" && copied);
+    if (move._tag === "Moved") {
+      assert.deepStrictEqual(move.next, phase);
+      yield ["commit copy and release", { ...snapshot, protectedCopy: true }];
+    }
+  }
+};
+
+const valid = (world: World, actor: Actor) => {
+  const op = world[actor];
+  if (op === null) return world.owner !== ids[actor];
+  const phase = op.phase._tag;
+  if (op.discarded && (phase === "running" || phase === "attention")) return false;
+  const finished = phase === "done" || phase === "failed" || phase === "cancelled";
+  return (world.owner === ids[actor]) === (!finished && !op.protectedCopy);
+};
+
+it("keeps a shared volume exclusive across copy, restore, cleanup and restart", () => {
+  const count = explore<World>({
+    initial: [{ backup: null, restore: null, owner: null }],
+    maxStates: 10000,
+    *steps(world) {
+      yield [
+        "node restart",
+        { ...world, backup: restart(world.backup), restore: restart(world.restore) },
+      ];
+      for (const actor of ["backup", "restore"] as const) {
+        const op = world[actor];
+        if (op === null) {
+          if (canTake(ids[actor], world.owner))
+            yield [`admit ${actor}`, { ...world, [actor]: initial, owner: ids[actor] }];
+          continue;
         }
-        if (owner === "held") yield* release(snapshot);
+        for (const [name, next] of advance(actor, op)) {
+          const release =
+            (!op.protectedCopy && next.protectedCopy) ||
+            Journal.storedPhase(next.phase, 1).finished_at !== null;
+          const owner = release && world.owner === ids[actor] ? null : world.owner;
+          yield [`${actor}: ${name}`, { ...world, [actor]: next, owner }];
+        }
       }
-      yield* recovery(fresh);
     },
     rules: {
-      "discarded inputs cannot be reused": ({ discarded, phase }) =>
-        !discarded || (phase._tag !== "running" && phase._tag !== "attention"),
-      "only a standalone copy can surrender its lock": ({ owner, protectedCopy }) =>
-        owner !== "other" || protectedCopy,
+      "backup owns the volume until its copy commits or it finishes": (world) =>
+        valid(world, "backup"),
+      "restore owns the volume through cleanup": (world) => valid(world, "restore"),
     },
   });
+  assert.strictEqual(count, 1025);
 });

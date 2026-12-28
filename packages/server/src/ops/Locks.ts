@@ -62,6 +62,9 @@ const heldFor = (keys: ReadonlyArray<ResourceLockKey>) =>
 export const ownerOf = (key: ResourceLockKey) =>
   Effect.map(heldFor([key]), (held) => held[0]?.operation_id ?? null);
 
+export const canTake = (operation: Ids.OperationId, owner: Ids.OperationId | null) =>
+  owner === null || owner === operation;
+
 export const acquire = Effect.fn("Locks.acquire")(function* (
   operationId: Ids.OperationId,
   keys: ReadonlyArray<ResourceLockKey>,
@@ -71,7 +74,7 @@ export const acquire = Effect.fn("Locks.acquire")(function* (
   const wanted = Arr.dedupe(keys);
   if (wanted.length === 0) return;
   const held = yield* heldFor(wanted);
-  const conflicts = Arr.filter(held, (row) => row.operation_id !== operationId);
+  const conflicts = Arr.filter(held, (row) => !canTake(operationId, row.operation_id));
   if (conflicts.length > 0) return yield* busy(conflicts);
   yield* Effect.forEach(
     wanted,
@@ -85,7 +88,7 @@ export const acquire = Effect.fn("Locks.acquire")(function* (
 });
 
 const isFree = (operationId: Ids.OperationId, key: ResourceLockKey) =>
-  Effect.map(ownerOf(key), (owner) => owner === null || owner === operationId);
+  Effect.map(ownerOf(key), (owner) => canTake(operationId, owner));
 
 /** Takes `key` for the step's operation once it is free. `wanted` can fail to end the wait. */
 export const waitFor = Effect.fn("Locks.waitFor")(function* <E>(

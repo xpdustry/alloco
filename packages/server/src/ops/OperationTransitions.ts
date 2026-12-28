@@ -35,6 +35,13 @@ const captured = Schema.is(
   }),
 );
 
+export const releaseRequest = (kind: string, step: Option.Option<Journal.StepRecord>) =>
+  ({
+    _tag: "ReleaseLocks",
+    standalone: kind === "volume.backup",
+    copied: Option.exists(step, captured),
+  }) as const;
+
 const isStoreFull = Schema.is(StoreFull);
 
 export const notFound = (operationId: Ids.OperationId) => () =>
@@ -126,11 +133,7 @@ export const makeOperationTransitions = Effect.gen(function* () {
           const operation = yield* readOrDie(operationId);
           const move = yield* Lifecycle.plan(
             operation,
-            {
-              _tag: "ReleaseLocks",
-              standalone: operation.kind === "volume.backup",
-              copied: Option.exists(Journal.currentStep(operation), captured),
-            },
+            releaseRequest(operation.kind, Journal.currentStep(operation)),
             now,
           );
           if (move._tag === "Stayed") return yield* Effect.die(move.reason);
