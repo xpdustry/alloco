@@ -28,17 +28,15 @@ import { NoMatch } from "../ui/NoMatch.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { formatExact } from "../ui/RelativeTime.ts";
-import { nextSort, Sort } from "../ui/SortedTable.ts";
 import { backUpChecks, type NamedCheck, namedGates } from "./backupAccess.ts";
+import { BackupList } from "./BackupList.ts";
 import { BackUpVolume, DeleteBackup, ListProjectBackups } from "./backupsApi.ts";
-import { BackupTable } from "./BackupTable.ts";
 import { archiveHref, filterBackups, nounOf, storageTotal } from "./backupWording.ts";
 import { RestoreBackupDialog } from "./RestoreBackupDialog.ts";
 
 const VolumeBackupsMessage = UiSchema.TaggedEnum({
   Ticked: { now: Schema.DateTimeUtc },
   PickedFilter: { filter: Schema.String },
-  ClickedSort: { by: Schema.String },
   ClickedBackUp: { volumeId: Schema.String },
   SucceededBackUp: {},
   FailedBackUp: { problem: Problem },
@@ -130,7 +128,6 @@ const checksOf = (
 const VolumeBackupsModel = Schema.Struct({
   now: Schema.NullOr(Schema.DateTimeUtc),
   filter: Schema.String,
-  sort: Sort,
   starting: Schema.Boolean,
   backup: Schema.NullOr(Backups.Backup),
   into: Schema.NullOr(Ids.VolumeId),
@@ -343,7 +340,6 @@ export const VolumeBackupsPanel = Html.component({
   init: () => ({
     now: null,
     filter: "all",
-    sort: null,
     starting: false,
     backup: null,
     into: null,
@@ -352,7 +348,6 @@ export const VolumeBackupsPanel = Html.component({
   update: {
     Ticked: ($, { now }) => $.evolve({ now }),
     PickedFilter: ($, { filter }) => $.evolve({ filter }),
-    ClickedSort: ($, { by }) => $.evolve({ sort: nextSort($.model.sort, by) }),
     ClickedBackUp: ($, { volumeId }) =>
       $.model.starting || !isVolumeId(volumeId)
         ? $.model
@@ -420,24 +415,20 @@ export const VolumeBackupsPanel = Html.component({
           clear: "Show all",
           onClear: VolumeBackupsMessage.PickedFilter({ filter: "all" }),
         });
-      return h.div.class("@container").children(
-        BackupTable(h, {
-          rows,
-          now,
-          sort: model.sort,
-          rights: {
-            restore: ({ volume }) =>
-              repair?.ready === false
-                ? { allowed: false, reason: repair.reason }
-                : gate(`restore:${repair?.into ?? volume.id}`),
-            download: gate("download"),
-            secrets: gate("secrets"),
-            remove: gate("delete"),
-          },
-          onSort: (by) => VolumeBackupsMessage.ClickedSort({ by }),
-          onPick: (action, row) => VolumeBackupsMessage.PickedAction({ action, backup: row }),
-        }),
-      );
+      return BackupList(h, {
+        rows,
+        now,
+        rights: {
+          restore: ({ volume }) =>
+            repair?.ready === false
+              ? { allowed: false, reason: repair.reason }
+              : gate(`restore:${repair?.into ?? volume.id}`),
+          download: gate("download"),
+          secrets: gate("secrets"),
+          remove: gate("delete"),
+        },
+        onPick: (action, row) => VolumeBackupsMessage.PickedAction({ action, backup: row }),
+      });
     };
     return h.div.class("flex min-w-0 flex-col gap-6").children(
       AsyncResult.isFailure(volumesRead)
@@ -499,7 +490,8 @@ const BackUpNow = (
       props: {
         label: "Back up now",
         icon: "archive",
-        className: "@max-sm/group:[&_svg:not([data-slot=spinner])]:hidden",
+        className: "@max-sm/group:@min-xs/group:[&_svg:not([data-slot=spinner])]:hidden",
+        labelClass: "@max-xs/group:sr-only",
         gate: own.allowed ? ALLOWED : deniedBecause(own.reason ?? "Permission denied."),
         loading: starting,
       },
@@ -518,8 +510,8 @@ const BackUpNow = (
     onEmit: { Picked: ({ value }) => VolumeBackupsMessage.ClickedBackUp({ volumeId: value }) },
     slots: {
       trigger: [
-        starting ? Spinner(h) : Icon(h, "archive", "@max-sm/group:hidden"),
-        "Back up now",
+        starting ? Spinner(h) : Icon(h, "archive", "@max-sm/group:@min-xs/group:hidden"),
+        h.span.class("@max-xs/group:sr-only").children("Back up now"),
         Icon(h, "chevronDown"),
       ],
       footer: null,

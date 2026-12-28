@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import {
   boxOf,
@@ -366,62 +366,42 @@ for (const [search, pathOf] of Object.entries(FILTERED).slice(0, 2)) {
   });
 }
 
-/** Cut at every width: longer than S3 allows, and as long as the node does. */
+/** Longer than S3 allows, and as long as the node does. */
 const BUCKET = "long-example-bucket-for-game-backups-".repeat(7).slice(0, 220);
 
-/** Where a control stands in its row, wherever the page has scrolled to. */
-const inRow = (control: Locator) =>
-  control.evaluate((el) => {
-    const row = el.closest("tr")?.getBoundingClientRect();
-    const { left, top } = el.getBoundingClientRect();
-    return row && [Math.round(left - row.left), Math.round(top - row.top)];
-  });
-
-test(
-  "unfolds a long bucket without moving what stands beside it",
-  { tag: "@mobile" },
-  async ({ page, node }) => {
-    const { backupId, operationId } = await node.call<{ backupId: string; operationId: string }>(
-      "POST",
-      `/v1/volumes/${node.world}/backups`,
-    );
-    await node.wait(operationId);
-    await patchJson<{ backups: Array<Schemas["Backup"]> }>(
-      page,
-      "**/v1/projects/*/backups",
-      ({ backups }) => {
-        for (const backup of backups)
-          backup.destination = {
-            kind: "s3",
-            integrationId: "int_01m83gn9e8ef7bz15dxksj99sv",
-            bucket: BUCKET,
-            region: "eu-west-1",
-            prefix: "",
-          };
-      },
-    );
-    const { width = 0, height = 0 } = page.viewportSize() ?? {};
-    try {
-      await page.goto(`${node.paperPath}/backups`);
-      for (const each of width < 768 ? [width, 360, 320] : [1920, 1200, 1100, 1024, 800]) {
-        await page.setViewportSize({ width: each, height });
-        const expand = page.getByRole("button", { name: "Expand bucket name" }).first();
-        await expect(expand).toBeVisible();
-        await waitUntilSettled(page);
-        expect.soft(await problemsOn(page), `folded at ${each}px`).toEqual([]);
-        const before = await inRow(expand);
-        await expand.click();
-        const collapse = page.getByRole("button", { name: "Collapse bucket name" });
-        await waitUntilSettled(page);
-        expect.soft(await inRow(collapse), `at ${each}px`).toEqual(before);
-        expect.soft(await problemsOn(page), `at ${each}px`).toEqual([]);
-        await collapse.click();
-      }
-    } finally {
-      await node.call("DELETE", `/v1/backups/${backupId}`);
+test("wraps a long bucket name inside its row", { tag: "@mobile" }, async ({ page, node }) => {
+  const { backupId, operationId } = await node.call<{ backupId: string; operationId: string }>(
+    "POST",
+    `/v1/volumes/${node.world}/backups`,
+  );
+  await node.wait(operationId);
+  await patchJson<{ backups: Array<Schemas["Backup"]> }>(
+    page,
+    "**/v1/projects/*/backups",
+    ({ backups }) => {
+      for (const backup of backups)
+        backup.destination = {
+          kind: "s3",
+          integrationId: "int_01m83gn9e8ef7bz15dxksj99sv",
+          bucket: BUCKET,
+          region: "eu-west-1",
+          prefix: "",
+        };
+    },
+  );
+  const { width = 0, height = 0 } = page.viewportSize() ?? {};
+  try {
+    await page.goto(`${node.paperPath}/backups`);
+    for (const each of width < 768 ? [width, 360, 320] : [1920, 1200, 1100, 1024, 800]) {
+      await page.setViewportSize({ width: each, height });
+      await expect(page.getByText(BUCKET).first()).toBeVisible();
+      await waitUntilSettled(page);
+      expect.soft(await problemsOn(page), `at ${each}px`).toEqual([]);
     }
-  },
-);
+  } finally {
+    await node.call("DELETE", `/v1/backups/${backupId}`);
+  }
+});
 
 test("keeps its rhythm as every long value unfolds", { tag: "@mobile" }, async ({ page, node }) => {
   const { width = 0, height = 0 } = page.viewportSize() ?? {};
