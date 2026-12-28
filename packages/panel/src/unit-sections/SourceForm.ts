@@ -194,10 +194,9 @@ export const SourceForm = Html.component({
     return UnsavedForm(h, {
       name: NAME,
       frozen,
-      moved,
       problem,
       onSubmit: Message.Submitted(),
-      onRestart: Message.Ordered({ order: "discard" }),
+      restart: moved ? Message.Ordered({ order: "discard" }) : null,
       children: [
         source.kind === "git"
           ? WideRow(h, {

@@ -12,13 +12,13 @@ import { FormDialog } from "../account/shared/FormDialog.ts";
 import { thenRefetched } from "../account/shared/settingsForm.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
-import { Callout } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { FoldPanel } from "../ui/Fold.ts";
-import { follow, type Held, heldOf, openProblem } from "../ui/formDraft.ts";
+import { formDraft, heldOf, openProblem } from "../ui/formDraft.ts";
 import { CheckboxControl } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
+import { isStale } from "../ui/problem.ts";
 import {
   headroomWords,
   Holder,
@@ -30,22 +30,11 @@ import {
 import { amountWithUnit } from "./budgetUsage.ts";
 import { BudgetNotSaved, FitBudget } from "./orgCommands.ts";
 
-const seed = ({ budget }: Access.Organisation) => draftOf(budget);
-
-const currentOf = (
-  {
-    form,
-    saving,
-  }: { readonly form: Held<Access.Organisation, BudgetDraft>; readonly saving: boolean },
-  latest: Access.Organisation,
-) =>
-  saving
-    ? form
-    : follow(form, latest, {
-        name: latest.name,
-        seed,
-        words: { cpuMillis: "CPU", memoryMiB: "memory", diskMiB: "disk" },
-      });
+const form = formDraft({
+  nameOf: ({ name }: Access.Organisation) => name,
+  seed: ({ budget }) => draftOf(budget),
+  words: { cpuMillis: "CPU", memoryMiB: "memory", diskMiB: "disk" },
+});
 
 const BudgetDialogMessage = UiSchema.TaggedEnum({
   Opened: {},
@@ -53,7 +42,7 @@ const BudgetDialogMessage = UiSchema.TaggedEnum({
   ToggledStop: { unitId: Ids.UnitId },
   ClickedSuggest: { stops: Schema.Array(Ids.UnitId) },
   ToggledList: {},
-  Submitted: { budget: Schema.NullOr(Access.Budget), stop: Schema.Array(Ids.UnitId) },
+  Submitted: { stop: Schema.Array(Ids.UnitId) },
   SucceededSave: {},
   FailedSave: { problem: BudgetNotSaved },
   ClickedClose: {},
@@ -146,7 +135,7 @@ export const BudgetDialog = Html.component({
     holders: Schema.Array(Holder),
   }),
   model: Schema.Struct({
-    form: heldOf(Access.Organisation, BudgetDraft),
+    edit: heldOf(Access.Organisation, BudgetDraft),
     picked: Schema.Array(Ids.UnitId),
     listed: Schema.Boolean,
     saving: Schema.Boolean,
@@ -163,7 +152,7 @@ export const BudgetDialog = Html.component({
   },
 }).make({
   init: ({ props: { organisation } }) => ({
-    form: { base: organisation, draft: seed(organisation), notice: null },
+    edit: form.start(organisation),
     picked: [],
     listed: false,
     saving: false,
@@ -173,7 +162,7 @@ export const BudgetDialog = Html.component({
   update: {
     Opened: ($) =>
       $.set({
-        form: { base: $.props.organisation, draft: seed($.props.organisation), notice: null },
+        edit: form.start($.props.organisation),
         picked: [],
         listed: false,
         saving: false,
@@ -182,7 +171,11 @@ export const BudgetDialog = Html.component({
     ChangedDraft: ($, { draft }) =>
       $.model.saving
         ? $.model
-        : $.evolve({ form: { ...currentOf($.model, $.props.organisation), draft } }),
+        : $.evolve({
+            edit: { ...form.current($.model.edit, $.props.organisation, false), draft },
+            // Which servers did not stop still holds for the next numbers.
+            problem: (problem) => (problem !== null && isStale(problem) ? null : problem),
+          }),
     ToggledStop: ($, { unitId }) =>
       $.evolve({
         picked: (picked) =>
@@ -190,11 +183,12 @@ export const BudgetDialog = Html.component({
       }),
     ClickedSuggest: ($, { stops }) => $.evolve({ picked: stops }),
     ToggledList: ($) => $.evolve({ listed: (listed) => !listed }),
-    Submitted: ($, { budget, stop }) => {
+    Submitted: ($, { stop }) => {
+      const edit = form.current($.model.edit, $.props.organisation, $.model.saving);
+      const { base, draft } = edit;
+      const budget = budgetOf(draft, base.budget);
       if ($.model.saving || budget === null) return $.model;
-      const form = currentOf($.model, $.props.organisation);
-      const { base } = form;
-      return $.evolve({ form: { ...form, notice: null }, saving: true, problem: null }).run(
+      return $.evolve({ edit: { ...edit, notice: null }, saving: true, problem: null }).run(
         FitBudget.make({ orgId: base.id, revision: base.revision, budget, stop }).pipe(
           thenRefetched,
           Command.match({
@@ -223,8 +217,8 @@ export const BudgetDialog = Html.component({
   view: (h, model) => {
     const { picked, listed, saving } = model;
     const { open, organisation, held, holders } = h.props;
-    const { base, draft, notice: said } = currentOf(model, organisation);
-    const problem = openProblem(model.problem, model.form.base, base);
+    const { base, draft, notice: said } = form.current(model.edit, organisation, saving);
+    const problem = openProblem(model.problem, said !== null);
     const budget = budgetOf(draft, base.budget);
     const over = held !== null && budget !== null && isOver(shortfallOf(held, budget, []));
     const stopping = over ? holders.filter(({ id }) => picked.includes(id)) : [];
@@ -250,17 +244,12 @@ export const BudgetDialog = Html.component({
       saving,
       ready: budget !== null,
       problem,
+      notice: said,
       on: {
-        submit: Message.Submitted({
-          budget,
-          stop: stopping.map(({ id }) => id),
-        }),
+        submit: Message.Submitted({ stop: stopping.map(({ id }) => id) }),
         close: Message.ClickedClose(),
       },
       body: () => [
-        said === null
-          ? null
-          : Callout(h, { tone: "warning", title: said.title, children: [h.p(said.detail)] }),
         BudgetFields(h, {
           key: "fields",
           props: { draft, disabled: saving },

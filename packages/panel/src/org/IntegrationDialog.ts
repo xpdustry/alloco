@@ -7,15 +7,14 @@ import { ToastProvider } from "effect/ui/kit";
 import { Gate } from "../account/shared/accessGates.ts";
 import { FormDialog } from "../account/shared/FormDialog.ts";
 import { PasswordField } from "../account/shared/PasswordField.ts";
-import { editOf, thenRefetched } from "../account/shared/settingsForm.ts";
-import { Button } from "../ui/Button.ts";
-import { Callout } from "../ui/Callout.ts";
+import { thenRefetched } from "../account/shared/settingsForm.ts";
 import type { DialogParts } from "../ui/Dialog.ts";
+import { formDraft, heldOf, openProblem } from "../ui/formDraft.ts";
 import { FormField } from "../ui/FormField.ts";
 import { LabelledCheckbox } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { ValueList } from "../ui/ValueList.ts";
 import { INTEGRATION_COPY, INTEGRATION_PROVIDERS } from "./integrationCopy.ts";
@@ -50,25 +49,40 @@ const Props = Schema.Struct({
   discordGate: Gate,
 });
 
-const Edit = Schema.Struct({ base: Gateway.Integration, draft: IntegrationDraft });
+const form = formDraft({
+  nameOf: ({ name }: Gateway.Integration) => name,
+  seed: integrationDraftOf,
+  words: {
+    kind: "the type",
+    name: "the name",
+    address: "the address",
+    accessKeyId: "the access key ID",
+    username: "the username",
+    secret: "the secret",
+    pingUsers: "the people to ping",
+    pingRoles: "the roles to ping",
+    startsAndStops: "starts and stops",
+    deploys: "deploys",
+  },
+});
 
 const Model = Schema.Struct({
   request: IntegrationRequest,
   created: IntegrationDraft,
-  edit: Schema.NullOr(Edit),
+  edit: Schema.NullOr(heldOf(Gateway.Integration, IntegrationDraft)),
   saving: Schema.Boolean,
-  problem: Schema.NullOr(Problem),
+  problem: Schema.NullOr(CodedProblem),
 });
 type Model = typeof Model.Type;
 
 const IntegrationDialogMessage = UiSchema.TaggedEnum({
   Opened: { request: IntegrationRequest },
+  Left: {},
   Changed: { draft: IntegrationDraft },
   PickedKind: { kind: Schema.String },
   Submitted: {},
   SucceededSave: { title: Schema.String },
-  FailedSave: { problem: Problem },
-  ClickedRestart: {},
+  FailedSave: { problem: CodedProblem },
   ClickedClose: {},
 });
 const Message = IntegrationDialogMessage;
@@ -93,13 +107,18 @@ const stateOf = (props: typeof Props.Type, model: Model) => {
     return {
       base: null,
       draft,
-      moved: false,
+      edit: null,
+      said: null,
       ready: isIntegrationReady(draft, "create"),
       blocked: null,
       gate: draft.kind === "discord" ? props.discordGate : props.gate,
     };
   }
-  const { base, draft, moved } = editOf(request.integration, integrationDraftOf, model.edit);
+  const edit =
+    model.edit === null
+      ? form.start(request.integration)
+      : form.current(model.edit, request.integration, model.saving);
+  const { base, draft } = edit;
   const update = integrationUpdateOf(base, draft);
   const changed = Object.keys(update).length > 1;
   const exposes =
@@ -107,8 +126,9 @@ const stateOf = (props: typeof Props.Type, model: Model) => {
   return {
     base,
     draft,
-    moved,
-    ready: isIntegrationReady(draft, "edit") && changed && !moved,
+    edit,
+    said: edit.notice,
+    ready: isIntegrationReady(draft, "edit") && changed,
     blocked: changed ? null : "Nothing changed yet.",
     gate: exposes ? props.discordGate : props.gate,
   };
@@ -268,17 +288,19 @@ export const IntegrationDialog = Html.component({
   events: IntegrationDialogEvents,
 }).make({
   init: () => opened(IntegrationRequest.Create({ kind: "cloudflare" })),
-  onPropsChange: ({ request }, previous) =>
-    request !== null && subjectOf(request) !== subjectOf(previous.request)
-      ? Message.Opened({ request })
-      : undefined,
+  onPropsChange: ({ request }, previous) => {
+    if (subjectOf(request) === subjectOf(previous.request)) return undefined;
+    return request === null ? Message.Left() : Message.Opened({ request });
+  },
   update: {
     Opened: ($, { request }) => $.set(opened(request)),
+    // What was typed holds a secret.
+    Left: ($) => $.set({ ...opened($.model.request), saving: $.model.saving }),
     Changed: ($, { draft }) => {
-      const { base } = stateOf($.props, $.model);
-      return base === null
+      const { edit } = stateOf($.props, $.model);
+      return edit === null
         ? $.evolve({ created: draft, problem: null })
-        : $.evolve({ edit: { base, draft }, problem: null });
+        : $.evolve({ edit: { ...edit, draft }, problem: null });
     },
     PickedKind: ($, { kind }) => {
       const picked = INTEGRATION_PROVIDERS.find((each) => each.kind === kind)?.kind;
@@ -288,13 +310,17 @@ export const IntegrationDialog = Html.component({
     },
     Submitted: ($) => {
       const { orgId } = $.props;
-      const { base, draft, ready, gate } = stateOf($.props, $.model);
+      const { base, draft, edit, ready, gate } = stateOf($.props, $.model);
       if ($.model.saving || !ready || !gate.allowed) return $.model;
       const settled = (title: string) => ({
         onSuccess: () => Message.SucceededSave({ title }),
-        onFailure: (error: unknown) => Message.FailedSave({ problem: problemOf(error) }),
+        onFailure: (error: unknown) => Message.FailedSave({ problem: codedProblemOf(error) }),
       });
-      const sending = $.evolve({ saving: true, problem: null });
+      const sending = $.evolve({
+        edit: edit === null ? null : { ...edit, notice: null },
+        saving: true,
+        problem: null,
+      });
       return base === null
         ? sending.run(
             CreateIntegration.make({
@@ -314,12 +340,11 @@ export const IntegrationDialog = Html.component({
         .send(ToastProvider, notice("success", title))
         .emit(IntegrationDialogEvents.Closed()),
     FailedSave: ($, { problem }) => $.evolve({ saving: false, problem }),
-    ClickedRestart: ($) => $.evolve({ edit: null, problem: null }),
     ClickedClose: ($) => $.emit(IntegrationDialogEvents.Closed()),
   },
   view: (h, model) => {
     const { saving, problem } = model;
-    const { base, draft, moved, ready, blocked, gate } = stateOf(h.props, model);
+    const { base, draft, said, ready, blocked, gate } = stateOf(h.props, model);
     const copy = INTEGRATION_COPY[draft.kind];
     return FormDialog(h, {
       key: "integration",
@@ -331,26 +356,13 @@ export const IntegrationDialog = Html.component({
       ready,
       gate,
       blocked: firstIntegrationProblem(draft, copy.secret.label) ?? blocked,
-      problem,
+      problem: openProblem(problem, said !== null),
+      notice: said,
       on: {
         submit: Message.Submitted(),
         close: Message.ClickedClose(),
       },
       body: (dialog) => [
-        moved && !saving
-          ? Callout(h, {
-              tone: "warning",
-              title: "Someone else changed this integration",
-              children: [h.p("Load their version to continue. Your changes are discarded.")],
-              actions: [
-                Button(h, {
-                  size: "sm",
-                  onPress: Message.ClickedRestart(),
-                  children: ["Load their version"],
-                }),
-              ],
-            })
-          : null,
         base === null
           ? SelectField(h, {
               key: "kind",

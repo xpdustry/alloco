@@ -7,12 +7,13 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { gateOf } from "../account/shared/accessGates.ts";
-import { editOf, thenRefetched, UnsavedForm } from "../account/shared/settingsForm.ts";
+import { thenRefetched, UnsavedForm } from "../account/shared/settingsForm.ts";
 import { TitledGroup } from "../account/shared/TitledGroup.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListIntegrations } from "../api/sharedQueries.ts";
 import { Announce } from "../ui/Announcer.ts";
+import { formDraft, heldOf } from "../ui/formDraft.ts";
 import { SelectRow, SwitchRow, TextRow } from "../ui/FormRows.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
@@ -40,6 +41,7 @@ type SavedPanelAddress = typeof SavedPanelAddress.Type;
 
 const PanelHostnameMessage = UiSchema.TaggedEnum({
   Edited: { draft: Draft },
+  SawSaved: {},
   PickedIntegration: { value: Schema.String },
   Submitted: {},
   Ordered: { order: FormOrder },
@@ -57,8 +59,21 @@ const seed = (saved: SavedPanelAddress): Draft => ({
   originLock: saved.panelOriginLock,
 });
 
+const form = formDraft({
+  nameOf: () => NAME,
+  seed,
+  words: {
+    hostname: "the hostname",
+    integration: "the Cloudflare integration",
+    originLock: "the origin lock",
+  },
+});
+
+const editOf = (saved: SavedPanelAddress, { held }: typeof Model.Type) =>
+  held === null ? form.start(saved) : form.current(held, saved, false);
+
 const Model = Schema.Struct({
-  held: Schema.NullOr(Schema.Struct({ base: SavedPanelAddress, draft: Draft })),
+  held: Schema.NullOr(heldOf(SavedPanelAddress, Draft)),
   frozen: Schema.Boolean,
   problem: Schema.NullOr(Problem),
 });
@@ -73,7 +88,7 @@ const formOf = (
     readonly integrations: Component.KeyedResults<typeof ListIntegrations>;
   },
 ) => {
-  const edit = editOf(saved, seed, model.held);
+  const edit = editOf(saved, model);
   const { draft, base } = edit;
   const blocked = hostnameProblem(typedHostname(draft));
   const hostname = blocked === null ? typedHostname(draft) : "";
@@ -96,6 +111,15 @@ const formOf = (
     dirty: model.held !== null && (blocked !== null || !same),
   };
 };
+
+/** As in `settingsForm`. A choice that a blank hostname hides is over too. */
+const isOver = (
+  saved: SavedPanelAddress,
+  model: typeof Model.Type,
+  queries: Parameters<typeof formOf>[2],
+) =>
+  model.held !== null &&
+  !(formOf(model.held.base, model, queries).dirty && formOf(saved, model, queries).dirty);
 
 const zoneHint = (hostname: string, { choices, loading, failed }: PanelZones) => {
   if (choices.length > 0)
@@ -168,7 +192,7 @@ export const PanelHostnameForm = Html.component({
     integrations: {
       queryMany: ListIntegrations,
       args: ({ props, model, queries }) => {
-        const { draft } = editOf(props.saved, seed, model.held);
+        const { draft } = editOf(props.saved, model);
         const hostname = typedHostname(draft);
         return Str.isEmpty(hostname) || hostnameProblem(hostname) !== null
           ? []
@@ -180,36 +204,44 @@ export const PanelHostnameForm = Html.component({
   },
 }).make({
   init: () => ({ held: null, frozen: false, problem: null }),
+  onPropsChange: ({ saved }, previous) =>
+    Equal.equals(saved, previous.saved) ? undefined : Message.SawSaved(),
   update: {
+    SawSaved: ($) =>
+      !$.model.frozen && isOver($.props.saved, $.model, $.queries)
+        ? $.evolve({ held: null, problem: null })
+        : $.model,
     Edited: ($, { draft }) =>
       $.model.frozen
         ? $.model
         : $.evolve({
-            held: { base: editOf($.props.saved, seed, $.model.held).base, draft },
+            held: { ...editOf($.props.saved, $.model), draft },
             problem: null,
           }),
     PickedIntegration: ($, { value }) => {
-      const { base, draft } = editOf($.props.saved, seed, $.model.held);
+      const held = editOf($.props.saved, $.model);
       return $.model.frozen
         ? $.model
         : $.evolve({
-            held: { base, draft: { ...draft, integration: isIntegrationId(value) ? value : null } },
+            held: {
+              ...held,
+              draft: { ...held.draft, integration: isIntegrationId(value) ? value : null },
+            },
             problem: null,
           });
     },
     Submitted: ($) => {
-      const { dirty, moved, blocked } = formOf($.props.saved, $.model, $.queries);
+      const { dirty, blocked } = formOf($.props.saved, $.model, $.queries);
       if (blocked !== null) return $.run(Announce.make({ text: blocked }).pipe(Command.asNoop));
-      return dirty && !moved
-        ? $.run(SaveUnsaved.make({ names: [NAME] }).pipe(Command.asNoop))
-        : $.model;
+      return dirty ? $.run(SaveUnsaved.make({ names: [NAME] }).pipe(Command.asNoop)) : $.model;
     },
     Ordered: ($, { order }) => {
       if (order === "discard") return $.set({ held: null, frozen: false, problem: null });
       if (order === "freeze") return $.evolve({ frozen: true });
-      const { dirty, moved, blocked, payload } = formOf($.props.saved, $.model, $.queries);
-      if (!dirty || moved || blocked !== null) return $.evolve({ frozen: false }).run(settled);
-      return $.evolve({ frozen: true, problem: null }).run(
+      const { base, draft, dirty, blocked, payload } = formOf($.props.saved, $.model, $.queries);
+      if (!dirty || blocked !== null)
+        return $.evolve({ held: (held) => (dirty ? held : null), frozen: false }).run(settled);
+      return $.evolve({ held: { base, draft, notice: null }, frozen: true, problem: null }).run(
         SetPanelHostname.make({ payload }).pipe(
           thenRefetched,
           Command.match({
@@ -223,20 +255,25 @@ export const PanelHostnameForm = Html.component({
       $.set({ held: null, frozen: false, problem: null })
         .send(ToastProvider, notice("success", "Panel hostname saved"))
         .run(settled),
-    FailedSave: ($, { problem }) => $.evolve({ frozen: false, problem }).run(settled),
+    FailedSave: ($, { problem }) =>
+      $.evolve(
+        isOver($.props.saved, $.model, $.queries)
+          ? { held: null, frozen: false, problem: null }
+          : { frozen: false, problem },
+      ).run(settled),
   },
   subscriptions: ({ model, props, queries }) => {
-    const { dirty, moved, blocked } = formOf(props.saved, model, queries);
+    const { dirty, blocked } = formOf(props.saved, model, queries);
     return holdUnsaved({
       name: NAME,
-      dirty,
-      blocked: blocked !== null || moved,
+      dirty: dirty || model.frozen,
+      blocked: blocked !== null,
       onOrder: (order) => Message.Ordered({ order }),
     });
   },
   view: (h, model) => {
-    const form = formOf(h.props.saved, model, h.queries);
-    const { draft, hostname, blocked, moved } = form;
+    const shown = formOf(h.props.saved, model, h.queries);
+    const { draft, hostname, blocked, notice: said } = shown;
     const disabled = !gateOf(h.queries.gates, SAVE).allowed;
     return TitledGroup(h, {
       id: h.id("address"),
@@ -246,10 +283,9 @@ export const PanelHostnameForm = Html.component({
         UnsavedForm(h, {
           name: NAME,
           frozen: model.frozen,
-          moved: moved && !Equal.equals(draft, seed(h.props.saved)),
+          notice: said,
           problem: model.problem,
           onSubmit: Message.Submitted(),
-          onRestart: Message.Ordered({ order: "discard" }),
           children: [
             TextRow(h, {
               key: "hostname",
@@ -263,7 +299,7 @@ export const PanelHostnameForm = Html.component({
               disabled,
               onUpdate: (next) => Message.Edited({ draft: { ...draft, hostname: next } }),
             }),
-            ...(Str.isEmpty(hostname) ? [] : ZoneRows(h, { ...form, disabled })),
+            ...(Str.isEmpty(hostname) ? [] : ZoneRows(h, { ...shown, disabled })),
           ],
         }),
       ],

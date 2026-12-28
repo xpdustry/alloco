@@ -439,10 +439,9 @@ export const PortRangesCard = Html.component({
                 : UnsavedForm(h, {
                     name: NAME,
                     frozen: saving,
-                    moved,
                     problem,
                     onSubmit: Message.Submitted(),
-                    onRestart: Message.Ordered({ order: "discard" }),
+                    restart: moved ? Message.Ordered({ order: "discard" }) : null,
                     children: [
                       PortLanes(h, {
                         lanes: editing.lanes,

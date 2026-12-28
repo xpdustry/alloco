@@ -2,7 +2,7 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 
 import { listWords } from "./format.ts";
-import { type CodedProblem, isStale } from "./problem.ts";
+import { isStale, type Problem } from "./problem.ts";
 
 const FormNotice = Schema.Struct({ title: Schema.String, detail: Schema.String });
 export type FormNotice = typeof FormNotice.Type;
@@ -22,7 +22,7 @@ export const heldOf = <Saved, Draft>(
 
 export type FieldWords<Draft> = { readonly [Field in keyof Draft]: string };
 
-export const rebaseDraft = <Draft extends object>(
+const rebaseDraft = <Draft extends object>(
   draft: Draft,
   base: Draft,
   latest: Draft,
@@ -42,7 +42,7 @@ export const rebaseDraft = <Draft extends object>(
   return { draft: merged, conflicts: [...conflicts] };
 };
 
-export const rebasedNotice = (name: string, conflicts: ReadonlyArray<string>): FormNotice => ({
+const rebasedNotice = (name: string, conflicts: ReadonlyArray<string>): FormNotice => ({
   title: `${name} changed while you were editing`,
   detail:
     conflicts.length === 0
@@ -69,7 +69,8 @@ export const follow = <Saved, Draft extends object>(
   const to = form.seed(live);
   const typed = !Equal.equals(held.draft, from);
   const moved = typed ? (form.moved?.(live, held.base) ?? null) : null;
-  if (Equal.equals(from, to)) return { ...held, base: live, notice: moved ?? held.notice };
+  if (Equal.equals(from, to))
+    return { ...held, base: live, notice: typed ? (moved ?? held.notice) : null };
   const { draft, conflicts } = rebaseDraft(held.draft, from, to, form.words);
   return {
     base: live,
@@ -78,9 +79,35 @@ export const follow = <Saved, Draft extends object>(
   };
 };
 
-/** A stale save no longer matters once the form is over a newer value, which the next save uses. */
-export const openProblem = <Saved, P extends CodedProblem>(
+interface Form<Saved, Draft> {
+  readonly nameOf: (saved: Saved) => string;
+  readonly seed: (saved: Saved) => Draft;
+  readonly words: FieldWords<Draft>;
+  readonly moved?: ((live: Saved, base: Saved) => FormNotice | null) | undefined;
+}
+
+export const formDraft = <Saved, Draft extends object>(form: Form<Saved, Draft>) => ({
+  start: (saved: Saved): Held<Saved, Draft> => ({
+    base: saved,
+    draft: form.seed(saved),
+    notice: null,
+  }),
+  /** What the form shows. While a save is under way, that is what was sent. */
+  current: (held: Held<Saved, Draft>, live: Saved, saving: boolean) =>
+    saving ? held : follow(held, live, { ...form, name: form.nameOf(live) }),
+});
+
+const BEHIND = {
+  title: "Someone else saved a change first",
+  detail: "Your edits are still here. Save again to put them on top.",
+  points: [],
+};
+
+/** What to say of a refused save. The notice of a merge takes the place of a stale one. */
+export const openProblem = <P extends Problem & { readonly code?: string | null }>(
   problem: P | null,
-  refused: Saved,
-  base: Saved,
-) => (problem !== null && isStale(problem) && !Equal.equals(refused, base) ? null : problem);
+  merged: boolean,
+): P | null => {
+  if (problem === null || !isStale(problem)) return problem;
+  return merged ? null : { ...problem, ...BEHIND };
+};

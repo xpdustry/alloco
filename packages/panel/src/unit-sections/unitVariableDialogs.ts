@@ -14,6 +14,7 @@ import {
   mayChooseKind,
   recipeValueField,
   renamed,
+  startsAsSecret,
   valueProblem,
   VariableDraft,
   variableDraftOf,
@@ -66,7 +67,11 @@ const valueFields = (
     error:
       (Redacted.value(draft.value) === "" ? null : valueProblem(draft, subject)) ??
       accessProblem(draft, subject),
-    set: (value) => ({ ...draft, value, secret: isSecret }),
+    set: (value) => ({
+      ...draft,
+      value,
+      secret: startsAsSecret(subject) && Redacted.value(value) === "" ? null : isSecret,
+    }),
   });
   if (!isSecret) return [typed];
   const choice: FormField<VariableDraft> = {
@@ -74,7 +79,12 @@ const valueFields = (
     key: "generate",
     label: "Generate a random value",
     checked: generated,
-    set: (generate) => ({ ...draft, secret: true, generate, value: Redacted.make("") }),
+    set: (generate) => ({
+      key: draft.key,
+      secret: startsAsSecret(subject) && !generate ? null : true,
+      value: Redacted.make(""),
+      ...(generate ? { generate } : {}),
+    }),
   };
   if (!generated) return [typed, choice];
   const problem = accessProblem(draft, subject);
@@ -130,7 +140,14 @@ export const fieldsOf = (
                 }),
             checked: isSecret,
             disabled: !writes[isSecret ? "value" : "secret"],
-            set: (secret) => ({ ...draft, secret, generate: false }),
+            set: (secret) => ({
+              key: draft.key,
+              secret:
+                secret && startsAsSecret(subject) && Redacted.value(draft.value) === ""
+                  ? null
+                  : secret,
+              value: draft.value,
+            }),
           },
         ] satisfies ReadonlyArray<FormField<VariableDraft>>)
       : []),

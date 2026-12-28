@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { follow, type Held } from "./formDraft.ts";
+import { follow, type Held, openProblem } from "./formDraft.ts";
 
 interface Limits {
   readonly cpu: string;
@@ -64,8 +64,28 @@ describe("follow", () => {
     assert.deepStrictEqual(next.notice, merged.notice);
   });
 
+  it("drops the notice once the edit is taken back", () => {
+    const live = { ...saved, memory: "8", revision: 2 };
+    const merged = follow(typed({ cpu: "3" }), live, form);
+    assert.isNull(follow({ ...merged, draft: seed(live) }, live, form).notice);
+  });
+
   it("drops the notice once someone else saved the same edit", () => {
     const { notice } = follow(typed({ cpu: "3" }), { ...saved, cpu: "3", revision: 2 }, form);
     assert.isNull(notice);
+  });
+});
+
+describe("openProblem", () => {
+  const refused = { title: "Conflict", detail: null, requestId: null, status: 409 };
+  const stale = { ...refused, code: "stale_revision" };
+
+  it("always says something of a stale save, unless the notice of the merge does", () => {
+    assert.include(openProblem(stale, false)?.detail ?? "", "Save again");
+    assert.isNull(openProblem(stale, true));
+  });
+
+  it("leaves any other refusal as it is", () => {
+    assert.deepStrictEqual(openProblem(refused, true), refused);
   });
 });

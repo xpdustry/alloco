@@ -14,11 +14,11 @@ import { AskToLeave } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
 import { Callout, InlineCallout, ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
-import { rebaseDraft, rebasedNotice } from "../ui/formDraft.ts";
+import { formDraft, heldOf, openProblem } from "../ui/formDraft.ts";
 import { Icon } from "../ui/Icons.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { notice } from "../ui/notices.ts";
-import { CodedProblem, isStale } from "../ui/problem.ts";
+import { CodedProblem } from "../ui/problem.ts";
 import { FIELD_LABEL, TextField } from "../ui/TextField.ts";
 import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
 import { UnitCheckbox } from "../unit-sections/unitFormFields.ts";
@@ -50,7 +50,6 @@ export const ManagedFileDialogMessage = UiSchema.TaggedEnum({
   ToggledPicking: { open: Schema.Boolean },
   PickedVariable: { key: Schema.String },
   ReturnedFocus: {},
-  ChangedFile: {},
   ClickedUseLatest: {},
   ClickedSave: {},
   SucceededSave: { target: Schema.String },
@@ -80,45 +79,42 @@ const startOf = (
 
 const isDirty = (draft: ManagedFileDraft, start: ManagedFileDraft) => !Equal.equals(draft, start);
 
-const isMoved = (latest: Runtime.ManagedFile | null, base: Runtime.ManagedFile | null) =>
-  latest?.revision !== base?.revision;
+const Props = Schema.Struct({
+  open: Schema.Boolean,
+  unitId: Ids.UnitId,
+  projectId: Ids.ProjectId,
+  /** Where a new file starts. */
+  folder: Schema.NullOr(Schema.String),
+  file: Schema.NullOr(Runtime.ManagedFile),
+  files: Schema.Array(Runtime.ManagedFile),
+});
+type Props = typeof Props.Type;
 
-const rebasedOnto = (
-  draft: ManagedFileDraft,
-  base: Runtime.ManagedFile | null,
-  latest: Runtime.ManagedFile,
-) => {
-  const merged = rebaseDraft(draft, fileDraftOf(base), fileDraftOf(latest), FILE_WORDS);
-  return {
-    base: latest,
-    draft: merged.draft,
-    problem: null,
-    rebased: rebasedNotice(latest.target, merged.conflicts),
-  };
-};
+const formIn = ({ folder }: Pick<Props, "folder">) =>
+  formDraft({
+    nameOf: (file: Runtime.ManagedFile | null) => file?.target ?? "The file",
+    seed: (file) => startOf({ folder }, file),
+    words: FILE_WORDS,
+  });
+
+const Model = Schema.Struct({
+  edit: heldOf(Schema.NullOr(Runtime.ManagedFile), ManagedFileDraft),
+  isSaved: Schema.Boolean,
+  previewed: Schema.NullOr(Schema.String),
+  saving: Schema.Boolean,
+  problem: Schema.NullOr(CodedProblem),
+  picking: Schema.Boolean,
+  step: Schema.NullOr(EditorStep),
+});
+
+/** A file that someone removed stays as it was, to be created again. */
+const currentOf = ({ edit, saving }: typeof Model.Type, props: Props) =>
+  formIn(props).current(edit, props.file ?? edit.base, saving);
 
 const ManagedFileDialogNoDeps = Html.component({
   name: "ManagedFileDialog",
-  props: Schema.Struct({
-    open: Schema.Boolean,
-    unitId: Ids.UnitId,
-    projectId: Ids.ProjectId,
-    /** Where a new file starts. */
-    folder: Schema.NullOr(Schema.String),
-    file: Schema.NullOr(Runtime.ManagedFile),
-    files: Schema.Array(Runtime.ManagedFile),
-  }),
-  model: Schema.Struct({
-    base: Schema.NullOr(Runtime.ManagedFile),
-    draft: ManagedFileDraft,
-    isSaved: Schema.Boolean,
-    previewed: Schema.NullOr(Schema.String),
-    saving: Schema.Boolean,
-    problem: Schema.NullOr(CodedProblem),
-    rebased: Schema.Struct({ title: Schema.String, detail: Schema.String }).pipe(Schema.NullOr),
-    picking: Schema.Boolean,
-    step: Schema.NullOr(EditorStep),
-  }),
+  props: Props,
+  model: Model,
   message: ManagedFileDialogMessage,
   events: ManagedFileDialogEvents,
   queries: {
@@ -132,24 +128,32 @@ const ManagedFileDialogNoDeps = Html.component({
   },
 }).make({
   init: ({ props }) => ({
-    base: props.file,
-    draft: startOf(props, props.file),
+    edit: formIn(props).start(props.file),
     isSaved: false,
     previewed: null,
     saving: false,
     problem: null,
-    rebased: null,
     picking: false,
     step: null,
   }),
-  onPropsChange: (props, previous) =>
-    isMoved(props.file, previous.file) ? ManagedFileDialogMessage.ChangedFile() : undefined,
   update: {
-    Edited: ($, { draft }) => ($.model.saving ? $.model : $.evolve({ draft })),
-    EditedContent: ($, { content }) =>
-      $.evolve({ draft: { ...$.model.draft, content }, previewed: null }),
+    Edited: ($, { draft }) =>
+      $.model.saving
+        ? $.model
+        : $.evolve({ edit: { ...currentOf($.model, $.props), draft }, problem: null }),
+    EditedContent: ($, { content }) => {
+      if ($.model.saving) return $.model;
+      const edit = currentOf($.model, $.props);
+      return $.evolve({
+        edit: { ...edit, draft: { ...edit.draft, content } },
+        previewed: null,
+        problem: null,
+      });
+    },
     ToggledPreview: ($) =>
-      $.evolve({ previewed: $.model.previewed === null ? $.model.draft.content : null }),
+      $.evolve({
+        previewed: $.model.previewed === null ? currentOf($.model, $.props).draft.content : null,
+      }),
     ToggledPicking: ($, { open }) =>
       open ? $.evolve({ picking: true }) : $.evolve({ picking: false }).run(ReturnFocus.make()),
     PickedVariable: ($, { key }) =>
@@ -158,26 +162,23 @@ const ManagedFileDialogNoDeps = Html.component({
         ...stepAfter($.model.step, "type", `{{${key}}}`),
       }).run(ReturnFocus.make()),
     ReturnedFocus: ($) => $.evolve(stepAfter($.model.step, "focus", "")),
-    ChangedFile: ($) => {
-      const { base, draft, problem, saving } = $.model;
-      const { file } = $.props;
-      if (saving || file === null) return $.model;
-      if (!isDirty(draft, startOf($.props, base)))
-        return $.evolve({ base: file, draft: fileDraftOf(file) });
-      return problem !== null && isStale(problem)
-        ? $.evolve(rebasedOnto(draft, base, file))
-        : $.model;
-    },
-    ClickedUseLatest: ($) => $.evolve({ draft: fileDraftOf($.model.base), rebased: null }),
+    ClickedUseLatest: ($) =>
+      $.evolve({
+        edit: formIn($.props).start($.props.file ?? $.model.edit.base),
+        previewed: null,
+        problem: null,
+      }),
     ClickedSave: ($) => {
-      const { draft, saving } = $.model;
+      const { saving } = $.model;
       const { file, files, unitId } = $.props;
-      const base = file === null ? null : $.model.base;
+      const edit = currentOf($.model, $.props);
+      const { draft } = edit;
+      const base = file === null ? null : edit.base;
       const isBlocked = base === null && targetProblem(draft.target, files) !== null;
       if (saving || isBlocked || (base !== null && !isDirty(draft, startOf($.props, base))))
         return $.model;
       const { target } = draft;
-      return $.evolve({ saving: true, problem: null, rebased: null }).run(
+      return $.evolve({ edit: { ...edit, notice: null }, saving: true, problem: null }).run(
         ChangeManagedFile.make({ unitId, target, change: fileChangeOf(draft, base) }).pipe(
           Command.match({
             onSuccess: () => ManagedFileDialogMessage.SucceededSave({ target }),
@@ -190,30 +191,24 @@ const ManagedFileDialogNoDeps = Html.component({
       $.evolve({ saving: false, isSaved: true })
         .send(ToastProvider, notice("success", `${target} saved`))
         .emit(ManagedFileDialogEvents.Closed()),
-    FailedSave: ($, { problem }) => {
-      const { base, draft } = $.model;
-      const { file } = $.props;
-      return $.evolve({
-        saving: false,
-        problem,
-        ...(isStale(problem) && file !== null && isMoved(file, base)
-          ? rebasedOnto(draft, base, file)
-          : {}),
-      });
-    },
-    ClickedClose: ($) =>
-      $.model.saving || isDirty($.model.draft, startOf($.props, $.model.base))
+    FailedSave: ($, { problem }) => $.evolve({ saving: false, problem }),
+    ClickedClose: ($) => {
+      const { base, draft } = currentOf($.model, $.props);
+      return $.model.saving || isDirty(draft, startOf($.props, base))
         ? $.run(
             AskToLeave.make().pipe(
               Command.map((leave) => ManagedFileDialogMessage.AnsweredClose({ leave })),
             ),
           )
-        : $.emit(ManagedFileDialogEvents.Closed()),
+        : $.emit(ManagedFileDialogEvents.Closed());
+    },
     AnsweredClose: ($, { leave }) => (leave ? $.emit(ManagedFileDialogEvents.Closed()) : $.model),
   },
   subscriptions: ({ model }) => expecting([model.saving], () => model.saving),
   view: (h, model) => {
-    const { base, draft, previewed, rebased, saving, picking } = model;
+    const { previewed, saving, picking } = model;
+    const { base, draft, notice: said } = currentOf(model, h.props);
+    const problem = openProblem(model.problem, said !== null);
     const { file, files, open, unitId, projectId } = h.props;
     const isNew = base === null;
     const isRemoved = !isNew && file === null;
@@ -250,12 +245,12 @@ const ManagedFileDialogNoDeps = Html.component({
                     text: "Someone stopped managing this file. Save to create it again.",
                   })
                 : null,
-              rebased === null
+              said === null
                 ? null
                 : Callout(h, {
                     tone: "warning",
-                    title: rebased.title,
-                    children: [rebased.detail],
+                    title: said.title,
+                    children: [said.detail],
                     actions: [
                       Button(h, {
                         variant: "ghost",
@@ -382,7 +377,7 @@ const ManagedFileDialogNoDeps = Html.component({
                 onToggle: (executable) =>
                   ManagedFileDialogMessage.Edited({ draft: { ...draft, executable } }),
               }),
-              model.problem === null ? null : ProblemBanner(h, { error: model.problem }),
+              problem === null ? null : ProblemBanner(h, { error: problem }),
             ),
         ],
         footer: (dialog) => [

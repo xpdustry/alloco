@@ -118,4 +118,4 @@ export const codedProblemOf = (error: unknown): CodedProblem => ({
   code: Option.match(decodeCode(error), { onNone: () => null, onSome: ({ code }) => code }),
 });
 
-export const isStale = ({ code }: CodedProblem) => code === "stale_revision";
+export const isStale = ({ code }: { readonly code?: string | null }) => code === "stale_revision";

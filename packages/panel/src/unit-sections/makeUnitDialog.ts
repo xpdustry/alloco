@@ -8,7 +8,7 @@ import { expecting, withReceipts } from "../api/Receipts.ts";
 import { Button } from "../ui/Button.ts";
 import {
   type FieldWords,
-  follow,
+  formDraft,
   type FormNotice,
   type Held,
   heldOf,
@@ -79,15 +79,22 @@ export const makeUnitDialog = <
     FailedSave: { problem: CodedProblem },
   });
 
+  const form = formDraft<Subject, Draft>({
+    nameOf: options.nameOf,
+    seed: options.draftOf,
+    words: options.words,
+    moved: options.moved,
+  });
+
   const seed = (subject: Subject) => {
-    const draft = options.draftOf(subject);
+    const held = form.start(subject);
     return {
-      held: { base: subject, draft, notice: null },
+      held,
       saving: null,
       besides: false,
       problem: null,
       submitted: false,
-      unfolded: options.unfolded?.(draft) ?? false,
+      unfolded: options.unfolded?.(held.draft) ?? false,
       making: false,
     };
   };
@@ -95,15 +102,7 @@ export const makeUnitDialog = <
   const currentOf = (
     { held, submitted }: { readonly held: Held<Subject, Draft>; readonly submitted: boolean },
     latest: Subject,
-  ) =>
-    submitted
-      ? held
-      : follow(held, options.freshen?.(held.base, latest) ?? latest, {
-          name: options.nameOf(latest),
-          seed: options.draftOf,
-          words: options.words,
-          moved: options.moved,
-        });
+  ) => form.current(held, options.freshen?.(held.base, latest) ?? latest, submitted);
 
   const isDirty = (draft: Draft, base: Subject) => !Equal.equals(draft, options.draftOf(base));
   const problemIn = (draft: Draft, base: Subject) =>
@@ -217,7 +216,7 @@ export const makeUnitDialog = <
           typeof options.submitLabel === "string"
             ? options.submitLabel
             : options.submitLabel(draft, base),
-        problem: openProblem(problem, model.held.base, base),
+        problem: openProblem(problem, said !== null),
         notice: said,
         onSubmit: Message.ClickedSave({ step: "save" }),
         onClose: Message.ClickedClose(),

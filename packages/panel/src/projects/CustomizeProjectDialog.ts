@@ -9,14 +9,15 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, GetProject } from "../api/sharedQueries.ts";
 import { COLOURS } from "../ui/accent.ts";
 import { Button } from "../ui/Button.ts";
-import { ProblemBanner } from "../ui/Callout.ts";
+import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { FilterField } from "../ui/FilterField.ts";
+import { formDraft, heldOf, openProblem } from "../ui/formDraft.ts";
 import { ICON_FACE, IconRadio } from "../ui/IconRadio.ts";
 import { Glyph } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { accessGate } from "./decisionGates.ts";
 import { InlineNote, TextInputField } from "./formFields.ts";
 import { ProjectTile, searchGlyphs, suggestedLook } from "./projectGlyphs.ts";
@@ -31,16 +32,15 @@ type Draft = typeof Draft.Type;
 const Project = Schema.toType(Catalog.Project);
 
 const CustomizeMessage = UiSchema.TaggedEnum({
-  Opened: { base: Project },
+  Opened: {},
   UpdatedName: { name: Schema.String },
   PickedColour: { color: Schema.String },
   PickedIcon: { icon: Schema.String },
   UpdatedSearch: { search: Schema.String },
   ClickedResetLook: {},
-  ClickedRestart: {},
   Submitted: {},
   Saved: { name: Schema.String },
-  FailedSave: { problem: Problem },
+  FailedSave: { problem: CodedProblem },
   Closed: {},
 });
 type CustomizeMessage = typeof CustomizeMessage.Type;
@@ -49,17 +49,22 @@ const CustomizeEvents = UiSchema.TaggedEnum({ Closed: {} });
 
 const draftOf = ({ name, look }: Catalog.Project): Draft => ({ name, look });
 
+const form = formDraft({
+  nameOf: ({ name }: Catalog.Project) => name,
+  seed: draftOf,
+  words: { name: "the name", look: "the look" },
+});
+
 const lookIn = (id: Ids.ProjectId, { name, look }: Draft) => look ?? suggestedLook(id, name.trim());
 
 const CustomizeNoDeps = Html.component({
   name: "CustomizeProjectDialog",
   props: Schema.Struct({ open: Schema.Boolean, project: Project }),
   model: Schema.Struct({
-    base: Project,
-    draft: Draft,
+    edit: heldOf(Project, Draft),
     search: Schema.String,
     saving: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
+    problem: Schema.NullOr(CodedProblem),
   }),
   message: CustomizeMessage,
   events: CustomizeEvents,
@@ -82,24 +87,25 @@ const CustomizeNoDeps = Html.component({
   },
 }).make({
   init: ($) => ({
-    base: $.props.project,
-    draft: draftOf($.props.project),
+    edit: form.start($.props.project),
     search: "",
     saving: false,
     problem: null,
   }),
-  onPropsChange: ({ open, project }, previous) =>
-    open && !previous.open ? CustomizeMessage.Opened({ base: project }) : undefined,
+  onPropsChange: ({ open }, previous) =>
+    open && !previous.open ? CustomizeMessage.Opened() : undefined,
   update: ($, message) => {
-    const { base, draft } = $.model;
-    const start = (from: Catalog.Project) =>
-      $.set({ base: from, draft: draftOf(from), search: "", saving: false, problem: null });
+    const held = form.current(
+      $.model.edit,
+      retainedQueryValue($.queries.project)?.project ?? $.model.edit.base,
+      $.model.saving,
+    );
+    const { base, draft } = held;
     const edit = (fields: Partial<Draft>) =>
-      $.evolve({ draft: { ...draft, ...fields }, problem: null });
+      $.evolve({ edit: { ...held, draft: { ...draft, ...fields } }, problem: null });
     return CustomizeMessage.match(message, {
-      Opened: ({ base: from }) => start(from),
-      ClickedRestart: () =>
-        start(retainedQueryValue($.queries.project)?.project ?? $.props.project),
+      Opened: () =>
+        $.set({ edit: form.start($.props.project), search: "", saving: false, problem: null }),
       UpdatedName: ({ name }) => edit({ name }),
       PickedColour: ({ color }) => edit({ look: { ...lookIn(base.id, draft), color } }),
       PickedIcon: ({ icon }) => edit({ look: { ...lookIn(base.id, draft), icon } }),
@@ -110,7 +116,7 @@ const CustomizeNoDeps = Html.component({
         if ($.model.saving || name === "") return $.model;
         if (Equal.equals({ ...draft, name }, draftOf(base)))
           return $.emit(CustomizeEvents.Closed());
-        return $.evolve({ saving: true, problem: null }).run(
+        return $.evolve({ edit: { ...held, notice: null }, saving: true, problem: null }).run(
           UpdateProject.make({
             projectId: base.id,
             orgId: base.organisationId,
@@ -120,7 +126,7 @@ const CustomizeNoDeps = Html.component({
           }).pipe(
             Command.match({
               onSuccess: () => CustomizeMessage.Saved({ name }),
-              onFailure: (error) => CustomizeMessage.FailedSave({ problem: problemOf(error) }),
+              onFailure: (error) => CustomizeMessage.FailedSave({ problem: codedProblemOf(error) }),
             }),
           ),
         );
@@ -133,9 +139,10 @@ const CustomizeNoDeps = Html.component({
       Closed: () => $.emit(CustomizeEvents.Closed()),
     });
   },
-  view: (h, { base, draft, search, saving, problem }) => {
-    const live = retainedQueryValue(h.queries.project)?.project;
-    const moved = !saving && live !== undefined && live.revision !== base.revision;
+  view: (h, { edit, search, saving, problem: refused }) => {
+    const live = retainedQueryValue(h.queries.project)?.project ?? edit.base;
+    const { base, draft, notice: said } = form.current(edit, live, saving);
+    const problem = openProblem(refused, said !== null);
     const gate = accessGate(h.queries.access, 0);
     const locked = !gate.allowed || saving;
     const look = lookIn(base.id, draft);
@@ -167,16 +174,13 @@ const CustomizeNoDeps = Html.component({
                 }),
               ),
               gate.reason === null ? null : InlineNote(h, "info", [h.p(gate.reason)]),
-              moved
-                ? InlineNote(h, "info", [
-                    h.p("Someone changed this project since you opened it."),
-                    Button(h, {
-                      size: "sm",
-                      onPress: CustomizeMessage.ClickedRestart(),
-                      children: ["Start over"],
-                    }),
-                  ])
-                : null,
+              said === null
+                ? null
+                : Callout(h, {
+                    tone: "warning",
+                    title: said.title,
+                    children: [h.p(said.detail)],
+                  }),
               problem === null ? null : ProblemBanner(h, { error: problem }),
             ),
           h.fieldset
@@ -261,7 +265,7 @@ const CustomizeNoDeps = Html.component({
           type: "submit",
           form: h.id("form"),
           loading: saving,
-          disabled: locked || moved || name === "",
+          disabled: locked || name === "",
           children: ["Save"],
         }),
       ],

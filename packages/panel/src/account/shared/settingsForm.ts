@@ -12,7 +12,7 @@ import { Button, PlainButton } from "../../ui/Button.ts";
 import { InlineCallout, ProblemBanner } from "../../ui/Callout.ts";
 import {
   type FieldWords,
-  follow,
+  formDraft,
   type FormNotice,
   type Held,
   heldOf,
@@ -24,17 +24,6 @@ import { CodedProblem, codedProblemOf, type Problem } from "../../ui/problem.ts"
 import { FormOrder, holdUnsaved, SaveUnsaved, SettleUnsaved } from "../../ui/UnsavedForms.ts";
 
 export const thenRefetched = Command.afterRefetch("5 seconds");
-
-export const editOf = <Saved, Draft>(
-  live: Saved,
-  seed: (saved: Saved) => Draft,
-  held: Pick<Held<Saved, Draft>, "base" | "draft"> | null,
-) => {
-  if (held === null) return { base: live, draft: seed(live), dirty: false, moved: false };
-  const base = Equal.equals(seed(live), seed(held.base)) ? live : held.base;
-  const dirty = !Equal.equals(held.draft, seed(base));
-  return { base, draft: held.draft, dirty, moved: !Equal.equals(base, live) };
-};
 
 const ReturnFocus = Mount.make("ReturnFocus", {}, (form: HTMLElement) =>
   Effect.as(
@@ -62,13 +51,12 @@ export const UnsavedForm = <M, const C extends View.Children<M>>(
   options: {
     readonly name: string;
     readonly frozen: boolean;
-    /** Someone else changed these settings since the edit began. */
-    readonly moved: boolean;
+    /** Set when someone else changed the settings below an edit that cannot be merged. */
+    readonly restart?: M | null;
     /** The edits were merged with a change that someone else saved. */
     readonly notice?: FormNotice | null;
     readonly problem: Problem | null;
     readonly onSubmit: M;
-    readonly onRestart: M;
     readonly children: C;
   },
 ) =>
@@ -89,7 +77,7 @@ export const UnsavedForm = <M, const C extends View.Children<M>>(
         .class("flex flex-col gap-3 px-4 py-3.5 outline-none empty:hidden border-t")
         .attrs({ "data-slot": "field-row", "data-form-notice": "", tabindex: "-1" })
         .children(
-          options.moved && !options.frozen
+          options.restart !== undefined && options.restart !== null && !options.frozen
             ? InlineCallout(h, {
                 tone: "warning",
                 text: "This changed while you were editing. Reload to discard your edits and start again.",
@@ -97,7 +85,7 @@ export const UnsavedForm = <M, const C extends View.Children<M>>(
                   Button(h, {
                     size: "sm",
                     variant: "ghost",
-                    onPress: options.onRestart,
+                    onPress: options.restart,
                     children: ["Reload"],
                   }),
                 ],
@@ -149,23 +137,29 @@ export const settingsForm = <Saved, Draft extends object, R, RowsR>(options: {
 }) => {
   const Message = UiSchema.TaggedEnum({
     Edited: { draft: options.draft },
+    SawSaved: {},
     Submitted: {},
     Ordered: { order: FormOrder },
     SucceededSave: {},
     FailedSave: { problem: CodedProblem },
   });
-  const rules = { name: options.what, seed: options.seed, words: options.words };
+  const form = formDraft({ nameOf: () => options.what, seed: options.seed, words: options.words });
   const current = (live: Saved, typed: Held<Saved, Draft> | null) => {
-    const held =
-      typed === null
-        ? { base: live, draft: options.seed(live), notice: null }
-        : follow(typed, live, rules);
+    const held = typed === null ? form.start(live) : form.current(typed, live, false);
     const { base, draft } = held;
     return {
       ...held,
       blocked: options.blockedBy?.(draft, base) ?? null,
       dirty: !Equal.equals(draft, options.seed(base)) && (options.changes?.(draft, base) ?? true),
     };
+  };
+  /**
+   * Whether someone else saved the same edit, which must not come back with their next change. One
+   * that is not worth a save yet, such as "2." on the way to "2.5", goes on.
+   */
+  const isOver = (live: Saved, held: Held<Saved, Draft>) => {
+    const { base, draft, dirty } = current(live, held);
+    return Equal.equals(draft, options.seed(base)) || (!dirty && current(held.base, held).dirty);
   };
   const Form = Html.component({
     name: options.name,
@@ -178,7 +172,15 @@ export const settingsForm = <Saved, Draft extends object, R, RowsR>(options: {
     message: Message,
   }).make({
     init: () => ({ held: null, frozen: false, problem: null }),
+    onPropsChange: ({ saved }, previous) =>
+      Equal.equals(saved, previous.saved) ? undefined : Message.SawSaved(),
     update: {
+      SawSaved: ($) => {
+        const { held, frozen } = $.model;
+        return held !== null && !frozen && isOver($.props.saved, held)
+          ? $.evolve({ held: null, problem: null })
+          : $.model;
+      },
       Edited: ($, { draft }) => {
         if ($.model.frozen) return $.model;
         const { base, notice: said } = current($.props.saved, $.model.held);
@@ -196,10 +198,10 @@ export const settingsForm = <Saved, Draft extends object, R, RowsR>(options: {
         if (order === "freeze") return $.evolve({ frozen: true });
         const { base, draft, dirty, blocked } = current($.props.saved, $.model.held);
         if ($.props.locked || !dirty || blocked !== null)
-          return $.evolve({ frozen: false }).run(
+          return $.evolve({ held: (held) => (dirty ? held : null), frozen: false }).run(
             SettleUnsaved.make({ name: options.what }).pipe(Command.asNoop),
           );
-        return $.evolve({ frozen: true, problem: null }).run(
+        return $.evolve({ held: { base, draft, notice: null }, frozen: true, problem: null }).run(
           options.save(base, draft).pipe(
             Command.match({
               onSuccess: () => Message.SucceededSave(),
@@ -213,15 +215,18 @@ export const settingsForm = <Saved, Draft extends object, R, RowsR>(options: {
           .send(ToastProvider, notice("success", options.done))
           .run(SettleUnsaved.make({ name: options.what }).pipe(Command.asNoop)),
       FailedSave: ($, { problem }) =>
-        $.evolve({ frozen: false, problem }).run(
-          SettleUnsaved.make({ name: options.what }).pipe(Command.asNoop),
-        ),
+        $.evolve(
+          $.model.held !== null && isOver($.props.saved, $.model.held)
+            ? { held: null, frozen: false, problem: null }
+            : { frozen: false, problem },
+        ).run(SettleUnsaved.make({ name: options.what }).pipe(Command.asNoop)),
     },
     subscriptions: ({ model, props }) => {
       const { dirty, blocked } = current(props.saved, model.held);
       const unsaved = holdUnsaved({
         name: options.what,
-        dirty,
+        // Its turn to save comes only while it is held, also once someone else saved the same.
+        dirty: dirty || model.frozen,
         blocked: blocked !== null,
         onOrder: (order) => Message.Ordered({ order }),
       });
@@ -232,11 +237,9 @@ export const settingsForm = <Saved, Draft extends object, R, RowsR>(options: {
       return UnsavedForm(h, {
         name: options.what,
         frozen: model.frozen,
-        moved: false,
         notice: said,
-        problem: openProblem(model.problem, model.held?.base ?? base, base),
+        problem: openProblem(model.problem, said !== null),
         onSubmit: Message.Submitted(),
-        onRestart: Message.Ordered({ order: "discard" }),
         children: options.rows(h, {
           draft,
           base,

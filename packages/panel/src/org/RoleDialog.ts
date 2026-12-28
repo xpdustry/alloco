@@ -20,7 +20,6 @@ import {
   homeTargets,
   listedIn,
   NODE_HOME,
-  rebased,
   roleSummaryOf,
 } from "../account/shared/accessRoles.ts";
 import { AccessHome, AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
@@ -37,12 +36,13 @@ import { Button } from "../ui/Button.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { Dialog } from "../ui/Dialog.ts";
+import { openProblem } from "../ui/formDraft.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { Menu } from "../ui/Menu.ts";
 import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
 import { changeText, RoleEdit, roleEditOf } from "./roleDraft.ts";
 import { scopeChoicesOf, unitArgsIn } from "./scopeChoices.ts";
@@ -66,7 +66,7 @@ const Model = Schema.Struct({
   along: Schema.Array(Access.Permission),
   saving: Schema.Boolean,
   asking: Schema.Boolean,
-  problem: Schema.NullOr(Problem),
+  problem: Schema.NullOr(CodedProblem),
 });
 type Model = typeof Model.Type;
 
@@ -77,11 +77,10 @@ const RoleDialogMessage = UiSchema.TaggedEnum({
     held: Schema.Array(Access.Permission),
     along: Schema.Array(Access.Permission),
   },
-  ClickedLoad: {},
   ClickedDiscard: {},
   ClickedSave: {},
   SucceededSave: {},
-  FailedSave: { problem: Problem },
+  FailedSave: { problem: CodedProblem },
   PickedAction: { action: RoleAction },
   ClickedClose: {},
   ConfirmedDiscard: {},
@@ -173,7 +172,7 @@ const statusOf = (
     stuck,
     unsure,
     failed,
-    ready: editable && current.dirty && !current.moved && stuck.length === 0 && !unsure,
+    ready: editable && current.dirty && stuck.length === 0 && !unsure,
   };
 };
 
@@ -264,44 +263,36 @@ const RoleDialogNoDeps = Html.component({
     SawRole: ($, { role }) => $.evolve({ seen: role }),
     ChangedPermissions: ($, { held, along }) => {
       const { seen, edit, saving } = $.model;
-      return seen === null || saving
-        ? $.model
-        : $.evolve({
-            edit: { base: roleEditOf(seen, edit).base, permissions: held },
-            along,
-            problem: null,
-          });
-    },
-    ClickedLoad: ($) => {
-      const { seen, edit } = $.model;
-      return seen === null || edit === null
-        ? $.model
-        : $.evolve({
-            edit: {
-              base: seen,
-              permissions: rebased(edit.base.permissions, edit.permissions, seen.permissions),
-            },
-            along: [],
-            problem: null,
-          });
+      if (seen === null || saving) return $.model;
+      const { base, merged } = roleEditOf(seen, edit);
+      return $.evolve({
+        edit: { base, permissions: held, merged },
+        along,
+        problem: null,
+      });
     },
     ClickedDiscard: ($) => $.evolve({ edit: null, along: [], problem: null }),
     ClickedSave: ($) => {
       const status = statusOf($.props, $.model, $.queries.gates, $.queries.offers);
       if ($.model.saving || status === null || !status.ready) return $.model;
-      const { id, name, revision } = status.base;
-      return $.evolve({ saving: true, problem: null }).run(
+      const { base, permissions } = status;
+      const { id, name, revision } = base;
+      return $.evolve({
+        edit: { base, permissions, merged: false },
+        saving: true,
+        problem: null,
+      }).run(
         UpdateRole.make({
           home: $.props.home,
           roleId: id,
           name,
-          permissions: status.permissions,
+          permissions,
           revision,
         }).pipe(
           Command.afterRefetch("5 seconds"),
           Command.match({
             onSuccess: () => Message.SucceededSave(),
-            onFailure: (error) => Message.FailedSave({ problem: problemOf(error) }),
+            onFailure: (error) => Message.FailedSave({ problem: codedProblemOf(error) }),
           }),
         ),
       );
@@ -331,8 +322,9 @@ const RoleDialogNoDeps = Html.component({
   view: (h, model) => {
     const { props, queries } = h;
     const { home } = props;
-    const { saving, asking, problem, along } = model;
+    const { saving, asking, along } = model;
     const status = statusOf(props, model, queries.gates, queries.offers);
+    const problem = openProblem(model.problem, status?.merged === true);
     const open = props.roleId !== null && status?.role.id === props.roleId;
     const choices = scopeChoicesOf(queries.projects, queries.units);
     const placeName = (scope: string) => {
@@ -462,7 +454,11 @@ const RoleDialogNoDeps = Html.component({
                   : {
                       label: `Permissions for ${role.name}`,
                       held: status.permissions,
-                      along: along.filter((id) => status.permissions.includes(id)),
+                      // What the role has by now is not there for this edit alone.
+                      along: along.filter(
+                        (id) =>
+                          status.permissions.includes(id) && !status.base.permissions.includes(id),
+                      ),
                       elsewhere: true,
                       floor: "noted",
                       listed: Permissions.PERMISSION_IDS.filter(listedIn(catalogOfHome(home))),
@@ -489,24 +485,16 @@ const RoleDialogNoDeps = Html.component({
             return [Button(h, { onPress: Message.ClickedClose(), children: ["Close"] })];
           return [
             h.div.class("basis-full empty:hidden").children(
-              status.moved
+              status.merged && !saving
                 ? Callout(h, {
                     tone: "warning",
                     title: "Someone else changed this role",
                     children: [
-                      "Load their change to keep your edits on top of it, or discard yours to start again from theirs.",
-                    ],
-                    actions: [
-                      Button(h, {
-                        size: "sm",
-                        onPress: Message.ClickedLoad(),
-                        children: ["Load their change"],
-                      }),
+                      "Your edits are on top of their change. Review them before you save.",
                     ],
                   })
-                : problem === null
-                  ? null
-                  : ProblemBanner(h, { error: problem }),
+                : null,
+              problem === null ? null : ProblemBanner(h, { error: problem }),
             ),
             h.span
               .class("mr-auto text-xs text-muted-foreground phone:basis-full")
@@ -514,7 +502,7 @@ const RoleDialogNoDeps = Html.component({
               .children(changeText(status.base.permissions, status.permissions)),
             Button(h, {
               variant: "ghost",
-              disabled: model.edit === null || saving,
+              disabled: !status.dirty || saving,
               onPress: Message.ClickedDiscard(),
               children: ["Discard"],
             }),
