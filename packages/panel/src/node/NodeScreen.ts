@@ -35,6 +35,7 @@ import { ScopedPage } from "../ui/ScopedPage.ts";
 import { Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { BuildAndStartSettings } from "./BuildAndStartSettings.ts";
+import { CrowdSecSection } from "./CrowdSecSection.ts";
 import { DnsResolversSection } from "./DnsResolversSection.ts";
 import { DockerHubSection } from "./DockerHubSection.ts";
 import { FollowSystemUpdateLive } from "./followSystemUpdate.ts";
@@ -123,6 +124,7 @@ const NodeScreenNoDeps = Html.component({
                 NodeSettingsSection(h, { key: "settings" }),
                 BuildAndStartSettings(h, { key: "limits" }),
                 DockerHubSection(h, { key: "docker-hub" }),
+                CrowdSecSection(h, { key: "crowdsec" }),
                 SystemBackupsSection(h, { key: "backups" }),
                 OffsiteBackupsSection(h, { key: "offsite" }),
                 MasterKeySection(h, { key: "master-key" }),

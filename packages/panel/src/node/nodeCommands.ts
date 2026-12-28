@@ -98,6 +98,7 @@ export class UpdateNodeSettings extends UiHttpApi.CommandService<UpdateNodeSetti
     invalidates: ({ payload }) => [
       GetNodeSettings,
       ...(payload.nodeName === undefined ? [] : [GetNodeIdentity]),
+      ...(payload.crowdsec === undefined ? [] : [GetNodeHealth]),
       ...(payload.systemBackupS3 === undefined && payload.keepSystemBackups === undefined
         ? []
         : [GetOffsiteBackups]),

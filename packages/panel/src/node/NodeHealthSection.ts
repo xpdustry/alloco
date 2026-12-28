@@ -53,6 +53,7 @@ const inSystem = (section: string) => `${paths.node("system")}?section=${section
 const PLACES: Readonly<Record<string, { readonly to: string; readonly label: string }>> = {
   "last-update": { to: paths.node("system"), label: "Updates" },
   "master-key-backup": { to: inSystem("master-key"), label: "Master key" },
+  crowdsec: { to: inSystem("crowdsec"), label: "CrowdSec" },
   "offsite-database-backup": { to: inSystem("off-site-copies"), label: "Off-site copies" },
   readiness: { to: paths.node("logs"), label: "Node logs" },
 };
