@@ -24,6 +24,8 @@ export const MenuEntry = Schema.Struct({
   label: Schema.String,
   /** Shown at the end of the entry, such as a count. */
   detail: Schema.optionalKey(Schema.String),
+  /** A bar under the entry that shows how full it is, from 0 to 1. */
+  fill: Schema.optionalKey(Schema.Finite),
   icon: Schema.optionalKey(IconName),
   mark: Schema.optionalKey(MenuMark),
   danger: Schema.optionalKey(Schema.Boolean),
@@ -57,6 +59,19 @@ const MarkOf = <M>(h: Html.H<M>, { icon, mark }: MenuEntry) => {
   }
   return icon === undefined ? null : Icon(h, icon);
 };
+
+const FillBar = <M>(h: Html.H<M>, part: number) =>
+  h.span
+    .class("mt-1.5 mb-1 block h-1 overflow-hidden rounded-full bg-foreground/15")
+    .attr("aria-hidden", "true")
+    .children(
+      h.span
+        .class(
+          "block h-full rounded-full",
+          part >= 0.95 ? "bg-destructive" : part >= 0.8 ? "bg-warning" : "bg-foreground/60",
+        )
+        .style({ width: `${Math.min(1, part) * 100}%` }),
+    );
 
 const MenuMessage = UiSchema.TaggedEnum({
   RequestedOpen: { open: Schema.Boolean },
@@ -203,12 +218,24 @@ export const Menu = Html.component({
                         : h.span
                             .class("min-w-0 flex-1")
                             .children(
-                              h.span.class("block truncate").children(entry.label),
+                              h.span
+                                .class("flex items-baseline justify-between gap-3")
+                                .children(
+                                  h.span.class("truncate").children(entry.label),
+                                  entry.fill === undefined || entry.detail === undefined
+                                    ? null
+                                    : h.span
+                                        .class(
+                                          "shrink-0 text-xs text-muted-foreground tabular-nums",
+                                        )
+                                        .children(entry.detail),
+                                ),
                               entry.note === undefined
                                 ? null
                                 : h.span.class("block text-xs wrap-anywhere").children(entry.note),
+                              entry.fill === undefined ? null : FillBar(h, entry.fill),
                             ),
-                      entry.detail === undefined
+                      entry.detail === undefined || entry.fill !== undefined
                         ? null
                         : h.span
                             .class("ml-5 text-xs text-muted-foreground tabular-nums")

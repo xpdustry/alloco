@@ -12,7 +12,7 @@ import { UpdatePin } from "../account/accountCommands.ts";
 import { deniedBecause, type Gate, gateOf, type AccessAnswers } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
-import { CheckAccess } from "../api/sharedQueries.ts";
+import { CheckAccess, GetVolumeUsage } from "../api/sharedQueries.ts";
 import { followChoice, KeepChoice } from "../browser/localChoices.ts";
 import { LookAt } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
@@ -48,6 +48,7 @@ import { askedIn, ManageMenu, PlaceMenu } from "./placeMenus.ts";
 import { ListManagedFiles } from "./unitManagedFilesApi.ts";
 
 const DOTTED = "alloco_files_dotted";
+const HOLD = Duration.millis(700);
 const LANDED = Duration.seconds(4);
 
 type Mounts = Files.FileRoots["mounts"];
@@ -138,6 +139,12 @@ const managedRead = ({ access, managed, patches }: Reads, unitId: Ids.UnitId) =>
   if (AsyncResult.isFailure(managed) || AsyncResult.isFailure(patches)) return "unread";
   return AsyncResult.isSuccess(managed) && AsyncResult.isSuccess(patches) ? "read" : "loading";
 };
+
+const HoldOver = Command.make(
+  "HoldOver",
+  { args: { round: Schema.Finite, folder: Schema.String } },
+  (held) => Effect.as(Effect.sleep(HOLD), FilesMessage.HeldOver(held)),
+);
 
 const Unland = Command.make("Unland", { args: { round: Schema.Finite } }, ({ round }) =>
   Effect.as(Effect.sleep(LANDED), FilesMessage.Unlanded({ round })),
@@ -337,6 +344,15 @@ export const FilesPanelNoDeps = Html.component({
           ? { params: { unitId } }
           : undefined,
     },
+    usages: {
+      queryMany: GetVolumeUsage,
+      args: ({ props, queries }) =>
+        props.readsUsage
+          ? (retainedQueryValue(queries.roots)?.mounts ?? []).map(({ volumeId }) => ({
+              params: { volumeId },
+            }))
+          : [],
+    },
     beside: {
       query: ListFiles,
       args: ({ props, queries }) => {
@@ -357,6 +373,8 @@ export const FilesPanelNoDeps = Html.component({
     dotted: true,
     dragged: [],
     over: null,
+    hold: 0,
+    dragFrom: null,
     landed: { round: 0, paths: [] },
     picked: null,
     uploaded: null,
@@ -393,18 +411,28 @@ export const FilesPanelNoDeps = Html.component({
     Dragged: ($, { signal }) => {
       switch (signal._tag) {
         case "Started":
-          return $.evolve({ dragged: signal.paths });
-        case "Ended":
-          return $.evolve({ dragged: [], over: null });
-        case "Over":
-          return $.evolve({ over: signal.folder });
+          return $.evolve({ dragged: signal.paths, dragFrom: null });
+        case "Ended": {
+          const { dragFrom, hold } = $.model;
+          const next = $.evolve({ dragged: [], over: null, hold: hold + 1, dragFrom: null });
+          return dragFrom === null || dragFrom === stateOf($.queries, $.props).place.folder
+            ? next
+            : next.run(visit(dragFrom, true));
+        }
+        case "Over": {
+          const round = $.model.hold + 1;
+          const next = $.evolve({ over: signal.folder, hold: round });
+          return signal.into === null
+            ? next
+            : next.run(HoldOver.make({ round, folder: signal.into }));
+        }
         case "DroppedEntries": {
           const moves = movesInto(mountsIn($.queries, $.props.unitId), signal.paths, signal.folder);
           if (moves === null) return $.model;
           const moving = moveOf(moves, stateOf($.queries, $.props).place, $.props.unitId);
           return moving._tag === "Refused"
             ? $.send(ToastProvider, moving.notice)
-            : $.run(moving.command);
+            : $.evolve({ dragFrom: null }).run(moving.command);
         }
         case "DroppedFiles": {
           const next = $.run(
@@ -424,6 +452,14 @@ export const FilesPanelNoDeps = Html.component({
             : next;
         }
       }
+    },
+    HeldOver: ($, { round, folder }) => {
+      const { place } = stateOf($.queries, $.props);
+      if ($.model.hold !== round || place.file !== null || place.folder === folder) return $.model;
+      const { dragged, dragFrom } = $.model;
+      return $.evolve({ dragFrom: dragged.length === 0 ? null : (dragFrom ?? place.folder) }).run(
+        visit(folder, true),
+      );
     },
     PickedMoves: ($, { moves }) => {
       const moving = moveOf(moves, stateOf($.queries, $.props).place, $.props.unitId);
@@ -537,7 +573,13 @@ export const FilesPanelNoDeps = Html.component({
       const shown =
         found !== null || waiting || (file !== null && extra.includes(file)) ? file : null;
       const notable = notables.find(({ path }) => path === shown);
-      const back = PlaceMenu(h, mounts, notables, { file: shown, folder });
+      const usages = new Map(
+        reads.usages.flatMap(({ args, result }) => {
+          const usage = retainedQueryValue(result)?.usage;
+          return usage === undefined ? [] : [[args.params.volumeId, usage] as const];
+        }),
+      );
+      const back = PlaceMenu(h, mounts, usages, notables, { file: shown, folder });
       const openPane = (path: string) => {
         const frame = { unitId, path, pinned: notable?.pinned === true, up, artwork };
         const close = () => FilesMessage.Opened({ path: folder, folder: true });

@@ -1,4 +1,4 @@
-import type { Files } from "@alloco/contract";
+import { Bytes, type Files, type Ids, type Runtime } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
 import type { Gate } from "../api/accessGates.ts";
@@ -58,14 +58,23 @@ const GROUPS = [
   },
 ] as const;
 
-/** Every volume, and the pinned and managed files, which may lie outside them. */
+const fullness = (usage: Runtime.VolumeUsage | undefined) =>
+  usage === undefined || usage.unmeasured !== undefined
+    ? {}
+    : {
+        detail: `${Bytes.format(usage.bytesUsed)} of ${Bytes.format(usage.capBytes)}`,
+        fill: usage.bytesUsed / usage.capBytes,
+      };
+
+/** Every volume and how full it is, and the pinned and managed files, which may lie outside them. */
 export const PlaceMenu = (
   h: H,
   mounts: Files.FileRoots["mounts"],
+  usages: ReadonlyMap<Ids.VolumeId, Runtime.VolumeUsage>,
   notables: ReadonlyArray<Notable>,
   { file, folder }: Pick<FilesPlace, "file" | "folder">,
 ) => {
-  if (mounts.length + notables.length < 2) return [];
+  if (mounts.length + notables.length === 0) return [];
   const volumes = new Set(mounts.map(({ target }) => target));
   return [
     Menu(h, {
@@ -75,13 +84,14 @@ export const PlaceMenu = (
         look: buttonLook({ variant: "ghost", size: "toolbar-icon" }),
         attrs: { "data-compact-control": "toolbar-icon" },
         align: "start",
-        popup: "font-sans",
+        popup: "w-80 max-w-[min(20rem,var(--available-width))] font-sans",
         entries: [
-          ...mounts.map(({ target, volumeName, readOnly }, at): MenuEntry => ({
+          ...mounts.map(({ target, volumeId, volumeName, readOnly }, at): MenuEntry => ({
             ...(at === 0 ? { heading: "Volumes" } : {}),
             value: target,
             label: target,
-            detail: volumeName,
+            note: volumeName,
+            ...fullness(usages.get(volumeId)),
             icon: readOnly ? "lock" : "storage",
             current: file === null && target === folder,
           })),

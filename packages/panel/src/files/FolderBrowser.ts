@@ -115,45 +115,24 @@ const FolderPath = <const B extends View.Children<FolderMessage>>(
       phone ? null : back,
       phone || current === undefined
         ? null
-        : [
-            parents.length > 1
-              ? Menu(h, {
-                  key: "parents",
-                  props: {
-                    label: "Parent folders",
-                    look: buttonLook({
-                      variant: "ghost",
-                      size: "toolbar-icon",
-                      className: "@md:hidden",
-                    }),
-                    align: "start",
-                    entries: parents
-                      .toReversed()
-                      .map(({ name, path }) => ({ value: path, label: name, icon: "folder" })),
-                  },
-                  onEmit: { Picked: ({ value }) => FolderMessage.OpenedFolder({ path: value }) },
-                  slots: { trigger: [Icon(h, "more")], footer: null },
-                })
-              : null,
-            ...parents.map(({ name, path }) =>
-              h.span
-                .key(`crumb:${path}`)
-                .class("flex min-w-0 items-center gap-1", parents.length > 1 && "@max-md:hidden")
-                .children(
-                  PlainButton(h)
-                    .class(
-                      "touch-pad min-w-0 truncate rounded px-1 text-muted-foreground focus-ring hover:bg-muted hover:text-foreground data-over:bg-primary/15 data-over:text-foreground data-over:outline-2 data-over:outline-primary data-over:outline-solid",
-                    )
-                    .attrs({
-                      "data-drop": path,
-                      "data-over": over === path ? "true" : undefined,
-                    })
-                    .on("click", FolderMessage.OpenedFolder({ path }))
-                    .children(name),
-                  Icon(h, "chevronRight", "size-3 shrink-0 text-muted-foreground"),
-                ),
-            ),
-          ],
+        : parents.map(({ name, path }) =>
+            h.span
+              .key(`crumb:${path}`)
+              .class("flex min-w-0 items-center gap-1")
+              .children(
+                PlainButton(h)
+                  .class(
+                    "touch-pad min-w-0 truncate rounded px-1 text-muted-foreground focus-ring hover:bg-muted hover:text-foreground data-over:bg-primary/15 data-over:text-foreground data-over:outline-2 data-over:outline-primary data-over:outline-solid",
+                  )
+                  .attrs({
+                    "data-drop": path,
+                    "data-over": over === path ? "true" : undefined,
+                  })
+                  .on("click", FolderMessage.OpenedFolder({ path }))
+                  .children(name),
+                Icon(h, "chevronRight", "size-3 shrink-0 text-muted-foreground"),
+              ),
+          ),
       copy,
     );
 };

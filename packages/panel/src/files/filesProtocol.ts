@@ -27,6 +27,7 @@ export const FilesMessage = UiSchema.TaggedEnum({
   ReadDotted: { on: Schema.Boolean },
   PickedDotted: { on: Schema.Boolean },
   Dragged: { signal: DragSignal },
+  HeldOver: { round: Schema.Finite, folder: Schema.String },
   PickedMoves: { moves: Schema.Array(Files.FileRename) },
   SucceededMove: { moves: Schema.Array(Files.FileRename) },
   FailedMove: { problem: FileProblem },
@@ -50,6 +51,7 @@ export const FilesProps = Schema.Struct({
   search: Schema.String,
   /** Whether the viewer may see what the server mounts. */
   readable: Schema.Boolean,
+  readsUsage: Schema.Boolean,
   up: Schema.NullOr(Schema.Struct({ to: Schema.String, label: Schema.String })),
   artwork: Schema.NullOr(Artwork),
 });
@@ -63,6 +65,10 @@ export const FilesModel = Schema.Struct({
   dotted: Schema.Boolean,
   dragged: Schema.Array(Schema.String),
   over: Schema.NullOr(Schema.String),
+  /** Counts the folders a drag has been over, so only a hold on the last one opens it. */
+  hold: Schema.Finite,
+  /** Where a drag that opened folders started: giving it up leads back there. */
+  dragFrom: Schema.NullOr(Schema.String),
   landed: Schema.Struct({ round: Schema.Finite, paths: Schema.Array(Schema.String) }),
   picked: Schema.NullOr(PickedUploads),
   uploaded: Schema.NullOr(

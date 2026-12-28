@@ -14,7 +14,7 @@ export const hides = (path: string, kept: ReadonlyArray<string>) =>
   nameOf(path).startsWith(".") &&
   !kept.some((each) => each === path || each.startsWith(`${path}/`));
 
-const holds = (folder: string, path: string) =>
+export const holds = (folder: string, path: string) =>
   path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
 export const mountAt = (mounts: Mounts, path: string) =>
