@@ -414,7 +414,8 @@ const toNetworkStep = async (page: Page) => {
   await page.getByLabel("Name", { exact: true }).fill("grafana");
   const next = page.getByRole("button", { name: "Next", exact: true });
   await next.click();
-  await page.getByRole("button", { name: "Customize resources & network" }).click();
+  // By key, as the button still moves under a pointer while the step glides in.
+  await page.getByRole("button", { name: "Customize resources & network" }).press("Enter");
   await expect(page.getByLabel("Volume name", { exact: true })).toBeVisible();
   await next.click();
   await expect(page.getByRole("heading", { name: "Network", level: 2 })).toBeAttached();
