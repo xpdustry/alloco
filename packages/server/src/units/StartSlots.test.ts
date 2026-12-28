@@ -5,6 +5,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
@@ -16,6 +17,8 @@ import { WriteSql } from "#store/WriteSql.ts";
 import type * as ContainerSpec from "./ContainerSpec.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import { QUEUED_CAUSE, WAITING_CAUSE } from "./reconciler/Causes.ts";
+import * as StartQueue from "./reconciler/StartQueue.ts";
+import * as Supervision from "./reconciler/Supervision.ts";
 import { expectValue } from "./TestLifecycle.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import {
@@ -50,6 +53,48 @@ const PROBE_EVERY_MS = 2000;
 const { limitStarts, readyWithin } = TestLifecycle;
 
 layer(TestStore.platform, { buildPerTest: true })("start slots and readiness deadlines", (it) => {
+  it.effect(
+    "discards grants from before a reconnect and retires a slot before reassigning it",
+    () =>
+      onNode(function* (scene) {
+        yield* limitStarts(1);
+        const first = yield* server(scene, "first");
+        const next = yield* server(scene, "next");
+        const memories = new Map<Ids.UnitId, Supervision.Memory>([
+          [first.id, { ...Supervision.EMPTY, slot: { _tag: "held", readyBy: 10 } }],
+          [
+            next.id,
+            { ...Supervision.EMPTY, slot: { _tag: "queued", readyBy: null, withinMs: 20 } },
+          ],
+        ]);
+        const reading = yield* Deferred.make<void>();
+        const clock = yield* Deferred.make<number>();
+        const queue = yield* StartQueue.make({
+          memories,
+          wake: (id) =>
+            Effect.sync(() => {
+              if (id !== next.id) return;
+              const expired = memories.get(first.id);
+              assert.isDefined(expired);
+              memories.set(first.id, Supervision.extended(expired, 5, 10));
+            }),
+          mono: Effect.andThen(Deferred.succeed(reading, undefined), Deferred.await(clock)),
+        });
+        const stale = yield* Effect.forkChild(queue.grant);
+        yield* Deferred.await(reading);
+        yield* queue.gather([next.id]);
+        yield* Deferred.succeed(clock, 10);
+        yield* Fiber.join(stale);
+        assert.strictEqual(memories.get(next.id)?.slot._tag, "queued");
+        yield* queue.passed(next.id);
+        assert.strictEqual(memories.get(next.id)?.slot._tag, "held");
+        assert.deepStrictEqual(memories.get(first.id)?.slot, {
+          _tag: "none",
+          readyBy: 15,
+        });
+      }),
+  );
+
   it.effect(
     "gives a start's turn to the next once its readiness wait ran out, even when the engine stops answering for it",
     () => {

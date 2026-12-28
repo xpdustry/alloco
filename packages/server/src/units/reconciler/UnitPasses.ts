@@ -36,10 +36,7 @@ const seenFields = (seen: Decisions.ObservedContainer | null) => ({
  * budget. A waiting unit does count, so it is admitted when the wait begins.
  */
 const entersWait = (read: ReconcileRows.Read, plan: Decisions.Plan, memory: Supervision.Memory) =>
-  plan.row !== null &&
-  Decisions.awaitsStart(plan) &&
-  !memory.admitted &&
-  !BudgetUsage.holdsBudget(read.rows.state);
+  Decisions.awaitsStart(plan) && !memory.admitted && !BudgetUsage.holdsBudget(read.rows.state);
 
 interface UnitPassesDependencies {
   readonly tell: ReconcilerState["tell"];
@@ -112,7 +109,7 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
 
   const tellPlan = (unitId: Ids.UnitId, plan: Decisions.Plan, mono: number) => {
     const counted = plan.close?.cause === "crash" || plan.close?.cause === "after OOM";
-    const due = plan.memory.due;
+    const due = plan.memory.restart.due;
     return counted && plan.state?.state === "starting" && due !== null
       ? tell({ _tag: "restartScheduled", unitId, delayMs: Math.max(0, due - mono) })
       : Effect.void;
@@ -233,7 +230,7 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
         if (budget.over !== null) {
           yield* startFailed(unitId, { reuse: false, operationId: null }, budget.over);
           yield* tellSeen;
-          return { ...plan, wakeAt: memoryOf(unitId).due };
+          return { ...plan, wakeAt: memoryOf(unitId).restart.due };
         }
       }
       if (plan.healthy && (yield* readDb.read(ReconcileRows.haltAlerted(unitId)))) {

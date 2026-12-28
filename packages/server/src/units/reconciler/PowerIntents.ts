@@ -92,7 +92,7 @@ export const makePowerIntents = Effect.fnUntraced(function* ({
       });
     }
     yield* requireComplete({ unit: unitId });
-    const at = yield* Clock.currentTimeMillis;
+    const { wall: at, mono } = yield* now;
     yield* ReconcileRows.setWanted(unitId, "running", at);
     yield* BudgetUsage.admitUnit(unitId, unit.limits);
     const current = yield* ReadSql.use(
@@ -122,7 +122,7 @@ export const makePowerIntents = Effect.fnUntraced(function* ({
       events: [...state, history],
       hotUpdates: [
         Effect.sync(() => {
-          memories.set(unitId, Supervision.admitted(memoryOf(unitId)));
+          memories.set(unitId, Supervision.admitted(memoryOf(unitId), mono));
           startedBy.set(unitId, by.actor);
           if (pendingRunId !== null) admittedRuns.set(unitId, pendingRunId);
           else admittedRuns.delete(unitId);
@@ -240,9 +240,9 @@ export const makePowerIntents = Effect.fnUntraced(function* ({
       RunEndUnread: () =>
         pass(unit).pipe(
           Effect.tap(() =>
-            Effect.sync(() => {
+            Effect.map(now, ({ mono }) => {
               // The crash the pass counted came before the start that was asked for.
-              memories.set(unitId, Supervision.admitted(memoryOf(unitId)));
+              memories.set(unitId, Supervision.admitted(memoryOf(unitId), mono));
             }),
           ),
           Effect.andThen(Effect.suspend(() => launch)),

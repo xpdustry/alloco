@@ -783,7 +783,7 @@ const notesOf = ({ plan, read }: Recording) =>
         ]
       : [],
     plan.state?.state === "halted" && read.rows.state !== "halted"
-      ? [{ verb: "unit.halted", detail: { crashes: plan.memory.crashes.length } }]
+      ? [{ verb: "unit.halted", detail: { crashes: plan.memory.restart.crashes.length } }]
       : [],
     plan.waitedOutFor.length > 0
       ? [{ verb: "unit.start.waitTimedOut", detail: { dependencies: plan.waitedOutFor.length } }]
@@ -924,7 +924,7 @@ const alertsOf = Effect.fn("ReconcileRows.alertsOf")(function* ({ plan, read, at
       scope,
       subject: scope,
       summary: `${about} keeps crashing: alloco stopped restarting it.`,
-      detail: { unit: about, crashes: plan.memory.crashes.length },
+      detail: { unit: about, crashes: plan.memory.restart.crashes.length },
       at,
     });
     events.push(raised);

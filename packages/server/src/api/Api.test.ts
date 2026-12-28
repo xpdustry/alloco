@@ -1094,7 +1094,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const act = (verb: string) => send.post(`/v1/units/${first.id}/actions/${verb}`, cookie);
         yield* answers(act("start"), 200);
         const phase = yield* EnginePhase;
-        yield* phase.tell("answered");
+        yield* phase.tell("full");
         const refused = yield* act("start");
         const recovering = yield* answersProblem(Effect.succeed(refused), 503);
         assert.strictEqual(recovering.type, "https://alloco.dev/problems/unavailable");
@@ -1116,7 +1116,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           yield* TestLifecycle.prepare(admin, volume.id);
           const [[operationId] = []] = yield* select`SELECT id FROM operation LIMIT 1`;
-          yield* (yield* EnginePhase).tell("answered");
+          yield* (yield* EnginePhase).tell("full");
           const calls = [
             send.post(`/v1/operations/${String(operationId)}/recover`, cookie, {
               decision: "retry",

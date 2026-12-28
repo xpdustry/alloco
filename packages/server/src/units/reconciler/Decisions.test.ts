@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import { HALTED_CAUSE, QUEUED_CAUSE, WAITING_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
+import { POLICY } from "./Restart.ts";
 import { afterPass, free, released } from "./StartSlot.ts";
 import * as Supervision from "./Supervision.ts";
 
@@ -235,7 +236,10 @@ describe("units/reconciler/Decisions table", () => {
   });
 
   it("backingOff: waits for its due time", () => {
-    const memory = { ...Supervision.EMPTY, due: NOW.mono + 4000 };
+    const memory = {
+      ...Supervision.EMPTY,
+      restart: { ...Supervision.EMPTY.restart, _tag: "waiting" as const, due: NOW.mono + 4000 },
+    };
     const plan = decide(
       rows({ openRun: null, state: "starting", cause: "Crashed." }),
       null,
@@ -304,7 +308,15 @@ describe("units/reconciler/Decisions table", () => {
         lastRun: { exitedAt: 2_060_000, cause: "crash" },
       }),
       exited(1),
-      { ...GRANTED, streak: 1, due: NOW.mono },
+      {
+        ...GRANTED,
+        restart: {
+          ...Supervision.EMPTY.restart,
+          _tag: "waiting" as const,
+          streak: 1,
+          due: NOW.mono,
+        },
+      },
     );
     assert.deepStrictEqual(crashed.action, { _tag: "start", reuse: true, applies: false });
     assert.strictEqual(crashed.memory.slot._tag, "held", "its slot is kept until the run is ready");
@@ -319,7 +331,10 @@ describe("units/reconciler/Decisions table", () => {
       lastRun: { exitedAt: 2_060_000, cause: "crash" },
       configPending: true,
     });
-    const memory = { ...GRANTED, streak: 1, due: NOW.mono };
+    const memory = {
+      ...GRANTED,
+      restart: { ...Supervision.EMPTY.restart, _tag: "waiting" as const, streak: 1, due: NOW.mono },
+    };
     const applied = decide(pending, exited(1), memory);
     assert.deepStrictEqual(applied.action, { _tag: "start", reuse: false, applies: true });
     const migrated = decide(
@@ -364,7 +379,10 @@ describe("units/reconciler/Decisions table", () => {
       cause: "Crashed.",
       lastRun: { exitedAt: 2_060_000, cause: "crash" as const },
     };
-    const memory = { ...ASKED, streak: 1, due: NOW.mono };
+    const memory = {
+      ...ASKED,
+      restart: { ...Supervision.EMPTY.restart, _tag: "waiting" as const, streak: 1, due: NOW.mono },
+    };
     const fresh = decide(crashed, exited(1), memory);
     assert.deepStrictEqual(fresh.action, { _tag: "start", reuse: false, applies: true });
     assert.strictEqual(fresh.memory.slot.readyBy, NOW.mono + LONGER);
@@ -421,13 +439,13 @@ describe("units/reconciler/Decisions start queue", () => {
   });
 
   it("queued: a start asked of a unit that runs is used up, so its crash restart queues", () => {
-    const asked = Supervision.admitted(Supervision.EMPTY);
+    const asked = Supervision.admitted(Supervision.EMPTY, NOW.mono);
     const steady = decide(rows(), runningSeen(), asked);
     assert.strictEqual(steady.row, "steady");
     assert.isFalse(steady.memory.manual, "nothing was left to start");
     const crashed = decide(rows(), exited(1), steady.memory);
     assert.strictEqual(crashed.row, "backingOff");
-    const due = crashed.memory.due ?? 0;
+    const due = crashed.memory.restart.due ?? 0;
     const restart = decide(
       rows({ openRun: null, state: "starting", lastRun: { exitedAt: 2_060_000, cause: "crash" } }),
       null,
@@ -746,8 +764,8 @@ describe("units/reconciler/Decisions readiness", () => {
     const memory = { ...Supervision.EMPTY, runSeen: seen };
     const young = decide(rows(), runningSeen(), memory);
     assert.isFalse(young.healthy);
-    assert.strictEqual(young.wakeAt, NOW.mono + Supervision.POLICY.healthyRunMs);
-    const lasted = at(NOW.mono + Supervision.POLICY.healthyRunMs);
+    assert.strictEqual(young.wakeAt, NOW.mono + POLICY.healthyRunMs);
+    const lasted = at(NOW.mono + POLICY.healthyRunMs);
     const old = decide(rows(), runningSeen(), young.memory, READY, lasted);
     assert.isTrue(old.healthy);
     const again = decide(rows(), runningSeen(), old.memory, READY, lasted);
@@ -771,14 +789,13 @@ describe("units/reconciler/Decisions judge", () => {
     const first = decide(rows(), exited(1));
     assert.strictEqual(first.close?.cause, "crash");
     assert.deepStrictEqual(first.state, { state: "starting", cause: "Crashed." });
-    assert.strictEqual(first.memory.due, NOW.mono + 1000);
+    assert.strictEqual(first.memory.restart.due, NOW.mono + 1000);
     assert.strictEqual(first.row, "backingOff");
-    const second = decide(rows(), exited(1), Supervision.EMPTY, READY, {
+    const second = decide(rows(), exited(1), first.memory, READY, {
       wall: NOW.wall,
       mono: NOW.mono + 2000,
     });
-    const memory = { ...second.memory, crashes: [NOW.mono, NOW.mono + 1000] };
-    const third = decide(rows(), exited(1), memory, READY, {
+    const third = decide(rows(), exited(1), second.memory, READY, {
       wall: NOW.wall,
       mono: NOW.mono + 3000,
     });
@@ -807,17 +824,32 @@ describe("units/reconciler/Supervision", () => {
   });
 
   it("starts what alloco counted over on a person's start", () => {
-    const counted = { ...Supervision.EMPTY, crashes: [1, 2], streak: 2, due: 9, retries: 3 };
-    const admitted = Supervision.admitted(counted);
+    const counted = {
+      ...Supervision.EMPTY,
+      restart: {
+        ...Supervision.EMPTY.restart,
+        _tag: "waiting" as const,
+        crashes: [1, 2],
+        streak: 2,
+        due: 9,
+        retries: 3,
+      },
+    };
+    const admitted = Supervision.admitted(counted, NOW.mono);
     assert.deepStrictEqual(
-      [admitted.crashes, admitted.streak, admitted.due, admitted.retries],
+      [
+        admitted.restart.crashes,
+        admitted.restart.streak,
+        admitted.restart.due,
+        admitted.restart.retries,
+      ],
       [[], 0, null, 0],
     );
   });
 
   it("gives back the slot of an automatic start that a person's start takes over", () => {
     for (const slot of [QUEUED, GRANTED.slot]) {
-      const admitted = Supervision.admitted({ ...Supervision.EMPTY, slot });
+      const admitted = Supervision.admitted({ ...Supervision.EMPTY, slot }, NOW.mono);
       assert.strictEqual(admitted.slot._tag, "none");
       assert.isFalse(Supervision.holdsSlot(admitted, 0));
       assert.strictEqual(
@@ -843,23 +875,29 @@ describe("units/reconciler/Supervision", () => {
 
   it("starts the crash streak over after a healthy run", () => {
     const crash = Supervision.crashed(
-      { ...Supervision.EMPTY, crashes: [0, 1], streak: 2 },
+      {
+        ...Supervision.EMPTY,
+        restart: { ...Supervision.EMPTY.restart, crashes: [0, 1], streak: 2 },
+      },
       { containerId: CONTAINER, startedAt: STARTED, lastedMs: 11 * 60_000 },
       20 * 60_000,
     );
     assert.isFalse(crash.halts);
-    assert.strictEqual(crash.memory.streak, 1);
-    assert.lengthOf(crash.memory.crashes, 1);
+    assert.strictEqual(crash.memory.restart.streak, 1);
+    assert.lengthOf(crash.memory.restart.crashes, 1);
   });
 
   it("counts only the crashes of the last ten minutes towards a halt", () => {
     const crash = Supervision.crashed(
-      { ...Supervision.EMPTY, crashes: [0, 6 * 60_000], streak: 2 },
+      {
+        ...Supervision.EMPTY,
+        restart: { ...Supervision.EMPTY.restart, crashes: [0, 6 * 60_000], streak: 2 },
+      },
       { containerId: CONTAINER, startedAt: STARTED, lastedMs: 4 * 60_000 },
       11 * 60_000,
     );
     assert.isFalse(crash.halts);
-    assert.deepStrictEqual(crash.memory.crashes, [6 * 60_000, 11 * 60_000]);
+    assert.deepStrictEqual(crash.memory.restart.crashes, [6 * 60_000, 11 * 60_000]);
   });
 
   it("retries a failed start 30 s, then doubling to 30 min", () => {
@@ -867,7 +905,7 @@ describe("units/reconciler/Supervision", () => {
     const waits: Array<number> = [];
     for (let i = 0; i < 8; i++) {
       memory = Supervision.startFailed(memory, 0);
-      waits.push(memory.due ?? -1);
+      waits.push(memory.restart.due ?? -1);
     }
     assert.deepStrictEqual(
       waits,

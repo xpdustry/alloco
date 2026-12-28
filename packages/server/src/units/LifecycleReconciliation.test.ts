@@ -566,7 +566,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const lost = yield* volume(scene, "lost");
       const engine = yield* Engine;
       yield* engine.removeVolume(objectName(engine.installation, lost.id));
-      yield* (yield* EnginePhase).tell("answered");
+      yield* (yield* EnginePhase).tell("full");
       const report = yield* (yield* NodeProbe).runSystem;
       const check = report.checks.find(({ id }) => id === "lost-volumes");
       assert.strictEqual(check?.status, "report");
@@ -581,7 +581,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const { reached, release } = yield* (yield* FakeEngineControl).pauseNext("inspect volume");
       const checking = yield* Effect.forkChild((yield* NodeProbe).runSystem);
       yield* Deferred.await(reached);
-      yield* (yield* EnginePhase).tell("answered");
+      yield* (yield* EnginePhase).tell("full");
       yield* Deferred.succeed(release, undefined);
       const report = yield* Fiber.join(checking);
       const check = report.checks.find(({ id }) => id === "lost-volumes");
@@ -592,7 +592,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
   it.effect("creates no container while the engine recovers", () =>
     onNode(function* (scene) {
       const paper = yield* server(scene, "paper");
-      yield* (yield* EnginePhase).tell("answered");
+      yield* (yield* EnginePhase).tell("full");
       const refused = yield* Effect.flip(startNow(paper.id));
       assert.strictEqual(refused._tag, "EngineOffline");
       yield* expectValue(Effect.map((yield* FakeEngineControl).created, Arr.length), 0);
@@ -1412,6 +1412,25 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       yield* Effect.forEach(more, Fiber.join, { concurrency: 1, discard: true });
       yield* expectValue(watcher.passes, 2);
       yield* expectValue(watcher.status, "ready");
+    }),
+  );
+
+  it.effect("recovers volumes when the engine drops during a light pass", () =>
+    onNode(function* (scene) {
+      const watcher = yield* EngineWatcher;
+      const engine = yield* Engine;
+      const data = yield* volume(scene, "lost");
+      const { reached, release } = yield* (yield* FakeEngineControl).pauseNext("info");
+      const pass = yield* Effect.forkChild(watcher.reconcile);
+      yield* Deferred.await(reached);
+      yield* (yield* EnginePhase).tell("lost");
+      yield* engine.removeVolume(objectName(engine.installation, data.id));
+      yield* (yield* FakeHostControl).addFile(`${data.directory}/world.dat`);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pass);
+      yield* expectValue(watcher.passes, 1);
+      yield* expectValue(watcher.status, "ready");
+      yield* expectValue(LostVolumes.findLost(engine, yield* ReadDb), { lost: [], unread: [] });
     }),
   );
 

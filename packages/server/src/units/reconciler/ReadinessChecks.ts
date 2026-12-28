@@ -10,7 +10,7 @@ import type { Options } from "../UnitReconciler.ts";
 import * as Decisions from "./Decisions.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
 import { now, type ReconcilerState } from "./ReconcilerState.ts";
-import { released } from "./StartSlot.ts";
+import { ready } from "./StartSlot.ts";
 
 const NOT_CAPTURED: Decisions.ProbeAnswer = {
   ok: false,
@@ -122,9 +122,7 @@ export const makeReadinessChecks = Effect.fnUntraced(function* ({
     const memory = memoryOf(unitId);
     memories.set(unitId, {
       ...memory,
-      slot: released(memory.slot, clock.mono),
-      probedAt: null,
-      probeSeq: null,
+      ...ready(memory.slot, clock.mono),
     });
     yield* wakeWaiting;
     yield* wake(unitId);

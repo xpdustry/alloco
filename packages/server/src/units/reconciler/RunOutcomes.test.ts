@@ -81,7 +81,13 @@ const exited = (exitCode: number, overrides: Partial<Decisions.ObservedContainer
 const REBOOTED = exited(255, { finishedAt: null, rebooted: true });
 
 /** Two counted crashes in the last two minutes. */
-const STREAK_OF_2 = { crashes: [NOW.mono - 2 * MINUTE_MS, NOW.mono - MINUTE_MS], streak: 2 };
+const STREAK_OF_2 = {
+  restart: {
+    ...Supervision.EMPTY.restart,
+    crashes: [NOW.mono - 2 * MINUTE_MS, NOW.mono - MINUTE_MS],
+    streak: 2,
+  },
+};
 
 interface Given {
   /** What SQLite holds for the unit, over a running unit wanted running with its run open. */
@@ -120,8 +126,9 @@ const outcomeOf = (rows: Decisions.Rows, plan: Decisions.Plan): Outcome => {
       : `${close.cause} by ${close.rule}, exit ${close.exitCode ?? "unknown"}, after ${seconds(close.exitedAt - (rows.openRun?.startedAt ?? 0))}`;
   const shown = plan.state ?? { state: rows.state, cause: rows.cause };
   const reports = `${shown.state}${shown.cause === null ? "" : `: ${shown.cause}`}${plan.state === null ? " (unchanged)" : ""}`;
-  const backoff = memory.due === null ? "" : `, back off ${seconds(memory.due - NOW.mono)}`;
-  const streak = `${memory.streak} in a row, ${memory.crashes.length} in the window${backoff}`;
+  const backoff =
+    memory.restart.due === null ? "" : `, back off ${seconds(memory.restart.due - NOW.mono)}`;
+  const streak = `${memory.restart.streak} in a row, ${memory.restart.crashes.length} in the window${backoff}`;
   const { action } = Decisions.described(plan);
   const next = [
     plan.row,
@@ -282,7 +289,9 @@ const TABLE: ReadonlyArray<Situation> = [
     name: "second crash in a row",
     given: {
       inspect: exited(1),
-      memory: { crashes: [NOW.mono - MINUTE_MS], streak: 1 },
+      memory: {
+        restart: { ...Supervision.EMPTY.restart, crashes: [NOW.mono - MINUTE_MS], streak: 1 },
+      },
     },
     expect:
       "crash by crash, exit 1, after 60 s | wanted running | starting: Crashed. | 2 in a row, 2 in the window, back off 2 s | backingOff, none, wake in 2 s",
@@ -306,7 +315,13 @@ const TABLE: ReadonlyArray<Situation> = [
     name: "third crash in a row, the first over 10 minutes ago",
     given: {
       inspect: exited(1),
-      memory: { crashes: [NOW.mono - 11 * MINUTE_MS, NOW.mono - MINUTE_MS], streak: 2 },
+      memory: {
+        restart: {
+          ...Supervision.EMPTY.restart,
+          crashes: [NOW.mono - 11 * MINUTE_MS, NOW.mono - MINUTE_MS],
+          streak: 2,
+        },
+      },
     },
     expect:
       "crash by crash, exit 1, after 60 s | wanted running | starting: Crashed. | 3 in a row, 2 in the window, back off 4 s | backingOff, none, wake in 4 s",
@@ -315,7 +330,13 @@ const TABLE: ReadonlyArray<Situation> = [
     name: "third crash in a row, the first exactly 10 minutes ago",
     given: {
       inspect: exited(1),
-      memory: { crashes: [NOW.mono - 10 * MINUTE_MS, NOW.mono - MINUTE_MS], streak: 2 },
+      memory: {
+        restart: {
+          ...Supervision.EMPTY.restart,
+          crashes: [NOW.mono - 10 * MINUTE_MS, NOW.mono - MINUTE_MS],
+          streak: 2,
+        },
+      },
     },
     expect:
       "crash by crash, exit 1, after 60 s | wanted running | starting: Crashed. | 3 in a row, 2 in the window, back off 4 s | backingOff, none, wake in 4 s",
@@ -324,7 +345,9 @@ const TABLE: ReadonlyArray<Situation> = [
     name: "eighth crash in a row, only one in the window: the back-off is capped",
     given: {
       inspect: exited(1),
-      memory: { crashes: [NOW.mono - 11 * MINUTE_MS], streak: 7 },
+      memory: {
+        restart: { ...Supervision.EMPTY.restart, crashes: [NOW.mono - 11 * MINUTE_MS], streak: 7 },
+      },
     },
     expect:
       "crash by crash, exit 1, after 60 s | wanted running | starting: Crashed. | 8 in a row, 1 in the window, back off 60 s | backingOff, none, wake in 60 s",
@@ -430,7 +453,9 @@ const TABLE: ReadonlyArray<Situation> = [
     given: {
       rows: { openRun: null, state: "starting", cause: ENDED_CAUSE.crash },
       inspect: null,
-      memory: { crashes: [NOW.mono - MINUTE_MS], streak: 1 },
+      memory: {
+        restart: { ...Supervision.EMPTY.restart, crashes: [NOW.mono - MINUTE_MS], streak: 1 },
+      },
     },
     expect:
       "nothing ended | wanted running | waiting: Waiting for its turn to start. | 1 in a row, 1 in the window | queued, none",
