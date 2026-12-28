@@ -66,6 +66,9 @@ const fullness = (usage: Runtime.VolumeUsage | undefined) =>
         fill: usage.bytesUsed / usage.capBytes,
       };
 
+/** Tells a volume from a file at the same path, which starts with a slash. */
+const VOLUME = "volume:";
+
 /** Every volume and how full it is, and the pinned and managed files, which may lie outside them. */
 export const PlaceMenu = (
   h: H,
@@ -73,9 +76,8 @@ export const PlaceMenu = (
   usages: ReadonlyMap<Ids.VolumeId, Runtime.VolumeUsage>,
   notables: ReadonlyArray<Notable>,
   { file, folder }: Pick<FilesPlace, "file" | "folder">,
-) => {
-  const volumes = new Set(mounts.map(({ target }) => target));
-  return Menu(h, {
+) =>
+  Menu(h, {
     key: "places",
     props: {
       label: "Go to a volume or file",
@@ -85,7 +87,7 @@ export const PlaceMenu = (
       entries: [
         ...mounts.map(({ target, volumeId, volumeName, readOnly }, at): MenuEntry => ({
           ...(at === 0 ? { heading: "Volumes" } : {}),
-          value: target,
+          value: `${VOLUME}${target}`,
           label: target,
           note: readOnly ? `${volumeName}, read-only` : volumeName,
           ...fullness(usages.get(volumeId)),
@@ -107,8 +109,10 @@ export const PlaceMenu = (
       ],
     },
     onEmit: {
-      Picked: ({ value }) => FilesMessage.Opened({ path: value, folder: volumes.has(value) }),
+      Picked: ({ value }) =>
+        value.startsWith(VOLUME)
+          ? FilesMessage.Opened({ path: value.slice(VOLUME.length), folder: true })
+          : FilesMessage.Opened({ path: value, folder: false }),
     },
     slots: { trigger: [Icon(h, "tree"), "Go to", Icon(h, "chevronDown")], footer: null },
   });
-};

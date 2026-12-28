@@ -72,6 +72,7 @@ const attach = (
   const listeners = new AbortController();
   const { signal } = listeners;
   let dragged: ReadonlyArray<string> = [];
+  let dragging = false;
   let over: string | null = null;
   let into: string | null = null;
   let listed: string | undefined;
@@ -103,7 +104,8 @@ const attach = (
     return still === null ? zone : null;
   };
   const finish = () => {
-    if (dragged.length === 0 && over === null && into === null) return;
+    if (!dragging) return;
+    dragging = false;
     dragged = [];
     over = null;
     into = null;
@@ -130,6 +132,7 @@ const attach = (
     (event) => {
       const source = closest(event, "[data-drag]")?.dataset["drag"];
       if (source === undefined || event.dataTransfer === null) return;
+      dragging = true;
       dragged = stringsIn(source);
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData(ENTRIES, "");
@@ -142,6 +145,7 @@ const attach = (
   const accept = (event: DragEvent) => {
     if (event.dataTransfer === null || (carries(event, "Files") && isOverText(event))) return;
     if (!carries(event, "Files") && !carries(event, ENTRIES)) return;
+    dragging = true;
     const target = targetOf(event);
     report(target?.folder ?? null, opened(event));
     if (target === null && !carries(event, "Files")) return;

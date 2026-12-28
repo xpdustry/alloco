@@ -434,7 +434,7 @@ export const FilesPanelNoDeps = Html.component({
             : $.evolve({ dragFrom: null }).run(moving.command);
         }
         case "DroppedFiles": {
-          const next = $.run(
+          const next = $.evolve({ dragFrom: null }).run(
             HoldFiles.make({ folder: signal.folder, files: signal.files }).pipe(
               Command.map((files) => FilesMessage.HeldFiles({ folder: signal.folder, files })),
             ),
@@ -455,10 +455,7 @@ export const FilesPanelNoDeps = Html.component({
     HeldOver: ($, { round, folder }) => {
       const { place } = stateOf($.queries, $.props);
       if ($.model.hold !== round || place.file !== null || place.folder === folder) return $.model;
-      const { dragged, dragFrom } = $.model;
-      return $.evolve({ dragFrom: dragged.length === 0 ? null : (dragFrom ?? place.folder) }).run(
-        visit(folder, true),
-      );
+      return $.evolve({ dragFrom: $.model.dragFrom ?? place.folder }).run(visit(folder, true));
     },
     PickedMoves: ($, { moves }) => {
       const moving = moveOf(moves, stateOf($.queries, $.props).place, $.props.unitId);
