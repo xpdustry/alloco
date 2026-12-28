@@ -2919,12 +2919,9 @@ test("drags a selection into a folder, through folders and up the path, and undo
 
   // Held over a folder, it opens, and so does the next one, but only once the pointer goes to it.
   moves.length = 0;
-  // A first move only enters the row here; the second one is over it, as a held pointer always is.
   const hold = async (target: Locator) => {
     const box = await boxOf(target);
-    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
-    await page.mouse.move(x, y);
-    await page.mouse.move(x + 1, y);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   };
   const grab = async (name: string) => {
     await row(name).hover();
@@ -2933,6 +2930,8 @@ test("drags a selection into a folder, through folders and up the path, and undo
   await grab("d.txt");
   await hold(row("old"));
   await shows(`${path}/old`);
+  // It comes up right under the pointer, which has to leave and come back for it.
+  await hold(page.getByRole("region", { name: `${path}/old`, exact: true }));
   await hold(row("deep"));
   await shows(`${path}/old/deep`);
   await hold(page.getByRole("region", { name: `${path}/old/deep` }));

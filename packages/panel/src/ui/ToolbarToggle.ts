@@ -27,11 +27,6 @@ export const ToolbarToggle = Html.component({
     disabled: Schema.optionalKey(Schema.Boolean),
     busy: Schema.optionalKey(Schema.Boolean),
     className: Schema.optionalKey(Schema.String),
-    /** Smaller than the controls of a toolbar, as `className` says. */
-    small: Schema.optionalKey(Schema.Boolean),
-    /** Shown beside the icon, such as a count. */
-    detail: Schema.optionalKey(Schema.String),
-    attrs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   }),
   /** `null` before its tip first opens, which on a touchscreen it never does. */
   model: Schema.Struct({ open: Schema.NullOr(Schema.Boolean) }),
@@ -44,18 +39,7 @@ export const ToolbarToggle = Html.component({
     RequestedOpen: ($, { open }) => $.evolve({ open }),
   },
   view: (h, { open }) => {
-    const {
-      label,
-      tip,
-      icon,
-      iconClass,
-      pressed,
-      disabled = false,
-      busy,
-      className,
-      detail,
-      small,
-    } = h.props;
+    const { label, tip, icon, iconClass, pressed, disabled = false, busy, className } = h.props;
     return Tooltip(h, {
       props: { open: open === true, side: "top", sideOffset: 4 },
       onEmit: {
@@ -74,15 +58,13 @@ export const ToolbarToggle = Html.component({
                 }),
               )
               .attrs({
-                ...h.props.attrs,
-                ...(small === true ? { "data-compact-control": undefined } : {}),
                 "aria-label": label,
                 "aria-pressed": pressed === undefined ? undefined : pressed ? "true" : "false",
                 "aria-busy": busy === true ? "true" : undefined,
               })
               .on("click", ({ clickCount }) => Message.Pressed({ clickCount })),
             props: { type: "button", disabled },
-          }).children(Icon(h, icon, iconClass), detail ?? null),
+          }).children(Icon(h, icon, iconClass)),
           tooltip
             .positioner(h.div.class(TOOLTIP.positioner))
             .children(

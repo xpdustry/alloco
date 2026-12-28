@@ -184,8 +184,8 @@ export const Menu = Html.component({
               )
               .attr("data-slot", "dropdown-menu-content")
               .children(
-                (model.drawn ? entries : []).flatMap((entry) => [
-                  entry.separated === true
+                (model.drawn ? entries : []).flatMap((entry, at) => [
+                  entry.separated === true && at > 0
                     ? h.div
                         .key(`before:${entry.value}`)
                         .class("-mx-1 my-1 h-px bg-border")

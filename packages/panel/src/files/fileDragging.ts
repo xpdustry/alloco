@@ -97,7 +97,7 @@ const attach = (
         ? folder
         : null;
     if (list !== listed) still = listed === undefined ? null : last;
-    else if (still !== null && Math.hypot(at.x - still.x, at.y - still.y) > NUDGE) still = null;
+    if (still !== null && Math.hypot(at.x - still.x, at.y - still.y) > NUDGE) still = null;
     listed = list;
     last = at;
     return still === null ? zone : null;
@@ -138,23 +138,25 @@ const attach = (
     },
     { signal },
   );
-  root.addEventListener(
-    "dragover",
-    (event) => {
-      if (event.dataTransfer === null || (carries(event, "Files") && isOverText(event))) return;
-      const target = targetOf(event);
-      report(target?.folder ?? null, opened(event));
-      if (target === null && !carries(event, "Files")) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = target?.effect ?? "none";
-    },
-    { signal },
-  );
+  // An element that comes up under a still pointer is only entered, and a drop can follow at once.
+  const accept = (event: DragEvent) => {
+    if (event.dataTransfer === null || (carries(event, "Files") && isOverText(event))) return;
+    if (!carries(event, "Files") && !carries(event, ENTRIES)) return;
+    const target = targetOf(event);
+    report(target?.folder ?? null, opened(event));
+    if (target === null && !carries(event, "Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = target?.effect ?? "none";
+  };
+  root.addEventListener("dragenter", accept, { signal });
+  root.addEventListener("dragover", accept, { signal });
   root.addEventListener(
     "dragleave",
     (event) => {
-      if (!(event.relatedTarget instanceof Node && root.contains(event.relatedTarget)))
-        report(null, null);
+      if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
+      still = null;
+      listed = undefined;
+      report(null, null);
     },
     { signal },
   );

@@ -40,14 +40,10 @@ export const placeOf = (mounts: Mounts, search: string, extra: ReadonlyArray<str
   const link = linkOf(search);
   const file = linkedIn(mounts, link.file, extra);
   const path = linkedIn(mounts, link.path, extra);
-  if (file !== null) return { file, folder: parentOf(file), linked: true };
+  if (file !== null) return { file, folder: parentOf(file) };
   if (path !== null && rootOf(mounts, path) === null && extra.includes(path))
-    return { file: path, folder: parentOf(path), linked: true };
-  return {
-    file: null,
-    folder: path ?? mounts[0]?.target ?? parentOf(extra[0] ?? "/"),
-    linked: path !== null,
-  };
+    return { file: path, folder: parentOf(path) };
+  return { file: null, folder: path ?? mounts[0]?.target ?? parentOf(extra[0] ?? "/") };
 };
 export type FilesPlace = ReturnType<typeof placeOf>;
 

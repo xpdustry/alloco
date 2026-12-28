@@ -248,7 +248,7 @@ const OffVolume = (
         ? EmptyState(h, {
             icon: "folder",
             title: "Not on a volume",
-            description: "Only files managed by Alloco appear here.",
+            description: "Managed files and key patches are in the Go to menu.",
           })
         : EmptyState(h, {
             icon: "lock",
@@ -724,41 +724,39 @@ export const FilesPanelNoDeps = Html.component({
       if (mounts.length > 0 || notables.length > 0) return workspace();
       return kept === "unread" ? [] : [NoVolumes(h, { readable, browsable, manage })];
     };
-    return h.div
-      .class("@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 desk:-mb-7")
-      .children(
-        kept === "unread" ? ManagedUnread(h, [reads.managed, reads.patches]) : null,
-        ...screen(),
-        asking?._tag === "File"
-          ? ManagedFileDialog(h, {
-              key: `file:${model.asks}`,
-              props: {
-                open: model.asked,
+    return h.div.class("flex min-h-0 min-w-0 flex-1 flex-col gap-3 desk:-mb-7").children(
+      kept === "unread" ? ManagedUnread(h, [reads.managed, reads.patches]) : null,
+      ...screen(),
+      asking?._tag === "File"
+        ? ManagedFileDialog(h, {
+            key: `file:${model.asks}`,
+            props: {
+              open: model.asked,
+              unitId,
+              projectId,
+              folder: asking.folder,
+              file: null,
+              files: retainedQueryValue(reads.managed)?.files ?? [],
+            },
+            onEmit: { Closed: () => FilesMessage.ClosedManaged() },
+          })
+        : null,
+      asking?._tag === "Keys"
+        ? KeyPatchDialog(h, {
+            key: `keys:${model.asks}`,
+            props: {
+              open: model.asked,
+              subject: {
                 unitId,
-                projectId,
-                folder: asking.folder,
-                file: null,
-                files: retainedQueryValue(reads.managed)?.files ?? [],
+                patch: null,
+                target: asking.target,
+                fixed: asking.fixed,
               },
-              onEmit: { Closed: () => FilesMessage.ClosedManaged() },
-            })
-          : null,
-        asking?._tag === "Keys"
-          ? KeyPatchDialog(h, {
-              key: `keys:${model.asks}`,
-              props: {
-                open: model.asked,
-                subject: {
-                  unitId,
-                  patch: null,
-                  target: asking.target,
-                  fixed: asking.fixed,
-                },
-              },
-              onEmit: { Closed: () => FilesMessage.ClosedManaged() },
-            })
-          : null,
-      );
+            },
+            onEmit: { Closed: () => FilesMessage.ClosedManaged() },
+          })
+        : null,
+    );
   },
 });
 
