@@ -15,6 +15,7 @@ import * as Rows from "#store/Rows.ts";
 import { Conflict, Invalid } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import * as Archive from "./Archive.ts";
 import { UploadTooLarge } from "./BackupErrors.ts";
 import { restorableInto, archiveRoomOf } from "./BackupPlans.ts";
 import { forgetBackup, takeCaptureSeq, backupChanged } from "./BackupRecords.ts";
@@ -158,15 +159,16 @@ export const makeBackupUploads = Effect.fnUntraced(function* ({
         Effect.gen(function* () {
           const sql = yield* WriteSql;
           const now = yield* Clock.currentTimeMillis;
+          const state = Archive.finished(true);
           const format = FORMATS[Codecs.sniff(Buffer.from(head.subarray(0, headBytes)))];
           yield* sql`
-            UPDATE backup SET state = 'done', sha256 = ${written.sha256}, format = ${format},
+            UPDATE backup SET state = ${state}, sha256 = ${written.sha256}, format = ${format},
               finished_at = ${now}, expires_at = ${now + UPLOAD_KEPT_MS}
             WHERE id = ${backupId}
           `;
           return {
             result: undefined,
-            events: [yield* backupChanged(volume.projectId, backupId, "done", written.bytes, now)],
+            events: [yield* backupChanged(volume.projectId, backupId, state, written.bytes, now)],
           };
         }),
       );

@@ -9,16 +9,18 @@ it.effect("reaches both restore verdicts and every backup recovery branch", () =
     const restore = yield* TestPlanner.check(Restore, {
       events: [
         { _tag: "prepare.Created", attempt: 1, at: 0 },
-        { _tag: "replace.Unchanged", attempt: 1, at: 0 },
-        { _tag: "replace.Unchanged", attempt: 2, at: 0 },
+        { _tag: "replace.Failed", unchanged: true, attempt: 1, at: 0 },
+        { _tag: "replace.Failed", unchanged: true, attempt: 2, at: 0 },
       ],
     });
     assert.deepStrictEqual(restore.problems, []);
     const backup = yield* TestPlanner.check(Backup, {
       events: [
         { _tag: "copy.Surveyed", running: false, at: 0 },
-        { _tag: "store.Inspect", done: false, packed: false, local: false, retry: false, at: 0 },
-        { _tag: "store.Inspect", done: false, packed: true, local: true, retry: false, at: 0 },
+        { _tag: "store.Inspect", phase: "done", local: false, retry: false, at: 0 },
+        { _tag: "store.Inspect", phase: null, local: false, retry: false, at: 0 },
+        { _tag: "store.Inspect", phase: null, local: true, retry: false, at: 0 },
+        { _tag: "store.Inspect", phase: "packed", local: true, retry: false, at: 0 },
       ],
     });
     assert.deepStrictEqual(backup.problems, []);

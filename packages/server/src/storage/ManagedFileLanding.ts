@@ -18,6 +18,7 @@ import { volumeModeOf } from "./ManagedFileModes.ts";
 import type { ManagedFileRenders } from "./ManagedFileRenders.ts";
 import type { ManagedFile } from "./ManagedFileRows.ts";
 import type { ManagedFiles } from "./ManagedFiles.ts";
+import { claim, Protection, type Writing } from "./RenderProtection.ts";
 import { VolumeWrites } from "./VolumeWrites.ts";
 
 const MarkRow = Schema.Struct({ rendered_secret: Schema.Literals([0, 1]) });
@@ -86,13 +87,17 @@ export const makeManagedFileLanding = Effect.fnUntraced(function* ({
       Effect.gen(function* () {
         const sql = yield* WriteSql;
         const marked = yield* markHere;
-        if (marked === null) return { result: null };
-        const pending = yield* sql`
-          SELECT id FROM file_redaction WHERE volume_id = ${volume.id} AND rel_path = ${relPath}
-        `.pipe(Rows.all(RedactionIdRow));
-        const raised = containsSecret && !marked;
-        if (raised) yield* sql`UPDATE managed_file SET rendered_secret = 1 WHERE id = ${file.id}`;
-        return { result: { raised, pending: Arr.map(pending, (row) => row.id) } };
+        const state = claim(marked, containsSecret);
+        if (state._tag !== "writing" && state._tag !== "raised") return { result: null };
+        let pending: ReadonlyArray<number> = [];
+        if (state._tag === "raised") {
+          const rows = yield* sql`
+            SELECT id FROM file_redaction WHERE volume_id = ${volume.id} AND rel_path = ${relPath}
+          `.pipe(Rows.all(RedactionIdRow));
+          pending = Arr.map(rows, (row) => row.id);
+          yield* sql`UPDATE managed_file SET rendered_secret = 1 WHERE id = ${file.id}`;
+        }
+        return { result: { state, pending } };
       }),
     );
     /**
@@ -100,19 +105,25 @@ export const makeManagedFileLanding = Effect.fnUntraced(function* ({
      * older redactions at the path are done. Only while the file still lands here: a drop or move
      * meanwhile recorded a redaction for this very render.
      */
-    const finish = commits.commit(
-      Effect.gen(function* () {
-        const sql = yield* WriteSql;
-        if ((yield* markHere) === null) return { result: undefined };
-        yield* sql`
-          UPDATE managed_file SET rendered_secret = ${containsSecret ? 1 : 0} WHERE id = ${file.id}
-        `;
-        yield* sql`
-          DELETE FROM file_redaction WHERE volume_id = ${volume.id} AND rel_path = ${relPath}
-        `;
-        return { result: undefined };
-      }),
-    );
+    const finish = (state: Writing) =>
+      commits.commit(
+        Effect.gen(function* () {
+          const sql = yield* WriteSql;
+          const result = Protection.transition(state, {
+            _tag: "Written",
+            at: 0,
+            here: (yield* markHere) !== null,
+          });
+          if (result._tag !== "commit") return { result: undefined };
+          yield* sql`
+            UPDATE managed_file SET rendered_secret = ${containsSecret ? 1 : 0} WHERE id = ${file.id}
+          `;
+          yield* sql`
+            DELETE FROM file_redaction WHERE volume_id = ${volume.id} AND rel_path = ${relPath}
+          `;
+          return { result: undefined };
+        }),
+      );
     /**
      * A write that failed after `mark` raised it: reads the path back. Holding this render, it
      * landed after all. Holding anything else (no file, another size, a folder or a link), the mark
@@ -120,7 +131,9 @@ export const makeManagedFileLanding = Effect.fnUntraced(function* ({
      * file leaves that content alone. When the host cannot tell, the mark stays.
      */
     const unmark = Effect.fn("ManagedFiles.unmark")(
-      function* (pending: ReadonlyArray<number>) {
+      function* (state: Writing, pending: ReadonlyArray<number>) {
+        const failed = Protection.transition(state, { _tag: "Failed", at: 0 });
+        if (failed._tag !== "compare") return;
         const there = yield* host.readFile(directory, relPath, { maxBytes: content.length }).pipe(
           Effect.map(Option.map((read) => read.content)),
           Effect.catchTags({
@@ -128,7 +141,9 @@ export const makeManagedFileLanding = Effect.fnUntraced(function* ({
             SymlinkRefused: () => Effect.succeedNone,
           }),
         );
-        if (Option.isSome(there) && sameBytes(there.value, content)) return;
+        const same = Option.isSome(there) && sameBytes(there.value, content);
+        if (Protection.transition(failed, { _tag: "Compared", at: 0, same })._tag !== "revert")
+          return;
         yield* commits.commit(
           Effect.gen(function* () {
             const sql = yield* WriteSql;
@@ -164,16 +179,16 @@ export const makeManagedFileLanding = Effect.fnUntraced(function* ({
           volume,
           content.length,
           Effect.gen(function* () {
-            const claim = yield* mark;
-            if (claim === null) return;
+            const attempt = yield* mark;
+            if (attempt === null) return;
             yield* host
               .writeFileAt(directory, relPath, content, {
                 ...ids,
                 mode: volumeModeOf(file.executable, containsSecret, shared),
               })
-              .pipe(Effect.tapError(() => (claim.raised ? unmark(claim.pending) : Effect.void)));
+              .pipe(Effect.tapError(() => unmark(attempt.state, attempt.pending)));
             yield* host.invalidateDiskUsageCache(directory);
-            yield* finish;
+            yield* finish(attempt.state);
           }).pipe(Effect.uninterruptible),
         );
       }),

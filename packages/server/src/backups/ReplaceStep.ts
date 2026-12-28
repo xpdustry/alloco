@@ -137,9 +137,12 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
     destructive: true,
     run: Effect.fn("BackupSteps.replace")(function* (context, input, checkpoint) {
       const directory = `${scratchRoot}/${context.operationId}`;
-      const progress = Effect.map(checkpoint.read, Option.getOrUndefined);
+      const progress = Effect.map(
+        checkpoint.read,
+        Option.getOrElse(() => ({ _tag: "fetching" }) as const),
+      );
       const saved = yield* progress;
-      if (saved?._tag === "replaced") return yield* host.removeTree(directory);
+      if (saved._tag === "replaced") return yield* host.removeTree(directory);
       const replacing = Effect.gen(function* () {
         const found = yield* prepared(input.volumeId);
         const { volume, owner, target } = found;
@@ -149,10 +152,10 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
           .survey(context, [target], quiet)
           .pipe(Effect.catchTags({ VolumeLost: refuseLost }));
         let ready = saved;
-        if (ready === undefined) {
+        if (ready._tag === "fetching") {
           const kept = yield* staged(directory);
           if (!kept) yield* fetch(context, input, volume, owner);
-          ready = yield* into(Restore, { _tag: "fetching" }, { _tag: "Ready" }, "fetched");
+          ready = yield* into(Restore, ready, { _tag: "Ready" }, "fetched");
           yield* checkpoint.write(ready);
         }
         const row = yield* finished(input.backupId);
@@ -182,11 +185,21 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
                 "writing",
               );
               yield* checkpoint.commit(
-                Effect.map(recordWrite(volume, context.operationId), ({ events }) => ({
-                  events,
-                  result: undefined,
-                  checkpoint: writing,
-                })),
+                Effect.gen(function* () {
+                  const { result, events } = yield* recordWrite(volume, context.operationId);
+                  const marker = result.incomplete;
+                  if (
+                    volume.incomplete === undefined &&
+                    marker !== undefined &&
+                    marker.safety !== null &&
+                    !marker.available
+                  ) {
+                    return yield* StepFailed.make({
+                      reason: "The safety backup is missing. Check backup storage and try again.",
+                    });
+                  }
+                  return { events, result: undefined, checkpoint: writing };
+                }),
               );
               yield* context.runWorker(request);
               yield* verifyVolume(input.volumeId);
@@ -234,26 +247,26 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
           : undefined;
       const error =
         worker === undefined ? failure : archiveFailure(worker, "The restore", "restore");
-      if (state?._tag !== "writing") return yield* ended(error);
+      if (state._tag === "replaced") return yield* host.removeTree(directory);
       const next = yield* into(
         Restore,
         state,
-        worker !== undefined && changedNothing(worker)
-          ? { _tag: "Unchanged", attempt: context.attempt }
-          : { _tag: "Unknown", why: error.message },
+        {
+          _tag: "Failed",
+          attempt: context.attempt,
+          unchanged: worker !== undefined && changedNothing(worker),
+        },
+        "refused",
         "fetched",
         "writing",
       );
-      if (next._tag !== "fetched") {
-        const wroteBefore = state.attempt < context.attempt;
+      if (next._tag === "refused") return yield* ended(error);
+      if (next._tag === "writing") {
         const { incomplete } = yield* readDb.read(fetchVolume(input.volumeId));
         const kept = incomplete?.available === true;
-        const advice = wroteBefore
-          ? `If retrying keeps failing, abandon and restore ${kept ? "the safety backup" : "another backup"}.`
-          : "Retry to restore the whole backup.";
         const { reason, rest } = saidBy(error);
         const more = [
-          `Some files may already be replaced. ${advice}`,
+          "Some files may already be replaced. The restore did not finish.",
           ...(kept ? [`Safety backup: ${incomplete.safety}`] : []),
         ];
         return yield* StepFailed.make({ reason, rest: [...rest, ...more] });

@@ -102,7 +102,7 @@ export const makeRestoreMounters = Effect.fnUntraced(function* ({
       });
     }
     const by = { operationId: context.operationId };
-    yield* ending.abandoned
+    yield* placement === "resume"
       ? reconciler.startAllFor([mounter.unit], by)
       : reconciler.startFor(mounter.unit, by);
     if (placement === "startPaused") {

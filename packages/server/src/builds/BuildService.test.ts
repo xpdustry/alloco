@@ -291,11 +291,14 @@ const JournaledImage = Schema.Struct({ image: Schema.Unknown });
 const decodeJournaled = Schema.decodeUnknownOption(JournaledImage);
 
 /**
- * alloco stops right after the build step journals a state whose `image` is `due`. It starts again
+ * Alloco stops after a checkpoint or after settlement, before the step ends. It starts again
  * once `meanwhile` ran, and the step's handler runs again on what it journaled.
  */
 const restartsOnce =
-  (due: (image: unknown) => boolean, meanwhile: Effect.Effect<void> = Effect.void): Rewire =>
+  (
+    due: "expected" | "arriving" | "settled",
+    meanwhile: Effect.Effect<void> = Effect.void,
+  ): Rewire =>
   (steps) => {
     const build = steps["build.buildkit"];
     if (build === undefined) return steps;
@@ -314,8 +317,9 @@ const restartsOnce =
                       ...committed,
                       result: {
                         value: committed.result,
-                        stops: Option.exists(decodeJournaled(committed.checkpoint), ({ image }) =>
-                          due(image),
+                        stops: Option.exists(
+                          decodeJournaled(committed.checkpoint),
+                          ({ image }) => image === due,
                         ),
                       },
                     })),
@@ -325,6 +329,7 @@ const restartsOnce =
                 ),
             })
             .pipe(
+              Effect.andThen(due === "settled" ? Effect.die("alloco stopped") : Effect.void),
               Effect.catchDefect(() => Effect.andThen(meanwhile, build.run(context, journaled))),
             ),
       },
@@ -1157,7 +1162,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
       undefined,
       undefined,
       restartsOnce(
-        (image) => image === "expected",
+        "expected",
         Effect.suspend(() => between.current),
       ),
     );
@@ -1963,7 +1968,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         undefined,
         countsLoads(loads),
         undefined,
-        restartsOnce((image) => image === "arriving"),
+        restartsOnce("arriving"),
       );
     }),
   );
@@ -1986,7 +1991,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           loadImage: () => EngineError.make({ operation: "load image", detail: "empty" }),
         }),
       undefined,
-      restartsOnce((image) => image === "expected"),
+      restartsOnce("expected"),
     ),
   );
 
@@ -2009,7 +2014,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         undefined,
         countsLoads(loads),
         undefined,
-        restartsOnce((image) => typeof image === "object"),
+        restartsOnce("settled"),
       );
     }),
   );

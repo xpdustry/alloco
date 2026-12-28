@@ -19,6 +19,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import * as VolumeMounters from "#units/VolumeMounters.ts";
 
+import * as Archive from "./Archive.ts";
 import { fetchPolicy } from "./BackupPolicies.ts";
 import { backupChanged } from "./BackupRecords.ts";
 import {
@@ -30,14 +31,14 @@ import {
   ARCHIVE,
   type BackupScratch,
 } from "./BackupScratch.ts";
-import { StoreInput, type CopySource, StoreState, specs } from "./BackupStepStates.ts";
+import { StoreInput, StoreState, specs } from "./BackupStepStates.ts";
 import type { resolver } from "./BackupTargets.ts";
 import type { RestoreMounters } from "./RestoreMounters.ts";
 import type { Destination } from "./store/BackupDestination.ts";
 import * as Prune from "./store/BackupRetentionPruner.ts";
 import { BackupStore } from "./store/BackupStore.ts";
 import { encodeDestination, backupsOfPolicy, readBackup, type deleter } from "./StoredBackups.ts";
-import { Backup, into } from "./VolumeMachines.ts";
+import { Backup, into, type CopySource } from "./VolumeMachines.ts";
 
 const EXPORT_KEPT_MS = Retention.EXPORT_KEPT_HOURS * 60 * 60 * 1000;
 
@@ -118,20 +119,20 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
    * and a stored one expires the volume's earlier exports at once: a volume keeps its latest.
    */
   const finish = (
-    context: StepDefinitions.StepContext,
+    checkpoint: StepDefinitions.Checkpoint<typeof StoreState.Type>,
     volume: CopySource,
     input: typeof StoreInput.Type,
     written: { readonly bytes: number; readonly sha256: string } | null,
   ) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      context.commitStepData(
+      checkpoint.commit(
         Effect.gen(function* () {
           const sql = yield* WriteSql;
           const backup = input.backupId;
           const subject = `volume:${volume.id}`;
           const exported = input.kind === "export";
           const expiresAt = exported ? now + EXPORT_KEPT_MS : null;
-          const state = written === null ? "failed" : "done";
+          const state = Archive.finished(written !== null);
           const size =
             written === null
               ? sql``
@@ -158,6 +159,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
               : yield* Alerts.resolve("backup_failed", subject, now);
           return {
             result: undefined,
+            checkpoint: written === null ? undefined : { phase: "done" as const },
             events: [
               yield* backupChanged(volume.projectId, backup, state, written?.bytes ?? null, now),
               ...alerts,
@@ -237,7 +239,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
       })
       .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
     yield* packs.withPermits(1)(packing);
-    yield* checkpoint.write({ _tag: "packed" });
+    yield* checkpoint.write({ phase: "packed" });
     yield* host.removeTree(`${directory}/${SNAPSHOT}`);
   }, Effect.scoped);
 
@@ -328,17 +330,15 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
     input: typeof StoreInput.Type,
     checkpoint: StepDefinitions.Checkpoint<typeof StoreState.Type>,
   ) {
-    const existing = yield* readDb.read(readBackup(input.backupId));
     const copied = yield* copiedSource(context, input);
     const volume = copied.source;
-    const packed = yield* checkpoint.read;
+    const saved = yield* checkpoint.read;
     const state = yield* into(
       Backup,
       copied,
       {
         _tag: "Inspect",
-        done: Option.exists(existing, (row) => row.state === "done"),
-        packed: Option.isSome(packed),
+        phase: Option.isSome(saved) ? saved.value.phase : null,
         local: input.destination.kind === "local",
         retry: context.attempt > 1,
       },
@@ -347,8 +347,17 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
       "checking",
       "packing",
     );
+    if (state._tag === "done" && input.kind === "safety") {
+      const row = yield* readDb.read(readBackup(input.backupId));
+      if (Option.isNone(row) || row.value.state !== "done" || row.value.sha256 === null) {
+        return yield* StepFailed.make({
+          reason: "The safety backup is missing. Check backup storage and try again.",
+        });
+      }
+    }
     if (state._tag !== "done") {
       // A retry keeps the key its first attempt recorded.
+      const existing = yield* readDb.read(readBackup(input.backupId));
       const key = Option.isSome(existing)
         ? existing.value.object_key
         : yield* objectKeyOf(volume.id, input.backupId);
@@ -363,10 +372,10 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
       ).pipe(
         // Interrupted, the step runs again after a restart. Anything else ends it, a defect too.
         Effect.tapCause((cause) =>
-          Cause.hasInterruptsOnly(cause) ? Effect.void : finish(context, volume, input, null),
+          Cause.hasInterruptsOnly(cause) ? Effect.void : finish(checkpoint, volume, input, null),
         ),
       );
-      yield* finish(context, volume, input, written);
+      yield* finish(checkpoint, volume, input, written);
     }
     // Also runs on a resume past `finish`: remove the scratch copy once the record is done.
     yield* host.removeTree(`${scratchRoot}/${input.backupId}`);

@@ -13,6 +13,7 @@ import { NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import { BuildNotDeployable } from "./BuildErrors.ts";
+import * as BuildLifecycle from "./BuildLifecycle.ts";
 
 const Row = Schema.Struct({
   id: Ids.BuildId,
@@ -159,22 +160,20 @@ export const changed = (row: Pick<Row, "id" | "project_id">, now: number) =>
     now,
   });
 
-export type Outcome =
-  | { readonly outcome: "succeeded"; readonly imageId: string; readonly imageBytes: number }
-  | { readonly outcome: "failed" | "cancelled"; readonly error: string };
-
 /** Records a build outcome once (`WHERE outcome IS NULL`) and returns the `build.changed` event if updated. */
 export const finish = Effect.fn("BuildRows.finish")(function* (
-  row: Pick<Row, "id" | "project_id">,
-  ended: Outcome,
+  row: Row,
+  proposed: BuildLifecycle.Outcome,
   now: number,
 ) {
+  const ended = BuildLifecycle.settle(row, proposed, now);
+  if (ended === null) return [];
   const sql = yield* WriteSql;
   const rows =
     ended.outcome === "succeeded"
       ? yield* sql`
           UPDATE build SET outcome = 'succeeded', image_id = ${ended.imageId},
-            image_bytes = ${ended.imageBytes}, error = NULL, finished_at = ${now}
+            manifest_digest = ${ended.imageId}, image_bytes = ${ended.imageBytes}, error = NULL, finished_at = ${now}
           WHERE id = ${row.id} AND outcome IS NULL
           RETURNING id
         `
