@@ -77,6 +77,19 @@ const elements = (name: string) =>
     .split(", ") ?? [];
 
 describe("the script", () => {
+  it("fingerprints listings only when both tables have the rendered generation", () => {
+    const { markers } = Firewall.render({
+      topology: Topology.empty,
+      options: { installation: INSTALLATION, hostPorts: [], veths: new Set() },
+    });
+    const listings = markers.map((marker) => `return ${marker}`);
+    const fingerprint = Firewall.verified(markers, listings);
+    assert.isDefined(fingerprint);
+    assert.isUndefined(Firewall.verified(markers, ["", ""]));
+    assert.isUndefined(Firewall.verified(markers, listings.toReversed()));
+    assert.notStrictEqual(Firewall.verified(markers, markers), fingerprint);
+  });
+
   it("replaces both tables whole, whether or not they exist", () => {
     const lines = script.split("\n");
     for (const table of Firewall.tablesOf(INSTALLATION)) {

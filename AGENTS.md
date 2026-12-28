@@ -29,19 +29,19 @@ A single-node PaaS for web apps and game servers, for the owner, friends and sma
 
 CI picks the suites a PR needs in `.github/scripts/plan-ci.mjs`.
 
-| You changed                                          | Run                                                                           | Needs                                                           |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Anything                                             | `bun run check:static`                                                        |                                                                 |
-| Code                                                 | `bun run test`                                                                |                                                                 |
-| The recipe format                                    | `bun run gen:api`                                                             |                                                                 |
-| When a server starts or stops, or how a restore ends | `bun run test formal`. Add a new state to the model in `*.formal.test.ts` too |                                                                 |
-| Reconciler, crash recovery, archives                 | `bun run test:deep`                                                           |                                                                 |
-| Quotas, firewall, file ownership                     | `sudo env "PATH=$PATH" bun run test:root`                                     | Root on a throwaway Linux VM                                    |
-| Engine, networking, install, backups                 | `bun run test:containerd`                                                     | The same, set up by `packages/labs/src/containerd/provision.sh` |
-| A recipe                                             | `bun run test:recipes`                                                        | The same. CI runs it weekly and at a release, not on PRs        |
-| The panel                                            | `bun run test:e2e`, `bun run build:panel && bun run check:bundle`             | Playwright browsers                                             |
-| A shell script                                       | `bun run lint:shell`                                                          | ShellCheck                                                      |
-| Logic whose tests you want to trust                  | `bun run mutate --since origin/master`                                        | Not in CI                                                       |
+| You changed                          | Run                                                                           | Needs                                                           |
+| ------------------------------------ | ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Anything                             | `bun run check:static`                                                        |                                                                 |
+| Code                                 | `bun run test`                                                                |                                                                 |
+| The recipe format                    | `bun run gen:api`                                                             |                                                                 |
+| Machine decisions and recovery       | Update the affected `*.model.test.ts` model and run `bun run test model.test` |                                                                 |
+| Reconciler, crash recovery, archives | `bun run test:deep`                                                           |                                                                 |
+| Quotas, firewall, file ownership     | `sudo env "PATH=$PATH" bun run test:root`                                     | Root on a throwaway Linux VM                                    |
+| Engine, networking, install, backups | `bun run test:containerd`                                                     | The same, set up by `packages/labs/src/containerd/provision.sh` |
+| A recipe                             | `bun run test:recipes`                                                        | The same. CI runs it weekly and at a release, not on PRs        |
+| The panel                            | `bun run test:e2e`, `bun run build:panel && bun run check:bundle`             | Playwright browsers                                             |
+| A shell script                       | `bun run lint:shell`                                                          | ShellCheck                                                      |
+| Logic whose tests you want to trust  | `bun run mutate --since origin/master`                                        | Not in CI                                                       |
 
 ## Rules
 

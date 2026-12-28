@@ -133,7 +133,6 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
     Queue.endUnsafe(subscriber.queue);
   };
 
-  // Queue capacity is `buffer + 1` so the terminal `overflow` signal always fits.
   const deliver = (subscriber: Subscriber, entry: Entry) => {
     if (!subscriber.open || entry.eventSeq <= subscriber.afterSeq) return;
     if (Queue.sizeUnsafe(subscriber.queue) >= buffer) {
@@ -181,13 +180,16 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
     Effect.sync(() => {
       updating = event;
       for (const subscriber of subscribers) {
-        if (subscriber.open) Queue.offerUnsafe(subscriber.queue, { _tag: "updating", event });
+        if (subscriber.open && Queue.sizeUnsafe(subscriber.queue) <= buffer) {
+          Queue.offerUnsafe(subscriber.queue, { _tag: "updating", event });
+        }
       }
     });
 
   const subscribe: Shape["subscribe"] = Effect.fn("EventBus.subscribe")(function* (request) {
     const queue = yield* Queue.make<Signal, Cause.Done>({
-      capacity: buffer + 1,
+      // One node.updating and one terminal overflow must fit even when delivery fills the buffer.
+      capacity: buffer + 2,
       strategy: "dropping",
     });
     const now = yield* Clock.currentTimeMillis;

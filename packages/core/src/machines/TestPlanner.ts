@@ -164,8 +164,12 @@ export const check = Effect.fn("TestPlanner.check")(function* (
   const events = yield* samples(machine, options);
   const start = table.states[table.initial];
   const [drawn] = options.initial === undefined ? yield* draw(start?.data ?? {}, 1, 0) : [];
-  const stored = yield* machine.encode({ ...drawn, ...options.initial, _tag: table.initial });
-  const first = yield* machine.decode(stored);
+  const initial = Schema.toType(Schema.TaggedStruct(table.initial, start?.data ?? {}));
+  const first = yield* Schema.decodeEffect(initial)({
+    ...drawn,
+    ...options.initial,
+    _tag: table.initial,
+  });
   const { states, reached, taken, holds, defects } = yield* search(machine, events, first);
 
   const branches = branchesOf(machine);

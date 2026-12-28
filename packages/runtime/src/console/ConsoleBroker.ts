@@ -32,6 +32,7 @@ import {
 } from "./ConsoleErrors.ts";
 import * as Lines from "./ConsoleLines.ts";
 import * as Ring from "./ConsoleRingBuffer.ts";
+import * as Span from "./ConsoleSpan.ts";
 
 export interface ActiveRun {
   readonly containerId: ContainerId;
@@ -131,7 +132,7 @@ interface RunSpan {
   readonly generation: number;
   readonly firstSeq: number;
   last: number;
-  reading: boolean;
+  phase: Span.Phase;
 }
 
 // Recent in-memory spans bridge the gap until SQLite persists run line bounds.
@@ -142,8 +143,6 @@ interface Run extends ActiveRun {
   readonly session: AttachSession;
   readonly maskText: (text: string) => MaskedText;
   readonly span: RunSpan;
-  ended: boolean;
-  drained: boolean;
 }
 
 interface UnitState {
@@ -242,21 +241,24 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     containerId: span.containerId,
     generation: span.generation,
     firstSeq: span.firstSeq,
-    lastSeq: span.reading ? null : span.last,
+    lastSeq: span.phase === "drained" ? span.last : null,
   });
 
-  const openSpan = Effect.fnUntraced(function* (
+  const prepareSpan = Effect.fnUntraced(function* (
     unitId: string,
     containerId: ContainerId,
     generation: number,
   ) {
     const known = spanOf(unitId, containerId, generation);
-    if (known !== undefined) {
-      known.reading = true;
-      return known;
-    }
+    if (known !== undefined) return known;
     const firstSeq = (yield* ring.lastSeq(unitId)) + 1;
-    const span: RunSpan = { containerId, generation, firstSeq, last: firstSeq - 1, reading: true };
+    const span: RunSpan = {
+      containerId,
+      generation,
+      firstSeq,
+      last: firstSeq - 1,
+      phase: "drained",
+    };
     spans.set(unitId, [...(spans.get(unitId) ?? []), span].slice(-KEPT_SPANS));
     return span;
   });
@@ -283,9 +285,9 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
 
   const drain = (unitId: string, run: Run) =>
     Effect.suspend(() => {
-      if (run.drained) return Effect.void;
-      run.drained = true;
-      run.span.reading = false;
+      const next = Span.after(run.span.phase, "Drain");
+      if (run.span.phase === next) return Effect.void;
+      run.span.phase = next;
       return PubSub.publish(spanChanges, linesOf(unitId, run.span));
     });
 
@@ -303,12 +305,13 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
               texts.map((text) => ({ stream, text: run.maskText(text) })),
             ),
           );
-    const flush = Effect.suspend(() =>
-      Effect.andThen(
+    const flush = Effect.suspend(() => {
+      run.span.phase = Span.after(run.span.phase, "Close");
+      return Effect.andThen(
         emit("stdout", framers.stdout.flush()),
         emit("stderr", framers.stderr.flush()),
-      ),
-    );
+      );
+    });
     return run.session.output.pipe(
       Loops.each((output) => emit(output.stream, framers[output.stream].push(output.chunk))),
       Effect.catchTags({
@@ -319,11 +322,6 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
       }),
       Effect.ensuring(
         flush.pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              run.ended = true;
-            }),
-          ),
           Effect.andThen(drain(unitId, run)),
           Effect.andThen(Background.forkIn(layerScope)(release(unitId, state, run))),
         ),
@@ -347,45 +345,35 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
       ),
     );
 
-  const open = Effect.fnUntraced(function* (
-    unitId: string,
-    state: UnitState,
-    containerId: ContainerId,
-    generation: number,
-  ) {
-    const scope = yield* Scope.fork(layerScope);
-    const session = yield* engine.attach(containerId).pipe(
-      Scope.provide(scope),
-      Effect.onError(() => Scope.close(scope, Exit.void)),
+  const open = (unitId: string, state: UnitState, containerId: ContainerId, generation: number) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.fork(layerScope);
+        const prepare = Effect.gen(function* () {
+          const session = yield* Scope.provide(engine.attach(containerId), scope);
+          const maskText = yield* engine.maskText(containerId);
+          const span = yield* prepareSpan(unitId, containerId, generation);
+          return { containerId, generation, scope, session, maskText, span };
+        });
+        const run = yield* restore(prepare).pipe(
+          Effect.onError(() => Scope.close(scope, Exit.void)),
+        );
+        run.span.phase = Span.after(run.span.phase, "Open");
+        // Scope close waits for the pump before the fallback drain (LIFO).
+        yield* Scope.addFinalizer(scope, drain(unitId, run));
+        yield* PubSub.publish(spanChanges, linesOf(unitId, run.span));
+        yield* Background.forkIn(scope)(pump(unitId, state, run));
+        state.run = run;
+        yield* PubSub.publish(attached, unitId);
+      }),
     );
-    const maskText = yield* engine
-      .maskText(containerId)
-      .pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
-    const span = yield* openSpan(unitId, containerId, generation);
-    const run: Run = {
-      containerId,
-      generation,
-      scope,
-      session,
-      maskText,
-      span,
-      ended: false,
-      drained: false,
-    };
-    yield* PubSub.publish(spanChanges, linesOf(unitId, span));
-    // Register drain finalizer before forking pump so scope close awaits the pump first (LIFO).
-    yield* Scope.addFinalizer(scope, drain(unitId, run));
-    yield* Background.forkIn(scope)(pump(unitId, state, run));
-    state.run = run;
-    yield* PubSub.publish(attached, unitId);
-  });
 
   const attach: Shape["attach"] = (unitId, containerId, generation) =>
     locked(unitId, (state) =>
       Effect.gen(function* () {
         const current = state.run;
         const same = current?.containerId === containerId && current.generation === generation;
-        if (same && !current.ended) return;
+        if (same && current.span.phase === "reading") return;
         yield* closeRun(state);
         yield* open(unitId, state, containerId, generation);
       }),
@@ -402,7 +390,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
   const active: Shape["active"] = (unitId) =>
     Effect.sync(() => {
       const run = units.get(unitId)?.run;
-      return run === undefined || run.ended
+      return run === undefined || run.span.phase !== "reading"
         ? Option.none()
         : Option.some({ containerId: run.containerId, generation: run.generation });
     });
@@ -448,7 +436,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
           const run = state.run;
           if (
             run === undefined ||
-            run.ended ||
+            run.span.phase !== "reading" ||
             (expected !== undefined &&
               (run.containerId !== expected.containerId || run.generation !== expected.generation))
           )

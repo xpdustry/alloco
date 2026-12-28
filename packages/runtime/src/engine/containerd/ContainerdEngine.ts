@@ -299,8 +299,9 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     Effect.map(containerdTask(operation, id), (process) => process && withFreezer(process));
 
   const probes = yield* Probes.make({
-    livenessOf: (id) =>
+    livenessOf: (id, pid) =>
       Effect.map(taskOf("check health", id), (process) => {
+        if (process?.pid !== pid) return "ended";
         if (isPaused(process)) return "paused";
         return isLive(process) ? "running" : "ended";
       }),

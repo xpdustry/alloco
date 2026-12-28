@@ -96,6 +96,35 @@ it.effect("replaces an ending watcher when adopting a new task pid", () =>
   }),
 );
 
+it.effect("reports only the current task's health and clears it when the task ends", () =>
+  Effect.gen(function* () {
+    let ended = false;
+    const probes = yield* Probes.make({
+      livenessOf: () => Effect.succeed(ended ? "ended" : "running"),
+      changed: () => Effect.void,
+    });
+    const run = Effect.succeed({
+      output: Stream.empty,
+      exitCode: Effect.succeed(0),
+      exited: Effect.succeed(0),
+      kill: Effect.void,
+    });
+    yield* probes.watch({ id: "c", pid: 1, plan: PLAN, run });
+    yield* TestClock.adjust("10 seconds");
+    assert.strictEqual(probes.healthOf("c"), "healthy");
+    const replacement = { id: "c", pid: 2, plan: PLAN, run };
+    const first = yield* probes.watch(replacement, { onlyIfMissing: true });
+    assert.strictEqual(probes.healthOf("c"), "starting");
+    yield* probes.watch(replacement, { onlyIfMissing: true });
+    assert.isUndefined(first.pollUnsafe());
+    yield* TestClock.adjust("10 seconds");
+    assert.strictEqual(probes.healthOf("c"), "healthy");
+    ended = true;
+    yield* TestClock.adjust("10 seconds");
+    assert.strictEqual(probes.healthOf("c"), "starting");
+  }),
+);
+
 it.effect("does not launch a second check until the timed-out one exits", () =>
   Effect.gen(function* () {
     const { probes } = yield* probing;
@@ -118,5 +147,25 @@ it.effect("does not launch a second check until the timed-out one exits", () =>
     yield* TestClock.adjust("21 seconds");
     assert.isAbove(runs, 1);
     assert.strictEqual(probes.healthOf("c"), "healthy");
+  }),
+);
+
+it.effect("a retiring watcher cannot clear its replacement's claim to the same pid", () =>
+  Effect.gen(function* () {
+    const { probes, changes } = yield* probing;
+    const run = Effect.succeed({
+      output: Stream.empty,
+      exitCode: Effect.succeed(0),
+      exited: Effect.succeed(0),
+      kill: Effect.void,
+    });
+    const subject = { id: "c", pid: 1, plan: PLAN, run };
+    yield* probes.watch(subject);
+    yield* TestClock.adjust("1 second");
+    yield* probes.watch(subject);
+    yield* TestClock.adjust("6 seconds");
+    yield* probes.watch(subject, { onlyIfMissing: true });
+    yield* TestClock.adjust("4 seconds");
+    assert.deepStrictEqual(changes, ["healthy"]);
   }),
 );

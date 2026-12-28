@@ -65,11 +65,8 @@ export const into = Effect.fnUntraced(function* <
   T extends Machine.State<M>["_tag"],
 >(machine: M, state: S, answer: Answer<M, S>, ...tags: ReadonlyArray<T>) {
   const move = yield* machine.plan(state, { ...answer, at: yield* Clock.currentTimeMillis });
-  const next =
-    move._tag === "Stayed"
-      ? state
-      : yield* Effect.orDie(Machine.decode(machine, { ...move.next, format: machine.version }));
-  const expected = (value: Machine.State<M>): value is Extract<Machine.State<M>, { _tag: T }> =>
+  const next: Pick<Machine.Tagged, "_tag"> = move._tag === "Stayed" ? state : move.next;
+  const expected = (value: typeof next): value is Extract<Machine.State<M>, { _tag: T }> =>
     tags.some((tag) => value._tag === tag);
   if (!expected(next))
     return yield* Effect.die(`${machine.id} expected ${tags.join(" or ")}, got ${next._tag}`);

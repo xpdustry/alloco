@@ -18,7 +18,7 @@ it("turns unhealthy after enough failures, and healthy on one pass", () => {
     (state, probe) => Healthcheck.after(state, probe, plan),
   );
   assert.deepStrictEqual(
-    Arr.map(states, ({ health, failing }) => `${health} ${failing}`),
+    Arr.map(states, ({ _tag: health, failing }) => `${health} ${failing}`),
     ["starting 0", "starting 0", "starting 1", "unhealthy 2", "healthy 0", "healthy 1"],
   );
 });

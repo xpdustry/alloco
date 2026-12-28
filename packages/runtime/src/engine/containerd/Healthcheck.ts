@@ -1,9 +1,11 @@
+import * as Machine from "@alloco/core/machines/Machine.ts";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
+import * as Schema from "effect/Schema";
 
 import type * as Oci from "./Oci.ts";
 
-export type Health = "starting" | "healthy" | "unhealthy";
+export type Health = State["_tag"];
 
 /** An image's `HEALTHCHECK` with Docker's defaults filled in. */
 export interface Plan {
@@ -14,13 +16,6 @@ export interface Plan {
   readonly startInterval: Duration.Duration;
   readonly retries: number;
 }
-
-export interface State {
-  readonly health: Health;
-  readonly failing: number;
-}
-
-export const STARTING: State = { health: "starting", failing: 0 };
 
 const commandOf = ([kind, ...rest]: ReadonlyArray<string>): ReadonlyArray<string> | null => {
   if (rest.length === 0) return null;
@@ -47,14 +42,53 @@ export const planOf = (healthcheck: Oci.Healthcheck | null | undefined): Plan | 
 export const enabled = (healthcheck: Oci.Healthcheck | null | undefined) =>
   planOf(healthcheck) === null ? null : (healthcheck ?? null);
 
-/** Docker's rule: a failure in the start period does not count until a probe has passed. */
+const probe = { data: { failing: Schema.Int }, waits: "next health probe" };
+const Passed = { to: "healthy", data: () => ({ failing: 0 }) } as const;
+const increment = ({ failing }: { readonly failing: number }) => ({ failing: failing + 1 });
+const exhausted = {
+  if: "enough consecutive failures",
+  when: ({ failing }: { readonly failing: number }, { retries }: { readonly retries: number }) =>
+    failing + 1 >= retries,
+  to: "unhealthy",
+  data: increment,
+} as const;
+
+const Healthcheck = Machine.define({
+  id: "ContainerHealth",
+  initial: "starting",
+  states: {
+    starting: { ...probe, about: "no successful probe yet" },
+    healthy: { ...probe, about: "the last success is still valid" },
+    unhealthy: { ...probe, about: "the failure threshold was reached" },
+  },
+  signals: { Passed: {}, Failed: { inStartPeriod: Schema.Boolean, retries: Schema.Int } },
+  on: {
+    starting: {
+      Passed,
+      Failed: [
+        {
+          if: "still warming up",
+          when: (_, event) => event.inStartPeriod,
+          stay: "ignore early failures",
+        },
+        exhausted,
+        { to: "starting", data: increment },
+      ],
+    },
+    healthy: { Passed, Failed: [exhausted, { to: "healthy", data: increment }] },
+    unhealthy: { Passed, Failed: { to: "unhealthy", data: increment } },
+  },
+});
+
+export type State = Machine.State<typeof Healthcheck>;
+export const STARTING: State = { _tag: "starting", failing: 0 };
+
 export const after = (
   state: State,
-  probe: { readonly passed: boolean; readonly inStartPeriod: boolean },
+  { passed, inStartPeriod }: { readonly passed: boolean; readonly inStartPeriod: boolean },
   { retries }: Pick<Plan, "retries">,
-): State => {
-  if (probe.passed) return { health: "healthy", failing: 0 };
-  if (probe.inStartPeriod && state.health === "starting") return state;
-  const failing = state.failing + 1;
-  return { health: failing >= retries ? "unhealthy" : state.health, failing };
-};
+): State =>
+  Healthcheck.transition(
+    state,
+    passed ? { _tag: "Passed", at: 0 } : { _tag: "Failed", at: 0, inStartPeriod, retries },
+  );

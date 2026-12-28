@@ -8,6 +8,7 @@
 import type { Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
+import * as DriveSlot from "@alloco/core/machines/DriveSlot.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -46,8 +47,7 @@ const follow = Effect.fnUntraced(function* (options: Options) {
   const logger = yield* Logger;
   const scope = yield* Effect.scope;
   const attached = new Set<Ids.UnitId>();
-  const dirty = new Set<Ids.UnitId>();
-  const running = new Set<Ids.UnitId>();
+  const move = DriveSlot.make<Ids.UnitId>();
   const failures = new Map<Ids.UnitId, { readonly run: string; readonly count: number }>();
   const retries = yield* FiberMap.make<Ids.UnitId>();
 
@@ -118,13 +118,6 @@ const follow = Effect.fnUntraced(function* (options: Options) {
     else yield* attach(unitId, run);
   });
 
-  const nextDirty = (unitId: Ids.UnitId) =>
-    Effect.sync(() => {
-      if (dirty.delete(unitId)) return true;
-      running.delete(unitId);
-      return false;
-    });
-
   const onTimeout = Effect.fn(
     "ConsoleAttach.onTimeout",
     OWN_TRACE,
@@ -135,28 +128,19 @@ const follow = Effect.fnUntraced(function* (options: Options) {
     if (run !== null) yield* retryLater(unitId, run);
   });
 
-  const worker = (unitId: Ids.UnitId): Effect.Effect<void> =>
-    Effect.flatMap(nextDirty(unitId), (more) =>
-      more
-        ? settleUnit(unitId).pipe(
-            Effect.timeoutOption(SETTLE_TIMEOUT),
-            Effect.flatMap((settled) => (Option.isSome(settled) ? Effect.void : onTimeout(unitId))),
-            Effect.andThen(Effect.suspend(() => worker(unitId))),
-          )
-        : Effect.void,
-    );
+  const worker = Effect.fnUntraced(function* (unitId: Ids.UnitId, token: symbol) {
+    do {
+      const settled = yield* settleUnit(unitId).pipe(Effect.timeoutOption(SETTLE_TIMEOUT));
+      if (Option.isNone(settled)) yield* onTimeout(unitId);
+    } while (move(unitId, "Settle", token));
+  });
 
   const kick = (unitId: Ids.UnitId): Effect.Effect<void> =>
     Effect.suspend(() => {
-      dirty.add(unitId);
-      if (running.has(unitId)) return Effect.void;
-      running.add(unitId);
-      const guarded = worker(unitId).pipe(
-        Effect.onError(() =>
-          Effect.sync(() => {
-            running.delete(unitId);
-          }),
-        ),
+      const token = Symbol(unitId);
+      if (!move(unitId, "Claim", token)) return Effect.void;
+      const guarded = worker(unitId, token).pipe(
+        Effect.onError(() => Effect.sync(() => move(unitId, "Interrupt", token))),
       );
       return Effect.asVoid(Background.forkIn(scope)(guarded));
     });
