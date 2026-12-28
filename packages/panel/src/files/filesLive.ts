@@ -34,16 +34,16 @@ import { FilesClient } from "./filesHttpClient.ts";
 import { UploadsLive } from "./fileUploads.ts";
 
 const Reads = Layer.mergeAll(
-  ListFileRoots.layerLive,
+  ListFileRoots.layer,
   ListFiles.layer,
   SearchFile.layer,
-  ListKeyPatches.layerLive,
+  ListKeyPatches.layer,
   GetVolumeUsage.layerLive,
   ListVolumes.layerLive,
   ReadFile.layer,
   FileRanges.layer,
   UnitManagedFilesApiLive,
-  Layer.mergeAll(ListUnitVariables.layerLive, ListProjectVariables.layerLive).pipe(
+  Layer.mergeAll(ListUnitVariables.layer, ListProjectVariables.layer).pipe(
     Layer.provide(UnitSectionsClient.layer),
   ),
   UpdatePin.layerLasting.pipe(Layer.provide(AccountOrgNodeClient.layer)),

@@ -20,13 +20,11 @@ import * as Schema from "effect/Schema";
 import { Query, UiHttpApi } from "effect/ui";
 
 import { Problem, problemOf } from "../ui/problem.ts";
-import { commonCursor } from "./CursorGate.ts";
-import { CursorSync } from "./CursorSync.ts";
+import { follows, followsUnit, live, polls } from "./follows.ts";
 import { lasting } from "./Mutations.ts";
 import { ListRecipes } from "./queries.ts";
 import { retainedQueryValue } from "./retainedQueryValue.ts";
 import { GetMe } from "./session.ts";
-import { live, tracked } from "./tracked.ts";
 
 class SharedApi extends HttpApi.make("alloco")
   .add(AccessGroup)
@@ -50,8 +48,6 @@ export class SharedClient extends Context.Service<
 
 const contract = { api: SharedApi, client: SharedClient } as const;
 
-const idsOf = (resources: ReadonlyArray<{ readonly id: string }>) => resources.map(({ id }) => id);
-
 const CHECKS_PER_REQUEST = 100;
 
 const AnsweredCheck = Schema.Struct({
@@ -62,11 +58,10 @@ const AnsweredCheck = Schema.Struct({
 export class CheckAccess extends Query.Service<CheckAccess>()("panel/CheckAccess", {
   args: { checks: Schema.Array(Access.Check) },
   success: Schema.Struct({
-    cursor: Schema.NullOr(Schema.String),
     answers: Schema.Array(AnsweredCheck),
   }),
   error: Problem,
-  ...live,
+  ...follows("access", "organisation", "integration"),
 }) {
   static readonly layer = CheckAccess.toLayer(
     Effect.map(
@@ -76,8 +71,7 @@ export class CheckAccess extends Query.Service<CheckAccess>()("panel/CheckAccess
           Effect.forEach(
             Arr.chunksOf(checks, CHECKS_PER_REQUEST),
             (batch) =>
-              Effect.map(access.check({ payload: { checks: batch } }), ({ cursor, decisions }) => ({
-                cursor,
+              Effect.map(access.check({ payload: { checks: batch } }), ({ decisions }) => ({
                 answers: Arr.zipWith(batch, decisions, (check, decision) => ({ check, decision })),
               })),
             { concurrency: 2 },
@@ -85,19 +79,13 @@ export class CheckAccess extends Query.Service<CheckAccess>()("panel/CheckAccess
             Effect.mapBoth({
               onFailure: problemOf,
               onSuccess: (batches) => ({
-                cursor: commonCursor(batches.map(({ cursor }) => cursor)),
                 answers: batches.flatMap(({ answers }) => answers),
               }),
             }),
           ),
     ),
   );
-  static readonly layerLive = tracked(CheckAccess, {
-    shape: "list",
-    topics: ["access", "organisation", "integration"],
-    ids: () => [],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(CheckAccess.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = CheckAccess.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export const decisionsOf = (read: Query.Result<typeof CheckAccess>) =>
@@ -105,92 +93,62 @@ export const decisionsOf = (read: Query.Result<typeof CheckAccess>) =>
 
 export class ListMemberships extends UiHttpApi.QueryService<ListMemberships>()(
   "panel/ListMemberships",
-  { ...contract, group: "access", endpoint: "listMemberships", ...live },
+  { ...contract, group: "access", endpoint: "listMemberships", ...follows("access") },
 ) {
-  static readonly layerLive = tracked(ListMemberships, {
-    shape: "list",
-    topics: ["access"],
-    ids: ({ memberships }) => idsOf(memberships),
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListMemberships.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = ListMemberships.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class ListShares extends UiHttpApi.QueryService<ListShares>()("panel/ListShares", {
   ...contract,
   group: "access",
   endpoint: "listShares",
-  ...live,
+  ...follows("access"),
 }) {
-  static readonly layerLive = tracked(ListShares, {
-    shape: "list",
-    topics: ["access"],
-    ids: ({ incoming, outgoing }) => idsOf([...incoming, ...outgoing]),
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListShares.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = ListShares.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class GetOrganisation extends UiHttpApi.QueryService<GetOrganisation>()(
   "panel/GetOrganisation",
-  { ...contract, group: "access", endpoint: "getOrganisation", ...live },
+  { ...contract, group: "access", endpoint: "getOrganisation", ...follows("organisation", "port") },
 ) {
-  static readonly layerLive = tracked(GetOrganisation, {
-    shape: "one",
-    topics: ["organisation", "port"],
-    ids: ({ organisation }) => [organisation.id, ...idsOf(organisation.portRanges)],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetOrganisation.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetOrganisation.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class GetOrganisationUsage extends UiHttpApi.QueryService<GetOrganisationUsage>()(
   "panel/GetOrganisationUsage",
-  { ...contract, group: "runtime", endpoint: "getOrganisationUsage", ...live },
+  {
+    ...contract,
+    group: "runtime",
+    endpoint: "getOrganisationUsage",
+    ...follows("organisation", "unit", "volume", "build"),
+  },
 ) {
-  static readonly layerLive = tracked(GetOrganisationUsage, {
-    shape: "list",
-    topics: ["organisation", "unit", "volume", "build"],
-    ids: (_, { params }) => [params.orgId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetOrganisationUsage.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetOrganisationUsage.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class GetProject extends UiHttpApi.QueryService<GetProject>()("panel/GetProject", {
   ...contract,
   group: "catalog",
   endpoint: "getProject",
-  ...live,
+  ...follows("project"),
 }) {
-  static readonly layerLive = tracked(GetProject, {
-    shape: "one",
-    topics: ["project"],
-    ids: (_, { params }) => [params.projectId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetProject.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetProject.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class ListPorts extends UiHttpApi.QueryService<ListPorts>()("panel/ListPorts", {
   ...contract,
   group: "catalog",
   endpoint: "listPorts",
-  ...live,
+  ...followsUnit("port", "unit_settings"),
 }) {
-  static readonly layerLive = tracked(ListPorts, {
-    shape: "partition",
-    topics: ["port", "unit"],
-    ids: ({ ports }, { params }) => [params.unitId, ...idsOf(ports)],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListPorts.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = ListPorts.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class GetNodeIdentity extends UiHttpApi.QueryService<GetNodeIdentity>()(
   "panel/GetNodeIdentity",
-  { ...contract, group: "catalog", endpoint: "getNode", ...live },
+  { ...contract, group: "catalog", endpoint: "getNode", ...follows("node_identity") },
 ) {
-  static readonly layerLive = tracked(GetNodeIdentity, {
-    shape: "list",
-    topics: ["node_identity"],
-    ids: () => [],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetNodeIdentity.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetNodeIdentity.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class ResolveLink extends UiHttpApi.QueryService<ResolveLink>()("panel/ResolveLink", {
@@ -206,14 +164,9 @@ export class ListVolumes extends UiHttpApi.QueryService<ListVolumes>()("panel/Li
   ...contract,
   group: "storage",
   endpoint: "listVolumes",
-  ...live,
+  ...follows("volume", "unit_settings"),
 }) {
-  static readonly layerLive = tracked(ListVolumes, {
-    shape: "partition",
-    topics: ["volume", "unit"],
-    ids: ({ volumes }, { params }) => [params.projectId, ...idsOf(volumes)],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListVolumes.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = ListVolumes.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class GetVolumeUsage extends UiHttpApi.QueryService<GetVolumeUsage>()(
@@ -222,40 +175,32 @@ export class GetVolumeUsage extends UiHttpApi.QueryService<GetVolumeUsage>()(
     ...contract,
     group: "storage",
     endpoint: "getVolumeUsage",
-    ...live,
-    refetchInterval: "1 minute",
+    ...follows("volume"),
+    refetchInterval: polls(() => "1 minute"),
   },
 ) {
-  static readonly layerLive = tracked(GetVolumeUsage, {
-    shape: "one",
-    topics: ["volume"],
-    ids: (_, { params }) => [params.volumeId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetVolumeUsage.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetVolumeUsage.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class ListIntegrations extends UiHttpApi.QueryService<ListIntegrations>()(
   "panel/ListIntegrations",
-  { ...contract, group: "gateway", endpoint: "listIntegrations", ...live },
+  { ...contract, group: "gateway", endpoint: "listIntegrations", ...follows("integration") },
 ) {
-  static readonly layerLive = tracked(ListIntegrations, {
-    shape: "partition",
-    topics: ["integration"],
-    ids: ({ integrations }, { params }) => [params.orgId, ...idsOf(integrations)],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListIntegrations.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = ListIntegrations.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class GetOrgDomainVerification extends UiHttpApi.QueryService<GetOrgDomainVerification>()(
   "panel/GetOrgDomainVerification",
-  { ...contract, group: "gateway", endpoint: "getOrgDomainVerification", ...live },
+  {
+    ...contract,
+    group: "gateway",
+    endpoint: "getOrgDomainVerification",
+    ...follows("organisation", "domain"),
+  },
 ) {
-  static readonly layerLive = tracked(GetOrgDomainVerification, {
-    shape: "one",
-    topics: ["organisation", "domain"],
-    ids: ({ organisationId }) => [organisationId],
-    cursor: () => null,
-  }).pipe(Layer.provide(GetOrgDomainVerification.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetOrgDomainVerification.layer.pipe(
+    Layer.provide(SharedClient.layer),
+  );
 }
 
 const OPERATION_POLL = "2 seconds";
@@ -264,44 +209,28 @@ export class GetOperation extends UiHttpApi.QueryService<GetOperation>()("panel/
   ...contract,
   group: "operations",
   endpoint: "getOperation",
-  ...live,
-  refetchInterval: (result) =>
-    result._tag === "Success" && result.value.operation.finishedAt === null
-      ? OPERATION_POLL
-      : undefined,
+  ...follows("operation"),
+  refetchInterval: polls(({ operation }) =>
+    operation.finishedAt === null ? OPERATION_POLL : undefined,
+  ),
 }) {
-  static readonly layerLive = tracked(GetOperation, {
-    shape: "one",
-    topics: ["operation"],
-    ids: (_, { params }) => [params.operationId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetOperation.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetOperation.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class GetRecipe extends UiHttpApi.QueryService<GetRecipe>()("panel/GetRecipe", {
   ...contract,
   group: "catalog",
   endpoint: "getRecipe",
-  ...live,
+  ...follows("recipe"),
 }) {
-  static readonly layerLive = tracked(GetRecipe, {
-    shape: "one",
-    topics: ["recipe"],
-    ids: (_, { params }) => [params.recipeId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetRecipe.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetRecipe.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 export class GetRecipeRevision extends UiHttpApi.QueryService<GetRecipeRevision>()(
   "panel/GetRecipeRevision",
-  { ...contract, group: "catalog", endpoint: "getRecipeRevision", ...live },
+  { ...contract, group: "catalog", endpoint: "getRecipeRevision", ...follows("recipe") },
 ) {
-  static readonly layerLive = tracked(GetRecipeRevision, {
-    shape: "one",
-    topics: ["recipe"],
-    ids: (_, { params }) => [params.recipeId, params.revisionId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetRecipeRevision.layer), Layer.provide(SharedClient.layer));
+  static readonly layerLive = GetRecipeRevision.layer.pipe(Layer.provide(SharedClient.layer));
 }
 
 const REVISIONS_PER_PAGE = 25;
@@ -316,36 +245,23 @@ export class ListRecipeRevisions extends Query.InfiniteService<ListRecipeRevisio
     error: Problem,
     cursor: Ids.RecipeRevisionId,
     next: ({ nextBefore }) => Option.fromNullishOr(nextBefore),
-    ...live,
+    ...follows("recipe"),
   },
 ) {
   static readonly layerLive = ListRecipeRevisions.toLayer(
     Effect.gen(function* () {
       const client = yield* SharedClient;
-      const sync = yield* CursorSync;
       return (args, before) => {
         const { recipeId } = args;
-        return sync.track(
-          {
-            shape: "partition",
-            group: ListRecipeRevisions.key,
-            topics: ["recipe"],
-            asked: [recipeId],
-            ids: ({ revisions }) => [recipeId, ...idsOf(revisions)],
-            cursor: ({ cursor }) => cursor,
-            key: `${ListRecipeRevisions.key}/${recipeId}/${Option.getOrElse(before, () => "")}`,
-            target: ListRecipeRevisions.entry(args),
-          },
-          client.catalog
-            .listRecipeRevisions({
-              params: { recipeId },
-              query: {
-                limit: REVISIONS_PER_PAGE,
-                ...(Option.isSome(before) ? { before: before.value } : {}),
-              },
-            })
-            .pipe(Effect.mapError(problemOf)),
-        );
+        return client.catalog
+          .listRecipeRevisions({
+            params: { recipeId },
+            query: {
+              limit: REVISIONS_PER_PAGE,
+              ...(Option.isSome(before) ? { before: before.value } : {}),
+            },
+          })
+          .pipe(Effect.mapError(problemOf));
       };
     }),
   ).pipe(Layer.provide(SharedClient.layer));

@@ -10,12 +10,12 @@ import { nodeOf } from "./nodes.ts";
 import { expectOk, type Session, signIn } from "./session.ts";
 
 /**
- * A refusal or dropped reply a flow provokes on purpose: method, exact path, and HTTP status
+ * A refusal or dropped reply a flow provokes on purpose: method, path, and HTTP status
  * (`0` for a dropped network reply, matching `ProblemError` status `0`).
  */
 interface Refusal {
   readonly method: string;
-  readonly path: string;
+  readonly path: string | RegExp;
   readonly status: number;
 }
 
@@ -151,18 +151,20 @@ const buildNode = async ({ api, url, call, state }: Session) => {
 
 export type WorkerNode = Awaited<ReturnType<typeof buildNode>>;
 
+const isAt = ({ path }: Refusal, url: string) =>
+  typeof path === "string" ? path === pathOf(url) : path.test(pathOf(url));
+
 const watchProblems = (page: Page, refusals: ReadonlyArray<Refusal>, problems: Array<string>) => {
   const meant = (method: string, url: string, status: number) =>
     isExpectedProbe(url, status) ||
     refusals.some(
-      (refusal) =>
-        refusal.method === method && refusal.path === pathOf(url) && refusal.status === status,
+      (refusal) => refusal.method === method && isAt(refusal, url) && refusal.status === status,
     );
   page.on("console", (message) => {
     const url = message.location().url;
     if (message.type() !== "error" || isExpectedProbe(url, 401)) return;
     const logged = (refusal: Refusal) =>
-      refusal.path === pathOf(url) &&
+      isAt(refusal, url) &&
       (refusal.status === 0
         ? message.text().includes("ERR_FAILED")
         : message.text().includes(`status of ${refusal.status} `));

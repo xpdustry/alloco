@@ -14,7 +14,7 @@ import { BuildOutput as BuildOutputNoDeps } from "../projects/BuildOutput.ts";
 import { projectsRecipesLayer } from "../projects/projectsRecipesApi.ts";
 import { ShortLinkScreen as ShortLinkNoDeps } from "../shell/ShortLinkScreen.ts";
 import { refusal, TestNode } from "./TestNode.ts";
-import { PanelTest, pass } from "./TestPanel.ts";
+import { outlastRetries, PanelTest, pass } from "./TestPanel.ts";
 import { unitWith } from "./TestUnits.ts";
 import { ReadRunLogs } from "./unitRuns.ts";
 
@@ -39,12 +39,13 @@ const asksAgain = Effect.fn("asksAgain")(function* <const C extends View.Childre
   );
   yield* node.answer(request, Effect.succeed(refusal(status, "Not now")));
   const play = yield* HtmlPlay.make(stageOf(view, { search }), {});
-  yield* pass(20);
+  yield* outlastRetries;
   const before = yield* asked;
   yield* play.click(tryAgain);
-  yield* pass(20);
+  yield* outlastRetries;
   const after = yield* asked;
-  assert.deepStrictEqual([before, after], [1, 2]);
+  const each = status === 503 ? 4 : 1;
+  assert.deepStrictEqual([before, after], [each, 2 * each]);
   return { node, play };
 });
 

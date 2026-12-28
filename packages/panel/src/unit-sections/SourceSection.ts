@@ -132,7 +132,7 @@ export const SourceSection = Html.component({
       Layer.mergeAll(
         UnitDeployLive,
         UnitSourceLive,
-        GetBuild.layerLive.pipe(Layer.provide(ProjectsRecipesClient.layer)),
+        GetBuild.layer.pipe(Layer.provide(ProjectsRecipesClient.layer)),
       ),
     ),
   );

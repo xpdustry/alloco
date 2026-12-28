@@ -4,10 +4,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { Query, UiHttpApi } from "effect/ui";
 
-import { trackedPages } from "../operations/trackedPages.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { followsUnit, live } from "./follows.ts";
 import { ServerApi, ServerClient } from "./ServerApi.ts";
-import { live } from "./tracked.ts";
 
 const PAGE = 10;
 
@@ -20,10 +19,9 @@ export class ListUnitRuns extends Query.InfiniteService<ListUnitRuns>()("panel/L
   cursor: Ids.RunId,
   next: ({ nextBefore }) => Option.fromNullishOr(nextBefore),
   ...live,
+  reactivityKeys: ({ unitId }) => followsUnit("unit").reactivityKeys({ params: { unitId } }),
 }) {
-  static readonly layerLive = trackedPages(
-    ListUnitRuns,
-    ["unit"],
+  static readonly layerLive = ListUnitRuns.toLayer(
     Effect.map(
       ServerClient,
       ({ runtime }) =>
@@ -31,7 +29,7 @@ export class ListUnitRuns extends Query.InfiniteService<ListUnitRuns>()("panel/L
           runtime
             .listUnitRuns({
               params: { unitId },
-              query: { limit: PAGE, ...(before === undefined ? {} : { before }) },
+              query: { limit: PAGE, ...(Option.isSome(before) ? { before: before.value } : {}) },
             })
             .pipe(Effect.mapError(problemOf)),
     ),

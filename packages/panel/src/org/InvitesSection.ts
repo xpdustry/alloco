@@ -483,10 +483,10 @@ const InvitesSectionNoDeps = Html.component({
 export const InvitesSection = InvitesSectionNoDeps.pipe(
   Component.provide(
     Layer.mergeAll(
-      ListInvites.layerLive,
-      ListRoles.layerLive,
+      ListInvites.layer,
+      ListRoles.layer,
       ListMemberships.layerLive,
-      ListPeople.layerLive,
+      ListPeople.layer,
       CheckAccess.layerLive,
       WithdrawInvite.layerLasting,
       RemoveInvite.layerLasting,

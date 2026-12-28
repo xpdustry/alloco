@@ -14,9 +14,9 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import { Command, UiHttpApi } from "effect/ui";
 
+import { follows } from "../api/follows.ts";
 import { lasting, Mutations } from "../api/Mutations.ts";
 import { ListVolumes } from "../api/sharedQueries.ts";
-import { live, tracked } from "../api/tracked.ts";
 import { ListOperations } from "../operations/operationsApi.ts";
 import { plural } from "../ui/format.ts";
 import { notice, Notices } from "../ui/notices.ts";
@@ -43,28 +43,14 @@ const contract = { api: BackupsApi, client: BackupsClient } as const;
 
 export class ListProjectBackups extends UiHttpApi.QueryService<ListProjectBackups>()(
   "panel/ListProjectBackups",
-  { ...contract, group: "backups", endpoint: "listBackups", ...live },
-) {
-  static readonly layerLive = tracked(ListProjectBackups, {
-    shape: "list",
-    topics: ["backup"],
-    ids: ({ backups }) => backups.map(({ id }) => id),
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListProjectBackups.layer));
-}
+  { ...contract, group: "backups", endpoint: "listBackups", ...follows("backup") },
+) {}
 
 /** What someone sees before they keep the files of a restore that stopped halfway. */
 export class PreviewVolumeFiles extends UiHttpApi.QueryService<PreviewVolumeFiles>()(
   "panel/PreviewVolumeFiles",
-  { ...contract, group: "storage", endpoint: "previewVolumeFiles", ...live },
-) {
-  static readonly layerLive = tracked(PreviewVolumeFiles, {
-    shape: "one",
-    topics: ["volume"],
-    ids: (_, { params }) => [params.volumeId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(PreviewVolumeFiles.layer));
-}
+  { ...contract, group: "storage", endpoint: "previewVolumeFiles", ...follows("volume") },
+) {}
 
 export class AcceptVolumeFiles extends UiHttpApi.CommandService<AcceptVolumeFiles>()(
   "panel/AcceptVolumeFiles",
@@ -79,27 +65,13 @@ export class AcceptVolumeFiles extends UiHttpApi.CommandService<AcceptVolumeFile
 
 export class ListBackupPolicies extends UiHttpApi.QueryService<ListBackupPolicies>()(
   "panel/ListBackupPolicies",
-  { ...contract, group: "backups", endpoint: "listBackupPolicies", ...live },
-) {
-  static readonly layerLive = tracked(ListBackupPolicies, {
-    shape: "list",
-    topics: ["backup_policy"],
-    ids: ({ policies }) => policies.map(({ id }) => id),
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListBackupPolicies.layer));
-}
+  { ...contract, group: "backups", endpoint: "listBackupPolicies", ...follows("backup_policy") },
+) {}
 
 export class ListBackupIntegrations extends UiHttpApi.QueryService<ListBackupIntegrations>()(
   "panel/ListBackupIntegrations",
-  { ...contract, group: "gateway", endpoint: "listIntegrations", ...live },
-) {
-  static readonly layerLive = tracked(ListBackupIntegrations, {
-    shape: "list",
-    topics: ["integration"],
-    ids: ({ integrations }) => integrations.map(({ id }) => id),
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListBackupIntegrations.layer));
-}
+  { ...contract, group: "gateway", endpoint: "listIntegrations", ...follows("integration") },
+) {}
 
 export class BackUpVolume extends UiHttpApi.CommandService<BackUpVolume>()("panel/BackUpVolume", {
   ...contract,
@@ -233,12 +205,12 @@ export class SetBackupPolicies extends Command.Service<SetBackupPolicies>()(
 }
 
 export const backupRecordsLayer = Layer.mergeAll(
-  ListProjectBackups.layerLive,
+  ListProjectBackups.layer,
   ListVolumes.layerLive,
-  PreviewVolumeFiles.layerLive,
+  PreviewVolumeFiles.layer,
   AcceptVolumeFiles.layerLasting,
-  ListBackupPolicies.layerLive,
-  ListBackupIntegrations.layerLive,
+  ListBackupPolicies.layer,
+  ListBackupIntegrations.layer,
   BackUpVolume.layerLasting,
   RestoreBackup.layerLasting,
   DeleteBackup.layerLasting,

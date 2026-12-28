@@ -60,7 +60,7 @@ test("reads at a bounded rate while events pour in @mobile", async ({ page, node
   const name = isCompactViewport(page) ? "pvp-us" : "survival-eu";
   await node.call("PATCH", `/v1/units/${id}`, { name, revision: unit.revision });
   test.info().annotations.push({ type: "idle", description: JSON.stringify({ ...did, seconds }) });
-  // Four at once and then four a second.
+  // A refresh a second, of the few lists that the screen shows.
   expect(did.requests, "requests").toBeLessThanOrEqual(4 + Math.ceil(4 * seconds));
   expect(did.requests, "fewer reads than edits").toBeLessThan(EDITS);
 });

@@ -1,9 +1,9 @@
 import * as Layer from "effect/Layer";
+import { Reactivity } from "effect/reactivity";
 import { Query } from "effect/ui";
 
 import { composerLayer } from "../console/composer.ts";
 import { consoleAsksLayer } from "./ConsoleAsks.ts";
-import { CursorSync } from "./CursorSync.ts";
 import { LiveEvents } from "./LiveEvents.ts";
 import { LatestReadings, LiveReadings } from "./LiveReadings.ts";
 import { Mutations } from "./Mutations.ts";
@@ -26,8 +26,8 @@ export const SessionLive = Layer.mergeAll(
       consoleAsksLayer,
     ),
   ),
-  Layer.provideMerge(GetMe.layerLive),
-  Layer.provideMerge(CursorSync.layer),
+  Layer.provideMerge(GetMe.layer),
   Layer.provideMerge(Query.layer()),
+  Layer.provideMerge(Reactivity.layer),
   Layer.provide(SessionClient.layer),
 );

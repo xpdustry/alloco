@@ -34,8 +34,8 @@ const shellReads = Layer.mergeAll(
   CheckAccess.layerLive,
   GetOrganisation.layerLive,
   GetNodeIdentity.layerLive,
-  GetSystemUpdate.layerLive,
-  ListTokens.layerLive,
+  GetSystemUpdate.layer,
+  ListTokens.layer,
 ).pipe(Layer.provide(AccountOrgNodeClient.layer), Layer.provideMerge(PanelLive));
 
 export const stageOf = <const C extends View.Children<never>>(

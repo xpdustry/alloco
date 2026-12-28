@@ -9,7 +9,7 @@ import { HtmlPlay } from "effect/ui/html/testing";
 
 import { ALLOWED } from "../account/shared/accessGates.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
-import { PanelTest, pass } from "../api/TestPanel.ts";
+import { outlastRetries, PanelTest, pass } from "../api/TestPanel.ts";
 import { UnsavedForms } from "../ui/UnsavedForms.ts";
 import { SourceCard } from "./SourceCard.ts";
 import { SourceSection } from "./SourceSection.ts";
@@ -177,7 +177,7 @@ layer(PanelTest, { buildPerTest: true })("SourceSection", (it) => {
       yield* serveGit(buildOf(first, {}), 500);
       yield* node.answer(DEPLOY, accepted);
       const play = yield* HtmlPlay.make(Settings, { unitId: unit.id });
-      yield* pass(200);
+      yield* outlastRetries;
       yield* play
         .expect(words("The build arguments could not be read. A deploy keeps them as they are."))
         .toHaveCount(1);

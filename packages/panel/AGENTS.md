@@ -7,7 +7,7 @@
 | What                         | Where                                                                                                |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------- |
 | Entry and lazy screens       | `src/App.ts`. Load a screen with `Component.lazy`, and list it in `SCREENS` (`src/shell/screens.ts`) |
-| Server reads and writes      | `src/api/PanelApi.ts`, `src/api/tracked.ts`                                                          |
+| Server reads and writes      | `src/api/PanelApi.ts`, `src/api/follows.ts`                                                          |
 | Settings pages               | `src/shell/settingsPages.ts`, for the desktop sidebar and the phone's `/settings`                    |
 | Dialogs opened from anywhere | `ask` in `src/shell/ShellDialogs.ts`. Never mount one inside a sidebar or a list                     |
 | DOM code without a view      | `src/browser/`                                                                                       |
@@ -39,7 +39,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 
 ## Easy to get wrong
 
-- **Reads:** Fleet uses a plain Effect UI query. `LiveEvents` invalidates its tag when the stream reconnects or the fleet changes. For other live reads, give each query a `layerLive` made with `tracked`. It reads again when an event arrives, so never poll or invalidate by hand. `cursor` returns `null` when the snapshot has none.
+- **Reads:** a read goes stale only through events. Spread `follows(...topics)` in the query, or `followsUnit` when it is about one server (`src/api/follows.ts`). `LiveEvents` turns events into those keys, so never invalidate by hand for a change on the node.
 - **Failed reads:** failed or loading is not empty. Keep the last value with `retainedQueryValue`, and show failures with `ProblemBanner`.
 - **Going places:** the shell keeps the last screen for up to 500 ms, until the next one can show its heading. List what a heading reads in `src/shell/arrivals.ts`, and provide those reads in `src/shell/Shell.ts`, not in the screen.
 - **Phone or desktop:** `public/boot.js` picks the shell. Use `phone:` and `desk:` for the frame, never `md:`. Use `sm:`, `lg:` and container queries for how dense the content is. Keep one component tree, so a draft survives a rotation.

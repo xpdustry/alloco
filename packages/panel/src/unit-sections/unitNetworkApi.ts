@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
+import { follows } from "../api/follows.ts";
 import { lasting, type Outcome } from "../api/Mutations.ts";
 import {
   GetNodeIdentity,
@@ -14,7 +15,6 @@ import {
   ListIntegrations,
   ListPorts,
 } from "../api/sharedQueries.ts";
-import { live, tracked } from "../api/tracked.ts";
 import {
   CodedProblem,
   codedProblemOf,
@@ -39,20 +39,11 @@ export class UnitNetworkClient extends Context.Service<
 
 const contract = { api: UnitNetworkApi, client: UnitNetworkClient, group: "gateway" } as const;
 
-const idsOf = (resources: ReadonlyArray<{ readonly id: string }>) => resources.map(({ id }) => id);
-
 export class ListDomains extends UiHttpApi.QueryService<ListDomains>()("panel/ListDomains", {
   ...contract,
   endpoint: "listDomains",
-  ...live,
-}) {
-  static readonly layerLive = tracked(ListDomains, {
-    shape: "list",
-    topics: ["domain", "port"],
-    ids: ({ domains }, { params }) => [params.unitId, ...idsOf(domains)],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListDomains.layer));
-}
+  ...follows("domain", "port"),
+}) {}
 
 export class RereadDomains extends Command.Service<RereadDomains>()("panel/RereadDomains", {
   args: { unitId: Ids.UnitId },
@@ -209,7 +200,7 @@ export class RunDomainAction extends Command.Service<RunDomainAction>()("panel/R
 
 export const UnitNetworkLive = Layer.mergeAll(
   ListPorts.layerLive,
-  ListDomains.layerLive,
+  ListDomains.layer,
   GetOrganisation.layerLive,
   GetNodeIdentity.layerLive,
   ListIntegrations.layerLive,

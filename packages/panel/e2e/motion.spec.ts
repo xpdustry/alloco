@@ -1246,10 +1246,10 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     await waitUntilSettled(page);
     const path = `/v1/units/${node.paper}`;
     let asked = 0;
-    refusals.push({ method: "GET", path, status: 503 });
+    refusals.push({ method: "GET", path, status: 403 });
     await page.route(`**${path}`, (route) => {
       asked += 1;
-      return route.fulfill({ status: 503, json: {} });
+      return route.fulfill({ status: 403, json: {} });
     });
     await page
       .getByRole("main")

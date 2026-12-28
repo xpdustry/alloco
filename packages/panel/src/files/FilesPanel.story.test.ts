@@ -32,7 +32,6 @@ const panel = (search = "") =>
   Effect.map(Story.make(FilesPanelNoDeps, { ...props, search }), (story) =>
     story
       .loaded("access", {
-        cursor: "boot:1",
         answers: checksOf(unit.id).map((check) => ({
           check,
           decision: { status: "allow", reason: null, missing: [], extendUrl: null } as const,

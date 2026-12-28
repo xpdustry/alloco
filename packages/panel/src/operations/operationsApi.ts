@@ -10,11 +10,10 @@ import * as Schema from "effect/Schema";
 import { Command, Query, UiHttpApi } from "effect/ui";
 
 import { GetNotifications } from "../alerts/alertsApi.ts";
+import { follows } from "../api/follows.ts";
 import { lasting } from "../api/Mutations.ts";
 import { GetOperation } from "../api/sharedQueries.ts";
-import { live, tracked } from "../api/tracked.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { PAGE_SIZE, trackedPages } from "./trackedPages.ts";
 
 class OperationsApi extends HttpApi.make("alloco")
   .add(OperationsGroup)
@@ -31,6 +30,8 @@ class OperationsClient extends Context.Service<
   static readonly layer = Layer.effect(OperationsClient, HttpApiClient.make(OperationsApi));
 }
 
+const PAGE_SIZE = 25;
+
 const contract = { api: OperationsApi, client: OperationsClient, group: "operations" } as const;
 
 export class ListOperations extends Query.InfiniteService<ListOperations>()(
@@ -46,12 +47,10 @@ export class ListOperations extends Query.InfiniteService<ListOperations>()(
     error: Problem,
     cursor: Ids.OperationId,
     next: (page) => Option.fromNullishOr(page.nextBefore),
-    ...live,
+    ...follows("operation"),
   },
 ) {
-  static readonly layerLive = trackedPages(
-    ListOperations,
-    ["operation"],
+  static readonly layerLive = ListOperations.toLayer(
     Effect.map(
       OperationsClient,
       (client) =>
@@ -62,7 +61,7 @@ export class ListOperations extends Query.InfiniteService<ListOperations>()(
                 limit: PAGE_SIZE,
                 ...(scope === null ? {} : { scope }),
                 ...(state === null ? {} : { state }),
-                ...(before === undefined ? {} : { before }),
+                ...(Option.isSome(before) ? { before: before.value } : {}),
               },
             })
             .pipe(Effect.mapError(problemOf)),
@@ -72,15 +71,8 @@ export class ListOperations extends Query.InfiniteService<ListOperations>()(
 
 export class ReadOperationLog extends UiHttpApi.QueryService<ReadOperationLog>()(
   "panel/ReadOperationLog",
-  { ...contract, endpoint: "readOperationLog", ...live },
-) {
-  static readonly layerLive = tracked(ReadOperationLog, {
-    shape: "one",
-    topics: ["operation"],
-    ids: (_, { params }) => [params.operationId],
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ReadOperationLog.layer));
-}
+  { ...contract, endpoint: "readOperationLog", ...follows("operation") },
+) {}
 
 const OperationRef = { operationId: Ids.OperationId };
 
@@ -142,7 +134,7 @@ export class CancelOperation extends Command.Service<CancelOperation>()("panel/C
 export const operationsLayer = Layer.mergeAll(
   ListOperations.layerLive,
   GetOperation.layerLive,
-  ReadOperationLog.layerLive,
+  ReadOperationLog.layer,
   RecoverOperation.layerLasting,
   CancelOperation.layerLasting,
 ).pipe(Layer.provide(OperationsClient.layer));

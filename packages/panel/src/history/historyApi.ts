@@ -7,8 +7,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Query, UiHttpApi } from "effect/ui";
 
-import { live, tracked } from "../api/tracked.ts";
-import { PAGE_SIZE, trackedPages } from "../operations/trackedPages.ts";
+import { follows } from "../api/follows.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 
 class HistoryApi extends HttpApi.make("alloco")
@@ -27,6 +26,8 @@ class HistoryClient extends Context.Service<
   static readonly layer = Layer.effect(HistoryClient, HttpApiClient.make(HistoryApi));
 }
 
+const PAGE_SIZE = 25;
+
 export class ListHistory extends Query.InfiniteService<ListHistory>()("panel/ListHistory", {
   args: {
     scope: Runtime.Place,
@@ -40,11 +41,9 @@ export class ListHistory extends Query.InfiniteService<ListHistory>()("panel/Lis
   error: Problem,
   cursor: Ids.HistoryEntryId,
   next: (page) => Option.fromNullishOr(page.nextBefore),
-  ...live,
+  ...follows("history"),
 }) {
-  static readonly layerLive = trackedPages(
-    ListHistory,
-    ["history"],
+  static readonly layerLive = ListHistory.toLayer(
     Effect.map(
       HistoryClient,
       (client) =>
@@ -57,7 +56,7 @@ export class ListHistory extends Query.InfiniteService<ListHistory>()("panel/Lis
                 ...(category === null ? {} : { category }),
                 ...(person === null ? {} : { person }),
                 ...(search === null ? {} : { search }),
-                ...(before === undefined ? {} : { before }),
+                ...(Option.isSome(before) ? { before: before.value } : {}),
               },
             })
             .pipe(Effect.mapError(problemOf)),
@@ -67,16 +66,15 @@ export class ListHistory extends Query.InfiniteService<ListHistory>()("panel/Lis
 
 export class ListHistoryPeople extends UiHttpApi.QueryService<ListHistoryPeople>()(
   "panel/ListHistoryPeople",
-  { api: HistoryApi, client: HistoryClient, group: "system", endpoint: "listPeople", ...live },
-) {
-  static readonly layerLive = tracked(ListHistoryPeople, {
-    shape: "list",
-    topics: ["access"],
-    ids: ({ people }) => people.map(({ id }) => id),
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListHistoryPeople.layer));
-}
+  {
+    api: HistoryApi,
+    client: HistoryClient,
+    group: "system",
+    endpoint: "listPeople",
+    ...follows("access"),
+  },
+) {}
 
-export const historyLayer = Layer.mergeAll(ListHistory.layerLive, ListHistoryPeople.layerLive).pipe(
+export const historyLayer = Layer.mergeAll(ListHistory.layerLive, ListHistoryPeople.layer).pipe(
   Layer.provide(HistoryClient.layer),
 );

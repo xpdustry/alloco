@@ -172,6 +172,6 @@ export const ServerSubtitle = Html.component({
   .pipe(
     Component.provide([
       ListPorts.layerLive,
-      ListDomains.layerLive.pipe(Layer.provide(UnitNetworkClient.layer)),
+      ListDomains.layer.pipe(Layer.provide(UnitNetworkClient.layer)),
     ]),
   );

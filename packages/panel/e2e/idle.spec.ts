@@ -138,7 +138,7 @@ const runsShown = (page: Page, units: ReadonlyArray<string>) => {
 
 const RESTARTS = 6;
 
-/** `reads` counts from the first restart to ten seconds after the last. Today: 3, 11, 10 and 21. */
+/** `reads` counts from the first restart to ten seconds after the last. Today: 4, 3, 4 and 20. */
 const READS = [
   { name: "the home screen", path: "home", reads: 8, shows: RESTARTS },
   { name: "a project's servers", path: "project", reads: 20, shows: RESTARTS },
@@ -146,8 +146,8 @@ const READS = [
   { name: "the budget", path: "budget", reads: 32, shows: 0 },
 ] as const;
 
-/** Today: 15 to 17. A screen that hears none of the backups reads nothing. */
-const BACKUP_READS = { least: 5, most: 28 };
+/** Today: 4. A screen that hears none of the backups reads nothing. */
+const BACKUP_READS = { least: 2, most: 12 };
 
 test.describe("on a node whose servers restart and back up", () => {
   test.use({ baseURL: LIVELY.url });

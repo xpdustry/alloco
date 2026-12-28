@@ -1018,7 +1018,7 @@ export const AgentTokenDialog = AgentTokenDialogNoDeps.pipe(
       ApprovePairing.layerLasting,
       DenyPairing.layerLasting,
       CheckAccess.layerLive,
-      ListTokens.layerLive,
+      ListTokens.layer,
     ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
   ),
 );

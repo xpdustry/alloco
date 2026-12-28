@@ -7,11 +7,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Query, UiHttpApi } from "effect/ui";
 
+import { follows } from "../api/follows.ts";
 import { lasting } from "../api/Mutations.ts";
 import { ServerClient } from "../api/ServerApi.ts";
 import { PowerUnit } from "../api/serverCommands.ts";
-import { live, tracked } from "../api/tracked.ts";
-import { PAGE_SIZE, trackedPages } from "../operations/trackedPages.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 
 class AlertsApi extends HttpApi.make("alloco")
@@ -28,6 +27,8 @@ class AlertsClient extends Context.Service<AlertsClient, HttpApiClient.ForApi<ty
   static readonly layer = Layer.effect(AlertsClient, HttpApiClient.make(AlertsApi));
 }
 
+const PAGE_SIZE = 25;
+
 const contract = { api: AlertsApi, client: AlertsClient, group: "alerts" } as const;
 
 export class GetNotifications extends UiHttpApi.QueryService<GetNotifications>()(
@@ -35,16 +36,9 @@ export class GetNotifications extends UiHttpApi.QueryService<GetNotifications>()
   {
     ...contract,
     endpoint: "getNotifications",
-    ...live,
+    ...follows("alert", "operation"),
   },
-) {
-  static readonly layerLive = tracked(GetNotifications, {
-    shape: "list",
-    topics: ["alert", "operation"],
-    ids: ({ alerts, operations }) => [...alerts, ...operations].map(({ id }) => id),
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(GetNotifications.layer));
-}
+) {}
 
 export const notificationsQuery = {
   query: GetNotifications,
@@ -61,11 +55,9 @@ export class ListAlerts extends Query.InfiniteService<ListAlerts>()("panel/ListA
   error: Problem,
   cursor: Ids.AlertId,
   next: (page) => Option.fromNullishOr(page.nextBefore),
-  ...live,
+  ...follows("alert"),
 }) {
-  static readonly layerLive = trackedPages(
-    ListAlerts,
-    ["alert"],
+  static readonly layerLive = ListAlerts.toLayer(
     Effect.map(
       AlertsClient,
       (client) =>
@@ -76,7 +68,7 @@ export class ListAlerts extends Query.InfiniteService<ListAlerts>()("panel/ListA
                 state,
                 limit: PAGE_SIZE,
                 ...(scope === null ? {} : { scope }),
-                ...(before === undefined ? {} : { before }),
+                ...(Option.isSome(before) ? { before: before.value } : {}),
               },
             })
             .pipe(Effect.mapError(problemOf)),
@@ -107,7 +99,7 @@ export class ResolveAlert extends UiHttpApi.CommandService<ResolveAlert>()("pane
 }
 
 export const alertsLayer = Layer.mergeAll(
-  GetNotifications.layerLive,
+  GetNotifications.layer,
   ListAlerts.layerLive,
   AcknowledgeAlert.layerLasting,
   ResolveAlert.layerLasting,

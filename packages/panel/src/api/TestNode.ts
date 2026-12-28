@@ -10,6 +10,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { ReadsInFlight } from "./ReadsInFlight.ts";
 import { unitWith } from "./TestUnits.ts";
 
 const READ = Duration.millis(200);
@@ -164,7 +165,7 @@ export class TestNode extends Context.Service<
       ).pipe(HttpClient.mapRequestInput(HttpClientRequest.prependUrl("http://node.test")));
 
       return Layer.mergeAll(
-        Layer.succeed(HttpClient.HttpClient, http),
+        ReadsInFlight.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, http))),
         Layer.succeed(TestNode, {
           served: Ref.get(node),
           rename: (name) => rename(name).pipe(Effect.asVoid, Effect.orDie),

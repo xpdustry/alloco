@@ -63,8 +63,8 @@ test("deletes a server once someone types its name @mobile", async ({ page, node
 }) => {
   const name = fresh("doomed", project.name);
   const { id, path, projectPath } = await node.create(name);
-  // The server is read once more as it goes.
-  refusals.push({ method: "GET", path: `/v1/units/${id}`, status: 404 });
+  // Its page is still open while the server goes, and reads it once more.
+  refusals.push({ method: "GET", path: new RegExp(`^/v1/units/${id}(?:/|$)`, "u"), status: 404 });
   await page.goto(projectPath);
   await page.locator(`main a[href="${path}"]`).first().click();
   await openTab(page, "Settings");
@@ -76,8 +76,7 @@ test("deletes a server once someone types its name @mobile", async ({ page, node
   await confirm.click();
   await expect(page).toHaveURL(projectPath);
   await expect(page.getByText(`${name} deleted`)).toBeVisible();
-  // The panel refetches at most four reads a second, so a rights change just before can hold this one back.
-  await expect(page.locator(`main a[href="${path}"]`)).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.locator(`main a[href="${path}"]`)).toHaveCount(0);
 });
 
 test("does not show a deleted server again on the way forward @mobile", async ({
@@ -87,7 +86,7 @@ test("does not show a deleted server again on the way forward @mobile", async ({
 }, { project }) => {
   const name = fresh("gone", project.name);
   const { id, path, projectPath } = await node.create(name);
-  refusals.push({ method: "GET", path: `/v1/units/${id}`, status: 404 });
+  refusals.push({ method: "GET", path: new RegExp(`^/v1/units/${id}(?:/|$)`, "u"), status: 404 });
   await page.goto(projectPath);
   await page.locator(`main a[href="${path}"]`).first().click();
   await openTab(page, "Settings");

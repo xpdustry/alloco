@@ -278,11 +278,8 @@ const AgentTokensTabNoDeps = Html.component({
 
 export const AgentTokensTab = AgentTokensTabNoDeps.pipe(
   Component.provide(
-    Layer.mergeAll(
-      GoTo.layer,
-      GrantDirectoryLive,
-      ListTokens.layerLive,
-      RevokeToken.layerLasting,
-    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
+    Layer.mergeAll(GoTo.layer, GrantDirectoryLive, ListTokens.layer, RevokeToken.layerLasting).pipe(
+      Layer.provide(AccountOrgNodeClient.layer),
+    ),
   ),
 );
