@@ -192,7 +192,7 @@ const enginePass = Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBa
 
 /** The engine answers and has every volume: what a full engine pass finds on a fresh node. */
 export const recovered = Effect.flatMap(EnginePhase, (phase) =>
-  Effect.andThen(phase.tell("answered"), phase.tell("recovered")),
+  Effect.andThen(phase.tell("full"), phase.tell("recovered")),
 );
 
 export const bare = Effect.fn("TestLifecycle.bare")(function* <A, E, R>(

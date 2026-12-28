@@ -224,7 +224,7 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
             ),
         );
         const phase = yield* EnginePhase;
-        yield* phase.tell("answered");
+        yield* phase.tell("full");
         const recovering = yield* scheduler.tickOnce;
         assert.deepStrictEqual(recovering, [], "held while the engine recovers");
         yield* phase.tell("recovered");

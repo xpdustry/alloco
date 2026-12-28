@@ -29,7 +29,7 @@ import { DISK_LIMIT_CAUSE, NOT_ENOUGH_BUDGET } from "./Causes.ts";
 import type { BudgetAdmission } from "./PowerIntents.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
 import { now, SYSTEM, type LockedUnit, type ReconcilerState } from "./ReconcilerState.ts";
-import { released } from "./StartSlot.ts";
+import { ready as readySlot } from "./StartSlot.ts";
 import * as StartUnit from "./StartUnit.ts";
 import * as Supervision from "./Supervision.ts";
 
@@ -261,15 +261,12 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
       }),
     ).pipe(Effect.ensuring(setStarting(false)));
     const started = Supervision.seen(
-      Supervision.ran(memoryOf(unitId)),
+      Supervision.ran(memoryOf(unitId), clock.mono),
       launched.containerId,
       launched.engineStartedAt,
       clock.mono,
     );
-    memories.set(
-      unitId,
-      ready ? { ...started, slot: released(started.slot, clock.mono) } : started,
-    );
+    memories.set(unitId, ready ? { ...started, ...readySlot(started.slot, clock.mono) } : started);
     yield* wakeWaiting;
     if (request.reuse || request.applies === true) {
       yield* tell({ _tag: "restarted", unitId, outcome: "started" });

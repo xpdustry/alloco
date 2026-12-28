@@ -56,6 +56,7 @@ import { readUnit, waiting } from "./reconciler/ReconcileRows.ts";
 import { UnitContainers, writeDesired } from "./UnitContainers.ts";
 import * as UnitEdits from "./UnitEdits.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
+import * as UnitRestart from "./UnitRestart.ts";
 import { AskedSpec, heldDigest, recordedProcess, StoredVariable } from "./UnitSpecs.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
@@ -120,7 +121,7 @@ const RestartInput = Schema.Struct({
    * alone; `resume` starts any unit that should be running, a crashed one too, and restarts it
    * unless it runs its saved spec already. One that waits for its dependencies goes on waiting.
    */
-  mode: Schema.Literals(["start", "restart", "resume"]),
+  mode: UnitRestart.Mode,
 });
 
 const RestartCheckpoint = Schema.Struct({ running: Schema.Boolean });
@@ -639,6 +640,25 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const observe = Effect.fn("UnitSteps.observe")(function* ({
+    unitId,
+    mode,
+  }: typeof RestartInput.Type) {
+    if (mode === "resume" && (yield* takesSavedSpec(unitId))) return "current" as const;
+    return (yield* runtimeOf(unitId)).state === "running"
+      ? ("running" as const)
+      : ("stopped" as const);
+  });
+
+  const initial = Effect.fn("UnitSteps.initial")(function* (input: typeof RestartInput.Type) {
+    if (input.mode === "restart") return yield* observe(input);
+    if (input.mode === "resume") {
+      if (!(yield* isWanted(input.unitId))) return "unwanted" as const;
+      if (yield* takesSavedSpec(input.unitId)) return "current" as const;
+    }
+    return "unchecked" as const;
+  });
+
   /** Whether the step must leave the unit running; decided on the first attempt, before acting. */
   const owesRunning = Effect.fn("UnitSteps.owesRunning")(function* (
     input: typeof RestartInput.Type,
@@ -646,26 +666,22 @@ const make = Effect.gen(function* () {
   ) {
     const saved = yield* checkpoint.read;
     if (Option.isSome(saved)) return saved.value.running;
-    const running =
-      input.mode === "resume"
-        ? (yield* isWanted(input.unitId)) && !(yield* takesSavedSpec(input.unitId))
-        : input.mode === "start" || (yield* runtimeOf(input.unitId)).state === "running";
+    const before = yield* initial(input);
+    const running = UnitRestart.plan(input.mode, before);
     yield* checkpoint.write({ running });
     return running;
   });
 
   const restart = StepDefinitions.define(specs.restart, {
     run: Effect.fn("UnitSteps.restart")(function* (context, input, checkpoint) {
-      if (!(yield* owesRunning(input, checkpoint))) return;
-      // An earlier attempt may have restarted it before alloco died.
-      if (input.mode === "resume" && (yield* takesSavedSpec(input.unitId))) return;
-      const by = { operationId: context.operationId };
-      const runtime = yield* runtimeOf(input.unitId);
-      if (input.mode !== "start" && runtime.state === "running") {
+      const running = yield* owesRunning(input, checkpoint);
+      const now = running ? yield* observe(input) : "unchecked";
+      const action = UnitRestart.action(running, input.mode, now);
+      if (action === "restart") {
         const hold = yield* context.holdUnit(input.unitId);
         yield* reconciler.restartFor(hold);
-      } else {
-        yield* reconciler.startFor(input.unitId, by);
+      } else if (action === "start") {
+        yield* reconciler.startFor(input.unitId, { operationId: context.operationId });
       }
     }),
     // The postcondition is that alloco wants the unit running, so supervision keeps restarting

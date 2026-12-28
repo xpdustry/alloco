@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { refuseCustomProcess } from "#access/OrganisationService.ts";
+import * as BuildLifecycle from "#builds/BuildLifecycle.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import { fetchUnit } from "#catalog/UnitRows.ts";
 import * as Journal from "#ops/Journal.ts";
@@ -20,6 +21,7 @@ import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
+import { Deploy, pinnedData, savedData } from "./DeployLifecycle.ts";
 import * as ImagePins from "./ImagePins.ts";
 import { appendHistory } from "./reconciler/ReconcileRows.ts";
 import { writeDesired } from "./UnitContainers.ts";
@@ -41,15 +43,14 @@ const Input = Schema.Struct({
 });
 type Input = typeof Input.Type;
 
-const State = Schema.Struct({
-  imageDigest: Schema.optionalKey(Schema.String),
-  user: Schema.optionalKey(ContainerSpec.UnitSpec.fields.user),
-  saved: Schema.optionalKey(Schema.Literal(true)),
-  upToDate: Schema.optionalKey(Schema.Literal(true)),
-});
-type State = typeof State.Type;
+const Checkpoint = Schema.Union([
+  Schema.TaggedStruct("pinned", pinnedData),
+  Schema.TaggedStruct("resolved", { ...pinnedData, user: ContainerSpec.UnitSpec.fields.user }),
+  Schema.TaggedStruct("saved", savedData),
+]);
+type Ready = Exclude<typeof Checkpoint.Type, { readonly _tag: "saved" }>;
 
-export const spec = StepDefinitions.spec(OperationSteps.UNIT.deploy, Input, State);
+export const spec = StepDefinitions.spec(OperationSteps.UNIT.deploy, Input, Checkpoint);
 
 const refused = (reason: string) => StepRefused.make({ reason });
 
@@ -63,37 +64,44 @@ const isNewer = (landed: Ids.OperationId, than: Ids.OperationId) =>
 
 const calledOff = (reason: string) => StepCancelled.make({ reason });
 
-/** Ends a deploy that was cancelled, or that would put back a source the server no longer has. */
-const stillWanted = Effect.fn("DeployStep.stillWanted")(function* (
+const observe = Effect.fn("DeployStep.observe")(function* (
   operationId: Ids.OperationId,
   { unitId, image, buildId, given, undo, from }: Input,
 ) {
   const build = buildId === null ? null : yield* BuildRows.rowOf(buildId);
-  if (build !== null && (build.cancel_requested_at !== null || build.outcome === "cancelled")) {
-    return yield* calledOff(build.error ?? "The deploy was cancelled.");
-  }
+  const buildError =
+    build !== null && BuildLifecycle.phaseOf(build) !== "succeeded"
+      ? (build.error ?? "The deploy was cancelled.")
+      : null;
   const { current } = yield* UnitSources.read(unitId);
   const landed = current?.deployId ?? null;
-  // Checked first: a newer deploy of the image the server already had leaves the source as it was.
-  if (landed !== null && (yield* isNewer(landed, operationId))) {
-    return yield* calledOff("A newer deploy is already on the server.");
-  }
-  if (UnitSources.standingOf(current) === from) return;
-  if (current !== null && landed !== null && !undo) {
-    const follows =
-      build === null
-        ? given.includes("image") || current.image === image
-        : yield* UnitSources.isFollowedBy(current, build, given);
-    if (follows) return;
-  }
-  return yield* calledOff(
-    "The server's source changed after this deploy was started. The change was kept. Deploy again to use it.",
-  );
+  const newer = landed !== null && (yield* isNewer(landed, operationId));
+  const unchanged = UnitSources.standingOf(current) === from;
+  const follows =
+    !unchanged &&
+    !newer &&
+    !undo &&
+    current !== null &&
+    landed !== null &&
+    (build === null
+      ? given.includes("image") || current.image === image
+      : yield* UnitSources.isFollowedBy(current, build, given));
+  return { current, facts: { buildError, newer, unchanged, undo, follows } };
+});
+
+const stillWanted = Effect.fn("DeployStep.stillWanted")(function* (
+  operationId: Ids.OperationId,
+  input: Input,
+  state: Ready | { readonly _tag: "requested" },
+) {
+  const { facts } = yield* observe(operationId, input);
+  const decision = Deploy.transition(state, { _tag: "Check", ...facts, at: 0 });
+  if (decision._tag === "cancelled") return yield* calledOff(decision.reason);
 });
 
 export const make = Effect.gen(function* () {
   const readDb = yield* ReadDb;
-  const { pinOnce, ensure, digestIn, concrete } = yield* ImagePins.make;
+  const { pinned, ensure, digestIn, concrete } = yield* ImagePins.make;
 
   /** The process the server has now. Only a server that runs its own process can be deployed. */
   const processNow = Effect.fn("DeployStep.processNow")(function* (unitId: Ids.UnitId) {
@@ -108,22 +116,30 @@ export const make = Effect.gen(function* () {
   const saveBody = Effect.fn("DeployStep.saveBody")(function* (
     operationId: Ids.OperationId,
     input: Input,
-    digest: string,
-    user: ContainerSpec.UnitSpec["user"] | undefined,
+    state: Ready,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const sql = yield* WriteSql;
     const { unitId, image, undo } = input;
-    yield* stillWanted(operationId, input);
+    const { current: held, facts } = yield* observe(operationId, input);
+    const checkpoint = Deploy.transition(state, {
+      _tag: "Save",
+      ...facts,
+      at: now,
+      upToDate: held?.image === image && held.imageDigest === state.imageDigest,
+    });
+    if (checkpoint._tag === "cancelled") return yield* calledOff(checkpoint.reason);
+    if (checkpoint._tag !== "saved") return yield* Effect.die("Missing deploy decision");
     const { located, before } = yield* processNow(unitId);
     yield* refuseCustomProcess(located.organisationId);
-    const imageDigest = yield* digestIn(located.unit.projectId, image, digest);
-    const { current: held } = yield* UnitSources.read(unitId);
-    if (held?.image === image && held.imageDigest === imageDigest) {
+    const imageDigest = yield* digestIn(located.unit.projectId, image, state.imageDigest);
+    if (checkpoint.upToDate) {
       yield* UnitSources.confirm(unitId, operationId);
-      return { result: undefined, checkpoint: { saved: true, upToDate: true } satisfies State };
+      return { result: undefined, checkpoint };
     }
-    const spec: ContainerSpec.UnitSpec = { ...before, image, user: user ?? before.user };
+    const user =
+      before.userFromImage === true && state._tag === "resolved" ? state.user : before.user;
+    const spec: ContainerSpec.UnitSpec = { ...before, image, user };
     if (undo) yield* UnitSources.restorePrevious(unitId, operationId, now);
     yield* writeDesired({
       unitId,
@@ -150,7 +166,7 @@ export const make = Effect.gen(function* () {
     });
     return {
       result: undefined,
-      checkpoint: { saved: true } satisfies State,
+      checkpoint,
       events: [
         resourceChanged({
           scope: Access.unitScope(unitId),
@@ -169,36 +185,42 @@ export const make = Effect.gen(function* () {
     run: Effect.fn("DeployStep.run")(
       function* (context, input, checkpoint) {
         const progress = yield* checkpoint.read;
-        const kept = Option.getOrElse(progress, (): State => ({}));
-        if (kept.saved === true) return;
+        const kept = Option.getOrElse(progress, () => ({ _tag: "requested" }) as const);
+        if (kept._tag === "saved") return;
         const { unitId, image, buildId } = input;
-        const wanted = stillWanted(context.operationId, input);
+        const wanted = stillWanted(context.operationId, input, kept);
         // Other builds can go on while this deploy waits for its server.
         const slot = Locks.releaseBuildSlot(context.operationId);
         if (buildId !== null) yield* context.commitStepData(Effect.as(slot, { result: undefined }));
         yield* readDb.read(wanted);
         const { projectId } = (yield* readDb.read(processNow(unitId))).located.unit;
-        const digest = yield* pinOnce(
-          Option.map(Option.fromNullishOr(kept.imageDigest), (imageDigest) => ({ imageDigest })),
-          checkpoint.write,
-          projectId,
-          image,
-          Option.fromNullishOr(input.imageDigest),
-        );
-        yield* ensure(projectId, image, digest);
+        let state = kept;
+        if (state._tag === "requested") {
+          const imageDigest = input.imageDigest ?? (yield* pinned(projectId, image));
+          const next = Deploy.transition(state, { _tag: "Pin", imageDigest, at: 0 });
+          if (next._tag !== "pinned") return yield* Effect.die("Missing image pin");
+          yield* checkpoint.write(next);
+          state = next;
+        }
+        yield* ensure(projectId, image, state.imageDigest);
         yield* Locks.waitFor(context, Locks.unitLock(unitId), wanted, "500 millis").pipe(
           Effect.provideService(ReadDb, readDb),
         );
         const { before } = yield* readDb.read(processNow(unitId));
-        const resolved =
-          before.userFromImage === true
-            ? (kept.user ??
-              (yield* concrete(context, projectId, { image }, digest, input.workerImage)).user)
-            : undefined;
-        if (resolved !== undefined) {
-          yield* checkpoint.write({ imageDigest: digest, user: resolved });
+        if (before.userFromImage === true && state._tag === "pinned") {
+          const { user } = yield* concrete(
+            context,
+            projectId,
+            { image },
+            state.imageDigest,
+            input.workerImage,
+          );
+          const next = Deploy.transition(state, { _tag: "Resolve", at: 0 });
+          if (next._tag !== "resolved") return yield* Effect.die("Missing image user");
+          state = { ...next, user };
+          yield* checkpoint.write(state);
         }
-        yield* checkpoint.commit(saveBody(context.operationId, input, digest, resolved));
+        yield* checkpoint.commit(saveBody(context.operationId, input, state));
       },
       Effect.catchTags({
         NotFound: (gone) =>

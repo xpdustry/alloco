@@ -122,12 +122,6 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
 
   const monoMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
 
-  const verify = Effect.fnUntraced(function* (full: boolean) {
-    const answers = yield* engine.ping.pipe(Effect.andThen(engine.info), Effect.isSuccess);
-    if (!answers || full) yield* phase.tell(answers ? "answered" : "lost");
-    return answers;
-  });
-
   const reasonOf = (cause: Cause.Cause<{ readonly message: string }>) =>
     Option.match(Cause.findErrorOption(cause), {
       onNone: () => "an unexpected error",
@@ -159,9 +153,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
         Exit.isSuccess(exit)
           ? Effect.gen(function* () {
               yield* step("recoveryHealth", probe.recoveryFailure(Option.none()));
-              const before = yield* phase.current;
-              const now = yield* phase.tell("recovered");
-              if (before === now) return;
+              if ((yield* phase.tell("recovered")) !== "ready") return;
               const ended = yield* monoMillis;
               yield* logger.emit("engine.recovered", { durationMs: ended - began });
             })
@@ -201,9 +193,11 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     if (escaped.length > 0 || hadUnapplied) yield* nodeHealth;
   });
 
-  const pass = Effect.fn("EngineWatcher.pass")(function* (asked: boolean) {
-    const full = asked || (yield* phase.current) !== "ready";
-    if (!(yield* verify(full))) return;
+  const pass = Effect.fn("EngineWatcher.pass")(function* (kind: "light" | "full") {
+    const answers = yield* engine.ping.pipe(Effect.andThen(engine.info), Effect.isSuccess);
+    const status = yield* phase.tell(answers ? kind : "lost");
+    if (status === "offline") return;
+    const full = status === "recovering";
     if (full) {
       yield* Ref.update(passes, (n) => n + 1);
       yield* recover;
@@ -248,17 +242,17 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
 
   const mutex = yield* Lease.mutex(LockOrder.Locks.engineRecovery);
   const due = yield* Ref.make<"none" | "light" | "full">("none");
-  const trigger = (full: boolean) =>
+  const trigger = (request: "light" | "full") =>
     Effect.andThen(
-      Ref.update(due, (current) => (full || current === "full" ? "full" : "light")),
+      Ref.update(due, (current) => (current === "full" ? current : request)),
       mutex.use(() =>
         Effect.flatMap(Ref.getAndSet(due, "none"), (kind) =>
-          kind === "none" ? Effect.void : pass(kind === "full"),
+          kind === "none" ? Effect.void : pass(kind),
         ),
       ),
     );
-  const onEngineBack = trigger(true);
-  const reconcile = trigger(false);
+  const onEngineBack = trigger("full");
+  const reconcile = trigger("light");
 
   // Run engine-back passes off the ping loop so subsequent ticks still detect engine outages.
   const recovering = yield* FiberHandle.make<void, never>();

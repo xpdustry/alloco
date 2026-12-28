@@ -92,7 +92,7 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
         const pause = pauses.get(unitId);
         if (pause === undefined || pause.until === null) return 0;
         const lost = pause.until - pause.since;
-        memories.set(unitId, Supervision.extended(memoryOf(unitId), lost));
+        memories.set(unitId, Supervision.extended(memoryOf(unitId), lost, pause.until));
         pauses.delete(unitId);
         return lost;
       }),

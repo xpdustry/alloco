@@ -5,19 +5,10 @@
  * Losing this state on process restart resets backoff and halt counts but never loses a run:
  * The engine and SQLite hold all authoritative state. Timestamps are monotonic ms.
  */
-import * as Arr from "effect/Array";
-
+import { Restart, fresh, type RestartState } from "./Restart.ts";
 import { free, StartSlot, type Slot } from "./StartSlot.ts";
 
-export const POLICY = {
-  crashWindowMs: 10 * 60_000,
-  haltAfter: 3,
-  backoffBaseMs: 1000,
-  backoffMaxMs: 60_000,
-  /** Run duration after which the crash streak resets. */
-  healthyRunMs: 10 * 60_000,
-  retryBaseMs: 30_000,
-  retryMaxMs: 30 * 60_000,
+const POLICY = {
   /** Window within which repeated drift stops escalate backoff as one episode. */
   driftEpisodeMs: 10 * 60_000,
   driftMaxMs: 60_000,
@@ -30,14 +21,8 @@ interface RunSeen {
 }
 
 export interface Memory {
-  /** Timestamps of counted crashes within the window, oldest first. */
-  readonly crashes: ReadonlyArray<number>;
-  /** Consecutive crashes since a manual start or healthy run (backoff exponent). */
-  readonly streak: number;
+  readonly restart: RestartState;
   readonly runSeen: RunSeen | null;
-  /** Earliest monotonic timestamp when the unit may start again. */
-  readonly due: number | null;
-  readonly retries: number;
   readonly drift: { readonly count: number; readonly lastAt: number } | null;
   readonly waitingSince: number | null;
   /** Actor who requested bypassing dependency wait once; cleared after use. */
@@ -64,11 +49,8 @@ export interface Memory {
 }
 
 export const EMPTY: Memory = {
-  crashes: [],
-  streak: 0,
+  restart: fresh,
   runSeen: null,
-  due: null,
-  retries: 0,
   drift: null,
   waitingSince: null,
   startAnyway: null,
@@ -115,16 +97,15 @@ export const granted = (memory: Memory, now: number): Memory => ({
  */
 export const slotted = (memory: Memory, now: number, withinMs: number): Memory => ({
   ...idle(memory),
+  restart: Restart.transition(memory.restart, { _tag: "ClearDeadline", at: now }),
   slot: StartSlot.transition(memory.slot, { _tag: "Start", at: now, withinMs }),
 });
 
 /** An unready run was paused for `pausedMs`: it gets that time back. */
-export const extended = (memory: Memory, pausedMs: number): Memory => {
-  const { slot } = memory;
-  return slot.readyBy === null
-    ? memory
-    : { ...memory, slot: { ...slot, readyBy: slot.readyBy + pausedMs } };
-};
+export const extended = (memory: Memory, pausedMs: number, at: number): Memory => ({
+  ...memory,
+  slot: StartSlot.transition(memory.slot, { _tag: "Resumed", pausedMs, at }),
+});
 
 export const judged = (memory: Memory): Memory => ({ ...idle(memory), runSeen: null });
 
@@ -136,10 +117,9 @@ export const seen = (memory: Memory, containerId: string, startedAt: bigint, now
     ? memory
     : { ...memory, runSeen: { containerId, startedAt, at: now } };
 
-export const ran = (memory: Memory): Memory => ({
+const running = (memory: Memory, restart: RestartState): Memory => ({
   ...memory,
-  retries: 0,
-  due: null,
+  restart,
   waitingSince: null,
   drift: null,
   startAnyway: null,
@@ -147,14 +127,15 @@ export const ran = (memory: Memory): Memory => ({
   admitted: false,
 });
 
+export const ran = (memory: Memory, at: number): Memory =>
+  running(memory, Restart.transition(memory.restart, { _tag: "Ran", at }));
+
 /**
  * Somebody asked for the unit's start. It takes no start slot, so one the node's own start of the
  * unit waited for or held goes back to the queue.
  */
-export const admitted = (memory: Memory): Memory => ({
-  ...ran(memory),
-  crashes: [],
-  streak: 0,
+export const admitted = (memory: Memory, at: number): Memory => ({
+  ...running(memory, Restart.transition(memory.restart, { _tag: "Admit", at })),
   manual: true,
   slot: free(memory.slot.readyBy),
 });
@@ -177,32 +158,22 @@ export const crashed = (
     memory.runSeen !== null && isRun(memory.runSeen, run.containerId, run.startedAt)
       ? now - memory.runSeen.at
       : run.lastedMs;
-  const healthy = lasted >= POLICY.healthyRunMs;
-  const earlier = healthy
-    ? []
-    : Arr.filter(memory.crashes, (at) => at > now - POLICY.crashWindowMs);
-  const crashes = [...earlier, now];
-  const streak = healthy ? 1 : memory.streak + 1;
-  const halts = crashes.length >= POLICY.haltAfter;
-  const delay = Math.min(POLICY.backoffBaseMs * 2 ** (streak - 1), POLICY.backoffMaxMs);
-  return { memory: { ...memory, crashes, streak, due: halts ? null : now + delay }, halts };
+  const restart = Restart.transition(memory.restart, { _tag: "Crash", at: now, lasted });
+  return { memory: { ...memory, restart }, halts: restart._tag === "halt" };
 };
 
-export const quietlyEnded = (memory: Memory, unknown: boolean): Memory =>
-  unknown ? { ...memory, crashes: [], streak: 0, due: null } : { ...memory, due: null };
+export const quietlyEnded = (memory: Memory, unknown: boolean, at: number): Memory => ({
+  ...memory,
+  restart: Restart.transition(memory.restart, { _tag: unknown ? "LostRun" : "ClearDeadline", at }),
+});
 
-export const startFailed = (memory: Memory, now: number): Memory => {
-  const retries = memory.retries + 1;
-  const delay = Math.min(POLICY.retryBaseMs * 2 ** (retries - 1), POLICY.retryMaxMs);
-  return {
-    ...idle(memory),
-    retries,
-    due: now + delay,
-    waitingSince: null,
-    manual: false,
-    admitted: false,
-  };
-};
+export const startFailed = (memory: Memory, now: number): Memory => ({
+  ...idle(memory),
+  restart: Restart.transition(memory.restart, { _tag: "FailedStart", at: now }),
+  waitingSince: null,
+  manual: false,
+  admitted: false,
+});
 
 /**
  * Rate-limits stops of externally started containers so an external restart loop cannot spin the

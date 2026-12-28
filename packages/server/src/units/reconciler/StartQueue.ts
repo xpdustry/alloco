@@ -24,7 +24,7 @@ import * as Rows from "#store/Rows.ts";
 
 import * as StartOrder from "../StartOrder.ts";
 import * as StartSettings from "../StartSettings.ts";
-import { released } from "./StartSlot.ts";
+import { expire } from "./StartSlot.ts";
 import * as Supervision from "./Supervision.ts";
 
 /**
@@ -51,18 +51,28 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
    * The units whose pass is awaited before any slot is granted, so that the first slots go by
    * rank and not to whichever units passed first.
    */
-  const awaited = new Set<Ids.UnitId>();
-  let gathering = false;
+  let awaited = new Set<Ids.UnitId>();
 
   const slotted = (slot: Supervision.Memory["slot"]["_tag"]) =>
     Arr.filterMap(Array.from(hooks.memories), ([unitId, memory]) =>
       memory.slot._tag === slot ? Result.succeed(unitId) : Result.failVoid,
     );
 
-  const holders = (at: number) =>
-    Arr.filter(slotted("held"), (unitId) =>
-      Supervision.holdsSlot(hooks.memories.get(unitId) ?? Supervision.EMPTY, at),
-    );
+  /** Release before counting free slots so a late resume cannot extend a reassigned slot. */
+  const takeBack = (at: number) => {
+    const overdue: Array<Ids.UnitId> = [];
+    let held = 0;
+    for (const [unitId, memory] of hooks.memories) {
+      if (memory.slot._tag !== "held") continue;
+      const slot = expire(memory.slot, at);
+      if (slot._tag === "held") held++;
+      else {
+        hooks.memories.set(unitId, { ...memory, slot });
+        overdue.push(unitId);
+      }
+    }
+    return { held, overdue };
+  };
 
   const facts = (queued: ReadonlyArray<Ids.UnitId>) =>
     readDb.read(
@@ -83,16 +93,19 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
    * interrupted half-way: a unit given a slot is always woken.
    */
   const grantFree: Effect.Effect<ReadonlyArray<Ids.UnitId>> = Effect.gen(function* () {
+    const round = awaited;
+    if (round.size > 0) return [];
     const queued = slotted("queued");
-    if (gathering || queued.length === 0) return [];
+    if (queued.length === 0) return [];
     const { settings, all, named } = yield* facts(queued);
     const order = StartOrder.startQueue(
       Arr.map(named, (unit) => ({ unitId: unit.id, name: unit.name })),
       all,
     );
     const at = yield* hooks.mono;
-    // Counted and granted without yielding in between: no other grant can hand out the same slot.
-    const free = Math.max(0, settings.maxConcurrentStarts - holders(at).length);
+    if (round !== awaited) return [];
+    const { held, overdue } = takeBack(at);
+    const free = Math.max(0, settings.maxConcurrentStarts - held);
     const granted = Arr.take(
       Arr.filter(order, (unitId) => hooks.memories.get(unitId)?.slot._tag === "queued"),
       free,
@@ -101,7 +114,7 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
       const memory = hooks.memories.get(unitId);
       if (memory !== undefined) hooks.memories.set(unitId, Supervision.granted(memory, at));
     }
-    yield* Effect.forEach(granted, hooks.wake, { concurrency: 1, discard: true });
+    yield* Effect.forEach([...overdue, ...granted], hooks.wake, { concurrency: 1, discard: true });
     return granted;
   }).pipe(
     Effect.catch((error) =>
@@ -110,16 +123,9 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
     Effect.uninterruptible,
   );
 
-  /** Takes back the slots whose deadline passed; their units are woken to see where they stand. */
-  const takeBack = Effect.gen(function* () {
+  const expireSlots = Effect.gen(function* () {
     const at = yield* hooks.mono;
-    const holding = new Set(holders(at));
-    const overdue = Arr.filter(slotted("held"), (unitId) => !holding.has(unitId));
-    for (const unitId of overdue) {
-      const memory = hooks.memories.get(unitId);
-      if (memory !== undefined)
-        hooks.memories.set(unitId, { ...memory, slot: released(memory.slot, at) });
-    }
+    const { overdue } = takeBack(at);
     yield* Effect.forEach(overdue, hooks.wake, { concurrency: 1, discard: true });
   }).pipe(Effect.uninterruptible);
 
@@ -131,7 +137,7 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
     if (deadlines.length === 0) return true;
     const left = Math.min(...deadlines) - (yield* hooks.mono);
     if (left > 0) yield* Effect.sleep(Duration.millis(left));
-    yield* takeBack;
+    yield* expireSlots;
     yield* grantFree;
     return false;
   }).pipe(Loops.repeat({ until: (none) => none }));
@@ -142,7 +148,6 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
   );
 
   const gathered = Effect.suspend(() => {
-    gathering = false;
     awaited.clear();
     return grant;
   });
@@ -153,22 +158,21 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
    */
   const gather = (units: Iterable<Ids.UnitId>) =>
     Effect.suspend(() => {
-      awaited.clear();
-      for (const unitId of units) awaited.add(unitId);
-      if (awaited.size === 0) return Effect.andThen(FiberHandle.clear(timer), gathered);
-      gathering = true;
+      const gathering = awaited.size > 0;
+      awaited = new Set(units);
+      if (awaited.size === 0) return Effect.andThen(FiberHandle.clear(timer), grant);
+      if (gathering) return Effect.void;
       const latest = Effect.andThen(Effect.sleep(GATHER), gathered);
       // A gathering under way keeps its own end: the stream opening again and again adds units
       // to wait for, never time.
-      return Effect.asVoid(Background.runOnly(timer, { onlyIfMissing: true })(latest));
+      return Effect.asVoid(Background.runOnly(timer)(latest));
     });
 
   /** A pass over the unit ended, however it went, or the unit is gone. */
   const passed = (unitId: Ids.UnitId) =>
     Effect.suspend(() => {
-      awaited.delete(unitId);
-      if (!gathering || awaited.size > 0) return grant;
-      return Effect.andThen(FiberHandle.clear(timer), gathered);
+      if (!awaited.delete(unitId) || awaited.size > 0) return grant;
+      return Effect.andThen(FiberHandle.clear(timer), grant);
     });
 
   return {
