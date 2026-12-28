@@ -329,6 +329,12 @@ export const readinessOf = (unitId: Ids.UnitId) =>
     ),
   );
 
+export const heldForPass = (
+  holder: Ids.OperationId | null,
+  incomplete: boolean,
+  wanted: Decisions.Rows["wanted"],
+) => holder !== null || (incomplete && wanted === "running");
+
 export const read = Effect.fn("ReconcileRows.read")(function* (
   unitId: Ids.UnitId,
   startOf: StartOf,
@@ -417,7 +423,7 @@ export const read = Effect.fn("ReconcileRows.read")(function* (
           at: found.recorded_at,
         })),
       ),
-      held: holder !== null || (row.incomplete === 1 && row.wanted_state === "running"),
+      held: heldForPass(holder, row.incomplete === 1, row.wanted_state),
       readiness: pacingOf(readiness, settings),
       savedReadiness: pacingOf(saved, settings),
       blockers: yield* blockersOf(unitId, startOf, now),

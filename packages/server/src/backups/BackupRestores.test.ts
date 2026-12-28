@@ -2083,10 +2083,14 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         yield* failing;
         const first = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
         assert.strictEqual(first.state, "needs_attention");
+        const restart = supervisor.restart(scene.admin, game);
+        yield* expectValue(TestAccess.refusal(restart), "OperationBusy");
         yield* operationRunner.recover(scene.admin, first.id, "abandon");
         const old = yield* safeties;
         assert.lengthOf(old, 1);
         yield* TestClock.adjust("1 hour");
+        assert.include(yield* Effect.flip(restart), { code: "volume_incomplete" });
+        yield* expectValue(wantedOf([game]), ["stopped"]);
         const blocked = yield* Effect.flip(supervisor.start(scene.admin, game));
         assert.include(blocked, { code: "volume_incomplete" });
         const volumes = yield* Volumes.Volumes;

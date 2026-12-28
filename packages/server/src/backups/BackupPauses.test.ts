@@ -27,6 +27,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 import { EngineWatcher } from "#units/EngineWatcher.ts";
 import { expectValue } from "#units/TestLifecycle.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
+import { UnitReconciler } from "#units/UnitReconciler.ts";
 import * as VolumeMounters from "#units/VolumeMounters.ts";
 
 import * as BackupScheduler from "./BackupScheduler.ts";
@@ -49,16 +50,33 @@ import {
 const settle = Effect.replicateEffect(Effect.yieldNow, 500);
 
 layer(TestStore.platform, { buildPerTest: true })("Backup pauses", (it) => {
-  it.effect("resumes a server while the copy's logs are still read", () =>
+  it.effect("resumes before reading copy logs and accepts Stop only once the copy commits", () =>
     onNode(function* (scene, backups) {
       const game = yield* server(scene, "paper", "game");
       const control = yield* FakeEngineControl;
+      const supervisor = yield* UnitReconciler;
+      const stop = supervisor.stop(scene.admin, game);
+      const uploading = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      yield* Ref.set(
+        scene.script.beforePut,
+        Effect.andThen(Deferred.succeed(uploading, undefined), Deferred.await(finish)),
+      );
       const logs = yield* control.pauseNext("logs");
       const backing = yield* Effect.forkChild(ran(backups.backup(scene.admin, scene.volume.id)));
       yield* Deferred.await(logs.reached);
       yield* expectValue(statesOf([game]), ["running"]);
+      yield* expectValue(TestAccess.refusal(stop), "OperationBusy");
+      yield* expectValue(TestAccess.select`SELECT wanted_state FROM unit WHERE id = ${game}`, [
+        ["running"],
+      ]);
       yield* Deferred.succeed(logs.release, undefined);
+      yield* Deferred.await(uploading);
+      yield* stop;
+      yield* expectValue(statesOf([game]), ["exited"]);
+      yield* Deferred.succeed(finish, undefined);
       assert.strictEqual((yield* Fiber.join(backing)).state, "done");
+      yield* expectValue(statesOf([game]), ["exited"]);
     }),
   );
 
