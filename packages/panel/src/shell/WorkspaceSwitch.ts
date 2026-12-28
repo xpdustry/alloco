@@ -4,9 +4,10 @@ import * as Schema from "effect/Schema";
 import { Command, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ListOrganisations, ListProjects } from "../api/queries.ts";
+import { ListProjects } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { ProjectTile } from "../projects/projectGlyphs.ts";
@@ -95,7 +96,7 @@ export const WorkspaceSheet = Html.component({
   message: WorkspaceSheetMessage,
   queries: {
     organisations: {
-      query: ListOrganisations,
+      query: GetMe,
       args: ({ model }) => (model.asked ? {} : undefined),
     },
     projects: {

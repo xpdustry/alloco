@@ -7,7 +7,8 @@ import { Command, UiHttpApi } from "effect/ui";
 
 import { AccountOrgNodeClient, contract } from "../account/shared/accountOrgNodeApi.ts";
 import { lasting } from "../api/Mutations.ts";
-import { ListOrganisations, ListUnits } from "../api/queries.ts";
+import { ListUnits } from "../api/queries.ts";
+import { GetMe } from "../api/session.ts";
 import {
   GetOrgDomainVerification,
   GetOrganisation,
@@ -24,7 +25,7 @@ export class CreateOrganisation extends UiHttpApi.CommandService<CreateOrganisat
     ...contract,
     group: "access",
     endpoint: "createOrganisation",
-    invalidates: () => [ListOrganisations],
+    invalidates: () => [GetMe],
   },
 ) {
   static readonly layerLasting = lasting(CreateOrganisation, () => ({
@@ -39,7 +40,7 @@ export class RenameOrganisation extends UiHttpApi.CommandService<RenameOrganisat
     ...contract,
     group: "access",
     endpoint: "updateOrganisation",
-    invalidates: ({ params }) => [GetOrganisation.entry({ params }), ListOrganisations],
+    invalidates: ({ params }) => [GetOrganisation.entry({ params }), GetMe],
   },
 ) {
   static readonly layerLasting = lasting(RenameOrganisation, () => ({
@@ -54,7 +55,7 @@ export class DeleteOrganisation extends UiHttpApi.CommandService<DeleteOrganisat
     ...contract,
     group: "access",
     endpoint: "deleteOrganisation",
-    invalidates: () => [ListOrganisations],
+    invalidates: () => [GetMe],
   },
 ) {
   static readonly layerLasting = lasting(DeleteOrganisation, () => ({
@@ -87,7 +88,7 @@ export class FitBudget extends Command.Service<FitBudget>()("panel/FitBudget", {
   error: BudgetNotSaved,
   invalidates: ({ orgId }) => [
     GetOrganisation.entry({ params: { orgId } }),
-    ListOrganisations,
+    GetMe,
     GetOrganisationUsage.entry({ params: { orgId } }),
     ListUnits,
   ],
@@ -134,7 +135,7 @@ export class AddPortRange extends UiHttpApi.CommandService<AddPortRange>()("pane
   ...contract,
   group: "access",
   endpoint: "addPortRange",
-  invalidates: ({ params }) => [GetOrganisation.entry({ params }), ListOrganisations],
+  invalidates: ({ params }) => [GetOrganisation.entry({ params }), GetMe],
 }) {
   static readonly layerLasting = lasting(AddPortRange, () => ({
     done: "Ports added",
@@ -148,10 +149,7 @@ export class ReleasePortRange extends UiHttpApi.CommandService<ReleasePortRange>
     ...contract,
     group: "access",
     endpoint: "releasePortRange",
-    invalidates: ({ params: { orgId } }) => [
-      GetOrganisation.entry({ params: { orgId } }),
-      ListOrganisations,
-    ],
+    invalidates: ({ params: { orgId } }) => [GetOrganisation.entry({ params: { orgId } }), GetMe],
   },
 ) {
   static readonly layerLasting = lasting(ReleasePortRange, () => ({
@@ -166,7 +164,7 @@ export class SetPortRanges extends UiHttpApi.CommandService<SetPortRanges>()(
     ...contract,
     group: "access",
     endpoint: "setPortRanges",
-    invalidates: ({ params }) => [GetOrganisation.entry({ params }), ListOrganisations],
+    invalidates: ({ params }) => [GetOrganisation.entry({ params }), GetMe],
   },
 ) {
   static readonly layerLasting = lasting(SetPortRanges, () => ({

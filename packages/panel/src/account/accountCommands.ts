@@ -4,7 +4,6 @@ import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
 import { lasting } from "../api/Mutations.ts";
-import { ListOrganisations } from "../api/queries.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { changeEyes } from "../api/viewAs.ts";
@@ -14,7 +13,6 @@ import { Problem, problemOf } from "../ui/problem.ts";
 import {
   AccountOrgNodeClient,
   contract,
-  ListPins,
   ListSessions,
   ListTokens,
 } from "./shared/accountOrgNodeApi.ts";
@@ -112,7 +110,7 @@ export class AcceptInvite extends UiHttpApi.CommandService<AcceptInvite>()("pane
   ...contract,
   group: "auth",
   endpoint: "acceptInvite",
-  invalidates: () => [ListOrganisations, GetMe],
+  invalidates: () => [GetMe],
 }) {
   static readonly layerLasting = lasting(AcceptInvite, () => ({
     done: "Invite accepted",
@@ -151,25 +149,29 @@ export class UpdatePin extends UiHttpApi.CommandService<UpdatePin>()("panel/Upda
   group: "auth",
   endpoint: "updatePin",
   mode: "queue",
-  invalidates: () => [ListPins],
+  invalidates: () => [GetMe],
   optimistic: ({ payload: { pin, pinned } }) => [
-    ListPins.patch({}, (pins) =>
-      "projectId" in pin
-        ? {
-            ...pins,
-            projects: [
-              ...pins.projects.filter((id) => id !== pin.projectId),
-              ...(pinned ? [pin.projectId] : []),
-            ],
-          }
-        : {
-            ...pins,
-            files: [
-              ...pins.files.filter((file) => file.unitId !== pin.unitId || file.path !== pin.path),
-              ...(pinned ? [pin] : []),
-            ],
-          },
-    ),
+    GetMe.patch({}, (me) => ({
+      ...me,
+      pins:
+        "projectId" in pin
+          ? {
+              ...me.pins,
+              projects: [
+                ...me.pins.projects.filter((id) => id !== pin.projectId),
+                ...(pinned ? [pin.projectId] : []),
+              ],
+            }
+          : {
+              ...me.pins,
+              files: [
+                ...me.pins.files.filter(
+                  (file) => file.unitId !== pin.unitId || file.path !== pin.path,
+                ),
+                ...(pinned ? [pin] : []),
+              ],
+            },
+    })),
   ],
 }) {
   static readonly layerLasting = lasting(UpdatePin, ({ payload: { pinned } }) => ({

@@ -1,4 +1,4 @@
-import { Access, Ids } from "@alloco/contract";
+import { Ids, SessionEndpoints } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -21,7 +21,7 @@ const seconds = (count: number) =>
 
 const following = Effect.gen(function* () {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/me", bodyOf(Access.Me, testMe()));
+  yield* node.answer("GET /v1/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
   const { follow } = yield* LiveEvents;
   const states = yield* Ref.make<ReadonlyArray<string>>([]);
   yield* follow.pipe(
@@ -80,8 +80,8 @@ layer(
       const { node, opened, serve } = yield* following;
       const me = testMe();
       const viewed = { ...me, person: { ...me.person, id: Ids.PersonId.make("per_4rjwbb") } };
-      const answers = [me, viewed].map((each) => bodyOf(Access.Me, each));
-      const last = bodyOf(Access.Me, me);
+      const answers = [me, viewed].map((each) => bodyOf(SessionEndpoints.MeSnapshot, each));
+      const last = bodyOf(SessionEndpoints.MeSnapshot, me);
       yield* node.answer("GET /v1/me", () => answers.shift() ?? last);
       yield* serve({ status: 200, body: RESET });
       yield* seconds(20);

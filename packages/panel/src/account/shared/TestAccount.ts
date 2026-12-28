@@ -1,4 +1,4 @@
-import { Access, Ids } from "@alloco/contract";
+import { Access, Ids, type SessionEndpoints } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -20,7 +20,7 @@ export const testOrg = Access.Organisation.make({
   createdAt: at("01"),
 });
 
-type Me = typeof Access.Me.Type;
+type Me = typeof SessionEndpoints.MeSnapshot.Type;
 
 export const testMe = (node: Me["node"] = []): Me => ({
   cursor,
@@ -30,6 +30,8 @@ export const testMe = (node: Me["node"] = []): Me => ({
   followsOwner: false,
   node,
   viewing: null,
+  organisations: [],
+  pins: { projects: [], files: [] },
 });
 
 export const testToken = (changes: Partial<Access.AgentToken> = {}): Access.AgentToken => ({

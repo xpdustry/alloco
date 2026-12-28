@@ -111,7 +111,10 @@ const answerNode = Effect.gen(function* () {
   const node = yield* answerReads;
   yield* node.answer(
     "GET /v1/node",
-    bodyOf(Catalog.NodeIdentitySnapshot, { cursor, node: { name: "eu-1", addresses: [] } }),
+    bodyOf(Catalog.NodeIdentitySnapshot, {
+      cursor,
+      node: { name: "eu-1", addresses: [], version: "1.0.0", availableVersion: null },
+    }),
   );
   yield* node.answer("GET /v1/people", people(accounts));
   yield* node.answer("GET /v1/node/invites", bodyOf(Access.InviteList, { cursor, invites: [] }));
@@ -246,6 +249,8 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       yield* pass(100);
       yield* node.changedOnNode("node_health");
       yield* pass(50, "100 millis");
+      const identities = (yield* node.asked).filter((read) => read === "GET /v1/node");
+      assert.lengthOf(identities, 1);
       yield* play.click(button("Check a saved key"));
       yield* pass(20);
       yield* play.type(HtmlLocator.label("Saved master key"), KEY);

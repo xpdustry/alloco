@@ -2,8 +2,9 @@ import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ListOrganisations, ListProjects } from "../api/queries.ts";
+import { ListProjects } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { restoreTargetOf } from "../navigation/routes.ts";
 import { ChoiceField } from "../operations/ChoiceField.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
@@ -23,7 +24,7 @@ export const BackupsScreen = Html.component({
   message: BackupsScreenMessage,
   reads: { viewport: Viewport },
   queries: {
-    orgs: { query: ListOrganisations, args: () => ({}) },
+    orgs: { query: GetMe, args: () => ({}) },
     projects: {
       queryMany: ListProjects,
       args: ({ queries }) =>

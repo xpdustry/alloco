@@ -9,6 +9,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { Command, Query, UiHttpApi } from "effect/ui";
 
+import { GetNotifications } from "../alerts/alertsApi.ts";
 import { lasting } from "../api/Mutations.ts";
 import { GetOperation } from "../api/sharedQueries.ts";
 import { live, tracked } from "../api/tracked.ts";
@@ -104,7 +105,7 @@ export class RecoverOperation extends Command.Service<RecoverOperation>()(
   static readonly layerLasting = lasting(RecoverOperation, ({ decision }) => ({
     refused:
       decision === "retry" ? "Could not retry the operation" : "Could not abandon the operation",
-    invalidates: [ListOperations, GetOperation],
+    invalidates: [ListOperations, GetOperation, GetNotifications],
   })).pipe(Layer.provide(RecoverOperation.layer));
 }
 

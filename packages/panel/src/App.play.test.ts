@@ -1,8 +1,10 @@
+import { Ids, SessionEndpoints } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
+import { bodyOf, testMe, testOrg } from "./account/shared/TestAccount.ts";
 import { refusal, TestNode } from "./api/TestNode.ts";
 import { PanelTest, pass } from "./api/TestPanel.ts";
 import { App } from "./App.ts";
@@ -14,9 +16,10 @@ const EVENTS = "GET /v1/events";
 const signedOut = Effect.succeed(refusal(401, "Sign in to continue"));
 
 const meAs = (id: string, username: string) =>
-  Effect.succeed({
-    status: 200,
-    body: `{"cursor":"boot:1","person":{"id":"${id}","username":"${username}"},"sessionId":null,"tokenId":null,"followsOwner":false,"node":[],"viewing":null}`,
+  bodyOf(SessionEndpoints.MeSnapshot, {
+    ...testMe(),
+    person: { id: Ids.PersonId.make(id), username },
+    organisations: username === "grace" ? [testOrg] : [],
   });
 
 const ada = meAs("per_3rjwbb", "ada");
@@ -34,10 +37,6 @@ const place = {
 const open = Effect.gen(function* () {
   const node = yield* TestNode;
   yield* node.answer(ME, ada);
-  yield* node.answer(
-    ORGS,
-    Effect.succeed({ status: 200, body: `{"cursor":"boot:1","organisations":[]}` }),
-  );
   return { node, play: yield* HtmlPlay.make(App, { shell: "desktop", place, mac: false }) };
 });
 
@@ -72,7 +71,9 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
       yield* node.answer(EVENTS, Effect.succeed(refusal(503, "The node is starting")));
       const { play } = yield* open;
       yield* seconds(20);
-      yield* play.expect(Locator.text("Reconnecting")).toHaveCount(1);
+      yield* play
+        .expect(Locator.inside(HtmlLocator.role("status"), Locator.text("Reconnecting")))
+        .toHaveCount(1);
       const opened = yield* count(EVENTS);
       assert.strictEqual(opened, 5);
     }),
@@ -132,7 +133,7 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
       yield* seconds(20);
       yield* play.expect(heading("Fleet")).toHaveCount(1);
       const asked = yield* Effect.all([count(EVENTS), count(ME), count(ORGS)], { concurrency: 1 });
-      assert.deepStrictEqual(asked, [2, 3, 2], "what the person may see is read again once");
+      assert.deepStrictEqual(asked, [2, 3, 0], "what the person may see is read again once");
     }),
   );
 
@@ -142,7 +143,6 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
       yield* seconds(1);
       yield* play.expect(account("ada")).toHaveCount(1);
       yield* node.answer(ME, meAs("per_9kzmcc", "grace"));
-      yield* node.answer(ORGS, Effect.never);
       yield* node.cutEvents;
       yield* seconds(3);
       yield* play.expect(account("grace")).toHaveCount(1);
@@ -158,7 +158,9 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
       yield* node.answer(ME, Effect.succeed(refusal(503, "The node is starting")));
       yield* node.cutEvents;
       yield* seconds(3);
-      yield* play.expect(Locator.text("Reconnecting")).toHaveCount(1);
+      yield* play
+        .expect(Locator.inside(HtmlLocator.role("status"), Locator.text("Reconnecting")))
+        .toHaveCount(1);
       const opened = yield* count(EVENTS);
       assert.strictEqual(opened, 1);
       yield* node.answer(ME, meAs("per_9kzmcc", "grace"));
@@ -202,7 +204,6 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
       yield* seconds(1);
       yield* play.expect(account("ada")).toHaveCount(1);
       yield* node.answer(ME, meAs("per_9kzmcc", "grace"));
-      yield* node.answer(ORGS, Effect.never);
       yield* node.answer(EVENTS, signedOut);
       yield* node.cutEvents;
       yield* seconds(2);

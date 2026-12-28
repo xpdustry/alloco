@@ -1,31 +1,42 @@
 import { expect } from "@playwright/test";
 
-import { holdRoute, patchJson, pathOf, test } from "./harness.ts";
+import { holdRoute, pathOf, test } from "./harness.ts";
 
-test("Fleet reads one snapshot and catches up when the event stream opens @mobile", async ({
+test("Fleet starts with four reads and replays edits made before the stream opens @mobile", async ({
   page,
   node,
 }) => {
   const reads: string[] = [];
-  page.on("request", (request) => reads.push(pathOf(request.url())));
+  page.on("request", (request) => {
+    const path = pathOf(request.url());
+    if (path.startsWith("/v1/")) reads.push(path);
+  });
   const stream = await holdRoute(page, "**/v1/events?**");
-  const fleet = `/v1/orgs/${node.org}/fleet`;
-  await patchJson<{ projects: Array<{ project: { name: string } }> }>(
-    page,
-    `**${fleet}`,
-    ({ projects }) => {
-      for (const { project } of projects)
-        if (project.name === "survival") project.name = "before-connect";
-    },
-    { times: 1 },
-  );
+  const path = `/v1/projects/${node.project}`;
+  const rename = async (name: string) => {
+    const { project } = await node.call<{ project: { revision: number } }>("GET", path);
+    await node.call("PATCH", path, { name, revision: project.revision });
+  };
   await page.goto("/");
   const main = page.getByRole("main");
-  await expect(main.getByText("before-connect", { exact: true })).toBeVisible();
-  expect(reads.filter((path) => path === fleet)).toHaveLength(1);
-  expect(reads.filter((path) => /\/(projects|units|recipes)$/u.test(path))).toEqual([]);
-  stream();
   await expect(main.getByText("survival", { exact: true })).toBeVisible();
+  await expect
+    .poll(() => reads.toSorted())
+    .toEqual([
+      "/v1/events",
+      "/v1/me",
+      "/v1/node",
+      "/v1/notifications",
+      `/v1/orgs/${node.org}/fleet`,
+    ]);
+  try {
+    await rename("before-connect");
+    stream();
+    await expect(main.getByText("before-connect", { exact: true })).toBeVisible();
+  } finally {
+    stream();
+    await rename("survival");
+  }
 });
 
 test("Fleet catches a second edit during a slow refresh", async ({ page, node }) => {

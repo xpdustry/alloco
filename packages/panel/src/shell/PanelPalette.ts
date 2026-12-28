@@ -1,9 +1,9 @@
-import { Access, Ids } from "@alloco/contract";
+import { Ids, SessionEndpoints } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { GetFleet, ListOrganisations, ListRecipes } from "../api/queries.ts";
+import { GetFleet, ListRecipes } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
@@ -42,24 +42,20 @@ export const PanelPalette = Html.component({
   name: "PanelPalette",
   props: Schema.Struct({
     open: Schema.Boolean,
-    me: Access.Me,
+    me: SessionEndpoints.MeSnapshot,
     orgId: Schema.NullOr(Ids.OrgId),
   }),
   model: Schema.Struct({ shown: Schema.Boolean }),
   message: PaletteMessage,
   events: PaletteEvents,
   queries: {
-    organisations: {
-      query: ListOrganisations,
-      args: ({ model }) => (model.shown ? {} : undefined),
-    },
     fleets: {
       queryMany: GetFleet,
-      args: ({ model, queries }) =>
+      args: ({ model, props }) =>
         model.shown
-          ? (retainedQueryValue(queries.organisations)?.organisations.map(({ id }) => ({
+          ? props.me.organisations.map(({ id }) => ({
               params: { orgId: id },
-            })) ?? [])
+            }))
           : [],
     },
     recipes: {
@@ -89,7 +85,7 @@ export const PanelPalette = Html.component({
   view: (h, { shown }) => {
     const { open, me, orgId } = h.props;
     const { queries } = h;
-    const organisations = retainedQueryValue(queries.organisations)?.organisations ?? [];
+    const { organisations } = me;
     const many = organisations.length > 1;
     const names = new Map(organisations.map(({ id, name }) => [id, name]));
     const recipes = retainedQueryValue(queries.recipes)?.recipes ?? [];
@@ -198,7 +194,7 @@ export const PanelPalette = Html.component({
           }))
         : []),
     ];
-    const reads = [queries.organisations, ...queries.fleets.map(({ result }) => result)];
+    const reads = queries.fleets.map(({ result }) => result);
     const lost = reads.flatMap((read) => (read._tag === "Failure" ? [read] : []))[0];
     const failure = lost ?? (queries.recipes._tag === "Failure" ? queries.recipes : undefined);
     return CommandPalette(h, {

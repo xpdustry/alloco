@@ -571,24 +571,27 @@ test("lays out narrow volume details, aligns policy and copy targets, and expand
   await expect(row.getByRole("button", { name: "Copy volume name" })).toBeVisible();
 });
 
-test("keeps what was typed when the organisation is confirmed late @phone", async ({
+test("keeps what was typed when project pins change in another tab @phone", async ({
   page,
   node,
 }) => {
-  // A page in the organisation remembers it, so "/" opens it before the list has answered.
-  await page.goto(node.orgPath);
-  await waitUntilSettled(page);
-  await expect(page.getByRole("heading", { name: node.orgName, level: 1 })).toBeVisible();
-  const confirm = await holdRoute(page, "**/v1/orgs");
+  const connect = await holdRoute(page, "**/v1/events?**");
+  const pin = (pinned: boolean) =>
+    node.call("PUT", "/v1/me/pins", { pin: { projectId: node.project }, pinned });
   await page.goto("/");
   const filter = page.getByRole("textbox", { name: "Filter projects and servers" });
   await filter.fill("pap");
-  const answered = page.waitForResponse("**/v1/orgs");
-  confirm();
-  await answered;
-  await waitUntilSettled(page);
-  await expect(filter).toHaveValue("pap");
-  await expect(filter).toBeFocused();
+  try {
+    await pin(true);
+    const answered = page.waitForResponse("**/v1/me");
+    connect();
+    await answered;
+    await waitUntilSettled(page);
+    await expect(filter).toHaveValue("pap");
+    await expect(filter).toBeFocused();
+  } finally {
+    await pin(false);
+  }
 });
 
 test("aligns budget controls, centres ticks, preserves Unlimited precision, and resists scroll drags @phone", async ({

@@ -9,9 +9,10 @@ import { ToastProvider } from "effect/ui/kit";
 import { ALLOWED, deniedBecause, gateOf } from "../account/shared/accessGates.ts";
 import { thenRefetched, UnsavedForm } from "../account/shared/settingsForm.ts";
 import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { ListOrganisations, ListProjects, ListUnits } from "../api/queries.ts";
+import { ListProjects, ListUnits } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListPorts } from "../api/sharedQueries.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
@@ -84,7 +85,7 @@ const Editing = Schema.Struct({
 
 const neighboursOf = (
   organisation: Access.Organisation,
-  organisations: Query.Result<typeof ListOrganisations>,
+  organisations: Query.Result<typeof GetMe>,
 ) =>
   (retainedQueryValue(organisations)?.organisations ?? [])
     .filter(({ id }) => id !== organisation.id)
@@ -101,7 +102,7 @@ const editOf = (
   editing: typeof Editing.Type | null,
   organisation: Access.Organisation,
   queries: {
-    readonly organisations: Query.Result<typeof ListOrganisations>;
+    readonly organisations: Query.Result<typeof GetMe>;
     readonly ports: Component.KeyedResults<typeof ListPorts>;
   },
 ) => {
@@ -136,7 +137,7 @@ export const PortRangesCard = Html.component({
       query: CheckAccess,
       args: ({ props }) => ({ checks: Object.values(checksOf(props.organisation.id)) }),
     },
-    organisations: { query: ListOrganisations, args: () => ({}) },
+    organisations: { query: GetMe, args: () => ({}) },
     projects: {
       query: ListProjects,
       args: ({ props }) => ({ params: { orgId: props.organisation.id } }),

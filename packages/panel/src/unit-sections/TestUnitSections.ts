@@ -295,7 +295,7 @@ export const serveNetwork = Effect.fn("serveNetwork")(function* (
     "GET /v1/node",
     replyWith(Catalog.NodeIdentitySnapshot, {
       cursor: "boot:1",
-      node: { name: "node", addresses: ["203.0.113.7"] },
+      node: { name: "node", addresses: ["203.0.113.7"], version: "1.0.0", availableVersion: null },
     }),
   );
 });

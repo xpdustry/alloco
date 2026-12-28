@@ -5,8 +5,8 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { FormDialog } from "../account/shared/FormDialog.ts";
-import { ListOrganisations } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { plural } from "../ui/format.ts";
 import { FIELD_LABEL } from "../ui/FormField.ts";
@@ -64,7 +64,7 @@ export const AddPortsDialog = Html.component({
   model: Model,
   message: Message,
   events: AddPortsEvents,
-  queries: { organisations: { query: ListOrganisations, args: () => ({}) } },
+  queries: { organisations: { query: GetMe, args: () => ({}) } },
 }).make({
   init: () => ({ start: null, size: "1", toldUp: null, saving: false, problem: null }),
   update: {

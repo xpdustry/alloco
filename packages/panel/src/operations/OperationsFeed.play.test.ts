@@ -69,16 +69,7 @@ const changed = Schema.encodeEffect(Schema.fromJsonString(Events.OperationChange
 }).pipe(Effect.orDie);
 
 const signedIn = Effect.flatMap(TestNode, ({ answer }) =>
-  Effect.all(
-    [
-      answer("GET /v1/me", Effect.succeed(refusal(403, "Hidden"))),
-      answer(
-        "GET /v1/orgs",
-        Effect.succeed({ status: 200, body: `{"cursor":"boot:1","organisations":[]}` }),
-      ),
-    ],
-    { concurrency: 1 },
-  ),
+  answer("GET /v1/me", Effect.succeed(refusal(403, "Hidden"))),
 );
 
 layer(PanelTest, { buildPerTest: true })("OperationsFeed", (it) => {

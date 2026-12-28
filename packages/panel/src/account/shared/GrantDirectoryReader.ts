@@ -2,7 +2,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Html } from "effect/ui/html";
 
-import { ListOrganisations, ListProjects, ListUnits } from "../../api/queries.ts";
+import { ListProjects, ListUnits } from "../../api/queries.ts";
 import { GetMe } from "../../api/session.ts";
 import { CheckAccess } from "../../api/sharedQueries.ts";
 import { ListRoles } from "./accountOrgNodeApi.ts";
@@ -21,16 +21,15 @@ export const GrantDirectoryReader = Html.component({
   message: Schema.Never,
   queries: {
     me: { query: GetMe, args: () => ({}) },
-    orgs: { query: ListOrganisations, args: () => ({}) },
-    projects: { queryMany: ListProjects, args: ({ queries }) => projectArgsOf(queries.orgs) },
+    projects: { queryMany: ListProjects, args: ({ queries }) => projectArgsOf(queries.me) },
     units: { queryMany: ListUnits, args: ({ queries }) => unitArgsOf(queries.projects) },
     roleGates: {
       query: CheckAccess,
-      args: ({ queries }) => roleCheckArgsOf(queries.me, queries.orgs),
+      args: ({ queries }) => roleCheckArgsOf(queries.me),
     },
     roles: {
       queryMany: ListRoles,
-      args: ({ queries }) => roleArgsOf(queries.me, queries.orgs, queries.roleGates),
+      args: ({ queries }) => roleArgsOf(queries.me, queries.roleGates),
     },
   },
 }).make({

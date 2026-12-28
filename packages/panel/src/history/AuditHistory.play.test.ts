@@ -55,10 +55,6 @@ const signedIn = Effect.gen(function* () {
   yield* node.answer("GET /v1/events", Effect.never);
   yield* node.answer("GET /v1/me", Effect.succeed(refusal(403, "Hidden")));
   yield* node.answer(
-    "GET /v1/orgs",
-    Effect.succeed({ status: 200, body: `{"cursor":"boot:1","organisations":[]}` }),
-  );
-  yield* node.answer(
     "POST /v1/checks",
     json(Access.CheckResult, {
       cursor: "boot:1",

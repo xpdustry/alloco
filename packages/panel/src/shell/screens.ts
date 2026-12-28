@@ -1,4 +1,4 @@
-import type { Access, Ids } from "@alloco/contract";
+import type { Ids, SessionEndpoints } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command, Component } from "effect/ui";
@@ -133,7 +133,7 @@ export interface Frame {
   /** Where the address points, which is ahead of `route` while that loads. */
   readonly headed: Route;
   readonly path: string;
-  readonly me: typeof Access.Me.Type;
+  readonly me: typeof SessionEndpoints.MeSnapshot.Type;
   readonly orgId: Ids.OrgId | null;
   /** The organisations are still loading. */
   readonly waiting: boolean;
@@ -159,7 +159,7 @@ export const screenOf = <M>(h: Html.H<M>, frame: Frame) => {
         Gone(h, { what: "Page", back: { to: paths.home(orgId), label: "Go home" } }),
       );
   return Route.match(route, {
-    Fleet: () => Fleet(h, { key: `fleet:${orgId ?? ""}`, props: { orgId, waiting } }),
+    Fleet: () => Fleet(h, { key: `fleet:${orgId ?? ""}`, props: { orgId, waiting, me } }),
     Feed: ({ orgId: of, feed, search }) => {
       const props = { scope: `org:${of}` } as const;
       const key = `${feed}:${of}`;

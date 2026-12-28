@@ -23,7 +23,6 @@ import { changeOf, FleetTag } from "./changes.ts";
 import { CursorSync } from "./CursorSync.ts";
 import { jittered } from "./jittered.ts";
 import { eyesOf, GetMe } from "./session.ts";
-import { SessionClient } from "./SessionApi.ts";
 
 export const Liveness = Schema.Struct({
   state: Schema.Literals(["connecting", "live", "reconnecting", "updating", "offline"]),
@@ -101,7 +100,6 @@ export class LiveEvents extends Context.Service<
     LiveEvents,
     Effect.gen(function* () {
       const http = yield* Effect.map(HttpClient.HttpClient, HttpClient.filterStatusOk);
-      const client = yield* SessionClient;
       const cache = yield* Query.Cache;
       const sync = yield* CursorSync;
       // Effect UI restarts in-flight queries on invalidation. Let the current snapshot land
@@ -136,12 +134,9 @@ export class LiveEvents extends Context.Service<
         const loaded = yield* Ref.getAndSet(build, buildId);
         if (loaded !== null && loaded !== buildId && !(yield* reloadFor(buildId)))
           yield* notices.post({ ...STALE, toast: { ...STALE.toast, timeout: 0 } });
-        const me = yield* client.auth.me();
+        const me = yield* identify;
         const before = yield* Ref.getAndSet(eyes, eyesOf(me));
-        if (before !== null && before !== eyesOf(me)) {
-          yield* cache.invalidate(GetMe);
-          return yield* StreamReset.make();
-        }
+        if (before !== null && before !== eyesOf(me)) return yield* StreamReset.make();
         yield* sync.reopen(me.cursor);
         yield* Ref.set(cursor, me.cursor);
         return yield* StreamReset.make();
@@ -170,11 +165,12 @@ export class LiveEvents extends Context.Service<
         return yield* Ref.set(cursor, event.id);
       });
 
+      type Opening = "initial" | "resume" | "reset";
       const connection = Effect.fn("LiveEvents.connection")(function* (
         tell: (state: Liveness) => Effect.Effect<unknown>,
-        again: boolean,
+        opening: Opening,
       ) {
-        if (again) yield* identify;
+        if (opening === "resume") yield* identify;
         else
           yield* GetMe.get({}).pipe(
             Effect.provideContext(viewer),
@@ -187,8 +183,8 @@ export class LiveEvents extends Context.Service<
           .pipe(Effect.timeout(CONNECT));
         yield* Ref.set(announced, null);
         yield* Ref.set(cutAt, null);
-        // The first read may have finished before the stream subscribed, including after a reset.
-        yield* cache.invalidate(FleetTag);
+        // The first stream replays changes since /me, which precedes the first Fleet read.
+        if (opening !== "initial" || after === null) yield* cache.invalidate(FleetTag);
         yield* tell(LIVE);
         yield* sync.retryUnread;
         yield* response.stream.pipe(
@@ -224,20 +220,20 @@ export class LiveEvents extends Context.Service<
         tell: (state: Liveness) => Effect.Effect<unknown>,
       ) {
         let attempt = 0;
-        let first = true;
+        let opening: Opening = "initial";
         let resets = 0;
         while (true) {
           const opened = yield* Clock.currentTimeMillis;
           // A reset has just asked who the stream is for.
-          const error = yield* connection(tell, !first && resets === 0).pipe(
+          const error = yield* connection(tell, opening).pipe(
             Effect.raceFirst(Effect.andThen(mayBeDead, StreamEnded.make())),
             Effect.flip,
           );
           const lasted = (yield* Clock.currentTimeMillis) - opened;
           attempt = lasted >= Duration.toMillis(STEADY) ? 1 : attempt + 1;
           // The node answers a cursor it cannot replay with a reset, then ends the stream.
-          first = false;
           resets = error._tag === "StreamReset" ? resets + 1 : 0;
+          opening = resets === 0 ? "resume" : "reset";
           if (resets === 1 || (resets > 1 && attempt === 1)) continue;
           const now = yield* cut;
           yield* tell(now);

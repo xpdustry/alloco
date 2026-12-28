@@ -9,8 +9,8 @@ import { ToastProvider } from "effect/ui/kit";
 import { gateOf } from "../account/shared/accessGates.ts";
 import { editOf, thenRefetched, UnsavedForm } from "../account/shared/settingsForm.ts";
 import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { ListOrganisations } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListIntegrations } from "../api/sharedQueries.ts";
 import { Announce } from "../ui/Announcer.ts";
 import { SelectRow, SwitchRow, TextRow } from "../ui/FormRows.ts";
@@ -69,7 +69,7 @@ const formOf = (
   saved: SavedPanelAddress,
   model: typeof Model.Type,
   queries: {
-    readonly organisations: Query.Result<typeof ListOrganisations>;
+    readonly organisations: Query.Result<typeof GetMe>;
     readonly integrations: Component.KeyedResults<typeof ListIntegrations>;
   },
 ) => {
@@ -164,7 +164,7 @@ export const PanelHostnameForm = Html.component({
   message: Message,
   queries: {
     gates: { query: CheckAccess, args: () => ({ checks: [SAVE] }) },
-    organisations: { query: ListOrganisations, args: () => ({}) },
+    organisations: { query: GetMe, args: () => ({}) },
     integrations: {
       queryMany: ListIntegrations,
       args: ({ props, model, queries }) => {

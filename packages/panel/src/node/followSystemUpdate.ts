@@ -14,6 +14,7 @@ import {
   GetSystemUpdate,
   ListSystemBackups,
 } from "../account/shared/accountOrgNodeApi.ts";
+import { GetNodeIdentity } from "../api/sharedQueries.ts";
 import { FollowedUpdate, isEnded, progressOf, UpdateProgress } from "./updateProgress.ts";
 
 export class FollowSystemUpdate extends Query.Service<FollowSystemUpdate>()(
@@ -57,6 +58,7 @@ export class RefreshAfterUpdate extends Command.Service<RefreshAfterUpdate>()(
       GetSystem,
       GetSystemUpdate,
       GetNodeSettings,
+      GetNodeIdentity,
       GetNodeHealth,
       GetNodeStatus,
       ListSystemBackups,

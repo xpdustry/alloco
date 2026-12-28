@@ -6,7 +6,7 @@ import type { Places } from "../operations/placeChoices.ts";
 import { AT, operationWith } from "../operations/TestOperations.ts";
 import {
   alertFault,
-  faultSummaryOf,
+  urgentKeyOf,
   grouped,
   operationFault,
   startedWithout,
@@ -78,17 +78,16 @@ describe("a fault", () => {
 
 describe("the fault summary", () => {
   const halted = alertFault(alertWith(), places);
-  const seen = alertFault(
-    alertWith({
-      id: Ids.AlertId.make("alr_4rjwbb"),
-      kind: "dependency_ready_timeout",
-      severity: "warning",
-      acknowledgedAt: AT,
-      lastRaisedAt: DateTime.add(AT, { hours: 1 }),
-    }),
-    places,
-  );
-  const stuck = operationFault(operationWith({ state: "needs_attention" }), places);
+  const seenAlert = alertWith({
+    id: Ids.AlertId.make("alr_4rjwbb"),
+    kind: "dependency_ready_timeout",
+    severity: "warning",
+    acknowledgedAt: AT,
+    lastRaisedAt: DateTime.add(AT, { hours: 1 }),
+  });
+  const seen = alertFault(seenAlert, places);
+  const operation = operationWith({ state: "needs_attention" });
+  const stuck = operationFault(operation, places);
 
   it("puts the most severe group first, whatever is newest", () => {
     assert.deepStrictEqual(
@@ -97,10 +96,17 @@ describe("the fault summary", () => {
     );
   });
 
-  it("counts what nobody has acknowledged", () => {
-    assert.deepStrictEqual(faultSummaryOf([halted, seen, stuck]), {
-      unseen: 2,
-      urgentKey: [halted.key, stuck.key].toSorted().join(","),
-    });
+  it("pings only for unacknowledged critical notifications and stuck operations", () => {
+    assert.strictEqual(
+      urgentKeyOf({
+        alerts: [
+          alertWith(),
+          { ...seenAlert, severity: "critical" },
+          alertWith({ severity: "warning" }),
+        ],
+        operations: [operation],
+      }),
+      [halted.key, stuck.key].toSorted().join(","),
+    );
   });
 });

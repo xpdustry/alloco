@@ -9,9 +9,9 @@ import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
 import { TEXT_LINK } from "../account/shared/linkLooks.ts";
 import { ReadState } from "../account/shared/ReadState.ts";
 import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { ListOrganisations } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListShares } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
@@ -47,7 +47,7 @@ const ServerSharesSectionNoDeps = Html.component({
       query: CheckAccess,
       args: ({ props: { orgId, unitId } }) => ({ checks: [listCheck(orgId), shareCheck(unitId)] }),
     },
-    organisations: { query: ListOrganisations, args: () => ({}) },
+    organisations: { query: GetMe, args: () => ({}) },
     shares: {
       query: ListShares,
       args: ({ props: { orgId }, queries }) =>

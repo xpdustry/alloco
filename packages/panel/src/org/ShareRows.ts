@@ -5,8 +5,8 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { gateOf } from "../account/shared/accessGates.ts";
-import { ListOrganisations } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { notice } from "../ui/notices.ts";
@@ -60,7 +60,7 @@ export const ShareRows = Html.component({
   message: Message,
   queries: {
     organisations: {
-      query: ListOrganisations,
+      query: GetMe,
       args: ({ props: { shows } }) => (shows === "server" ? undefined : {}),
     },
     gates: {

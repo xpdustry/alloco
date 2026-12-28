@@ -1,4 +1,4 @@
-import { Access, type Catalog, Ids } from "@alloco/contract";
+import { type Catalog, Ids, SessionEndpoints } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -7,9 +7,8 @@ import { Command, type Query, Subscription, UiSchema, type View } from "effect/u
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { ListPins } from "../account/shared/accountOrgNodeApi.ts";
 import { pinnedFirst } from "../api/pinnedPlaces.ts";
-import { GetFleet, ListOrganisations, ListProjects } from "../api/queries.ts";
+import { GetFleet, ListProjects } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { SignOut } from "../api/session.ts";
@@ -84,11 +83,6 @@ const NavLink = (h: H, to: string, active: boolean) =>
     });
 
 const RECIPE_ROUTES: ReadonlySet<Route["_tag"]> = new Set(["Recipes", "Recipe", "NewRecipe"]);
-
-const missingName = (read: AsyncResult.AsyncResult<unknown, unknown>) => {
-  if (AsyncResult.isFailure(read)) return "Organisations unavailable";
-  return AsyncResult.isInitial(read) ? "Loading…" : "No organisation";
-};
 
 const NavItem = (h: H, to: string, icon: IconName, label: string, active: boolean) =>
   RowOf(h, label, [NavLink(h, to, active).children(Icon(h, icon), h.span(label))]);
@@ -274,12 +268,14 @@ const collapsing = (open: boolean, settings: boolean) => {
   return settings ? "offcanvas" : "icon";
 };
 
-const sidebarProjects = (reads: {
-  readonly fleet: Query.Result<typeof GetFleet>;
-  readonly projects: Query.Result<typeof ListProjects>;
-  readonly access: Query.Result<typeof CheckAccess>;
-  readonly pins: Query.Result<typeof ListPins>;
-}) => {
+const sidebarProjects = (
+  reads: {
+    readonly fleet: Query.Result<typeof GetFleet>;
+    readonly projects: Query.Result<typeof ListProjects>;
+    readonly access: Query.Result<typeof CheckAccess>;
+  },
+  pins: ReadonlyArray<Ids.ProjectId>,
+) => {
   const fleet = retainedQueryValue(reads.fleet);
   const decisions = decisionsOf(reads.access);
   const listed = retainedQueryValue(reads.projects)?.projects;
@@ -290,7 +286,6 @@ const sidebarProjects = (reads: {
       canCreate: decisions?.[1 + i * 2]?.status === "allow",
       canCustomize: decisions?.[2 + i * 2]?.status === "allow",
     }));
-  const pins = retainedQueryValue(reads.pins)?.projects ?? [];
   return {
     canCreateProject: fleet?.canCreateProject ?? decisions?.[0]?.status === "allow",
     projects: pinnedFirst(rows ?? [], pins, ({ project }) => project.id),
@@ -303,7 +298,7 @@ const sidebarProjects = (reads: {
 export const Sidebar = Html.component({
   name: "Sidebar",
   props: Schema.Struct({
-    me: Access.Me,
+    me: SessionEndpoints.MeSnapshot,
     orgId: Schema.NullOr(Ids.OrgId),
     route: Route,
     open: Schema.Boolean,
@@ -318,7 +313,6 @@ export const Sidebar = Html.component({
   }),
   message: SidebarMessage,
   queries: {
-    organisations: { query: ListOrganisations, args: () => ({}) },
     projects: {
       query: ListProjects,
       args: ({ props: { orgId, route }, model }) =>
@@ -355,7 +349,6 @@ export const Sidebar = Html.component({
           ? { params: { orgId } }
           : undefined,
     },
-    pins: { query: ListPins, args: () => ({}) },
   },
 }).make({
   init: ($) => ({
@@ -418,12 +411,15 @@ export const Sidebar = Html.component({
     const { me, orgId, route, open, status } = h.props;
     const settings = inSettings(route);
     const collapsed = !open;
-    const organisations = retainedQueryValue(h.queries.organisations)?.organisations ?? null;
-    const organisation = organisations?.find(({ id }) => id === orgId);
-    const { canCreateProject, projects, pins, empty, failed } = sidebarProjects(h.queries);
+    const { organisations } = me;
+    const organisation = organisations.find(({ id }) => id === orgId);
+    const { canCreateProject, projects, pins, empty, failed } = sidebarProjects(
+      h.queries,
+      me.pins.projects,
+    );
     const { username } = me.person;
 
-    const name = organisation?.name ?? missingName(h.queries.organisations);
+    const name = organisation?.name ?? "No organisation";
 
     const app = [
       h.div
@@ -438,7 +434,7 @@ export const Sidebar = Html.component({
             top: true,
             label: `Switch organisation, ${name}`,
             entries: organisationEntries(
-              organisations ?? [],
+              organisations,
               orgId,
               me.viewing === null && me.node.includes("node.orgs"),
             ),

@@ -1,4 +1,4 @@
-import { Access, Backups, Catalog, Ids, Runtime } from "@alloco/contract";
+import { Access, Backups, Catalog, Ids, Runtime, SessionEndpoints } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -11,6 +11,7 @@ import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
+import { testMe } from "../account/shared/TestAccount.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
 import { followsEvents, PanelLive, PanelTest, pass } from "../api/TestPanel.ts";
 import { accessLayer } from "../operations/accessChecks.ts";
@@ -388,9 +389,9 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
     Effect.gen(function* () {
       const node = yield* signedIn;
       yield* node.answer(
-        "GET /v1/orgs",
-        json(Access.OrganisationList, {
-          cursor: "boot:1",
+        "GET /v1/me",
+        json(SessionEndpoints.MeSnapshot, {
+          ...testMe(),
           organisations: [
             {
               id: ORG,

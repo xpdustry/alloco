@@ -4,8 +4,8 @@ import * as Str from "effect/String";
 import type { Component, Query } from "effect/ui";
 
 import { checkHostname, isInZone } from "../account/shared/hostnames.ts";
-import type { ListOrganisations } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import type { GetMe } from "../api/session.ts";
 import { type ListIntegrations } from "../api/sharedQueries.ts";
 import type { SelectOption } from "../ui/SelectField.ts";
 
@@ -20,7 +20,7 @@ const covers = ({ kind, hasCredential, address }: Gateway.Integration, hostname:
 
 export const panelZonesOf = (
   hostname: string,
-  organisations: Query.Result<typeof ListOrganisations>,
+  organisations: Query.Result<typeof GetMe>,
   lists: Component.KeyedResults<typeof ListIntegrations>,
 ): PanelZones => {
   const listed = retainedQueryValue(organisations)?.organisations ?? null;

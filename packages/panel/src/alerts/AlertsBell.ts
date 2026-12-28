@@ -1,13 +1,17 @@
 import { Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
+import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Popover } from "effect/ui/kit";
 
+import { GetFleet } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
+import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { Navigation } from "../navigation/Navigation.ts";
+import { placeQueries, placesOf } from "../operations/placeChoices.ts";
 import { buttonLook, PlainButton, ROUND } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
@@ -15,9 +19,9 @@ import { Dialog } from "../ui/Dialog.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER } from "../ui/InfoPopover.ts";
 import { Viewport } from "../ui/Viewport.ts";
+import { notificationsQuery } from "./alertsApi.ts";
 import { FaultList } from "./FaultList.ts";
-import { faultSummaryOf } from "./faultSummary.ts";
-import { orgFaultQueries, orgFaultsOf } from "./orgFaults.ts";
+import { alertFault, operationFault, urgentKeyOf } from "./faultSummary.ts";
 
 const AlertsBellMessage = UiSchema.TaggedEnum({
   RequestedOpen: { open: Schema.Boolean },
@@ -47,7 +51,14 @@ export const AlertsBell = Html.component({
   }),
   message: AlertsBellMessage,
   reads: { viewport: Viewport },
-  queries: orgFaultQueries,
+  queries: {
+    ...placeQueries,
+    fleets: {
+      queryMany: GetFleet,
+      args: ({ props, model }) => (model.shown ? [{ params: { orgId: props.orgId } }] : []),
+    },
+    notifications: notificationsQuery,
+  },
 }).make({
   init: () => ({ open: false, shown: false, opened: [] }),
   update: {
@@ -70,9 +81,19 @@ export const AlertsBell = Html.component({
           ),
         ]
       : [],
-  view: (h, { open, opened }) => {
-    const { faults, places, pending, failure } = orgFaultsOf(h.queries);
-    const { unseen, urgentKey } = faultSummaryOf(faults);
+  view: (h, { open, opened, shown }) => {
+    const read = h.queries.notifications;
+    const notifications = retainedQueryValue(read);
+    const unseen = notifications?.unseen ?? 0;
+    const urgentKey = notifications === null ? "" : urgentKeyOf(notifications);
+    const places = placesOf(h.queries);
+    const faults =
+      shown && notifications !== null
+        ? [
+            ...notifications.alerts.map((alert) => alertFault(alert, places)),
+            ...notifications.operations.map((operation) => operationFault(operation, places)),
+          ]
+        : [];
     const label =
       unseen === 0 ? "Notifications" : `${unseen} active notification${unseen === 1 ? "" : "s"}`;
     const phone = h.reads.viewport.shell === "phone";
@@ -108,19 +129,19 @@ export const AlertsBell = Html.component({
             ),
     ];
     const list = [
-      failure === null
-        ? null
-        : h.div
+      AsyncResult.isFailure(read)
+        ? h.div
             .key("failure")
             .class("m-3")
             .children(
               ProblemBanner(h, {
                 raised: false,
-                title: "Could not load all notifications",
-                error: failure,
+                title: "Could not load notifications",
+                error: read.cause,
                 retry: { onPress: AlertsBellMessage.ClickedRetry(), pending: false },
               }),
-            ),
+            )
+        : null,
       faults.length > 0
         ? FaultList(h, {
             faults,
@@ -128,9 +149,9 @@ export const AlertsBell = Html.component({
             opened,
             onToggle: (key, next) => AlertsBellMessage.ToggledFault({ key, open: next }),
           })
-        : pending
+        : AsyncResult.isInitial(read)
           ? h.div.key("pending").class("grid place-items-center p-6").children(Spinner(h))
-          : failure === null
+          : AsyncResult.isSuccess(read)
             ? h.div
                 .key("clear")
                 .class("flex items-center gap-2.5 px-3 py-3.5")

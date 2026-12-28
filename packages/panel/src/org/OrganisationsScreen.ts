@@ -9,9 +9,9 @@ import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
 import { BUDGET_FIELDS, budgetText } from "../account/shared/budgetDraft.ts";
 import { ReadState } from "../account/shared/ReadState.ts";
 import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { ListOrganisations } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess, GetOrganisationUsage } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
@@ -107,7 +107,7 @@ const OrganisationsScreenNoDeps = Html.component({
   message: Message,
   reads: { viewport: Viewport },
   queries: {
-    organisations: { query: ListOrganisations, args: () => ({}) },
+    organisations: { query: GetMe, args: () => ({}) },
     gates: {
       query: CheckAccess,
       args: ({ queries }) => ({

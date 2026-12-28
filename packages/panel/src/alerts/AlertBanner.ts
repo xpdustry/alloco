@@ -7,7 +7,7 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { Asked, ask, ShellDialogs } from "../shell/ShellDialogs.ts";
 import { Button } from "../ui/Button.ts";
 import { Icon } from "../ui/Icons.ts";
-import { GetNotifications } from "./alertsApi.ts";
+import { notificationsQuery } from "./alertsApi.ts";
 
 const Message = UiSchema.TaggedEnum({
   ClickedLater: { id: Ids.AlertId },
@@ -16,9 +16,10 @@ const Message = UiSchema.TaggedEnum({
 
 export const AlertBanner = Html.component({
   name: "AlertBanner",
+  props: Schema.Struct({ orgId: Schema.NullOr(Ids.OrgId) }),
   model: Schema.Struct({ dismissed: Schema.NullOr(Ids.AlertId) }),
   message: Message,
-  queries: { notifications: { query: GetNotifications, args: () => ({}) } },
+  queries: { notifications: notificationsQuery },
 }).make({
   init: () => ({ dismissed: null }),
   update: {

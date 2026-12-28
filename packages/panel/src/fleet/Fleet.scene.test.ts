@@ -1,11 +1,11 @@
-import { Access, Ids } from "@alloco/contract";
+import type { Ids } from "@alloco/contract";
 import { describe, it } from "@effect/vitest";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpApiClientError } from "effect/http-api";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
+import { testMe, testOrg as org } from "../account/shared/TestAccount.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { ReadChoice } from "../browser/localChoices.ts";
 import { FilterKeys } from "../ui/FilterField.ts";
@@ -14,27 +14,20 @@ import { FleetNoDeps } from "./Fleet.ts";
 
 const cursor = "boot:1";
 
-const org = Access.Organisation.make({
-  id: Ids.OrgId.make("org_3rjwbb"),
-  name: "Xpdustry",
-  budget: { cpuMillis: null, memoryMiB: null, diskMiB: null },
-  recipePolicy: { recipesOnly: false, allowedRecipeIds: null },
-  portRanges: [],
-  revision: 1,
-  createdAt: DateTime.makeUnsafe("2026-12-01T12:00:00Z"),
-});
-
 const unreachable = HttpApiClientError.HttpApiClientError.make({ kind: "TransportError" });
 
 const fleetOf = (orgId: Ids.OrgId | null) =>
-  Effect.map(HtmlScene.make(FleetNoDeps, { orgId, waiting: false }), (scene) => {
-    scene
-      .shared(Viewport, { shell: "desktop", keyboard: false })
-      .loaded("orgs", { cursor, organisations: [org] })
-      .loaded("pins", { cursor, projects: [], files: [] })
-      .resolve(ReadChoice, null);
-    return scene;
-  });
+  Effect.map(
+    HtmlScene.make(FleetNoDeps, {
+      orgId,
+      waiting: false,
+      me: { ...testMe(), organisations: orgId === null ? [] : [org] },
+    }),
+    (scene) => {
+      scene.shared(Viewport, { shell: "desktop", keyboard: false }).resolve(ReadChoice, null);
+      return scene;
+    },
+  );
 
 const loading = Locator.text("Loading servers…");
 

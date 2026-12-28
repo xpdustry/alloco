@@ -1,13 +1,12 @@
-import { Ids } from "@alloco/contract";
+import { Ids, SessionEndpoints } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command, Component, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ListPins } from "../account/shared/accountOrgNodeApi.ts";
 import { AlertsBell } from "../alerts/AlertsBell.ts";
 import { pinnedFirst } from "../api/pinnedPlaces.ts";
-import { GetFleet, ListOrganisations } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { KeepChoice, ReadChoice } from "../browser/localChoices.ts";
@@ -51,15 +50,8 @@ const FleetMessage = UiSchema.TaggedEnum({
 });
 type FleetMessage = typeof FleetMessage.Type;
 
-const summariesOf = (queries: {
-  readonly fleet: Query.Result<typeof GetFleet>;
-  readonly pins: Query.Result<typeof ListPins>;
-}) =>
-  pinnedFirst(
-    retainedQueryValue(queries.fleet)?.projects ?? [],
-    retainedQueryValue(queries.pins)?.projects ?? [],
-    ({ project }) => project.id,
-  );
+const summariesOf = (read: Query.Result<typeof GetFleet>, pins: ReadonlyArray<Ids.ProjectId>) =>
+  pinnedFirst(retainedQueryValue(read)?.projects ?? [], pins, ({ project }) => project.id);
 
 const NoOrganisation = <M>(h: Html.H<M>) =>
   EmptyState(h, {
@@ -214,33 +206,15 @@ const ServerCounts = (h: H, summaries: ReadonlyArray<Summary> | null) => {
   );
 };
 
-const OrganisationsFailed = (
-  h: H,
-  { cause, waiting }: Pick<AsyncResult.Failure<unknown, unknown>, "cause" | "waiting">,
-) =>
-  ProblemBanner(h, {
-    title: "Could not load your organisations",
-    error: cause,
-    retry: { onPress: FleetMessage.ClickedRetry(), pending: waiting },
-  });
-
-type OrgsRead = AsyncResult.AsyncResult<unknown, unknown>;
-
-const NoOrgFleet = (h: H, shell: ShellKind, orgs: OrgsRead, waiting: boolean) => {
+const NoOrgFleet = (h: H, shell: ShellKind, waiting: boolean) => {
   const phone = shell === "phone";
-  const loading = phone ? PhoneCounts(h, null) : ["Loading servers…"];
-  const content = () => {
-    if (AsyncResult.isFailure(orgs)) return OrganisationsFailed(h, orgs);
-    if (!waiting) return NoOrganisation(h);
-    return phone ? FleetPlaceholder(h) : null;
-  };
   return Page(h, {
     shell,
     title: waiting && phone ? undefined : "Fleet",
     printed: true,
     artwork: undefined,
-    meta: waiting ? loading : [],
-    children: [content()],
+    meta: waiting ? (phone ? PhoneCounts(h, null) : ["Loading servers…"]) : [],
+    children: [waiting ? (phone ? FleetPlaceholder(h) : null) : NoOrganisation(h)],
   });
 };
 
@@ -310,13 +284,15 @@ const Projects = (h: H, { model, read, summaries, entries, phone }: Section) => 
 
 export const FleetNoDeps = Html.component({
   name: "Fleet",
-  props: Schema.Struct({ orgId: Schema.NullOr(Ids.OrgId), waiting: Schema.Boolean }),
+  props: Schema.Struct({
+    orgId: Schema.NullOr(Ids.OrgId),
+    waiting: Schema.Boolean,
+    me: SessionEndpoints.MeSnapshot,
+  }),
   model: FleetModel,
   message: FleetMessage,
   reads: { viewport: Viewport },
   queries: {
-    orgs: { query: ListOrganisations, args: () => ({}) },
-    pins: { query: ListPins, args: () => ({}) },
     fleet: {
       query: GetFleet,
       args: ({ props }) => (props.orgId === null ? undefined : { params: { orgId: props.orgId } }),
@@ -345,7 +321,11 @@ export const FleetNoDeps = Html.component({
     PressedEnter: ($) => {
       const needle = $.model.search.trim().toLowerCase();
       const { orgId } = $.props;
-      const [first] = narrow(summariesOf($.queries), needle, $.model.state);
+      const [first] = narrow(
+        summariesOf($.queries.fleet, $.props.me.pins.projects),
+        needle,
+        $.model.state,
+      );
       if (needle === "" || first === undefined) return $.model;
       const unit = first.only?.[0];
       const to =
@@ -369,17 +349,17 @@ export const FleetNoDeps = Html.component({
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
-    const { orgId, waiting } = h.props;
+    const { orgId, waiting, me } = h.props;
     const { shell } = h.reads.viewport;
     const phone = shell === "phone";
-    const { orgs, fleet: read } = h.queries;
-    if (orgId === null) return NoOrgFleet(h, shell, orgs, waiting);
-    const name = retainedQueryValue(orgs)?.organisations.find(({ id }) => id === orgId)?.name;
+    const { fleet: read } = h.queries;
+    if (orgId === null) return NoOrgFleet(h, shell, waiting);
+    const name = me.organisations.find(({ id }) => id === orgId)?.name;
     const fleet = retainedQueryValue(read);
     const failed = AsyncResult.isFailure(read);
-    const summaries = summariesOf(h.queries);
+    const pins = me.pins.projects;
+    const summaries = summariesOf(read, pins);
     const needle = model.search.trim().toLowerCase();
-    const pins = retainedQueryValue(h.queries.pins)?.projects ?? [];
     const entries = narrow(summaries, needle, model.state).map((shown): ProjectOptions => ({
       shown,
       orgId,

@@ -1,4 +1,4 @@
-import { Access } from "@alloco/contract";
+import { SessionEndpoints } from "@alloco/contract";
 import { assert, it, onTestFinished, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -31,7 +31,7 @@ const stubBrowser = () => {
 
 const visit = Effect.fn("visit")(function* (events: string) {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/me", bodyOf(Access.Me, testMe()));
+  yield* node.answer("GET /v1/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
   yield* node.answer("GET /v1/events", Effect.succeed({ status: 200, body: resetOf(events) }));
   const said: Array<string | undefined> = [];
   const { posted } = yield* Notices;

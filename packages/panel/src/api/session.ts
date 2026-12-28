@@ -18,9 +18,13 @@ export class GetMe extends UiHttpApi.QueryService<GetMe>()("panel/GetMe", {
   refetchInterval: () => (isBetweenEyes() ? "2 seconds" : undefined),
 }) {
   static readonly layerLive = tracked(GetMe, {
-    shape: "one",
-    topics: [],
-    ids: ({ person }) => [person.id],
+    shape: "list",
+    topics: ["organisation", "pins"],
+    ids: ({ person, organisations, pins }) => [
+      person.id,
+      ...organisations.map(({ id }) => id),
+      ...pins.projects,
+    ],
     cursor: ({ cursor }) => cursor,
   }).pipe(Layer.provide(GetMe.layer));
 }

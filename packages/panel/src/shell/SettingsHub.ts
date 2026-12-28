@@ -1,14 +1,11 @@
-import { Access, Ids } from "@alloco/contract";
+import { Ids, SessionEndpoints } from "@alloco/contract";
 import * as Effect from "effect/Effect";
-import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Component, Subscription, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { ListOrganisations } from "../api/queries.ts";
-import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { SignOut } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
 import { Install, InstallApp, InstallWay } from "../browser/installApp.ts";
@@ -60,7 +57,7 @@ const Tile = <M, const C extends View.Children<M>>(h: Html.H<M>, children: C) =>
 const SettingsHubNoDeps = Html.component({
   name: "SettingsHub",
   props: Schema.Struct({
-    me: Access.Me,
+    me: SessionEndpoints.MeSnapshot,
     orgId: Schema.NullOr(Ids.OrgId),
     status: ShellStatus,
   }),
@@ -71,7 +68,6 @@ const SettingsHubNoDeps = Html.component({
   }),
   message: HubMessage,
   queries: {
-    organisations: { query: ListOrganisations, args: () => ({}) },
     access: {
       query: CheckAccess,
       args: ({ props: { me, orgId } }) => ({
@@ -133,21 +129,20 @@ const SettingsHubNoDeps = Html.component({
   ],
   view: (h, { install, theme, leaving }) => {
     const { me, orgId, status } = h.props;
-    const organisations = retainedQueryValue(h.queries.organisations)?.organisations ?? null;
-    const organisation = organisations?.find(({ id }) => id === orgId) ?? null;
+    const { organisations } = me;
+    const organisation = organisations.find(({ id }) => id === orgId) ?? null;
     const canCreate = decisionsOf(h.queries.access)?.at(-1)?.status === "allow";
     const every = settingsGroups(me, orgId);
     const open = openGroups(every, h.queries.access);
-    const finding = organisations === null && !AsyncResult.isFailure(h.queries.organisations);
     /** Only the organisation's rows wait. The rest shows, but takes no taps: fewer rows would move it. */
-    const pending = finding || open === null;
+    const pending = open === null;
     const groups = pending ? every.filter(({ scope }) => scope !== "org") : open;
     const names = {
       org: organisation?.name ?? null,
       node: status.node,
       you: me.person.username,
     } as const;
-    const name = organisation?.name ?? (organisations === null ? "Loading…" : "No organisation");
+    const name = organisation?.name ?? "No organisation";
     const themeRow = h.li.key("theme").children(
       Menu(h, {
         key: "theme",
@@ -203,7 +198,7 @@ const SettingsHubNoDeps = Html.component({
       meta: [me.person.username],
       children: [
         h.div.class("mx-auto flex w-full max-w-184 flex-col gap-6").children(
-          organisations?.length === 0 && !canCreate
+          organisations.length === 0 && !canCreate
             ? null
             : Menu(h, {
                 key: "organisations",
@@ -211,7 +206,7 @@ const SettingsHubNoDeps = Html.component({
                   label: `Switch organisation, ${name}`,
                   look: cn(ROW, CARD),
                   sideOffset: 6,
-                  entries: organisationEntries(organisations ?? [], orgId, canCreate),
+                  entries: organisationEntries(organisations, orgId, canCreate),
                 },
                 onEmit: { Picked: ({ value }) => HubMessage.PickedOrganisation({ value }) },
                 slots: {
