@@ -146,6 +146,14 @@ const NoProjectMatch = (h: H, { state }: FleetModel) =>
   );
 
 const Toolbar = (h: H, { state, layout }: FleetModel, phone: boolean) => [
+  phone
+    ? null
+    : ViewPicker(h, {
+        label: "Project view",
+        views: Layout.literals,
+        value: layout,
+        onPick: (next) => FleetMessage.PickedLayout({ layout: next }),
+      }),
   StateMenu(h, {
     state,
     iconOnly: phone,
@@ -159,14 +167,6 @@ const Toolbar = (h: H, { state, layout }: FleetModel, phone: boolean) => [
         onPress: FleetMessage.ClickedClear(),
         children: [Icon(h, "close"), "Clear"],
       }).onMount(FocusOnClick({ target: "h2[tabindex]" })),
-  phone
-    ? null
-    : ViewPicker(h, {
-        label: "Project view",
-        views: Layout.literals,
-        value: layout,
-        onPick: (next) => FleetMessage.PickedLayout({ layout: next }),
-      }),
 ];
 
 const Entries = (h: H, entries: ReadonlyArray<ProjectOptions>, layout: FleetModel["layout"]) =>
