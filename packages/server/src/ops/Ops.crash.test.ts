@@ -8,6 +8,7 @@ import * as TestStore from "#store/TestStore.ts";
 
 import * as Locks from "./Locks.ts";
 import { StepFailed } from "./OperationErrors.ts";
+import { recoveryOf } from "./OperationLifecycle.ts";
 import * as TestCrash from "./TestCrash.ts";
 import { TestOperationRunner as OperationRunner } from "./TestOperationRunner.ts";
 import { held, onNode, operation, registry, scene, stepStates, submit } from "./TestOps.ts";
@@ -85,7 +86,16 @@ const sweep = (dieAt: number | undefined) =>
             assert.deepStrictEqual(afterCrash, [Locks.unitLock(paper)], where);
             if (!discarded) yield* drive(admin, id);
             const blocked = yield* operation(id);
-            assert.strictEqual(blocked.state, "needs_attention", where);
+            const resumed = blocked.state === "running";
+            assert.deepStrictEqual(
+              blocked.phase,
+              {
+                _tag: resumed ? "ending" : "blocked",
+                failed: false,
+              },
+              where,
+            );
+            assert.deepStrictEqual(recoveryOf(blocked), resumed ? [] : ["abandon"], where);
             assert.deepStrictEqual(stepStates(blocked), ["done", "cancelled"], where);
             assert.isTrue(discarded, where);
             const afterCleanupFailure = yield* held;

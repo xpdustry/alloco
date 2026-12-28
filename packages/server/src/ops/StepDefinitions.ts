@@ -15,7 +15,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql";
 
-import type { CommitFailure } from "#store/Commit.ts";
+import type { CommitFailure, CommitOutcome } from "#store/Commit.ts";
 import type { ReadDb } from "#store/ReadDb.ts";
 import type { WithoutSqlError } from "#store/StoreErrors.ts";
 import type { Tx } from "#store/WriteSql.ts";
@@ -70,9 +70,7 @@ export interface StepError {
   readonly message: string;
 }
 
-export interface Committed<A, S = never> {
-  readonly result: A;
-  readonly events?: ReadonlyArray<Events.EventDraft> | undefined;
+export interface Committed<A, S = never> extends CommitOutcome<A> {
   /** Durable step progress written in the same SQLite transaction as the domain commit. */
   readonly checkpoint?: S | undefined;
   /** Lets go of every lock of the operation in the same commit, and wakes the servers it held. */
@@ -331,13 +329,18 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
   const stepIdx = step.idx;
   const current = yield* Ref.make(step.checkpoint);
 
+  const save = Effect.fnUntraced(function* <A>(
+    committed: Committed<A>,
+    change: (checkpoint: Journal.StepCheckpoint) => Journal.StepCheckpoint,
+  ) {
+    const existing = yield* Ref.get(current);
+    const next = change(existing);
+    yield* Journal.writeCheckpoint(operationId, stepIdx, next);
+    return { ...committed, hotUpdates: [Ref.set(current, next), ...(committed.hotUpdates ?? [])] };
+  });
+
   const record = (change: (checkpoint: Journal.StepCheckpoint) => Journal.StepCheckpoint) =>
-    Effect.flatMap(Ref.get(current), (checkpoint) => {
-      const next = change(checkpoint);
-      return commit(
-        Journal.writeCheckpoint(operationId, stepIdx, next).pipe(Effect.as({ result: undefined })),
-      ).pipe(Effect.andThen(Ref.set(current, next)));
-    });
+    commit(save({ result: undefined }, change));
 
   const recordWorker = (worker: WorkerCheckpoint) =>
     record((checkpoint) => ({ ...checkpoint, worker }));
@@ -396,17 +399,13 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
   });
 
   const commitState: StepCommit<unknown> = (body) =>
-    Effect.flatMap(Ref.get(current), (existing) => {
-      let saved: Journal.StepCheckpoint | undefined = undefined;
-      return commit(
-        Effect.flatMap(body, ({ checkpoint, ...committed }) => {
-          if (checkpoint === undefined) return Effect.succeed(committed);
-          const next: Journal.StepCheckpoint = { ...existing, state: checkpoint };
-          saved = next;
-          return Effect.as(Journal.writeCheckpoint(operationId, stepIdx, next), committed);
-        }),
-      ).pipe(Effect.tap(() => (saved === undefined ? Effect.void : Ref.set(current, saved))));
-    });
+    commit(
+      Effect.gen(function* () {
+        const { checkpoint, ...committed } = yield* body;
+        if (checkpoint === undefined) return committed;
+        return yield* save(committed, (existing) => ({ ...existing, state: checkpoint }));
+      }),
+    );
 
   const context: StepContext = {
     operationId,

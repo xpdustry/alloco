@@ -7,8 +7,9 @@ import * as Schema from "effect/Schema";
 import type { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import { unitLock } from "./Locks.ts";
+import { ownerOf, unitLock } from "./Locks.ts";
 import { OperationBusy } from "./OperationErrors.ts";
 
 const HolderRow = Schema.Struct({ id: Ids.OperationId });
@@ -18,14 +19,6 @@ const RestoredRow = Schema.Struct({
   revision: Schema.Int,
   scope: Events.EventScope,
 });
-
-const lockerOf = (unitId: Ids.UnitId) =>
-  ReadSql.use((sql) =>
-    sql`SELECT operation_id AS id FROM operation_lock WHERE resource_key = ${unitLock(unitId)}`.pipe(
-      Rows.all(HolderRow),
-      Effect.map((rows) => rows[0]?.id ?? null),
-    ),
-  );
 
 class OperationUnitHold {
   readonly #unitId: Ids.UnitId;
@@ -47,7 +40,7 @@ class OperationUnitHold {
 export type { OperationUnitHold };
 
 const verifyUnit = (operationId: Ids.OperationId, unitId: Ids.UnitId) =>
-  Effect.flatMap(lockerOf(unitId), (owner) =>
+  Effect.flatMap(ownerOf(unitLock(unitId)), (owner) =>
     owner === operationId
       ? Effect.void
       : Effect.fail(
@@ -100,7 +93,7 @@ export const unitsOf = (operationId: Ids.OperationId) =>
   );
 
 /** A volume names the restore that holds it, so taking and letting go of its lock changes it. */
-export const restoredVolumes = (operationId: Ids.OperationId, now: number) =>
+const restoredVolumes = (operationId: Ids.OperationId, now: number) =>
   ReadSql.use((sql) =>
     sql`
       SELECT v.id, v.revision, o.scope FROM operation o
@@ -116,3 +109,16 @@ export const restoredVolumes = (operationId: Ids.OperationId, now: number) =>
       ),
     ),
   );
+
+export const changes = Effect.fnUntraced(function* (operationId: Ids.OperationId, now: number) {
+  const units = yield* unitsOf(operationId);
+  const events = yield* restoredVolumes(operationId, now);
+  return { units, events };
+});
+
+export const release = Effect.fnUntraced(function* (operationId: Ids.OperationId, now: number) {
+  const sql = yield* WriteSql;
+  const changed = yield* changes(operationId, now);
+  yield* sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`;
+  return changed;
+});

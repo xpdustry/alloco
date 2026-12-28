@@ -12,6 +12,8 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import type * as Lifecycle from "./OperationLifecycle.ts";
+
 /** Shared-volume writer quiesced by a step and the target state cleanup restores it to. */
 export const WriterState = Schema.Struct({
   writer: Ids.UnitId,
@@ -59,7 +61,7 @@ const OperationRow = Schema.Struct({
   scope: Events.EventScope,
   volume_id: Schema.NullOr(Ids.VolumeId),
   input_json: EnvelopeJson,
-  abandon_requested_at: Schema.NullOr(Schema.Int),
+  resolution: Schema.NullOr(Schema.Literals(["abandoning", "failed", "cancelled"])),
   error: Schema.NullOr(Schema.String),
   created_at: Schema.Int,
   finished_at: Schema.NullOr(Schema.Int),
@@ -90,7 +92,7 @@ export interface StepRecord {
 }
 
 export interface OperationRecord {
-  readonly abandoning: boolean;
+  readonly phase: Lifecycle.State;
   readonly id: Ids.OperationId;
   readonly kind: string;
   readonly actor: Access.Actor;
@@ -105,6 +107,13 @@ export interface OperationRecord {
   readonly finishedAt: number | null;
   readonly steps: ReadonlyArray<StepRecord>;
 }
+
+const phaseOf = ({ state, resolution }: typeof OperationRow.Type): Lifecycle.State => {
+  if (resolution === "abandoning") return { _tag: "abandoning" };
+  if (resolution !== null)
+    return { _tag: state === "running" ? "ending" : "blocked", failed: resolution === "failed" };
+  return { _tag: state === "needs_attention" ? "attention" : state };
+};
 
 const toStep = (row: typeof StepRow.Type): StepRecord => ({
   idx: row.idx,
@@ -123,7 +132,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
 ) {
   const sql = yield* ReadSql;
   const found = yield* sql`
-    SELECT id, kind, actor, state, scope, volume_id, input_json, abandon_requested_at, error, created_at, finished_at
+    SELECT id, kind, actor, state, scope, volume_id, input_json, resolution, error, created_at, finished_at
     FROM operation WHERE id = ${operationId}
   `.pipe(Rows.oneOption(OperationRow));
   if (Option.isNone(found)) return Option.none<OperationRecord>();
@@ -140,7 +149,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
     state: row.state,
     scope: row.scope,
     volumeId: row.volume_id,
-    abandoning: row.abandon_requested_at !== null,
+    phase: phaseOf(row),
     input: row.input_json.input,
     requiredChecks: Arr.map(row.input_json.requiredChecks ?? [], recorded),
     error: row.error,
@@ -202,6 +211,7 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
     VALUES (${operation.id}, ${operation.kind}, ${operation.actor}, 'running', ${operation.scope}, ${refs.volumeId ?? null}, ${refs.sourceBackupId ?? null},
       ${refs.requestKey ?? null}, ${envelope}, ${operation.now})
   `;
+  yield* record(operation.id, "Submitted", "running", operation.now);
   yield* Effect.forEach(
     operation.steps,
     (step, idx) =>
@@ -216,30 +226,8 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
   );
 });
 
-export const requestAbandon = (id: Ids.OperationId, now: number) =>
-  WriteSql.use(
-    (sql) => sql`
-    UPDATE operation SET abandon_requested_at = ${now} WHERE id = ${id}
-  `,
-  ).pipe(Effect.asVoid);
-
 const isFinal = (state: Events.OperationState | Events.StepState) =>
   state === "done" || state === "failed" || state === "cancelled";
-
-/** Updates operation state only while `finished_at IS NULL` so terminal states cannot be reopened. */
-export const setOperationState = (
-  operationId: Ids.OperationId,
-  state: Events.OperationState,
-  error: string | null,
-  now: number,
-) =>
-  WriteSql.use(
-    (sql) => sql`
-      UPDATE operation
-      SET state = ${state}, error = ${error}, abandon_requested_at = NULL, finished_at = ${isFinal(state) ? now : null}
-      WHERE id = ${operationId} AND finished_at IS NULL
-    `,
-  ).pipe(Effect.asVoid);
 
 export const markStepRunning = (operationId: Ids.OperationId, idx: number, now: number) =>
   WriteSql.use(
@@ -285,13 +273,71 @@ export const markStepFailed = Effect.fn("Journal.markStepFailed")(function* (
   `;
 });
 
-export const cancelOpenSteps = (operationId: Ids.OperationId, now: number) =>
+const cancelOpenSteps = (operationId: Ids.OperationId, now: number) =>
   WriteSql.use(
     (sql) => sql`
       UPDATE operation_step SET state = 'cancelled', finished_at = ${now}
       WHERE operation_id = ${operationId} AND state NOT IN ('done', 'failed')
     `,
   ).pipe(Effect.asVoid);
+
+const storedState: Readonly<Record<Lifecycle.State["_tag"], Events.OperationState>> = {
+  running: "running",
+  attention: "needs_attention",
+  abandoning: "running",
+  ending: "running",
+  blocked: "needs_attention",
+  done: "done",
+  failed: "failed",
+  cancelled: "cancelled",
+};
+
+const resolutionOf = (phase: Lifecycle.State) => {
+  if (phase._tag === "abandoning") return "abandoning";
+  if (phase._tag === "blocked" || phase._tag === "ending")
+    return phase.failed ? "failed" : "cancelled";
+  return null;
+};
+
+const record = (
+  id: Ids.OperationId,
+  event: Lifecycle.Event["_tag"] | "Submitted",
+  phase: Lifecycle.State["_tag"],
+  now: number,
+) =>
+  WriteSql.use(
+    (sql) => sql`INSERT INTO operation_transition (operation_id, at, event, phase)
+    VALUES (${id}, ${now}, ${event}, ${phase})`,
+  ).pipe(Effect.asVoid);
+
+export const enter = Effect.fnUntraced(function* (
+  current: OperationRecord,
+  move: { readonly next: Lifecycle.State; readonly event: Lifecycle.Event["_tag"] },
+  now: number,
+  error?: string | null,
+) {
+  const { id } = current;
+  const { next, event } = move;
+  const state = storedState[next._tag];
+  if (state === "failed" || state === "cancelled") yield* cancelOpenSteps(id, now);
+  if (current.phase._tag !== next._tag || error !== undefined) {
+    const sql = yield* WriteSql;
+    const message =
+      event === "Resume" || event === "WorkersStopped" || event === "Abandon"
+        ? current.error
+        : (error ?? null);
+    const changed = yield* sql`
+      UPDATE operation
+      SET state = ${state}, error = ${message},
+          resolution = ${resolutionOf(next)}, finished_at = ${isFinal(state) ? now : null}
+      WHERE id = ${id} AND finished_at IS NULL AND state = ${current.state}
+        AND resolution IS ${resolutionOf(current.phase)}
+      RETURNING id
+    `;
+    if (changed.length !== 1) return yield* Effect.die(`operation ${id} changed during ${event}`);
+  }
+  yield* record(id, event, next._tag, now);
+});
 
 export const writeCheckpoint = Effect.fn("Journal.writeCheckpoint")(function* (
   operationId: Ids.OperationId,

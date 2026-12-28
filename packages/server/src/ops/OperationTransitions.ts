@@ -13,7 +13,7 @@ import * as Schema from "effect/Schema";
 
 import { type CommitBody, CommitCoordinator } from "#store/Commit.ts";
 import { StoreFull, NotFound } from "#store/StoreErrors.ts";
-import { type Tx, WriteSql } from "#store/WriteSql.ts";
+import type { Tx } from "#store/WriteSql.ts";
 
 import * as Holds from "./Holds.ts";
 import * as Journal from "./Journal.ts";
@@ -39,20 +39,6 @@ const isStoreFull = Schema.is(StoreFull);
 
 export const notFound = (operationId: Ids.OperationId) => () =>
   NotFound.make({ resource: operationId });
-
-export const stateDone = (operationId: Ids.OperationId, now: number) =>
-  Journal.setOperationState(operationId, "done", null, now);
-
-interface Ending {
-  readonly state: "cancelled" | "failed";
-  readonly error: string | null;
-}
-
-export const stateEnded = (operationId: Ids.OperationId, ending: Ending, now: number) =>
-  Effect.andThen(
-    Journal.cancelOpenSteps(operationId, now),
-    Journal.setOperationState(operationId, ending.state, ending.error, now),
-  );
 
 export const failureOf = (operation: Journal.OperationRecord): Option.Option<string> =>
   Option.map(
@@ -116,15 +102,15 @@ export const makeOperationTransitions = Effect.gen(function* () {
   const announceHolds = (units: ReadonlyArray<Ids.UnitId>) =>
     units.length === 0 ? Effect.void : Effect.asVoid(PubSub.publishAll(holdChanged, units));
 
-  const unitsHeldBy = (operationId: Ids.OperationId) =>
-    Holds.unitsOf(operationId).pipe(Effect.orElseSucceed((): ReadonlyArray<Ids.UnitId> => []));
+  const notifyHeld = (operationId: Ids.OperationId) =>
+    Effect.map(Holds.unitsOf(operationId), (units) => ({
+      woken: announceHolds(units),
+      events: [],
+    }));
 
   /** The only way to let go of an operation's locks: it answers the wake of the servers they held. */
   const releaseLocks = Effect.fnUntraced(function* (operationId: Ids.OperationId, now: number) {
-    const sql = yield* WriteSql;
-    const units = yield* Holds.unitsOf(operationId);
-    const events = yield* Holds.restoredVolumes(operationId, now);
-    yield* sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`;
+    const { units, events } = yield* Holds.release(operationId, now);
     return { woken: announceHolds(units), events };
   });
 
@@ -148,38 +134,45 @@ export const makeOperationTransitions = Effect.gen(function* () {
             now,
           );
           if (move._tag === "Stayed") return yield* Effect.die(move.reason);
+          yield* Journal.enter(operation, move, now);
           const { woken, events } = yield* releaseLocks(operationId, now);
           return {
             ...committed,
             events: [...(committed.events ?? []), ...events],
-            hotUpdates: [woken],
+            hotUpdates: [...(committed.hotUpdates ?? []), woken],
           };
         }),
       );
 
   /** Changes the operation's state. One that ends lets go of its locks. */
-  const transition = <E>(
+  const transition = <E = never>(
     operationId: Ids.OperationId,
     event: Lifecycle.Event | ((current: Journal.OperationRecord) => Lifecycle.Event),
-    change: (
-      now: number,
-      next: Lifecycle.State,
-    ) => Effect.Effect<ReadonlyArray<Events.EventDraft> | void, E, Tx>,
+    options: {
+      readonly error?: string | null;
+      readonly write?: (
+        now: number,
+        next: Lifecycle.State,
+      ) => Effect.Effect<ReadonlyArray<Events.EventDraft> | void, E, Tx>;
+    } = {},
   ) =>
     commit(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const held = yield* unitsHeldBy(operationId);
         const current = yield* readOrDie(operationId);
         const signal = typeof event === "function" ? event(current) : event;
         const move = yield* Lifecycle.plan(current, signal, now);
-        if (move._tag === "Stayed") return yield* Effect.die(move.reason);
-        const written = yield* change(now, move.next);
+        if (move._tag === "Stayed") {
+          if (signal._tag === "Resume") return { result: current, events: [] };
+          return yield* Effect.die(move.reason);
+        }
+        yield* Journal.enter(current, move, now, options.error);
+        const written = yield* options.write?.(now, move.next) ?? Effect.void;
         const done = yield* announced(operationId, now);
-        yield* Lifecycle.check(done.result, move.next);
+
         const released =
           done.result.finishedAt === null
-            ? { woken: announceHolds(held), events: [] }
+            ? yield* notifyHeld(operationId)
             : yield* releaseLocks(operationId, now);
         return {
           ...done,
@@ -189,7 +182,7 @@ export const makeOperationTransitions = Effect.gen(function* () {
       }),
     ).pipe(Effect.tap(logStopped), Effect.tap(countEnded));
 
-  return { readOrDie, commitFor, transition, announced, unitsHeldBy, announceHolds, holdChanged };
+  return { readOrDie, commitFor, transition, announced, announceHolds, holdChanged };
 });
 
 export type OperationTransitions = Effect.Success<typeof makeOperationTransitions>;

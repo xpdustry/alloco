@@ -67,6 +67,7 @@ import {
   type Progress,
   UPLOAD_CHUNK_BYTES,
 } from "./UploadChunks.ts";
+import { Landing, phaseOf, completed } from "./UploadLanding.ts";
 
 const UPLOAD_IDLE_MS = 24 * 60 * 60 * 1000;
 
@@ -92,6 +93,7 @@ const UploadRow = Schema.Struct({
   total_bytes: Schema.Int,
   if_match: Schema.NullOr(Schema.String),
   expires_at: Schema.Int,
+  landing: Schema.Literals([0, 1]),
   completed_at: Schema.NullOr(Schema.Int),
 });
 type UploadRow = typeof UploadRow.Type;
@@ -121,7 +123,7 @@ const findUpload = (id: Ids.UploadId, now: number | null) =>
   ReadSql.use((sql) =>
     sql`
       SELECT id, volume_id, unit_id, path, offset_bytes, total_bytes, if_match, expires_at,
-        completed_at
+        landing, completed_at
       FROM upload WHERE id = ${id} AND (${now} IS NULL OR expires_at > ${now})
     `.pipe(Rows.oneOr(UploadRow, () => NotFound.make({ resource: id }))),
   );
@@ -155,7 +157,7 @@ const assembly = Effect.fn("Files.uploadAssembly")(function* (
       ReadSql.use((sql) =>
         sql`
           SELECT id, volume_id, unit_id, path, offset_bytes, total_bytes, if_match, expires_at,
-            completed_at
+            landing, completed_at
           FROM upload
           WHERE volume_id = ${volume} AND expires_at > ${now} AND completed_at IS NULL
         `.pipe(Rows.all(UploadRow)),
@@ -216,15 +218,45 @@ const assembly = Effect.fn("Files.uploadAssembly")(function* (
     return Option.isSome(found) && found.value === (yield* digestOf(partsOf(row)));
   });
 
-  /**
-   * `begun` once an earlier attempt passed the check of what the upload replaces, and may have
-   * written the file before alloco died; `begin` records that this one did.
-   */
-  const assemble = Effect.fn("Files.assemble")(function* <E>(
+  const write = Effect.fn("Files.writeUpload")(function* (row: UploadRow, located: Located) {
+    const replaced = yield* replacedOf(located);
+    const staged = yield* stagedFor(located.volume.id, row.id);
+    yield* checkRoom(
+      located.volume,
+      staged.bytes + row.total_bytes,
+      replaced.bytes,
+      replaced.inodes === 1 ? 0 : staged.inodes + 1,
+    );
+    if (row.landing === 0) {
+      yield* commits.commit(
+        WriteSql.use((sql) =>
+          Effect.as(sql`UPDATE upload SET landing = 1 WHERE id = ${row.id}`, { result: undefined }),
+        ),
+      );
+    }
+    const written = yield* capped(
+      located.volume,
+      row.total_bytes,
+      host.writeStreamToFile(located.directory, located.relPath, partsOf(row), {
+        ...ownerOf(located, FILE, replaced),
+        maxBytes: row.total_bytes,
+      }),
+    );
+    yield* host.invalidateDiskUsageCache(located.directory);
+    if (written !== row.total_bytes) {
+      return yield* UploadRejected.make({
+        uploadId: row.id,
+        offset: written,
+        reason: `${written} of ${row.total_bytes} bytes were written`,
+      });
+    }
+  });
+
+  const assemble = Effect.fn("Files.assemble")(function* (
     row: UploadRow,
     located: Located,
-    begun: boolean,
-    begin: Effect.Effect<void, E>,
+    phase: "staged" | "landing",
+    checkpoint: StepDefinitions.Checkpoint<"landed">,
   ) {
     yield* whole(row);
     yield* writes.direct(
@@ -232,45 +264,34 @@ const assembly = Effect.fn("Files.uploadAssembly")(function* (
       (locked) =>
         Effect.gen(function* () {
           yield* checkParent(located);
-          const hasLanded = yield* checkBase(locked, located, baseOf(row)).pipe(
-            Effect.as(false),
-            Effect.catchTags({
-              Conflict: Effect.fnUntraced(function* (conflict) {
-                return begun && (yield* hasStaged(row, located)) ? true : yield* conflict;
-              }),
-            }),
+          const conflict = yield* checkBase(locked, located, baseOf(row)).pipe(
+            Effect.as(Option.none<never>()),
+            Effect.catchTags({ Conflict: (error) => Effect.succeedSome(error) }),
           );
-          if (hasLanded) return;
-          yield* begin;
-          const replaced = yield* replacedOf(located);
-          const staged = yield* stagedFor(located.volume.id, row.id);
-          yield* checkRoom(
-            located.volume,
-            staged.bytes + row.total_bytes,
-            replaced.bytes,
-            replaced.inodes === 1 ? 0 : staged.inodes + 1,
+          const at = yield* Clock.currentTimeMillis;
+          const decision = Landing.transition(
+            { _tag: phase },
+            {
+              _tag: Option.isSome(conflict) ? "Conflict" : "Allowed",
+              at,
+            },
           );
-          const written = yield* capped(
-            located.volume,
-            row.total_bytes,
-            host.writeStreamToFile(located.directory, located.relPath, partsOf(row), {
-              ...ownerOf(located, FILE, replaced),
-              maxBytes: row.total_bytes,
-            }),
-          );
-          yield* host.invalidateDiskUsageCache(located.directory);
-          if (written !== row.total_bytes) {
-            return yield* UploadRejected.make({
-              uploadId: row.id,
-              offset: written,
-              reason: `${written} of ${row.total_bytes} bytes were written`,
-            });
+          if (Option.isSome(conflict)) {
+            if (decision._tag !== "compare") return yield* conflict.value;
+            const same = yield* hasStaged(row, located);
+            const verdict = Landing.transition(decision, { _tag: same ? "Same" : "Different", at });
+            if (verdict._tag !== "landed") return yield* conflict.value;
+          } else {
+            if (decision._tag !== "landing")
+              return yield* Effect.die("Upload cannot start writing");
+            yield* write(row, located);
           }
           const now = yield* Clock.currentTimeMillis;
-          yield* commits.commit(
+          yield* checkpoint.commit(
             WriteSql.use((sql) =>
               Effect.as(sql`UPDATE upload SET completed_at = ${now} WHERE id = ${row.id}`, {
                 result: undefined,
+                checkpoint: completed("landing", now),
               }),
             ),
           );
@@ -312,7 +333,7 @@ const UploadInput = Schema.Struct({
 export const upload = StepDefinitions.spec(
   OperationSteps.FILES.upload,
   UploadInput,
-  Schema.Literals(["landing", "landed"]),
+  Schema.Literal("landed"),
 );
 type UploadInput = typeof UploadInput.Type;
 
@@ -365,8 +386,8 @@ export const steps = Effect.gen(function* () {
         function* (_context, input, checkpoint) {
           const access = yield* makePathAccess(Managed.guard);
           const { assemble, forget } = yield* assembly(access, input.uploadsRoot, input.chunkBytes);
-          const done = yield* checkpoint.read;
-          if (Option.getOrNull(done) !== "landed") {
+          const saved = yield* checkpoint.read;
+          if (Option.isNone(saved)) {
             // Expiry cannot take an upload while this runs: pruning skips it.
             const row = yield* readDb.read(findUpload(input.uploadId, null)).pipe(
               Effect.catchTags({
@@ -378,11 +399,13 @@ export const steps = Effect.gen(function* () {
                   }),
               }),
             );
-            const located = yield* landingOf(readDb, row);
-            if (row.completed_at === null) {
-              yield* assemble(row, located, Option.isSome(done), checkpoint.write("landing"));
+            const phase = phaseOf(row);
+            if (phase === "landed") {
+              yield* checkpoint.write(phase);
+            } else {
+              const located = yield* landingOf(readDb, row);
+              yield* assemble(row, located, phase, checkpoint);
             }
-            yield* checkpoint.write("landed");
           }
           yield* forget(input.uploadId);
         },
@@ -477,6 +500,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
       total_bytes: totalBytes,
       if_match: "ifMatch" in base ? base.ifMatch : null,
       expires_at: now + UPLOAD_IDLE_MS,
+      landing: 0,
       completed_at: null,
     };
     return { row, now };

@@ -294,7 +294,7 @@ const propertyRound = Effect.fn("propertyRound")(function* (node0: Node, seed: n
 /** Whether the operation's end is already decided, as the runner reads it from the journal. */
 const endDecided = (record: Journal.OperationRecord) =>
   (record.state === "running" || record.state === "needs_attention") &&
-  (record.abandoning ||
+  (record.phase._tag === "abandoning" ||
     record.steps.some((step) => step.state === "cancelled" || step.state === "failed"));
 
 const PROPERTY_SEEDS = 40;

@@ -81,7 +81,7 @@ export class OperationRunner extends Context.Service<OperationRunner, Shape>()(
 ) {}
 
 const make = Effect.fn("OperationRunner.make")(function* (registry: StepDefinitions.StepRegistry) {
-  const { readOrDie, commitFor, transition, announced, unitsHeldBy, announceHolds, holdChanged } =
+  const { readOrDie, commitFor, transition, announced, announceHolds, holdChanged } =
     yield* makeOperationTransitions;
   const { stopStepWorker, cleanup, leftByFailure, reverify, runStep } = yield* makeStepExecution({
     registry,
@@ -89,7 +89,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: StepDefiniti
     commitFor,
     transition,
   });
-  const { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive, driveState } =
+  const { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive } =
     yield* makeOperationDriver({
       transition,
       stopStepWorker,
@@ -101,11 +101,11 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: StepDefiniti
     });
   const { submit, submitSystem } = yield* makeOperationSubmission({
     announced,
-    unitsHeldBy,
     announceHolds,
     fork,
   });
   const { resumeAll, recover, abandonBuildIn, awaitOperation } = yield* makeOperationRecovery({
+    transition,
     fibers,
     readOrDie,
     fork,
@@ -114,7 +114,6 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: StepDefiniti
     settleDrive,
     driveLoop,
     clearDrive,
-    driveState,
     announced,
   });
 

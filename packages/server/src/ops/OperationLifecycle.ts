@@ -1,8 +1,6 @@
 import * as Machine from "@alloco/core/machines/Machine.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Equal from "effect/Equal";
-import * as Inspectable from "effect/Inspectable";
 import * as Schema from "effect/Schema";
 
 import type * as Journal from "./Journal.ts";
@@ -11,6 +9,7 @@ const inactive = { impossible: "no step can run here" } as const;
 const closed = { impossible: "the operation has ended" } as const;
 const noRecovery = { stay: "the operation is not waiting for recovery" } as const;
 const noWork = {
+  Resume: noRecovery,
   ReleaseLocks: inactive,
   Started: inactive,
   Verified: inactive,
@@ -58,13 +57,14 @@ const lifecycle = Machine.define({
     blocked: {
       data: { failed: Schema.Boolean },
       about: "cleanup is unfinished",
-      waits: "resume or abandon",
+      waits: "cleanup on restart or abandon",
     },
     done: { data: {}, about: "all steps verified", final: true },
     failed: { data: {}, about: "a step failed and cleanup finished", final: true },
     cancelled: { data: {}, about: "cancellation and cleanup finished", final: true },
   },
   signals: {
+    Resume: {},
     ReleaseLocks: { standalone: Schema.Boolean, copied: Schema.Boolean },
     Started: {},
     Verified: {},
@@ -86,6 +86,7 @@ const lifecycle = Machine.define({
   },
   on: {
     running: {
+      Resume: noRecovery,
       ReleaseLocks: [
         {
           if: "a standalone backup has its own copy",
@@ -128,9 +129,9 @@ const lifecycle = Machine.define({
     },
     abandoning: {
       ...noWork,
-      Abandon: { to: "abandoning" },
+      Abandon: { stay: "already stopping workers" },
       Retry: { stay: "already stopping workers" },
-      WorkersStopped: { to: "blocked", data: () => ({ failed: false }) },
+      WorkersStopped: { to: "ending", data: () => ({ failed: false }) },
       Blocked: { to: "attention" },
       Cleaned: [
         { if: "only a hold remains", when: (_, event) => event.vacant, to: "cancelled" },
@@ -143,9 +144,13 @@ const lifecycle = Machine.define({
       WorkersStopped: { to: "ending", data: ({ failed }) => ({ failed }) },
     },
     blocked: {
-      ...ending,
-      Abandon: { to: "blocked", data: ({ failed }) => ({ failed }) },
-      WorkersStopped: { to: "blocked", data: ({ failed }) => ({ failed }) },
+      ...noWork,
+      Retry: ending.Retry,
+      Resume: { to: "ending", data: ({ failed }) => ({ failed }) },
+      Abandon: { to: "ending", data: ({ failed }) => ({ failed }) },
+      WorkersStopped: inactive,
+      Blocked: inactive,
+      Cleaned: inactive,
     },
     done: terminal,
     failed: terminal,
@@ -158,7 +163,7 @@ export const Operation = Machine.sequence(lifecycle, {
     running: "run",
     abandoning: "unwind",
     ending: "unwind",
-    blocked: "unwind",
+    blocked: "wait",
     attention: "wait",
     done: "wait",
     cancelled: "wait",
@@ -173,24 +178,20 @@ export const Operation = Machine.sequence(lifecycle, {
 export type Event = Machine.Signal<typeof Operation>;
 export type State = Machine.State<typeof Operation>;
 
-/** A failed or cancelled step survives a crash before cleanup. It rules out retry even
- * when the operation and a retryable failure both appear as needs_attention in the API. */
-const stateOf = (operation: Journal.OperationRecord): State => {
-  const { state, steps } = operation;
-  if (state !== "running" && state !== "needs_attention") return { _tag: state };
-  const failed = Arr.some(steps, (step) => step.state === "failed");
-  if (failed || Arr.some(steps, (step) => step.state === "cancelled")) {
-    return { _tag: state === "running" ? "ending" : "blocked", failed };
-  }
-  if (operation.abandoning) return { _tag: "abandoning" };
-  return { _tag: state === "running" ? "running" : "attention" };
+export const recoveryOf = (operation: Journal.OperationRecord) => {
+  const { phase, steps } = operation;
+  const retryable =
+    phase._tag === "attention" && Arr.some(steps, (step) => step.state === "needs_attention");
+  return (["retry", "abandon"] as const).filter(
+    (decision) =>
+      (decision !== "retry" || retryable) &&
+      Operation.decide(phase, { _tag: decision === "retry" ? "Retry" : "Abandon", at: 0 })._tag ===
+        "Moved",
+  );
 };
 
-export const endingOf = (operation: Journal.OperationRecord) =>
-  Operation.modes[stateOf(operation)._tag] === "unwind";
-
 export const next = (operation: Journal.OperationRecord, progress: Machine.Progress) =>
-  Operation.next(stateOf(operation), operation.steps, progress);
+  Operation.next(operation.phase, operation.steps, progress);
 
 const isState = (state: Machine.Tagged): state is State =>
   Object.hasOwn(Operation.table.states, state._tag);
@@ -200,7 +201,7 @@ export const plan = Effect.fn("Operation.plan")(function* (
   event: Event,
   at: number,
 ) {
-  const from = stateOf(operation);
+  const from = operation.phase;
   yield* Effect.annotateCurrentSpan({
     operationId: operation.id,
     machine: Operation.id,
@@ -215,14 +216,5 @@ export const plan = Effect.fn("Operation.plan")(function* (
   });
   if (move._tag === "Stayed") return move;
   if (!isState(move.next)) return yield* Effect.die("Unknown operation state");
-  return { ...move, next: move.next };
+  return { ...move, next: move.next, event: event._tag };
 });
-
-export const check = (operation: Journal.OperationRecord, expected: State) => {
-  const actual = stateOf(operation);
-  return Equal.equals(actual, expected)
-    ? Effect.void
-    : Effect.die(
-        `operation ${operation.id} entered ${Inspectable.toStringUnknown(actual)}, expected ${Inspectable.toStringUnknown(expected)}`,
-      );
-};

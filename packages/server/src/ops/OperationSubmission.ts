@@ -1,13 +1,10 @@
 import { Access, type Events, type HistoryVerbs, Ids } from "@alloco/contract";
 import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
-import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
 
 import type { SystemAction } from "#access/ActionTargets.ts";
 import { type Check, Authorizer } from "#access/Authorizer.ts";
@@ -24,8 +21,6 @@ import { fileHistory } from "./OperationHistory.ts";
 import type { Shape as Runner } from "./OperationRunner.ts";
 import type { OperationTransitions } from "./OperationTransitions.ts";
 import * as StepDefinitions from "./StepDefinitions.ts";
-
-const VOLUME_PREFIX = "vol:";
 
 export interface Submission<E = never, S extends StepDefinitions.Spec = StepDefinitions.AllSpecs> {
   readonly kind: string;
@@ -82,14 +77,12 @@ type Shape = Runner<StepDefinitions.Spec>;
 
 interface OperationSubmissionDependencies {
   readonly announced: OperationTransitions["announced"];
-  readonly unitsHeldBy: OperationTransitions["unitsHeldBy"];
   readonly announceHolds: OperationTransitions["announceHolds"];
   readonly fork: OperationDriver["fork"];
 }
 
 export const makeOperationSubmission = Effect.fnUntraced(function* ({
   announced,
-  unitsHeldBy,
   announceHolds,
   fork,
 }: OperationSubmissionDependencies) {
@@ -127,25 +120,17 @@ export const makeOperationSubmission = Effect.fnUntraced(function* ({
             ),
           ];
     const { events } = yield* announced(id, now);
-    const held = yield* unitsHeldBy(id);
-    const restored = yield* Holds.restoredVolumes(id, now);
+    const held = yield* Holds.changes(id, now);
     return {
       result: id,
-      events: [...written, ...filed, ...events, ...restored],
+      events: [...written, ...filed, ...events, ...held.events],
       hotUpdates: [
-        announceHolds(held),
+        announceHolds(held.units),
         Initiated.started(id),
         ...(submission.autoRun === false ? [] : [fork(id)]),
       ],
     };
   });
-
-  const volumesOf = (submission: Submission<unknown, StepDefinitions.Spec>) =>
-    Arr.filterMap(submission.locks ?? [], (key) =>
-      Str.startsWith(VOLUME_PREFIX)(key)
-        ? Result.succeed(key.slice(VOLUME_PREFIX.length))
-        : Result.failVoid,
-    );
 
   const submit: Shape["submit"] = (principal, action, targets, submission, underStartBarrier) => {
     const requiredChecks = checksForSubmit(action, targets, submission);
@@ -156,14 +141,17 @@ export const makeOperationSubmission = Effect.fnUntraced(function* ({
       (proof) => create(proof.actor, requiredChecks, submission),
       { additionalChecks: submission.requiredChecks },
     );
-    return startLocks.withVolumes(volumesOf(submission), underStartBarrier?.(commit) ?? commit);
+    return startLocks.withVolumes(
+      Locks.volumesOf(submission.locks ?? []),
+      underStartBarrier?.(commit) ?? commit,
+    );
   };
 
   const submitSystem: Shape["submitSystem"] = (reason, action, targets, submission) => {
     const requiredChecks = checksForSubmit(action, targets, submission);
     return startLocks
       .tryVolumes(
-        volumesOf(submission),
+        Locks.volumesOf(submission.locks ?? []),
         authorizer.runSystem(reason, action, targets, (proof) =>
           create(proof.actor, requiredChecks, submission),
         ),

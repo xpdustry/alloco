@@ -58,7 +58,7 @@ export const ALERTS_KEPT = 10_000;
 
 export const RULES: ReadonlyArray<Rule> = [
   {
-    what: "Operations and their steps",
+    what: "Operations, their steps and transitions",
     keep: `${OPERATIONS_DAYS} days after they finish; never one unfinished, holding a lock, or the newest filed where it is`,
     why: "Long enough to read what happened and retry from it; each place keeps its last.",
     by: "retention",
@@ -348,6 +348,7 @@ const ROW_RULES: ReadonlyArray<RowRule> = [
 export const PRUNED_TABLES: ReadonlyArray<string> = [
   ...Arr.map(ROW_RULES, (rule) => rule.name),
   "operation_step",
+  "operation_transition",
 ];
 
 const make = Effect.fn("Retention.make")(function* (options: Options) {
