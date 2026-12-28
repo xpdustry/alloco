@@ -87,6 +87,13 @@ describe("Machine", () => {
     );
   });
 
+  it("only accepts answers shared by every possible state", () => {
+    const open = (state: Machine.State<typeof Latch>) =>
+      // @ts-expect-error Waiting and Opened cannot receive Open.
+      Latch.decide(state, { _tag: "Open" });
+    assert.throws(() => open({ _tag: "Waiting", why: "shut" }), /no cell for this event/);
+  });
+
   it("describes itself as data", () => {
     const described = Machine.describe(Latch);
     assert.deepStrictEqual(
@@ -233,7 +240,7 @@ describe("a table that forgets something does not compile", () => {
     const build = () =>
       // @ts-expect-error Unknown is implicit in every set of answers.
       Machine.define({ ...table, states: duplicate, on: { Trying: row, Opened: opened } });
-    assert.throws(build, /Unknown is reserved/);
+    refused(build, "Unknown is reserved for an inconclusive answer.");
   });
 });
 

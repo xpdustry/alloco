@@ -61,7 +61,12 @@ const samples = Effect.fnUntraced(function* (machine: Machine.Untyped, options: 
       drawn.map((payload) => ({ ...payload, _tag: name })),
     );
   }
-  for (const event of options.events ?? []) byName.get(event._tag)?.push(event);
+  for (const event of options.events ?? []) {
+    const group = byName.get(event._tag);
+    if (group === undefined)
+      return yield* Effect.die(new Error(`No event ${event._tag} in ${machine.id}`));
+    group.push(event);
+  }
   return byName;
 });
 

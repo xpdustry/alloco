@@ -15,6 +15,13 @@ type AnswerOf<T> = T extends { readonly asks: infer A extends Events }
   ? SignalOf<A> | { readonly _tag: "Unknown"; readonly why: string }
   : never;
 
+/** A caller with a union of states may only supply an answer valid in all of them. */
+type CommonAnswer<T> = (T extends unknown ? (answer: AnswerOf<T>) => void : never) extends (
+  answer: infer A extends Tagged,
+) => void
+  ? A
+  : never;
+
 type StateSpec = {
   readonly data: Fields;
   /** What holds while the machine is in this state. */
@@ -163,9 +170,9 @@ interface Machine<
 > extends Definition {
   decide<const From extends StateOf<S>>(
     state: From,
-    event: SignalOf<G> | AnswerOf<S[NoInfer<From["_tag"]>]>,
+    event: SignalOf<G> | CommonAnswer<S[NoInfer<From["_tag"]>]>,
   ): Planned<StateOf<S>>;
-  /** Apply a signal in memory. State fields must support synchronous validation. */
+  /** Return only the resulting state, preserving its identity on a stay. */
   readonly transition: (state: StateOf<S>, signal: SignalOf<G>) => StateOf<S>;
   readonly "~types"?: { readonly states: S; readonly signals: G; readonly initial: I };
 }
@@ -174,7 +181,7 @@ type Types<M extends Untyped> = NonNullable<M extends { readonly "~types"?: infe
 type StatesOf<M extends Untyped> =
   Types<M> extends { readonly states: infer S extends States } ? S : never;
 export type State<M extends Untyped> = StateOf<StatesOf<M>>;
-export type Answer<M extends Untyped, S extends State<M>> = AnswerOf<StatesOf<M>[S["_tag"]]>;
+export type Answer<M extends Untyped, S extends State<M>> = CommonAnswer<StatesOf<M>[S["_tag"]]>;
 export type Signal<M extends Untyped> =
   Types<M> extends { readonly signals: infer G extends Events } ? SignalOf<G> : never;
 const isList = (cell: Branch | ReadonlyArray<Branch>): cell is ReadonlyArray<Branch> =>
@@ -209,10 +216,13 @@ const wrongCell = (table: Table, from: string, key: string) => {
 
 /** What the types of `define` refuse, for a table that got past them. */
 const wrong = (table: Table) => {
-  const events = [
-    ...Object.entries(table.signals),
-    ...Object.values(table.states).flatMap((state) => Object.entries(state.asks ?? {})),
-  ];
+  if (
+    Object.hasOwn(table.signals, "Unknown") ||
+    Object.values(table.states).some(
+      (state) => state.asks !== undefined && Object.hasOwn(state.asks, "Unknown"),
+    )
+  )
+    return ["Unknown is reserved for an inconclusive answer"];
   const states = Object.entries(table.states).flatMap(([name, state]) => {
     const kinds = [state.asks, state.waits, state.final].filter((kind) => kind !== undefined);
     const keys = keysOf(state, table.signals);
@@ -224,13 +234,7 @@ const wrong = (table: Table) => {
       ...keys.flatMap((key) => wrongCell(table, name, key).map((why) => `on ${key} ${why}`)),
     ].map((why) => `${name} ${why}`);
   });
-  return [
-    ...events
-      .filter(([name]) => name === "Unknown")
-      .map(([name]) => `${name} is reserved for an inconclusive answer`),
-    ...(table.initial in table.states ? [] : [`${table.initial} is not a state`]),
-    ...states,
-  ];
+  return [...(table.initial in table.states ? [] : [`${table.initial} is not a state`]), ...states];
 };
 
 /** The name of one branch of a cell, the same for `decide` and `describe`. */
