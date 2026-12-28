@@ -2841,7 +2841,7 @@ const movesOf = (page: Page) => {
   return moves;
 };
 
-test("drags a selection into a folder, through folders and up the path, and undoes it", async ({
+test("drags a selection into a folder, through folders and up the path, and undoes it @firefox", async ({
   page,
   node,
 }) => {
