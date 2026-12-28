@@ -150,6 +150,8 @@ const Toolbar = (h: H, { state, layout }: FleetModel, phone: boolean) => [
     ? null
     : ViewPicker(h, {
         label: "Project view",
+        // Its row starts here when narrow and ends here when wide, so a longer filter never moves it.
+        className: "@3xl/group:order-last",
         views: Layout.literals,
         value: layout,
         onPick: (next) => FleetMessage.PickedLayout({ layout: next }),

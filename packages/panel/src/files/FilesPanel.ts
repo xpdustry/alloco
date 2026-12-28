@@ -279,7 +279,7 @@ const lookedUp = (
   known: ReturnType<typeof foundIn>,
 ) => ({
   found: foundIn(beside, place) ?? known,
-  waiting: place.file !== null && isOnVolume(mounts, place.file) && AsyncResult.isInitial(beside),
+  waiting: place.file !== null && isOnVolume(mounts, place.folder) && AsyncResult.isInitial(beside),
 });
 
 type Read = AsyncResult.AsyncResult<unknown, unknown>;
@@ -655,7 +655,7 @@ export const FilesPanelNoDeps = Html.component({
           h,
           cn(
             "flex h-0 min-h-0 grow flex-col overflow-hidden own-scroller desk:min-h-96",
-            shown === null ? "phone:mx-3.75 phone:mb-4" : "phone:border-b-0!",
+            shown === null ? "phone:mx-3.75 phone:mb-4 phone:min-h-80" : "phone:border-b-0!",
           ),
         )
           .key("workspace")
