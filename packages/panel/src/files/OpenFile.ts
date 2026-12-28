@@ -563,8 +563,6 @@ const OpenFileNoDeps = Html.component({
           return $.run(keepWrap(!wrapOf($.model, $.reads.viewport.shell === "phone")));
         case "pin":
           return $.emit(OpenFileEvents.ToggledPin());
-        case "tree":
-          return $.emit(OpenFileEvents.AskedTree());
         case "keys":
           return $.emit(OpenFileEvents.AskedKeys());
         case "restart": {

@@ -3,7 +3,6 @@ import type { Html } from "effect/ui/html";
 import * as Lucide from "lucide";
 
 import { cn } from "../ui/cn.ts";
-import { type FileGlyphName, glyphOf } from "./fileGlyphs.ts";
 
 const Svg = <M>(h: Html.H<M>, shapes: Lucide.IconNode, className: string) =>
   h.svg
@@ -28,45 +27,19 @@ const Svg = <M>(h: Html.H<M>, shapes: Lucide.IconNode, className: string) =>
       ),
     );
 
-const LOOKS: Readonly<
-  Record<FileGlyphName | "root" | "folderOpen", readonly [Lucide.IconNode, string]>
-> = {
-  root: [Lucide.HardDrive, "text-muted-foreground"],
-  folder: [Lucide.Folder, "fill-brand/15 text-chart-1"],
-  folderOpen: [Lucide.FolderOpen, "fill-brand/15 text-chart-1"],
-  link: [Lucide.FileSymlink, "text-muted-foreground"],
-  config: [Lucide.FileBraces, "text-chart-1/80"],
-  code: [Lucide.FileCode, "text-chart-2/80"],
-  shell: [Lucide.FileTerminal, "text-chart-3/80"],
-  archive: [Lucide.FileArchive, "text-chart-5/80"],
-  text: [Lucide.FileText, "text-muted-foreground"],
-  table: [Lucide.FileSpreadsheet, "text-chart-3/80"],
-  image: [Lucide.FileImage, "text-chart-4/80"],
-  video: [Lucide.FilePlay, "text-chart-4/80"],
-  audio: [Lucide.FileMusic, "text-chart-4/80"],
-  database: [Lucide.Database, "text-tone-database/80"],
-  key: [Lucide.FileKey, "text-warning/80"],
-  file: [Lucide.File, "text-muted-foreground"],
+const LOOKS: Readonly<Partial<Record<Files.FileEntry["type"], Lucide.IconNode>>> = {
+  directory: Lucide.Folder,
+  symlink: Lucide.FileSymlink,
 };
 
 export const FileGlyph = <M>(
   h: Html.H<M>,
-  entry: Pick<Files.FileEntry, "type" | "name">,
+  { type }: Pick<Files.FileEntry, "type">,
   className?: string,
-) => {
-  const [shapes, tone] = LOOKS[glyphOf(entry)];
-  return Svg(h, shapes, cn(tone, className));
-};
-
-export const FolderGlyph = <M>(h: Html.H<M>, look: "root" | "folder" | "folderOpen") =>
-  Svg(h, ...LOOKS[look]);
+) => Svg(h, LOOKS[type] ?? Lucide.File, cn("text-muted-foreground", className));
 
 const MARKS = {
-  collapse: Lucide.ListChevronsDownUp,
-  hide: Lucide.PanelLeftClose,
   mixed: Lucide.Minus,
-  show: Lucide.PanelLeftOpen,
-  tree: Lucide.FolderTree,
   refresh: Lucide.RefreshCw,
   sort: Lucide.ArrowUpDown,
   unsorted: Lucide.ChevronsUpDown,

@@ -17,7 +17,6 @@ const props = {
   projectId: unit.projectId,
   search: "",
   readable: true,
-  readsUsage: false,
   up: null,
   artwork: null,
 };

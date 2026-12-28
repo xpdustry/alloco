@@ -160,15 +160,11 @@ export const fileEntries = (
             ...refused(manage),
           },
         ],
-    only(
-      phone,
-      {
-        value: "pin",
-        label: props.pinned ? "Unpin file" : "Pin file",
-        icon: props.pinned ? "pinOff" : "pin",
-      },
-      { value: "tree", label: "Show file tree", icon: "tree" },
-    ),
+    only(phone, {
+      value: "pin",
+      label: props.pinned ? "Unpin file" : "Pin file",
+      icon: props.pinned ? "pinOff" : "pin",
+    }),
   ];
   return groups
     .filter((group) => group.length > 0)

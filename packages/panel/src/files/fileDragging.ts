@@ -14,7 +14,7 @@ const ENTRIES = "application/x-alloco-entries";
 
 export const DragSignal = UiSchema.TaggedEnum({
   Started: { paths: Schema.Array(Schema.String) },
-  Over: { folder: Schema.NullOr(Schema.String), row: Schema.Boolean },
+  Over: { folder: Schema.NullOr(Schema.String) },
   Ended: {},
   DroppedEntries: { paths: Schema.Array(Schema.String), folder: Schema.String },
   DroppedFiles: {
@@ -69,10 +69,10 @@ const attach = (
   const { signal } = listeners;
   let dragged: ReadonlyArray<string> = [];
   let over: string | null = null;
-  const report = (folder: string | null, row = false) => {
+  const report = (folder: string | null) => {
     if (folder === over) return;
     over = folder;
-    emit(DragSignal.Over({ folder, row }));
+    emit(DragSignal.Over({ folder }));
   };
   const finish = () => {
     if (dragged.length === 0 && over === null) return;
@@ -92,9 +92,7 @@ const attach = (
       : carries(event, ENTRIES) && movesInto(mounts, dragged, folder) !== null
         ? ("move" as const)
         : null;
-    return effect === null
-      ? null
-      : { folder, effect, row: zone.getAttribute("role") === "treeitem" };
+    return effect === null ? null : { folder, effect };
   };
   root.addEventListener(
     "dragstart",
@@ -114,7 +112,7 @@ const attach = (
     (event) => {
       if (event.dataTransfer === null || (carries(event, "Files") && isOverText(event))) return;
       const target = targetOf(event);
-      report(target?.folder ?? null, target?.row ?? false);
+      report(target?.folder ?? null);
       if (target === null && !carries(event, "Files")) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = target?.effect ?? "none";

@@ -1,23 +1,11 @@
-import { Runtime } from "@alloco/contract";
-import * as Schema from "effect/Schema";
+import type { Runtime } from "@alloco/contract";
 
-export const Notable = Schema.Struct({
-  path: Schema.String,
-  managed: Schema.NullOr(Runtime.ManagedFile),
-  patch: Schema.NullOr(Runtime.KeyPatch),
-  pinned: Schema.Boolean,
-});
-export type Notable = typeof Notable.Type;
-
-export const FileFilter = Schema.Literals(["all", "pinned", "managed", "keys"]);
-export type FileFilter = typeof FileFilter.Type;
-
-const MATCHES: Readonly<Record<FileFilter, (notable: Notable) => boolean>> = {
-  all: () => true,
-  pinned: ({ pinned }) => pinned,
-  managed: ({ managed }) => managed !== null,
-  keys: ({ patch }) => patch !== null,
-};
+export interface Notable {
+  readonly path: string;
+  readonly managed: Runtime.ManagedFile | null;
+  readonly patch: Runtime.KeyPatch | null;
+  readonly pinned: boolean;
+}
 
 export const notablesOf = (
   managed: ReadonlyArray<Runtime.ManagedFile>,
@@ -37,8 +25,5 @@ export const notablesOf = (
     pinned: pins.includes(path),
   }));
 
-export const pathsOf = (notables: ReadonlyArray<Notable>, filter: FileFilter) =>
-  notables
-    .filter(MATCHES[filter])
-    .map(({ path }) => path)
-    .toSorted();
+export const pathsOf = (notables: ReadonlyArray<Notable>) =>
+  notables.map(({ path }) => path).toSorted();

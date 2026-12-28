@@ -842,7 +842,6 @@ export const ServerScreenNoDeps = Html.component({
         files: {
           search,
           readable: unit.config !== null,
-          readsUsage: readsMounts(unit, listed),
           up,
           artwork,
         },
