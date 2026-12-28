@@ -71,6 +71,9 @@ export const PanelLive = QueriesLive.pipe(Layer.provideMerge(SessionLive));
 export const pass = (steps: number, step: Duration.Input = "5 millis") =>
   TestClock.adjust(step).pipe(Effect.andThen(TestHost.settle), Effect.repeat({ times: steps - 1 }));
 
+/** Long enough for the HTTP client to give up on a read that keeps failing. */
+export const outlastRetries = pass(30, "100 millis");
+
 export const slowly = <A>(wait: Duration.Input, reply: A) =>
   Effect.map(Ref.make(false), (sent) => ({
     reply: Effect.sleep(wait).pipe(Effect.andThen(Ref.set(sent, true)), Effect.as(reply)),

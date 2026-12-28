@@ -5,12 +5,12 @@ import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import { problemOf } from "../ui/problem.ts";
 import { EVERYTHING, type Topic } from "./changes.ts";
 
-/** A refusal stands until an event can change it. Any other failure may pass by itself. */
+/** A refusal stands until an event can change it. Any other failure outlasted the retries of the HTTP client. */
 export const retryFailed = (result: AsyncResult.AsyncResult<unknown, unknown>) => {
   if (result._tag !== "Failure") return undefined;
   const { status } = problemOf(result.cause);
   return status === null || status >= 500 || status === 408 || status === 429
-    ? "5 seconds"
+    ? "30 seconds"
     : undefined;
 };
 

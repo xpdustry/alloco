@@ -8,7 +8,7 @@ import { Locator } from "effect/ui/testing";
 
 import { stageOf } from "../account/shared/TestStage.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
-import { PanelTest, pass } from "../api/TestPanel.ts";
+import { outlastRetries, PanelTest, pass } from "../api/TestPanel.ts";
 import { jsonText } from "../browser/jsonText.ts";
 import {
   button,
@@ -153,7 +153,7 @@ layer(PanelTest, { buildPerTest: true })("ConsolePanel", (it) => {
       yield* pass(20);
 
       yield* play.click(loadOlder);
-      yield* pass(20);
+      yield* outlastRetries;
       yield* play.expect(log).toHaveText(/Older lines could not be loaded\./u);
       yield* node.answer(OUTPUT, output(span(1, 10)));
       yield* play.click(button("Retry"));
@@ -191,7 +191,7 @@ layer(PanelTest, { buildPerTest: true })("ConsolePanel", (it) => {
       socket.say({ type: "gap", from: 6, to: 8 });
       socket.print(9, 10);
       socket.say({ type: "ready", latestSeq: 10 });
-      yield* pass(20);
+      yield* outlastRetries;
       yield* play.expect(note).toHaveText("3 lines could not be loaded yet. Retrying…");
 
       socket.close(1006);
@@ -218,7 +218,7 @@ layer(PanelTest, { buildPerTest: true })("ConsolePanel", (it) => {
       socket.say({ type: "gap", from: 3, to: 3 });
       socket.print(4, 4);
       socket.say({ type: "ready", latestSeq: 4 });
-      yield* pass(20);
+      yield* outlastRetries;
       yield* play.expect(note).toHaveText("1 line could not be loaded yet. Retrying…");
       yield* node.answer(OUTPUT, output([lineOf(3)]));
       yield* pass(12, "100 millis");

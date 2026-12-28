@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 
 import { refusal, TestNode } from "../api/TestNode.ts";
-import { PanelTest, pass } from "../api/TestPanel.ts";
+import { outlastRetries, PanelTest, pass } from "../api/TestPanel.ts";
 import {
   button,
   configuredUnit,
@@ -100,7 +100,7 @@ layer(PanelTest, { buildPerTest: true })("UnitSettingsPanel", (it) => {
       yield* pass(200);
       yield* node.answer(`GET ${unitPath()}`, Effect.succeed(refusal(503, "Node restarting")));
       yield* node.rename("creative");
-      yield* pass(200);
+      yield* outlastRetries;
       yield* play.expect(words("Could not refresh this server")).toHaveCount(1);
       yield* play.expect(button("Edit resources")).toBeEnabled();
     }),

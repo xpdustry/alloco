@@ -190,7 +190,7 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
       yield* node.cutEvents;
       yield* seconds(3);
       yield* play.click(HtmlLocator.role("button", { name: "Exit" }));
-      yield* seconds(1);
+      yield* seconds(3);
       yield* play.expect(Locator.text(/temporarily unreachable/u)).toHaveCount(1);
       yield* node.answer(ME, ada);
       yield* seconds(3);

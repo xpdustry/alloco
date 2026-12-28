@@ -11,7 +11,7 @@ import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
 import { refusal, TestNode } from "../api/TestNode.ts";
-import { followsEvents, PanelLive, PanelTest, pass } from "../api/TestPanel.ts";
+import { followsEvents, outlastRetries, PanelLive, PanelTest, pass } from "../api/TestPanel.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { accessLayer } from "./accessChecks.ts";
@@ -121,7 +121,7 @@ layer(PanelTest, { buildPerTest: true })("OperationsFeed", (it) => {
       yield* pass(100);
       yield* node.answer(LIST, Effect.succeed(refusal(503, "The node is starting")));
       yield* play.click(button("Load more"));
-      yield* pass(20);
+      yield* outlastRetries;
       yield* play.expect(Locator.text("Could not load older operations")).toHaveCount(1);
       yield* play.expect(button(/Volume backup/u)).toHaveCount(1);
       yield* node.answer(LIST, listed([older], 2));

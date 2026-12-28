@@ -1,6 +1,7 @@
 import { SessionEndpoints } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import { Reactivity } from "effect/reactivity";
 import * as Stream from "effect/Stream";
@@ -69,22 +70,45 @@ layer(
     }),
   );
 
-  it.effect("retries what failed, and leaves a refusal until an event can change it", () =>
+  it.effect("sends a failed read again, a few times at once and then every half minute", () =>
     Effect.gen(function* () {
       const { node, expectReads } = yield* following;
       yield* node.answer(RECIPES, Effect.succeed(refusal(503, "Down")));
       yield* watchRecipes;
-      yield* pass(300);
-      yield* node.answer(RECIPES, Effect.succeed(refusal(403, "Forbidden")));
-      yield* pass(6000);
-      yield* expectReads([0, 2]);
-      yield* pass(30_000);
-      yield* expectReads([0, 2]);
+      yield* pass(3000);
+      yield* expectReads([0, 4]);
+      yield* pass(20_000);
+      yield* expectReads([0, 4]);
       yield* node.answer(RECIPES, Effect.succeed(recipes));
+      yield* pass(15_000);
+      yield* expectReads([0, 5]);
+    }),
+  );
+
+  it.effect("leaves a refusal until an event can change it", () =>
+    Effect.gen(function* () {
+      const { node, expectReads } = yield* following;
+      yield* node.answer(RECIPES, Effect.succeed(refusal(403, "Forbidden")));
+      yield* watchRecipes;
+      yield* pass(35_000);
+      yield* expectReads([0, 1]);
       const { invalidate } = yield* Reactivity.Reactivity;
       yield* invalidate([EVERYTHING]);
       yield* pass(300);
-      yield* expectReads([0, 3]);
+      yield* expectReads([0, 2]);
+    }),
+  );
+
+  it.effect("never sends a change again", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const http = yield* HttpClient.HttpClient;
+      const change = "POST /v1/projects";
+      yield* node.answer(change, Effect.succeed(refusal(503, "Down")));
+      yield* Effect.forkScoped(http.post("/v1/projects"));
+      yield* pass(5000);
+      const asked = yield* node.asked;
+      assert.deepStrictEqual(asked, [change]);
     }),
   );
 

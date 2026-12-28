@@ -15,7 +15,14 @@ import { bodyOf, testMe } from "../account/shared/TestAccount.ts";
 import { DeleteUnit, PowerUnit, RenameUnit } from "../api/serverCommands.ts";
 import { CheckAccess, GetNodeIdentity, GetProject } from "../api/sharedQueries.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
-import { followsEvents, PanelLive, PanelTest, pass, slowly } from "../api/TestPanel.ts";
+import {
+  followsEvents,
+  outlastRetries,
+  PanelLive,
+  PanelTest,
+  pass,
+  slowly,
+} from "../api/TestPanel.ts";
 import { unitWith } from "../api/TestUnits.ts";
 import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistoryLayer.ts";
 import { LocalChoices } from "../browser/localChoices.ts";
@@ -237,7 +244,7 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       const read = `GET /v1/units/${unitId}`;
       yield* node.answer(read, Effect.succeed(refusal(503, "The node is starting")));
       yield* node.rename("survival-eu");
-      yield* pass(100);
+      yield* outlastRetries;
       yield* play.expect(title).toHaveText(/^survivalRunning/u);
       yield* play.expect(Locator.text("Could not refresh this server")).toHaveCount(1);
       yield* node.answer(read, Effect.succeed(refusal(404, "Not found")));
