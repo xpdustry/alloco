@@ -10,7 +10,9 @@ import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Ids from "./Ids.ts";
-import { linkCodeOf } from "./IdSuffix.ts";
+import { IdSuffix } from "./Ids.ts";
+
+const { linkCodeOf } = IdSuffix;
 import * as ShortIds from "./ShortIds.ts";
 
 const fromHex = (text: string) =>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import * as Archives from "./Archives.ts";
+import { Archives } from "./Files.ts";
 
 describe("Archives", () => {
   it("packs each format its suffixes name, in any case, and no bzip2", () => {

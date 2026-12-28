@@ -5,12 +5,25 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 
 import { builtImage } from "./Builds.ts";
-import { UNIT_CAPABILITIES } from "./Capabilities.ts";
-import { Cursor, OperationState, UnitState } from "./Events.ts";
+import {
+  Cursor,
+  cursorList,
+  cursorPage,
+  cursorSnapshot,
+  OperationState,
+  UnitState,
+} from "./Events.ts";
 import * as Ids from "./Ids.ts";
+import { IdSuffix } from "./Ids.ts";
 import { ContainerGid, ContainerUid } from "./Runtime.ts";
-import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
-import * as VariableValues from "./VariableValues.ts";
+import { Name, Port, Revision, VariableValues, listingChoices } from "./Scalars.ts";
+
+/** Linux capabilities a process may add back over alloco's `CapDrop: ALL`. */
+export const Capabilities = {
+  UNIT_CAPABILITIES: ["NET_BIND_SERVICE", "CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"],
+} as const;
+
+const { UNIT_CAPABILITIES } = Capabilities;
 
 export const LookName = Schema.String.check(
   Schema.isPattern(/^[a-z][a-z0-9 -]{0,31}$/u, {
@@ -626,10 +639,7 @@ export const NodeIdentity = Schema.Struct({
 });
 export type NodeIdentity = typeof NodeIdentity.Type;
 
-export const NodeIdentitySnapshot = Schema.Struct({
-  cursor: Cursor,
-  node: NodeIdentity,
-}).annotate({ identifier: "NodeIdentitySnapshot" });
+export const NodeIdentitySnapshot = cursorSnapshot("NodeIdentitySnapshot", "node", NodeIdentity);
 
 export const NodeHealthReport = Schema.Struct({
   checks: Schema.Array(NodeHealthCheck),
@@ -941,26 +951,15 @@ export const RecipeDraft = Schema.Struct({
 });
 export type RecipeDraft = typeof RecipeDraft.Type;
 
-export const ProjectList = Schema.Struct({
-  cursor: Cursor,
-  projects: Schema.Array(Project),
-}).annotate({ identifier: "ProjectList" });
+export const ProjectList = cursorList("ProjectList", "projects", Project);
 
-export const ProjectSnapshot = Schema.Struct({ cursor: Cursor, project: Project }).annotate({
-  identifier: "ProjectSnapshot",
-});
+export const ProjectSnapshot = cursorSnapshot("ProjectSnapshot", "project", Project);
 
-export const UnitList = Schema.Struct({ cursor: Cursor, units: Schema.Array(Unit) }).annotate({
-  identifier: "UnitList",
-});
+export const UnitList = cursorList("UnitList", "units", Unit);
 
-export const UnitSnapshot = Schema.Struct({ cursor: Cursor, unit: Unit }).annotate({
-  identifier: "UnitSnapshot",
-});
+export const UnitSnapshot = cursorSnapshot("UnitSnapshot", "unit", Unit);
 
-export const PortList = Schema.Struct({ cursor: Cursor, ports: Schema.Array(UnitPort) }).annotate({
-  identifier: "PortList",
-});
+export const PortList = cursorList("PortList", "ports", UnitPort);
 
 export const BuiltinVariable = Schema.Struct({
   key: Schema.String,
@@ -999,31 +998,70 @@ export const VariableList = Schema.Struct({
   ),
 }).annotate({ identifier: "VariableList" });
 
-export const RecipeList = Schema.Struct({
-  cursor: Cursor,
-  recipes: Schema.Array(Recipe),
-}).annotate({ identifier: "RecipeList" });
+export const RecipeList = cursorList("RecipeList", "recipes", Recipe);
 
-export const RecipeSnapshot = Schema.Struct({ cursor: Cursor, recipe: Recipe }).annotate({
-  identifier: "RecipeSnapshot",
-});
+export const RecipeSnapshot = cursorSnapshot("RecipeSnapshot", "recipe", Recipe);
 
-export const RecipeRevisionList = Schema.Struct({
-  cursor: Cursor,
-  revisions: Schema.Array(RecipeRevisionSummary),
-  nextBefore: Schema.NullOr(Ids.RecipeRevisionId),
+export const RecipeRevisionList = cursorPage(
+  "RecipeRevisionList",
+  "revisions",
+  RecipeRevisionSummary,
+  Ids.RecipeRevisionId,
+  "Recipe revisions ordered newest first without YAML. Pass `nextBefore` as `before` to fetch older revisions; `null` means there are no more.",
+);
+
+export const RecipeRevisionSnapshot = cursorSnapshot(
+  "RecipeRevisionSnapshot",
+  "revision",
+  RecipeRevision,
+);
+
+export const NodeHealthSnapshot = cursorSnapshot("NodeHealthSnapshot", "report", NodeHealthReport);
+
+const LinkKind = Schema.Literals(["org", "project", "unit"])
+  .annotate({
+    identifier: "LinkKind",
+  })
+  .pipe(listingChoices);
+
+const LinkCode = Schema.String.check(
+  Schema.isPattern(new RegExp(`^${IdSuffix.LINK_PATTERN}$`, "u")),
+).annotate({ identifier: "LinkCode" });
+
+const LinkTarget = Schema.Struct({
+  id: Schema.Union([Ids.OrgId, Ids.ProjectId, Ids.UnitId]),
+  organisationId: Ids.OrgId,
 }).annotate({
-  identifier: "RecipeRevisionList",
+  identifier: "LinkTarget",
   description:
-    "Recipe revisions ordered newest first without YAML. Pass `nextBefore` as `before` to fetch older revisions; `null` means there are no more.",
+    "The resource and owning organisation for a panel link. The code is a long ID's last ten characters, or a short ID's whole suffix. Missing, ambiguous and inaccessible links all return 404.",
 });
 
-export const RecipeRevisionSnapshot = Schema.Struct({
-  cursor: Cursor,
-  revision: RecipeRevision,
-}).annotate({ identifier: "RecipeRevisionSnapshot" });
+const ChildId = Schema.Union([
+  Ids.PortId,
+  Ids.DomainClaimId,
+  Ids.ManagedFileId,
+  Ids.RunId,
+  Ids.IntegrationId,
+  Ids.BackupPolicyId,
+  Ids.RoleId,
+  Ids.PortRangeId,
+]).annotate({ identifier: "ChildId" });
 
-export const NodeHealthSnapshot = Schema.Struct({
-  cursor: Cursor,
-  report: NodeHealthReport,
-}).annotate({ identifier: "NodeHealthSnapshot" });
+const ResourceParent = Schema.Struct({
+  id: ChildId,
+  parentId: Schema.Union([Ids.UnitId, Ids.OrgId]),
+}).annotate({
+  identifier: "ResourceParent",
+  description:
+    "Parent resource for a child ID: the owning unit for a port, domain, managed file, or run, and the owning organisation for an integration, backup policy, role, or port range. Returns 404 if missing or inaccessible.",
+});
+
+export namespace Resources {
+  export type LinkKind = typeof LinkKind.Type;
+  export type LinkTarget = typeof LinkTarget.Type;
+  export type ChildId = typeof ChildId.Type;
+  export type ResourceParent = typeof ResourceParent.Type;
+}
+
+export const Resources = { LinkKind, LinkCode, LinkTarget, ChildId, ResourceParent };

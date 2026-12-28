@@ -3,7 +3,8 @@ import * as Schema from "effect/Schema";
 
 import * as Access from "../Access.ts";
 import { TooManyRequests } from "../Errors.ts";
-import { Pinned } from "../Pins.ts";
+
+const { Pinned } = Access.Pins;
 import { SharedRefusals } from "./SharedRefusals.ts";
 
 export const MeSnapshot = Schema.Struct({

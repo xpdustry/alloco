@@ -3,7 +3,9 @@
  * about it where no link adds it. Each keeps only how it hands such a link on.
  * Imports only the catalog, so the panel can bundle this without the Effect runtime.
  */
-import type { ScopeKind } from "./IdPrefixes.ts";
+import type { IdPrefixes } from "./Ids.ts";
+
+type ScopeKind = IdPrefixes.ScopeKind;
 import { labelOn, type PermissionId, permissionOf } from "./Permissions.ts";
 import { kindOfScope } from "./PermissionScopes.ts";
 import { fitsOneLink, type Scope } from "./TokenExtension.ts";

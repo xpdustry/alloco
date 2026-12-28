@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
-import { Cursor } from "./Events.ts";
+import { cursorPage } from "./Events.ts";
 import * as HistoryVerbs from "./HistoryVerbs.ts";
 import * as Ids from "./Ids.ts";
 import { listingChoices } from "./Scalars.ts";
@@ -74,13 +74,11 @@ export const HistoryEntry = Schema.Struct({
 });
 export type HistoryEntry = typeof HistoryEntry.Type;
 
-export const HistoryPage = Schema.Struct({
-  cursor: Cursor,
-  entries: Schema.Array(HistoryEntry),
-  nextBefore: Schema.NullOr(Ids.HistoryEntryId),
-}).annotate({
-  identifier: "HistoryPage",
-  description:
-    "Audit log entries visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older entries; `null` means there are no more.",
-});
+export const HistoryPage = cursorPage(
+  "HistoryPage",
+  "entries",
+  HistoryEntry,
+  Ids.HistoryEntryId,
+  "Audit log entries visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older entries; `null` means there are no more.",
+);
 export type HistoryPage = typeof HistoryPage.Type;

@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
-import { Cursor } from "./Events.ts";
+import { cursorPage, cursorSnapshot } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 
 export const BUILT_IMAGE_REPOSITORY = "alloco.local/build";
@@ -181,20 +181,16 @@ export const Build = Schema.Struct({
 });
 export type Build = typeof Build.Type;
 
-export const BuildList = Schema.Struct({
-  cursor: Cursor,
-  builds: Schema.Array(Build),
-  nextBefore: Schema.NullOr(Ids.BuildId),
-}).annotate({
-  identifier: "BuildList",
-  description:
-    "Builds ordered newest first. Pass `nextBefore` as `before` to fetch older builds; `null` means there are no more.",
-});
+export const BuildList = cursorPage(
+  "BuildList",
+  "builds",
+  Build,
+  Ids.BuildId,
+  "Builds ordered newest first. Pass `nextBefore` as `before` to fetch older builds; `null` means there are no more.",
+);
 export type BuildList = typeof BuildList.Type;
 
-export const BuildSnapshot = Schema.Struct({ cursor: Cursor, build: Build }).annotate({
-  identifier: "BuildSnapshot",
-});
+export const BuildSnapshot = cursorSnapshot("BuildSnapshot", "build", Build);
 export type BuildSnapshot = typeof BuildSnapshot.Type;
 
 export const BuildAccepted = Schema.Struct({
