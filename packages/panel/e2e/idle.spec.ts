@@ -138,7 +138,7 @@ const runsShown = (page: Page, units: ReadonlyArray<string>) => {
 
 const RESTARTS = 6;
 
-/** `reads` counts from the first restart to ten seconds after the last. Today: 3, 11, 10 and 21. */
+/** `reads` counts from the first restart to ten seconds after the last. Today: 4, 3, 4 and 20. */
 const READS = [
   { name: "the home screen", path: "home", reads: 8, shows: RESTARTS },
   { name: "a project's servers", path: "project", reads: 20, shows: RESTARTS },

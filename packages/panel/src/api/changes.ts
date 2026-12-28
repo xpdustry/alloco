@@ -11,7 +11,9 @@ export type Topic =
   | "backup"
   | "history"
   | "operation"
-  | "run";
+  | "run"
+  /** The saved settings of a server, which its starts and stops do not change. */
+  | "unit_settings";
 
 const TOPIC_OF_PREFIX: Readonly<Record<Ids.Prefix, Topic>> = {
   alr: "alert",
@@ -84,11 +86,18 @@ const topicOf = (event: Events.CommittedEvent): Topic | typeof EVERYTHING => {
   }
 };
 
+/** The node leaves the revision out when nothing of the server itself was saved. */
+const isSaved = (event: Events.CommittedEvent) =>
+  event.type === "resource.deleted" ||
+  (event.type === "resource.changed" && event.revision !== null);
+
 /** The keys that an event invalidates. See `follows` for the reads that hold them. */
 export const keysOf = (event: Events.CommittedEvent): ReadonlyArray<string> => {
   const topic = topicOf(event);
   if (topic === EVERYTHING) return [EVERYTHING];
   const units = idsOf(event).filter((id) => id.startsWith("unt_"));
   const about = Arr.isReadonlyArrayNonEmpty(units) ? units : ["*"];
-  return [topic, ...about.map((id) => `${topic}:${id}`)];
+  const topics: ReadonlyArray<Topic> =
+    topic === "unit" && isSaved(event) ? [topic, "unit_settings"] : [topic];
+  return topics.flatMap((each) => [each, ...about.map((id) => `${each}:${id}`)]);
 };

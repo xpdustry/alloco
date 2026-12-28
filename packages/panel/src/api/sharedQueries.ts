@@ -139,7 +139,7 @@ export class ListPorts extends UiHttpApi.QueryService<ListPorts>()("panel/ListPo
   ...contract,
   group: "catalog",
   endpoint: "listPorts",
-  ...followsUnit("port", "unit"),
+  ...followsUnit("port", "unit_settings"),
 }) {
   static readonly layerLive = ListPorts.layer.pipe(Layer.provide(SharedClient.layer));
 }
@@ -164,7 +164,7 @@ export class ListVolumes extends UiHttpApi.QueryService<ListVolumes>()("panel/Li
   ...contract,
   group: "storage",
   endpoint: "listVolumes",
-  ...follows("volume", "unit"),
+  ...follows("volume", "unit_settings"),
 }) {
   static readonly layerLive = ListVolumes.layer.pipe(Layer.provide(SharedClient.layer));
 }

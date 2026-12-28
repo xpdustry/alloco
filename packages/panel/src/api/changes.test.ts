@@ -28,6 +28,17 @@ describe("keysOf", () => {
     );
   });
 
+  it("tells a saved server from one that only started or stopped", () => {
+    const changed = event({ type: "resource.changed", resourceId: unitId, data: { kind: "unit" } });
+    assert.deepStrictEqual(keysOf(changed), ["unit", `unit:${unitId}`]);
+    assert.deepStrictEqual(keysOf({ ...changed, revision: 2 }), [
+      "unit",
+      `unit:${unitId}`,
+      "unit_settings",
+      `unit_settings:${unitId}`,
+    ]);
+  });
+
   it("concerns every server when it names none", () => {
     const changed = event({
       type: "resource.changed",
