@@ -89,6 +89,7 @@ layer(PanelTest, { buildPerTest: true })("UnitSettingsPanel", (it) => {
       yield* play.expect(cpu).toHaveValue("1.5");
       yield* play.expect(HtmlLocator.role("spinbutton", { name: "Memory" })).toHaveValue("4");
       yield* play.expect(button("Save")).toBeEnabled();
+      yield* play.expect(HtmlLocator.role("alert")).toBeAbsent();
     }),
   );
 

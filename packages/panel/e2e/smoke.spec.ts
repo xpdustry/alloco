@@ -1342,13 +1342,11 @@ test("keeps unsaved text when the file on disk turns into bytes the editor canno
   }
 });
 
-test("saves a stale resources edit without reverting what someone else saved meanwhile", async ({
+test("keeps a resources edit on top of what someone else saves meanwhile", async ({
   page,
   node,
-  refusals,
 }) => {
   const before = await node.unit();
-  refusals.push({ method: "PATCH", path: `/v1/units/${node.paper}`, status: 409 });
   try {
     await page.goto(`${node.paperPath}/settings`);
     await page.getByRole("button", { name: "Edit resources", exact: true }).click();
@@ -1363,8 +1361,6 @@ test("saves a stale resources edit without reverting what someone else saved mea
       revision: before.revision,
       limits: { ...before.limits, pidsLimit: theirs },
     });
-    await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    // Refused, then shown again over their change: nothing is sent until Save again.
     await expect(dialog.getByText("changed while you were editing")).toBeVisible();
     await expect(processes).toHaveValue(String(theirs));
     await dialog.getByRole("button", { name: "Save", exact: true }).click();

@@ -42,6 +42,7 @@ const DnsResolversForm = settingsForm({
   saved: Gateway.DomainSettings,
   draft: Schema.Struct({ resolvers: Schema.Array(Schema.String) }),
   seed: ({ dnsResolvers }) => ({ resolvers: dnsResolvers }),
+  words: { resolvers: "the resolvers" },
   blockedBy: ({ resolvers }) => firstOf(resolverProblems(resolvers)),
   changes: ({ resolvers }, { dnsResolvers }) => !Equal.equals(filled(resolvers), dnsResolvers),
   save: ({ revision }, { resolvers }) =>

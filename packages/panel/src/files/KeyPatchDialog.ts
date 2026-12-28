@@ -6,9 +6,10 @@ import { ToastProvider } from "effect/ui/kit";
 
 import { expecting, withReceipts } from "../api/Receipts.ts";
 import { Button } from "../ui/Button.ts";
-import { InlineCallout, ProblemBanner } from "../ui/Callout.ts";
+import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
+import { formDraft, heldOf, openProblem } from "../ui/formDraft.ts";
 import { notice } from "../ui/notices.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { FIELD_LABEL, INPUT, TextField } from "../ui/TextField.ts";
@@ -22,15 +23,11 @@ const Draft = Schema.Struct({
   target: Schema.String,
   format: Runtime.PatchFormat,
   text: Schema.String,
-  revision: Schema.NullOr(Runtime.KeyPatch.fields.revision),
 });
 
 const KeyPatchMessage = UiSchema.TaggedEnum({
   Opened: {},
-  UpdatedTarget: { target: Schema.String },
-  ClickedReload: {},
-  UpdatedText: { text: Schema.String },
-  PickedFormat: { format: Runtime.PatchFormat },
+  Edited: { draft: Draft },
   ClickedSave: {},
   Succeeded: { done: Schema.String },
   Failed: { problem: FileProblem },
@@ -44,34 +41,50 @@ const isComplete = ({ target, text }: typeof Draft.Type) =>
 
 const draftOf = (patch: Runtime.KeyPatch | null, target: string) =>
   patch === null
-    ? { target, format: patchFormatOf(target), text: "", revision: null }
+    ? { target, format: patchFormatOf(target), text: "" }
     : {
         target: patch.target,
         format: patch.format,
         text: printPatchEntries(patch.entries),
-        revision: patch.revision,
       };
+
+/** `target` is where a new patch starts. */
+const formAt = (target: string) =>
+  formDraft({
+    nameOf: (patch: Runtime.KeyPatch | null) => patch?.target ?? target,
+    seed: (patch) => draftOf(patch, target),
+    words: { target: "the file path", format: "the format", text: "the keys" },
+  });
+
+const Props = Schema.Struct({
+  open: Schema.Boolean,
+  unitId: Ids.UnitId,
+  /** `null` adds keys to a file that does not have any yet. */
+  patch: Schema.NullOr(Runtime.KeyPatch),
+  target: Schema.String,
+  fixed: Schema.Boolean,
+});
+
+const Model = Schema.Struct({
+  edit: heldOf(Schema.NullOr(Runtime.KeyPatch), Draft),
+  pending: Schema.Boolean,
+  problem: Schema.NullOr(FileProblem),
+});
+
+const currentOf = (
+  { edit, pending }: typeof Model.Type,
+  { patch, target }: Pick<typeof Props.Type, "patch" | "target">,
+) => formAt(target).current(edit, patch, pending);
 
 const KeyPatchDialogNoDeps = Html.component({
   name: "KeyPatchDialog",
-  props: Schema.Struct({
-    open: Schema.Boolean,
-    unitId: Ids.UnitId,
-    /** `null` adds keys to a file that does not have any yet. */
-    patch: Schema.NullOr(Runtime.KeyPatch),
-    target: Schema.String,
-    fixed: Schema.Boolean,
-  }),
-  model: Schema.Struct({
-    draft: Draft,
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(FileProblem),
-  }),
+  props: Props,
+  model: Model,
   message: KeyPatchMessage,
   events: KeyPatchEvents,
 }).make({
   init: ({ props }) => ({
-    draft: draftOf(props.patch, props.target),
+    edit: formAt(props.target).start(props.patch),
     pending: false,
     problem: null,
   }),
@@ -79,23 +92,21 @@ const KeyPatchDialogNoDeps = Html.component({
     props.open && !previous.open ? KeyPatchMessage.Opened() : undefined,
   update: {
     Opened: ($) =>
-      $.set({ draft: draftOf($.props.patch, $.props.target), pending: false, problem: null }),
-    UpdatedTarget: ($, { target }) => $.evolve({ draft: (draft) => ({ ...draft, target }) }),
-    ClickedReload: ($) =>
-      $.evolve({ draft: draftOf($.props.patch, $.props.target), problem: null }),
-    UpdatedText: ($, { text }) => $.evolve({ draft: (draft) => ({ ...draft, text }) }),
-    PickedFormat: ($, { format }) => $.evolve({ draft: (draft) => ({ ...draft, format }) }),
+      $.set({ edit: formAt($.props.target).start($.props.patch), pending: false, problem: null }),
+    Edited: ($, { draft }) =>
+      $.evolve({ edit: { ...currentOf($.model, $.props), draft }, problem: null }),
     ClickedSave: ($) => {
-      const { draft, pending } = $.model;
+      const edit = currentOf($.model, $.props);
+      const { base, draft } = edit;
       const entries = parsePatchEntries(draft.text);
-      if (pending || !isComplete(draft)) return $.model;
-      return $.evolve({ pending: true, problem: null }).run(
+      if ($.model.pending || !isComplete(draft)) return $.model;
+      return $.evolve({ edit: { ...edit, notice: null }, pending: true, problem: null }).run(
         SetKeyPatch.make({
           unitId: $.props.unitId,
           target: draft.target,
           format: draft.format,
           entries,
-          revision: draft.revision,
+          revision: base?.revision ?? null,
         }).pipe(
           Command.match({
             onSuccess: () => KeyPatchMessage.Succeeded({ done: "Managed keys saved" }),
@@ -108,13 +119,23 @@ const KeyPatchDialogNoDeps = Html.component({
       $.evolve({ pending: false })
         .send(ToastProvider, notice("success", done))
         .emit(KeyPatchEvents.Closed()),
-    Failed: ($, { problem }) => $.evolve({ pending: false, problem }),
+    Failed: ($, { problem }) =>
+      $.evolve({
+        pending: false,
+        // For keys that exist, the node means their revision.
+        problem:
+          $.props.patch !== null && problem.code === "key_patch_conflict"
+            ? { ...problem, code: "stale_revision" }
+            : problem,
+      }),
     ClickedClose: ($) => $.emit(KeyPatchEvents.Closed()),
   },
   subscriptions: ({ model }) => expecting([model.pending], () => model.pending),
-  view: (h, { draft, pending, problem }) => {
+  view: (h, model) => {
+    const { pending } = model;
     const { open, patch, fixed } = h.props;
-    const moved = patch !== null && patch.revision !== draft.revision;
+    const { draft, notice: said } = currentOf(model, h.props);
+    const problem = openProblem(model.problem, said !== null);
     return Dialog(h, {
       open,
       title: patch === null ? "Add managed keys" : "Edit managed keys",
@@ -128,32 +149,25 @@ const KeyPatchDialogNoDeps = Html.component({
           .id(h.id("form"))
           .on("submit", KeyPatchMessage.ClickedSave(), { preventDefault: true })
           .children(
-            moved
-              ? h.div
-                  .key("moved")
+            said === null
+              ? null
+              : h.div
+                  .key("said")
                   .class("sm:col-span-3")
                   .children(
-                    InlineCallout(h, {
+                    Callout(h, {
                       tone: "warning",
-                      text: "This changed while you were editing. Reload to discard your edits and start again.",
-                      actions: [
-                        Button(h, {
-                          variant: "ghost",
-                          size: "sm",
-                          onPress: KeyPatchMessage.ClickedReload(),
-                          children: ["Reload"],
-                        }),
-                      ],
+                      title: said.title,
+                      children: [h.p(said.detail)],
                     }),
-                  )
-              : null,
+                  ),
             TextField(h, {
               key: "target",
               label: "File path",
               className: "sm:col-span-2",
               value: draft.target,
               disabled: fixed || patch !== null || pending,
-              onUpdate: (target) => KeyPatchMessage.UpdatedTarget({ target }),
+              onUpdate: (target) => KeyPatchMessage.Edited({ draft: { ...draft, target } }),
               decorate: (input) =>
                 (fixed || patch !== null ? input : dialog.initialFocus(input))
                   .class("font-mono")
@@ -173,7 +187,7 @@ const KeyPatchDialogNoDeps = Html.component({
                   const format = FORMATS.find((each) => each === value);
                   return format === undefined
                     ? undefined
-                    : KeyPatchMessage.PickedFormat({ format });
+                    : KeyPatchMessage.Edited({ draft: { ...draft, format } });
                 },
               },
             }),
@@ -185,7 +199,9 @@ const KeyPatchDialogNoDeps = Html.component({
                 .attrs({ spellcheck: "false", "aria-describedby": h.id("hint") })
                 .value(draft.text)
                 .disabled(pending)
-                .on("input", ({ value }) => KeyPatchMessage.UpdatedText({ text: value })),
+                .on("input", ({ value }) =>
+                  KeyPatchMessage.Edited({ draft: { ...draft, text: value } }),
+                ),
               h.p
                 .id(h.id("hint"))
                 .class("text-xs text-muted-foreground")
@@ -206,7 +222,7 @@ const KeyPatchDialogNoDeps = Html.component({
           type: "submit",
           form: h.id("form"),
           loading: pending,
-          disabled: moved || pending || !isComplete(draft),
+          disabled: pending || !isComplete(draft),
           children: ["Save"],
         }),
       ],

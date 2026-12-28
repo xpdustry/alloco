@@ -46,8 +46,6 @@ export const { definition: AddPortDialog } = makeUnitDialog({
   submitLabel: ({ protocol }) => (protocol === "both" ? "Add ports" : "Add port"),
   words: { container: "container port", protocol: "protocol", exposure: "exposure", host: "port" },
   nameOf: ({ unit }) => unit.name,
-  revisionOf: () => null,
-  freshen: (_, latest) => latest,
   draftOf: () => EMPTY_PORT,
   fields: (draft, subject) => {
     const exposure = exposureOf(draft);
@@ -168,8 +166,6 @@ export const { definition: PublishPortDialog } = makeUnitDialog({
   },
   words: { isPublic: "access", host: "public port" },
   nameOf: ({ port }) => `Port ${portLabel(port)}`,
-  revisionOf: () => null,
-  freshen: ({ port }, latest) => ({ ...latest, port }),
   draftOf: ({ port }) => ({ isPublic: true, host: `${port.hostPort ?? ""}` }),
   fields: (draft, subject) => {
     const { port, running } = subject;

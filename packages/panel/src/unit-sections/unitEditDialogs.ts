@@ -55,9 +55,7 @@ export const { definition: LimitsDialog } = makeUnitDialog({
   submitLabel: "Save",
   words: LIMITS_WORDS,
   nameOf: ({ unit }) => unit.name,
-  revisionOf: ({ unit }) => unit.revision,
   draftOf: ({ unit }) => limitsDraftOf(unit.limits),
-  freshen: (base, { usage }) => ({ ...base, usage }),
   startsReady: ({ unit }) => retriesLimits(unit),
   fields: (draft, { unit, usage }) => {
     const { cpuMillis, memoryMiB, pidsLimit } = limitsIn(draft, unit.limits);
@@ -217,7 +215,6 @@ export const { definition: ProcessDialog } = makeUnitDialog({
   submitLabel: "Save",
   words: PROCESS_WORDS,
   nameOf: ({ name }) => name,
-  revisionOf: ({ revision }) => revision,
   draftOf: draftOfUnit,
   unfolded: isCustomized,
   fields: (draft, unit) => {
@@ -288,9 +285,7 @@ export const { definition: StartOrderDialog } = makeUnitDialog({
   submitLabel: "Save",
   words: { startsAfter: "start order" },
   nameOf: ({ unit }) => unit.name,
-  revisionOf: ({ unit }) => unit.revision,
   draftOf: ({ unit }) => ({ startsAfter: unit.startsAfter.toSorted() }),
-  freshen: ({ unit }, { projects, shared }) => ({ unit, projects, shared }),
   fields: (draft, { unit, projects, shared }) => [
     {
       kind: "servers",

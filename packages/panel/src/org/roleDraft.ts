@@ -3,6 +3,8 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
+import { rebased } from "../account/shared/accessRoles.ts";
+
 type Permission = Permissions.PermissionId;
 
 export const MAX_ROLE_NAME = 64;
@@ -34,24 +36,26 @@ export const isSeedChanged = (
 export const RoleEdit = Schema.Struct({
   base: Access.Role,
   permissions: Schema.Array(Access.Permission),
+  /** Someone else changed the role below this edit. */
+  merged: Schema.Boolean,
 });
 export type RoleEdit = typeof RoleEdit.Type;
 
+/** Keeps what someone added and took away on top of the latest permissions of the role. */
 export const roleEditOf = (live: Access.Role, edit: RoleEdit | null) => {
   if (edit === null)
     return {
       base: live,
       permissions: Permissions.sorted(live.permissions),
       dirty: false,
-      moved: false,
+      merged: false,
     };
-  const base = sameSet(live.permissions, edit.base.permissions) ? live : edit.base;
-  return {
-    base,
-    permissions: Permissions.sorted(edit.permissions),
-    dirty: !sameSet(edit.permissions, base.permissions),
-    moved: base.revision !== live.revision,
-  };
+  const same = sameSet(live.permissions, edit.base.permissions);
+  const permissions = same
+    ? Permissions.sorted(edit.permissions)
+    : rebased(edit.base.permissions, edit.permissions, live.permissions);
+  const dirty = !sameSet(permissions, live.permissions);
+  return { base: live, permissions, dirty, merged: dirty && (edit.merged || !same) };
 };
 
 export const changeText = (base: ReadonlyArray<Permission>, draft: ReadonlyArray<Permission>) => {

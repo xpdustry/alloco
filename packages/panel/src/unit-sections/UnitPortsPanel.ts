@@ -25,7 +25,7 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { Group } from "../ui/Group.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
-import { Problem } from "../ui/problem.ts";
+import { codedProblemOf, Problem } from "../ui/problem.ts";
 import { nextSort, Sort, SortedTable, sortedRows } from "../ui/SortedTable.ts";
 import { AddressLine } from "./AddressLine.ts";
 import { ADDRESS_COLUMN, NETWORK_CELL, NETWORK_ROW } from "./networkTable.ts";
@@ -38,7 +38,7 @@ import { AddPortDialog, LIVE_PORT, PublishPortDialog } from "./unitPortDialogs.t
 import { type PortClaim, portLabel } from "./unitPortDraft.ts";
 import { onUnitScope, type Right, rightsOf } from "./unitRights.ts";
 import { sectionColumn, UnitSectionRead } from "./UnitSectionRead.ts";
-import { codedProblemOf, UnitContextLive, UnitSectionsClient } from "./unitSectionsApi.ts";
+import { UnitContextLive, UnitSectionsClient } from "./unitSectionsApi.ts";
 
 const PortStep = Schema.Literals(["add", "publish", "remove"]);
 

@@ -12,8 +12,8 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
+import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { TextField } from "../ui/TextField.ts";
-import { CodedProblem, codedProblemOf } from "../unit-sections/unitSectionsApi.ts";
 import { DeleteVolume } from "../unit-sections/unitVolumesApi.ts";
 
 const DeleteVolumeMessage = UiSchema.TaggedEnum({

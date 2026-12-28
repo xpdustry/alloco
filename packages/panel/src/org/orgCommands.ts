@@ -17,7 +17,7 @@ import {
   ListShares,
   SetRecipePolicy,
 } from "../api/sharedQueries.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { CodedProblem, codedProblemOf, problemOf } from "../ui/problem.ts";
 
 export class CreateOrganisation extends UiHttpApi.CommandService<CreateOrganisation>()(
   "panel/CreateOrganisation",
@@ -67,13 +67,13 @@ export class DeleteOrganisation extends UiHttpApi.CommandService<DeleteOrganisat
 const FailedStop = Schema.Struct({ unitId: Ids.UnitId, reason: Schema.String });
 
 export const BudgetNotSaved = Schema.Struct({
-  ...Problem.fields,
+  ...CodedProblem.fields,
   failedStops: Schema.Array(FailedStop),
 });
 type BudgetNotSaved = typeof BudgetNotSaved.Type;
 
 const notSaved = (
-  problem: Problem,
+  problem: CodedProblem,
   failedStops: BudgetNotSaved["failedStops"] = [],
 ): BudgetNotSaved => ({ ...problem, failedStops });
 
@@ -115,13 +115,14 @@ export class FitBudget extends Command.Service<FitBudget>()("panel/FitBudget", {
                 detail: null,
                 requestId: null,
                 status: null,
+                code: null,
               },
               failedStops,
             ),
           );
         yield* access
           .setBudget({ params: { orgId }, payload: { ...budget, revision } })
-          .pipe(Effect.mapError((error) => notSaved(problemOf(error))));
+          .pipe(Effect.mapError((error) => notSaved(codedProblemOf(error))));
       }),
     ),
   );

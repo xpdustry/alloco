@@ -150,6 +150,7 @@ export const RecipePolicyForm = settingsForm({
   saved: Access.Organisation,
   draft: Access.RecipePolicy,
   seed: ({ recipePolicy }) => policyDraftOf(recipePolicy),
+  words: { recipesOnly: "recipes only", allowedRecipeIds: "the allowed recipes" },
   save: ({ id, revision }, policy) =>
     SetRecipePolicy.make({ params: { orgId: id }, payload: { ...policy, revision } }).pipe(
       thenRefetched,

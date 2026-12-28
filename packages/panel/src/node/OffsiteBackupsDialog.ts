@@ -9,11 +9,10 @@ import { gateOf } from "../account/shared/accessGates.ts";
 import { FormDialog } from "../account/shared/FormDialog.ts";
 import { PasswordField } from "../account/shared/PasswordField.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
-import { Button } from "../ui/Button.ts";
-import { Callout } from "../ui/Callout.ts";
+import { formDraft, heldOf, openProblem } from "../ui/formDraft.ts";
 import { FormField } from "../ui/FormField.ts";
 import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { UpdateNodeSettings } from "./nodeCommands.ts";
 
 export const OFFSITE_CHECK = { action: "node.settings.update", targets: {} } as const;
@@ -37,22 +36,25 @@ const EMPTY: Draft = {
   secretAccessKey: "",
 };
 
-const Message = UiSchema.TaggedEnum({
-  Opened: { settings: System.NodeSettings },
-  Typed: {
-    field: Schema.Literals([
-      "endpoint",
-      "region",
-      "bucket",
-      "prefix",
-      "accessKeyId",
-      "secretAccessKey",
-    ]),
-    value: Schema.String,
+const form = formDraft({
+  nameOf: () => "The off-site bucket",
+  seed: ({ systemBackupS3 }: System.NodeSettings): Draft => ({ ...EMPTY, ...systemBackupS3 }),
+  words: {
+    endpoint: "the address",
+    region: "the region",
+    bucket: "the bucket",
+    prefix: "the folder",
+    accessKeyId: "the access key ID",
+    secretAccessKey: "the secret access key",
   },
+});
+
+const Message = UiSchema.TaggedEnum({
+  Opened: {},
+  Typed: { draft: Draft },
   Submitted: {},
   SucceededSave: {},
-  FailedSave: { problem: Problem },
+  FailedSave: { problem: CodedProblem },
   ClickedClose: {},
 });
 
@@ -75,33 +77,28 @@ export const OffsiteBackupsDialog = Html.component({
   name: "OffsiteBackupsDialog",
   props: Schema.Struct({ open: Schema.Boolean, settings: System.NodeSettings }),
   model: Schema.Struct({
-    base: Schema.NullOr(System.NodeSettings),
-    draft: Draft,
+    edit: heldOf(System.NodeSettings, Draft),
     saving: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
+    problem: Schema.NullOr(CodedProblem),
   }),
   message: Message,
   events: Closed,
   queries: { gates: { query: CheckAccess, args: () => ({ checks: [OFFSITE_CHECK] }) } },
 }).make({
-  init: () => ({ base: null, draft: EMPTY, saving: false, problem: null }),
-  onPropsChange: ({ open, settings }, previous) =>
-    open && !previous.open ? Message.Opened({ settings }) : undefined,
+  init: ({ props }) => ({ edit: form.start(props.settings), saving: false, problem: null }),
+  onPropsChange: ({ open }, previous) => (open && !previous.open ? Message.Opened() : undefined),
   update: {
-    Opened: ($, { settings }) =>
-      $.set({
-        base: settings,
-        draft: { ...EMPTY, ...settings.systemBackupS3 },
-        saving: false,
+    Opened: ($) => $.set({ edit: form.start($.props.settings), saving: false, problem: null }),
+    Typed: ($, { draft }) =>
+      $.evolve({
+        edit: { ...form.current($.model.edit, $.props.settings, $.model.saving), draft },
         problem: null,
       }),
-    Typed: ($, { field, value }) =>
-      $.evolve({ draft: (draft) => ({ ...draft, [field]: value }), problem: null }),
     Submitted: ($) => {
-      const { base, draft, saving } = $.model;
-      if (saving || base === null || blockedBy(draft, base.systemBackupS3 !== null) !== null)
-        return $.model;
-      return $.evolve({ saving: true, problem: null }).run(
+      const edit = form.current($.model.edit, $.props.settings, $.model.saving);
+      const { base, draft } = edit;
+      if ($.model.saving || blockedBy(draft, base.systemBackupS3 !== null) !== null) return $.model;
+      return $.evolve({ edit: { ...edit, notice: null }, saving: true, problem: null }).run(
         UpdateNodeSettings.make({
           payload: {
             revision: base.revision,
@@ -119,50 +116,38 @@ export const OffsiteBackupsDialog = Html.component({
         }).pipe(
           Command.match({
             onSuccess: () => Message.SucceededSave(),
-            onFailure: (error) => Message.FailedSave({ problem: problemOf(error) }),
+            onFailure: (error) => Message.FailedSave({ problem: codedProblemOf(error) }),
           }),
         ),
       );
     },
     SucceededSave: ($) =>
-      $.evolve({ saving: false, draft: EMPTY })
+      $.evolve({ edit: form.start($.props.settings), saving: false })
         .send(ToastProvider, notice("success", "Bucket saved. The first copy uploads now."))
         .emit(Closed.Closed()),
     FailedSave: ($, { problem }) => $.evolve({ saving: false, problem }),
-    ClickedClose: ($) => $.evolve({ draft: EMPTY }).emit(Closed.Closed()),
+    ClickedClose: ($) => $.evolve({ edit: form.start($.props.settings) }).emit(Closed.Closed()),
   },
-  view: (h, { base, draft, saving, problem }) => {
+  view: (h, { edit, saving, problem }) => {
     const { open, settings } = h.props;
-    const stored = base !== null && base.systemBackupS3 !== null;
-    const blocked = base === null ? null : blockedBy(draft, stored);
-    const moved = open && base !== null && base.revision !== settings.revision;
-    const typed = (field: keyof Draft) => (value: string) => Message.Typed({ field, value });
+    const { base, draft, notice: said } = form.current(edit, settings, saving);
+    const stored = base.systemBackupS3 !== null;
+    const blocked = blockedBy(draft, stored);
+    const typed = (field: keyof Draft) => (value: string) =>
+      Message.Typed({ draft: { ...draft, [field]: value } });
     return FormDialog(h, {
       key: "offsite",
       open,
       title: stored ? "Edit off-site bucket" : "Add off-site bucket",
       submitLabel: "Save",
       saving,
-      ready: base !== null && blocked === null && !moved,
+      ready: blocked === null,
       blocked,
       gate: gateOf(h.queries.gates, OFFSITE_CHECK),
-      problem,
+      problem: openProblem(problem, said !== null),
+      notice: said,
       on: { submit: Message.Submitted(), close: Message.ClickedClose() },
       body: (dialog) => [
-        moved && !saving
-          ? Callout(h, {
-              tone: "warning",
-              title: "The node settings changed while you were editing",
-              children: ["Load the current ones to continue. What you typed here is lost."],
-              actions: [
-                Button(h, {
-                  size: "sm",
-                  onPress: Message.Opened({ settings }),
-                  children: ["Load current"],
-                }),
-              ],
-            })
-          : null,
         FormField(h, {
           key: "endpoint",
           label: "S3 address",

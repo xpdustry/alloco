@@ -81,6 +81,29 @@ layer(PanelTest, { buildPerTest: true })("UnitVariablesPanel", (it) => {
     }),
   );
 
+  it.effect("says that a secret changed while its new value was typed", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const play = yield* opened;
+      yield* play.click(button("Actions for API_TOKEN"));
+      yield* play.click(menuitem("Replace…"));
+      yield* pass(100);
+      yield* play.type(HtmlLocator.label("New secret value"), "mine");
+      yield* serveVariables(unit, {
+        own: own.map((variable) => ({ ...variable, revision: variable.revision + 1 })),
+        inherited,
+        builtins: [],
+      });
+      yield* node.changedOnNode("variables");
+      yield* pass(60, "50 millis");
+      yield* play.expect(words("API_TOKEN changed")).toHaveCount(1);
+      yield* play
+        .expect(words("The current value is secret. Save to replace it with your value."))
+        .toHaveCount(1);
+      yield* play.expect(button("Save")).toBeEnabled();
+    }),
+  );
+
   it.effect("shows a secret only while it is revealed", () =>
     Effect.gen(function* () {
       const node = yield* TestNode;

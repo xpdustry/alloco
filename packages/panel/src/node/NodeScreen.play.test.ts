@@ -21,6 +21,7 @@ import { type NodeTab } from "../navigation/routes.ts";
 import { AskedDialogs } from "../shell/AskedDialogs.ts";
 import { ShellDialogs } from "../shell/ShellDialogs.ts";
 import { UnsavedForms } from "../ui/UnsavedForms.ts";
+import { replyJson, staleRevision } from "../unit-sections/TestUnitSections.ts";
 import { NodeScreen } from "./NodeScreen.ts";
 import { testNodeSettings } from "./TestNodeSettings.ts";
 
@@ -186,6 +187,113 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
         forms.map(({ name }) => name),
         ["Node settings"],
       );
+    }),
+  );
+
+  it.effect("merges a refused edit with what someone else saved", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* play.type(amount("Starts at once"), "8");
+      const theirs = { ...starts, readyTimeoutSeconds: 600, revision: 2 };
+      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      const update = "PUT /v1/system/starts";
+      yield* node.answer(update, replyJson(staleRevision, 409));
+      yield* Effect.flatMap(UnsavedForms, ({ save }) => save(["Starts"]));
+      yield* pass(100);
+      yield* play.expect(Locator.text(/Starts changed while you were editing/u)).toHaveCount(1);
+      yield* play.expect(amount("Starts at once")).toHaveValue("8");
+
+      const saved = { ...theirs, maxConcurrentStarts: 8, revision: 3 };
+      yield* node.answer(update, bodyOf(System.RevisedStartSettings, saved));
+      yield* Effect.flatMap(UnsavedForms, ({ save }) => save(["Starts"]));
+      yield* pass(100);
+      const [, sent = ""] = yield* node.bodiesOf(update);
+      for (const part of [`"maxConcurrentStarts":8`, `"readyTimeoutSeconds":600`, `"revision":2`])
+        assert.include(sent, part);
+    }),
+  );
+
+  it.effect("frees a form that waits to save when someone else saved the same", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* play.type(field("Node name"), "eu-2");
+      yield* play.type(amount("Starts at once"), "8");
+      yield* pass(5);
+      const renamed = settings({ nodeName: "eu-2" });
+      yield* node.answer("PATCH /v1/system/settings", Effect.delay(renamed, "10 seconds"));
+      yield* Effect.flatMap(UnsavedForms, ({ save }) => save(null)).pipe(Effect.forkScoped);
+      yield* pass(20);
+      const theirs = { ...starts, maxConcurrentStarts: 8, revision: 2 };
+      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      yield* node.answer("GET /v1/system/settings", renamed);
+      yield* node.changedOnNode("node_health");
+      yield* pass(400, "50 millis");
+      const asked = yield* node.asked;
+      assert.notInclude(asked, "PUT /v1/system/starts");
+      const forms = yield* unsaved;
+      assert.deepStrictEqual(forms, []);
+      yield* play.type(amount("Starts at once"), "9");
+      yield* play.expect(amount("Starts at once")).toHaveValue("9");
+    }),
+  );
+
+  it.effect("goes on with a number half typed when someone else saves another field", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* play.type(amount("Starts at once"), "4.");
+      const theirs = { ...starts, readyTimeoutSeconds: 600, revision: 2 };
+      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      yield* node.changedOnNode("node_health");
+      yield* pass(60, "50 millis");
+      yield* play.expect(amount("Ready timeout")).toHaveValue("600");
+      yield* play.expect(amount("Starts at once")).toHaveValue("4.");
+    }),
+  );
+
+  it.effect("ends a refused edit that someone else saved while it was sent", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* play.type(amount("Starts at once"), "8");
+      const refused = replyJson(staleRevision, 409);
+      yield* node.answer("PUT /v1/system/starts", Effect.delay(refused, "3 seconds"));
+      yield* Effect.flatMap(UnsavedForms, ({ save }) => save(["Starts"])).pipe(Effect.forkScoped);
+      yield* pass(20);
+      const theirs = { ...starts, maxConcurrentStarts: 8, revision: 2 };
+      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      yield* node.changedOnNode("node_health");
+      yield* pass(200, "50 millis");
+      yield* play.expect(Locator.text(/Someone else saved a change first/u)).toHaveCount(0);
+      const forms = yield* unsaved;
+      assert.deepStrictEqual(forms, []);
+    }),
+  );
+
+  it.effect("does not bring back an edit that someone else saved too", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* play.type(amount("Starts at once"), "8");
+      for (const [maxConcurrentStarts, revision] of [
+        [8, 2],
+        [6, 3],
+      ] as const) {
+        const theirs = { ...starts, maxConcurrentStarts, revision };
+        yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+        yield* node.changedOnNode("node_health");
+        yield* pass(60, "50 millis");
+      }
+      yield* play.expect(amount("Starts at once")).toHaveValue("6");
+      const forms = yield* unsaved;
+      assert.deepStrictEqual(forms, []);
     }),
   );
 

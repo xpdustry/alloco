@@ -1,7 +1,7 @@
 import type { Access, Catalog } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 
-import { listWords } from "./unitDraftRebase.ts";
+import { listWords } from "../ui/format.ts";
 
 const MAX_PORT = 65_535;
 

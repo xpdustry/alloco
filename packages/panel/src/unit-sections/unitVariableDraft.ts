@@ -36,12 +36,17 @@ const named = (variables: ReadonlyArray<Catalog.Variable>, key: string) =>
 export const editedVariable = ({ action, key, own }: VariableSubject) =>
   action === "edit" ? named(own, key) : null;
 
+const startOf = (subject: VariableSubject) =>
+  subject.action === "override" ? named(subject.inherited, subject.key) : editedVariable(subject);
+
+export const startsAsSecret = (subject: VariableSubject) => startOf(subject)?.kind === "secret";
+
 export const variableDraftOf = (subject: VariableSubject): VariableDraft => {
-  const { action, key, inherited } = subject;
-  const start = action === "override" ? named(inherited, key) : editedVariable(subject);
+  const start = startOf(subject);
   return {
-    key,
-    secret: start === null ? null : start.kind === "secret",
+    key: subject.key,
+    // A secret is one by its saved kind. Typing marks the draft, which a change by someone else keeps.
+    secret: start?.kind === "value" ? false : null,
     value: Redacted.make(start?.value ?? ""),
   };
 };
@@ -55,8 +60,10 @@ const forcedSecret = (definition: RecipeVariable | null) => {
   return definition.secret ? true : null;
 };
 
-const startsSecret = ({ writes, inherited }: VariableSubject, key: string) =>
-  writes.value === writes.secret ? named(inherited, key)?.kind === "secret" : writes.secret;
+const startsSecret = ({ action, writes, inherited }: VariableSubject, key: string) => {
+  const isInherited = named(inherited, key)?.kind === "secret";
+  return action === "override" || writes.value === writes.secret ? isInherited : writes.secret;
+};
 
 export const kindOf = (draft: VariableDraft, subject: VariableSubject): Catalog.VariableKind => {
   const secret =

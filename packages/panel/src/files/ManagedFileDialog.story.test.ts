@@ -38,9 +38,6 @@ describe("ManagedFileDialog", () => {
 
       const latest = testManagedFile({ content: "motd=theirs", executable: true, revision: 3 });
       story.props({ ...base, file: latest, files: [latest] });
-      assert.deepInclude(story.model.rebased, {
-        detail: "Your edits to contents replace newer values. Review them before you save.",
-      });
       story.send(save);
       assert.deepInclude(story.pending[0]?.command.args, { change: { ...change, revision: 3 } });
       story

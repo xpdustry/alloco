@@ -60,6 +60,12 @@ const BuildSettingsForm = settingsForm({
   saved: System.RevisedBuildSettings,
   draft: BuildDraft,
   seed: buildDraftOf,
+  words: {
+    cores: "CPU",
+    memoryGiB: "memory",
+    diskGiB: "disk",
+    timeoutMinutes: "the time limit",
+  },
   blockedBy: (draft) => firstLimitProblem(draft, BUILD_FIELDS),
   changes: (draft, base) =>
     !Equal.equals(buildSettingsOf(draft, base), Struct.omit(base, ["revision"])),
@@ -83,6 +89,7 @@ const StartSettingsForm = settingsForm({
   saved: System.RevisedStartSettings,
   draft: StartDraft,
   seed: startDraftOf,
+  words: { maxConcurrentStarts: "starts at once", readyTimeoutSeconds: "the ready timeout" },
   blockedBy: (draft) => firstLimitProblem(draft, START_FIELDS),
   changes: (draft, base) => !Equal.equals(startSettingsOf(draft), Struct.omit(base, ["revision"])),
   save: (base, draft) =>

@@ -6,15 +6,20 @@ import { ToastProvider } from "effect/ui/kit";
 
 import { expecting, withReceipts } from "../api/Receipts.ts";
 import { Button } from "../ui/Button.ts";
+import {
+  type FieldWords,
+  formDraft,
+  type FormNotice,
+  type Held,
+  heldOf,
+  openProblem,
+} from "../ui/formDraft.ts";
 import { Icon } from "../ui/Icons.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
-import { problemOf } from "../ui/problem.ts";
-import { rebaseDraft, rebasedNotice } from "./unitDraftRebase.ts";
+import { CodedProblem, codedProblemOf, problemOf } from "../ui/problem.ts";
 import { UnitFormDialog } from "./UnitFormDialog.ts";
 import { fieldProblem, type FormField, FormFields } from "./unitFormSpec.ts";
-import { CodedProblem, codedProblemOf, isSaved, isStale, SaveStep } from "./unitSectionsApi.ts";
-
-const DialogNotice = Schema.Struct({ title: Schema.String, detail: Schema.String });
+import { isSaved, SaveStep } from "./unitSectionsApi.ts";
 
 export const UnitDialogEvents = UiSchema.TaggedEnum({
   Closed: {
@@ -43,16 +48,16 @@ export const makeUnitDialog = <
     readonly shown: (subject: Subject) => boolean;
     readonly blocked: (subject: Subject) => boolean;
   };
-  readonly words: { readonly [Field in keyof Draft]: string };
+  readonly words: FieldWords<Draft>;
   readonly nameOf: (subject: Subject) => string;
   readonly draftOf: (subject: Subject) => Draft;
   /** Whether the advanced settings start in view. */
   readonly unfolded?: (draft: Draft) => boolean;
   readonly fields: (draft: Draft, subject: Subject) => ReadonlyArray<FormField<Draft>>;
   readonly problemIn?: (draft: Draft, subject: Subject) => string | null;
-  readonly revisionOf: (subject: Subject) => number | null;
-  /** What to say when someone else saved while this dialog was open. */
-  readonly moved?: (latest: Subject) => typeof DialogNotice.Type;
+  /** What to say of a change by someone else that the fields do not show. */
+  readonly moved?: (latest: Subject, base: Subject) => FormNotice | null;
+  /** What the open dialog follows, if some of the subject must stay as it was when it opened. */
   readonly freshen?: (base: Subject, latest: Subject) => Subject;
   readonly startsReady?: (subject: Subject) => boolean;
   readonly submit: (
@@ -64,31 +69,40 @@ export const makeUnitDialog = <
 }) => {
   const Message = UiSchema.TaggedEnum({
     Opened: {},
-    ChangedSubject: {},
     Edited: { draft: options.draft },
     ClickedSave: { step: SaveStep },
     ClickedAside: {},
     ClickedClose: {},
     ClickedMake: {},
     ToggledAdvanced: { open: Schema.Boolean },
-    SucceededSave: { generation: Schema.Finite, done: Schema.String },
-    FailedSave: { generation: Schema.Finite, problem: CodedProblem },
+    SucceededSave: { done: Schema.String },
+    FailedSave: { problem: CodedProblem },
   });
 
-  const currentOf = (base: Subject, latest: Subject) => options.freshen?.(base, latest) ?? base;
-
-  const seed = (subject: Subject, generation: number) => ({
-    generation,
-    base: subject,
-    draft: options.draftOf(subject),
-    saving: null,
-    besides: false,
-    problem: null,
-    rebased: null,
-    submitted: false,
-    unfolded: options.unfolded?.(options.draftOf(subject)) ?? false,
-    making: false,
+  const form = formDraft<Subject, Draft>({
+    nameOf: options.nameOf,
+    seed: options.draftOf,
+    words: options.words,
+    moved: options.moved,
   });
+
+  const seed = (subject: Subject) => {
+    const held = form.start(subject);
+    return {
+      held,
+      saving: null,
+      besides: false,
+      problem: null,
+      submitted: false,
+      unfolded: options.unfolded?.(held.draft) ?? false,
+      making: false,
+    };
+  };
+
+  const currentOf = (
+    { held, submitted }: { readonly held: Held<Subject, Draft>; readonly submitted: boolean },
+    latest: Subject,
+  ) => form.current(held, options.freshen?.(held.base, latest) ?? latest, submitted);
 
   const isDirty = (draft: Draft, base: Subject) => !Equal.equals(draft, options.draftOf(base));
   const problemIn = (draft: Draft, base: Subject) =>
@@ -96,38 +110,20 @@ export const makeUnitDialog = <
   const isReady = (draft: Draft, base: Subject) =>
     (isDirty(draft, base) || options.startsReady?.(base) === true) &&
     problemIn(draft, base) === null;
-  const isMoved = (latest: Subject, base: Subject) =>
-    options.revisionOf(latest) !== options.revisionOf(base);
 
-  const rebasedOnto = (draft: Draft, base: Subject, latest: Subject) => {
-    const merged = rebaseDraft(
-      draft,
-      options.draftOf(base),
-      options.draftOf(latest),
-      options.words,
-    );
-    return {
-      base: latest,
-      draft: merged.draft,
-      problem: null,
-      rebased: options.moved?.(latest) ?? rebasedNotice(options.nameOf(latest), merged.conflicts),
-    };
-  };
-
-  const sending = (base: Subject, step: SaveStep) => ({
-    base,
+  const sending = (held: Held<Subject, Draft>, step: SaveStep) => ({
+    held: { ...held, notice: null },
     saving: step,
     problem: null,
-    rebased: null,
     submitted: true,
   });
 
-  const save = (draft: Draft, base: Subject, step: SaveStep, generation: number) => {
+  const save = (draft: Draft, base: Subject, step: SaveStep) => {
     const done = options.done(draft, base, step);
     return options.submit(draft, base, step).pipe(
       Command.match({
-        onSuccess: () => Message.SucceededSave({ generation, done }),
-        onFailure: (error) => Message.FailedSave({ generation, problem: codedProblemOf(error) }),
+        onSuccess: () => Message.SucceededSave({ done }),
+        onFailure: (error) => Message.FailedSave({ problem: codedProblemOf(error) }),
       }),
     );
   };
@@ -140,13 +136,10 @@ export const makeUnitDialog = <
       mayRestart: Schema.Boolean,
     }),
     model: Schema.Struct({
-      generation: Schema.Finite,
-      base: options.subject,
-      draft: options.draft,
+      held: heldOf(options.subject, options.draft),
       saving: Schema.NullOr(SaveStep),
       besides: Schema.Boolean,
       problem: Schema.NullOr(CodedProblem),
-      rebased: Schema.NullOr(DialogNotice),
       submitted: Schema.Boolean,
       unfolded: Schema.Boolean,
       making: Schema.Boolean,
@@ -154,76 +147,60 @@ export const makeUnitDialog = <
     message: Message,
     events: UnitDialogEvents,
   }).make({
-    init: ($) => seed($.props.subject, 0),
-    onPropsChange: (props, previous) => {
-      if (props.open && !previous.open) return Message.Opened();
-      return isMoved(props.subject, previous.subject) ? Message.ChangedSubject() : undefined;
-    },
+    init: ($) => seed($.props.subject),
+    onPropsChange: (props, previous) =>
+      props.open && !previous.open ? Message.Opened() : undefined,
     update: ($, message) => {
       const { model, props } = $;
       return Message.match(message, {
-        Opened: () =>
-          $.set(
-            model.making ? { ...model, making: false } : seed(props.subject, model.generation + 1),
-          ),
+        Opened: () => {
+          if (model.saving !== null) return $.set(model);
+          return $.set(model.making ? { ...model, making: false } : seed(props.subject));
+        },
         ToggledAdvanced: ({ open }) => $.set({ ...model, unfolded: open }),
         ClickedMake: () =>
           $.set({ ...model, making: true }).emit(
             UnitDialogEvents.Closed({ saved: false, toMake: true }),
           ),
-        ChangedSubject: () =>
-          model.problem !== null && isStale(model.problem)
-            ? $.set({ ...model, ...rebasedOnto(model.draft, model.base, props.subject) })
-            : $.set(model),
-        Edited: ({ draft }) => $.set(model.submitted ? model : { ...model, draft }),
+        Edited: ({ draft }) =>
+          $.set(
+            model.submitted
+              ? model
+              : { ...model, held: { ...currentOf(model, props.subject), draft }, problem: null },
+          ),
         ClickedSave: ({ step }) => {
-          const base = currentOf(model.base, props.subject);
-          return model.submitted || !isReady(model.draft, base)
+          const held = currentOf(model, props.subject);
+          return model.submitted || !isReady(held.draft, held.base)
             ? $.set(model)
-            : $.set({ ...model, ...sending(base, step), besides: false }).run(
-                save(model.draft, base, step, model.generation),
+            : $.set({ ...model, ...sending(held, step), besides: false }).run(
+                save(held.draft, held.base, step),
               );
         },
         ClickedAside: () => {
-          const base = currentOf(model.base, props.subject);
-          return model.submitted || options.aside === undefined || options.aside.blocked(base)
+          const held = currentOf(model, props.subject);
+          return model.submitted || options.aside === undefined || options.aside.blocked(held.base)
             ? $.set(model)
-            : $.set({ ...model, ...sending(base, "save"), besides: true }).run(
-                save(options.aside.draft, base, "save", model.generation),
+            : $.set({ ...model, ...sending(held, "save"), besides: true }).run(
+                save(options.aside.draft, held.base, "save"),
               );
         },
         ClickedClose: () => $.set(model).emit(UnitDialogEvents.Closed({ saved: false })),
-        SucceededSave: ({ generation, done }) =>
-          generation === model.generation
+        SucceededSave: ({ done }) =>
+          $.set({ ...model, saving: null })
+            .send(ToastProvider, notice("success", done))
+            .emit(UnitDialogEvents.Closed({ saved: true })),
+        FailedSave: ({ problem }) =>
+          isSaved(problem)
             ? $.set({ ...model, saving: null })
-                .send(ToastProvider, notice("success", done))
+                .send(ToastProvider, failureNotice(problem.title, problemOf(problem)))
                 .emit(UnitDialogEvents.Closed({ saved: true }))
-            : $.set(model).send(ToastProvider, notice("success", done)),
-        FailedSave: ({ generation, problem }) => {
-          if (generation !== model.generation)
-            return $.set(model).send(
-              ToastProvider,
-              failureNotice(`Could not save ${options.nameOf(props.subject)}`, problemOf(problem)),
-            );
-          if (isSaved(problem))
-            return $.set({ ...model, saving: null })
-              .send(ToastProvider, failureNotice(problem.title, problemOf(problem)))
-              .emit(UnitDialogEvents.Closed({ saved: true }));
-          const moved = isStale(problem) && isMoved(props.subject, model.base);
-          return $.set({
-            ...model,
-            saving: null,
-            submitted: false,
-            problem,
-            ...(moved ? rebasedOnto(model.draft, model.base, props.subject) : {}),
-          });
-        },
+            : $.set({ ...model, saving: null, submitted: false, problem }),
       });
     },
     subscriptions: ({ model }) => expecting([model.saving], () => model.saving !== null),
     view: (h, model) => {
-      const { draft, saving, submitted } = model;
-      const base = submitted ? model.base : currentOf(model.base, h.props.subject);
+      const { saving, submitted, problem } = model;
+      const { base, draft, notice: said } = currentOf(model, h.props.subject);
       const settled = submitted && saving === null;
       const ready = !settled && isReady(draft, base);
       const fields = options.fields(draft, base);
@@ -239,8 +216,8 @@ export const makeUnitDialog = <
           typeof options.submitLabel === "string"
             ? options.submitLabel
             : options.submitLabel(draft, base),
-        problem: model.problem,
-        notice: model.rebased,
+        problem: openProblem(problem, said !== null),
+        notice: said,
         onSubmit: Message.ClickedSave({ step: "save" }),
         onClose: Message.ClickedClose(),
         fields: (dialog) => [

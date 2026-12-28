@@ -11,7 +11,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { HttpApi, HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -21,7 +20,7 @@ import { lasting } from "../api/Mutations.ts";
 import { GetFleet, GetUnit, ListUnits } from "../api/queries.ts";
 import { CheckAccess, GetProject, ListShares } from "../api/sharedQueries.ts";
 import { followOperation } from "../files/fileOperationFollower.ts";
-import { Problem, problemOf, sentenceOf } from "../ui/problem.ts";
+import { CodedProblem, codedProblemOf, sentenceOf } from "../ui/problem.ts";
 
 class UnitSectionsApi extends HttpApi.make("alloco")
   .add(CatalogGroup)
@@ -42,21 +41,6 @@ export class UnitSectionsClient extends Context.Service<
 }
 
 export const unitSectionsContract = { api: UnitSectionsApi, client: UnitSectionsClient } as const;
-
-export const CodedProblem = Schema.Struct({
-  ...Problem.fields,
-  code: Schema.NullOr(Schema.String),
-});
-export type CodedProblem = typeof CodedProblem.Type;
-
-const decodeCode = Schema.decodeUnknownOption(Schema.Struct({ code: Schema.String }));
-
-export const codedProblemOf = (error: unknown): CodedProblem => ({
-  ...problemOf(error),
-  code: Option.match(decodeCode(error), { onNone: () => null, onSome: ({ code }) => code }),
-});
-
-export const isStale = ({ code }: CodedProblem) => code === "stale_revision";
 
 export const UnitRef = {
   unitId: Ids.UnitId,

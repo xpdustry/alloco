@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Redacted from "effect/Redacted";
 import { ToastProvider } from "effect/ui/kit";
 import { Story } from "effect/ui/testing";
@@ -9,7 +10,12 @@ import { UnitDialogEvents } from "./makeUnitDialog.ts";
 import { configuredUnit, staleRevision, testVariable } from "./TestUnitSections.ts";
 import { recipeIn, recipeVariables } from "./unitRecipeFacts.ts";
 import { fieldsOf, VariableDialog, VariableDialogMessage } from "./unitVariableDialogs.ts";
-import { renamed, type VariableDraft, type VariableSubject } from "./unitVariableDraft.ts";
+import {
+  renamed,
+  type VariableDraft,
+  variableDraftOf,
+  type VariableSubject,
+} from "./unitVariableDraft.ts";
 import { EditVariable, type VariableOwner } from "./unitVariablesApi.ts";
 
 const subject = {
@@ -30,7 +36,38 @@ const typed = (value: string) =>
   });
 
 describe("VariableDialog", () => {
-  it.effect("says that the value changed before it replaces it", () =>
+  it.effect("keeps a typed secret a secret when someone removes the variable", () =>
+    Effect.gen(function* () {
+      const secret = testVariable({ kind: "secret", value: null });
+      const props = { open: true, subject: { ...subject, own: [secret] }, mayRestart: false };
+      for (const own of [[], [testVariable({ value: "plain", revision: 9 })]]) {
+        const story = yield* Story.make(VariableDialog, props);
+        const field = fieldsOf(variableDraftOf(props.subject), props.subject).find(
+          ({ key }) => key === "value",
+        );
+        if (field?.kind !== "secret") return assert.fail("not a secret field");
+        story
+          .send(VariableDialogMessage.Edited({ draft: field.set(Redacted.make("mine")) }))
+          .props({ ...props, subject: { ...subject, own } })
+          .send(save);
+        assert.deepInclude(story.pending[0]?.command.args, {
+          change: {
+            op: "set",
+            key: "MOTD",
+            kind: "secret",
+            value: Redacted.make("mine"),
+            revision: own[0]?.revision ?? null,
+          },
+        });
+        story
+          .resolve(EditVariable, undefined)
+          .sent(ToastProvider, notice("success", "MOTD saved"))
+          .emitted(UnitDialogEvents.Closed({ saved: true }));
+      }
+    }),
+  );
+
+  it.effect("replaces the value that someone else saved meanwhile", () =>
     Effect.gen(function* () {
       const props = { open: true, subject, mayRestart: false };
       const story = yield* Story.make(VariableDialog, props);
@@ -39,9 +76,6 @@ describe("VariableDialog", () => {
       story.props({
         ...props,
         subject: { ...subject, own: [testVariable({ value: "theirs", revision: 3 })] },
-      });
-      assert.deepInclude(story.model.rebased, {
-        detail: "Current value: theirs. Save to replace it with your value.",
       });
       story.send(save);
       assert.deepStrictEqual(story.pending[0]?.command.args, {
@@ -121,5 +155,46 @@ describe("VariableDialog", () => {
     const secret = { key: "TOKEN", secret: true, value: Redacted.make("s3cret") };
     assert.strictEqual(Redacted.value(renamed(secret, "SLOTS", adding).value), "");
     assert.strictEqual(renamed(secret, "OTHER", adding).secret, true);
+  });
+});
+
+describe("fieldsOf", () => {
+  const saved = testVariable({ kind: "secret", value: null });
+  const subjects = [
+    { ...subject, own: [saved] },
+    { ...subject, action: "override", own: [], inherited: [saved] },
+  ] as const;
+
+  it("goes back to where it started once an edit is taken back", () => {
+    for (const each of subjects) {
+      const start = variableDraftOf(each);
+      const fields = fieldsOf(start, each);
+      for (const field of fields) {
+        if (field.kind === "secret") {
+          const typedIn = field.set(Redacted.make("mine"));
+          const again = fieldsOf(typedIn, each).find(({ kind }) => kind === "secret");
+          if (again?.kind !== "secret") return assert.fail("not a secret field any more");
+          assert.isTrue(Equal.equals(again.set(Redacted.make("")), start));
+        }
+        if (field.kind === "check" && field.key === "generate") {
+          const again = fieldsOf(field.set(true), each).find(({ key }) => key === "generate");
+          if (again?.kind !== "check") return assert.fail("no box to untick");
+          assert.isTrue(Equal.equals(again.set(false), start));
+        }
+      }
+      assert.includeMembers(
+        fields.map(({ key }) => key),
+        ["value", "generate"],
+      );
+    }
+  });
+
+  it("goes back to a plain value once Secret is unticked", () => {
+    const start = variableDraftOf(subject);
+    const box = (draft: VariableDraft) => {
+      const field = fieldsOf(draft, subject).find(({ key }) => key === "secret");
+      return field?.kind === "check" ? field : assert.fail("no box to tick");
+    };
+    assert.isTrue(Equal.equals(box(box(start).set(true)).set(false), start));
   });
 });

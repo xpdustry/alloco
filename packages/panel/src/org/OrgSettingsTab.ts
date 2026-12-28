@@ -47,6 +47,7 @@ const OrganisationNameForm = settingsForm({
   saved: Access.Organisation,
   draft: Schema.Struct({ name: Schema.String }),
   seed: ({ name }) => ({ name }),
+  words: { name: "the name" },
   blockedBy: ({ name }) => (Str.isEmpty(name.trim()) ? "Enter a name." : null),
   save: ({ id, revision }, { name }) =>
     RenameOrganisation.make({

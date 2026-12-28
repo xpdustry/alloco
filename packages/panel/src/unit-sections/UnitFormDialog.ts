@@ -4,12 +4,8 @@ import type { Html } from "effect/ui/html";
 import { Button } from "../ui/Button.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel, type DialogParts } from "../ui/Dialog.ts";
+import type { FormNotice } from "../ui/formDraft.ts";
 import type { Problem } from "../ui/problem.ts";
-
-export interface DialogNotice {
-  readonly title: string;
-  readonly detail: string;
-}
 
 export const UnitFormDialog = <
   M,
@@ -28,7 +24,7 @@ export const UnitFormDialog = <
     readonly ready: boolean;
     readonly submitLabel: string;
     readonly problem: Problem | null;
-    readonly notice?: DialogNotice | null;
+    readonly notice?: FormNotice | null;
     readonly onSubmit: M;
     readonly onClose: M;
     readonly fields: (dialog: DialogParts) => C;
