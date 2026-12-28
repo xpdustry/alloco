@@ -2905,9 +2905,12 @@ test("drags a selection into a folder, through folders and up the path, and undo
 
   // Held over a folder, it opens, and so does the next one, but only once the pointer goes to it.
   moves.length = 0;
+  // Firefox spends the first move on starting the drag.
   const hold = async (target: Locator) => {
     const box = await boxOf(target);
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.move(x + 1, y);
   };
   const grab = async (name: string) => {
     await row(name).hover();
