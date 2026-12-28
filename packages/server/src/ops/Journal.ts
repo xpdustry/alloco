@@ -59,6 +59,7 @@ const OperationRow = Schema.Struct({
   scope: Events.EventScope,
   volume_id: Schema.NullOr(Ids.VolumeId),
   input_json: EnvelopeJson,
+  abandon_requested_at: Schema.NullOr(Schema.Int),
   error: Schema.NullOr(Schema.String),
   created_at: Schema.Int,
   finished_at: Schema.NullOr(Schema.Int),
@@ -89,6 +90,7 @@ export interface StepRecord {
 }
 
 export interface OperationRecord {
+  readonly abandoning: boolean;
   readonly id: Ids.OperationId;
   readonly kind: string;
   readonly actor: Access.Actor;
@@ -121,7 +123,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
 ) {
   const sql = yield* ReadSql;
   const found = yield* sql`
-    SELECT id, kind, actor, state, scope, volume_id, input_json, error, created_at, finished_at
+    SELECT id, kind, actor, state, scope, volume_id, input_json, abandon_requested_at, error, created_at, finished_at
     FROM operation WHERE id = ${operationId}
   `.pipe(Rows.oneOption(OperationRow));
   if (Option.isNone(found)) return Option.none<OperationRecord>();
@@ -138,6 +140,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
     state: row.state,
     scope: row.scope,
     volumeId: row.volume_id,
+    abandoning: row.abandon_requested_at !== null,
     input: row.input_json.input,
     requiredChecks: Arr.map(row.input_json.requiredChecks ?? [], recorded),
     error: row.error,
@@ -213,6 +216,13 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
   );
 });
 
+export const requestAbandon = (id: Ids.OperationId, now: number) =>
+  WriteSql.use(
+    (sql) => sql`
+    UPDATE operation SET abandon_requested_at = ${now} WHERE id = ${id}
+  `,
+  ).pipe(Effect.asVoid);
+
 const isFinal = (state: Events.OperationState | Events.StepState) =>
   state === "done" || state === "failed" || state === "cancelled";
 
@@ -226,7 +236,7 @@ export const setOperationState = (
   WriteSql.use(
     (sql) => sql`
       UPDATE operation
-      SET state = ${state}, error = ${error}, finished_at = ${isFinal(state) ? now : null}
+      SET state = ${state}, error = ${error}, abandon_requested_at = NULL, finished_at = ${isFinal(state) ? now : null}
       WHERE id = ${operationId} AND finished_at IS NULL
     `,
   ).pipe(Effect.asVoid);

@@ -49,6 +49,7 @@ export const Operation = Machine.define({
   states: {
     running: { data: {}, about: "steps can run", waits: "the step runner" },
     attention: { data: {}, about: "inputs are intact", waits: "retry or abandon" },
+    abandoning: { data: {}, about: "abandon was accepted", waits: "worker exit" },
     ending: {
       data: { failed: Schema.Boolean },
       about: "only cleanup can run",
@@ -80,7 +81,8 @@ export const Operation = Machine.define({
     Abandon: {},
   },
   facts: {
-    irreversible: (state) => state._tag !== "running" && state._tag !== "attention",
+    irreversible: (state) =>
+      state._tag !== "running" && state._tag !== "attention" && state._tag !== "abandoning",
   },
   on: {
     running: {
@@ -119,9 +121,17 @@ export const Operation = Machine.define({
     attention: {
       ...noWork,
       Retry: { to: "running" },
-      Abandon: { to: "attention" },
-      Blocked: { to: "attention" },
+      Abandon: { to: "abandoning" },
+      Blocked: inactive,
+      WorkersStopped: inactive,
+      Cleaned: inactive,
+    },
+    abandoning: {
+      ...noWork,
+      Abandon: { to: "abandoning" },
+      Retry: { stay: "already stopping workers" },
       WorkersStopped: { to: "blocked", data: () => ({ failed: false }) },
+      Blocked: { to: "attention" },
       Cleaned: [
         { if: "only a hold remains", when: (_, event) => event.vacant, to: "cancelled" },
         { impossible: "cancel the steps before discarding their inputs" },
@@ -155,12 +165,13 @@ const stateOf = (operation: Journal.OperationRecord): State => {
   if (failed || Arr.some(steps, (step) => step.state === "cancelled")) {
     return { _tag: state === "running" ? "ending" : "blocked", failed };
   }
+  if (operation.abandoning === true) return { _tag: "abandoning" };
   return { _tag: state === "running" ? "running" : "attention" };
 };
 
 export const endingOf = (operation: Journal.OperationRecord) => {
   const state = stateOf(operation);
-  return state._tag === "ending" || state._tag === "blocked";
+  return state._tag === "ending" || state._tag === "blocked" || state._tag === "abandoning";
 };
 
 const isState = (state: Machine.Tagged): state is State =>

@@ -67,7 +67,6 @@ interface OperationRecoveryDependencies {
   readonly settleDrive: OperationDriver["settleDrive"];
   readonly driveLoop: OperationDriver["driveLoop"];
   readonly clearDrive: OperationDriver["clearDrive"];
-  readonly abandons: OperationDriver["abandons"];
   readonly driveState: OperationDriver["driveState"];
   readonly announced: OperationTransitions["announced"];
 }
@@ -81,7 +80,6 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
   settleDrive,
   driveLoop,
   clearDrive,
-  abandons,
   driveState,
   announced,
 }: OperationRecoveryDependencies) {
@@ -177,9 +175,7 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
     );
     // Refuse while an abandon is in progress; an abandon stopped by a failed cleanup may be
     // retried.
-    const ending =
-      (yield* Ref.get(abandons)).has(operationId) ||
-      (Lifecycle.endingOf(operation) && (yield* Ref.get(driveState)).has(operationId));
+    const ending = Lifecycle.endingOf(operation) && (yield* Ref.get(driveState)).has(operationId);
     if (ending || (decision === "retry" && Option.isNone(step))) {
       return yield* OperationNotRecoverable.make({ operationId, state: operation.state });
     }
@@ -197,6 +193,7 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
         (candidate) => candidate.state === "cancelled" || candidate.state === "failed",
       ),
     ).pipe(Option.match({ onNone: () => 0, onSome: (value) => value.idx }));
+    if (move.next._tag === "abandoning") yield* Journal.requestAbandon(operationId, now);
     let events: ReadonlyArray<Events.EventDraft> = [];
     if (decision === "retry") {
       // Keep the worker record: `runStep` removes the worker (outside SQLite) before the new
@@ -208,11 +205,9 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
       events = updated.events;
     }
     const appended = yield* recordRecovery(actor, operation, stepIdx, decision, now);
-    const claim =
-      decision === "abandon" ? [Ref.update(abandons, (all) => new Set([...all, operationId]))] : [];
     const recorded: RecordedOperation = {
       events: [...events, appended],
-      hotUpdates: [...claim, fork(operationId)],
+      hotUpdates: [fork(operationId)],
     };
     return recorded;
   });

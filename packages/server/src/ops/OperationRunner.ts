@@ -89,7 +89,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: StepDefiniti
     commitFor,
     transition,
   });
-  const { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive, abandons, driveState } =
+  const { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive, driveState } =
     yield* makeOperationDriver({
       transition,
       stopStepWorker,
@@ -114,7 +114,6 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: StepDefiniti
     settleDrive,
     driveLoop,
     clearDrive,
-    abandons,
     driveState,
     announced,
   });
