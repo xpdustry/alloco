@@ -332,7 +332,6 @@ const OpenFileNoDeps = Html.component({
   model: OpenFileModel,
   message: OpenFileMessage,
   events: OpenFileEvents,
-  slots: ["back"],
   reads: { viewport: Viewport },
   queries: {
     file: {
@@ -739,7 +738,6 @@ const OpenFileNoDeps = Html.component({
           {
             unsaved,
             readOnly: kind === "large",
-            back: [h.slots.back],
             onClose: OpenFileMessage.ClickedClose(),
             actions: [
               (kind === "text" || kind === "large") && model.size !== null

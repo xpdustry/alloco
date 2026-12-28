@@ -123,7 +123,7 @@ const exerciseEditor = async (
   else await expect(save).toBeDisabled();
 };
 
-test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps and discards", async ({
+test("aligns Files controls, keeps gutters opaque, and finds, wraps and discards", async ({
   page,
   node,
 }) => {
@@ -131,42 +131,19 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
   await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(FOLDER)}`);
   await waitUntilSettled(page);
 
-  const filter = page
-    .getByRole("textbox", { name: "Find a file in open folders" })
-    .locator("xpath=ancestor::*[@data-slot='input-group'][1]");
   expect({
-    find: (await boxOf(filter)).height,
     new: (await boxOf(page.getByRole("button", { name: "New", exact: true }))).height,
     upload: (await boxOf(page.getByRole("button", { name: "Upload", exact: true }))).height,
-  }).toEqual({ find: 32, new: 32, upload: 32 });
+  }).toEqual({ new: 32, upload: 32 });
   for (const bar of await page.locator('main [data-slot="pane-bar"]:visible').all()) {
     expect((await boxOf(bar)).height, "930: header").toBe(48);
   }
-  const explorer = await boxOf(page.getByText("Explorer", { exact: true }).locator(".."));
-  const head = await boxOf(page.getByRole("table").locator("thead"));
-  expect(explorer.y + explorer.height, "930: dividers").toBe(head.y + head.height);
   await checkCompactControls(page);
 
   await page.getByRole("table").getByRole("button", { name: "config.yaml", exact: true }).click();
   await expect(page.getByRole("textbox", { name: `Contents of ${FILE}` })).toBeVisible();
   await waitUntilSettled(page);
 
-  // The explorer hides from its own header, and the file's header brings it back.
-  const finder = page.getByRole("textbox", { name: "Find a file in open folders" });
-  const hide = page.getByRole("button", { name: "Hide explorer" });
-  const reopen = page.getByRole("button", { name: "Show explorer" });
-  await expect(reopen).toHaveCount(0);
-  await hide.click();
-  await expect(finder).toBeHidden();
-  await expect(reopen).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(finder).toBeVisible();
-  await expect(hide).toBeFocused();
-  await expect(reopen).toHaveCount(0);
-
-  await expect
-    .poll(() => measurePath(page), { message: "930" })
-    .toMatchObject({ directory: true, name: false });
   // Unwrapped, the gutter must cover text scrolled underneath it.
   await expect(page.getByRole("button", { name: "Wrap long lines" })).toHaveAttribute(
     "aria-pressed",
@@ -239,14 +216,17 @@ test("gives an open file the screen, clears the keyboard for Find, wraps, and di
   await expect(page.getByRole("heading", { name: "config.yaml", level: 1 })).toBeVisible();
   await expect(page.getByRole("link", { name: `Back to ${FOLDER}` })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Server sections" })).toBeHidden();
-  await expect(page.getByRole("button", { name: "Hide explorer" })).toBeHidden();
   await exerciseEditor(page, 320, { checkReload: false, checkKeyboard: true });
 
-  await pick(page, "Show file tree");
-  await expect(page.getByRole("tree")).toBeVisible();
+  // From its folder, a pinned file is one menu away.
+  await pick(page, "Pin file");
+  await page.getByRole("link", { name: `Back to ${FOLDER}` }).click();
   await expect(page.getByRole("navigation", { name: "Server sections" })).toBeVisible();
-  await page.getByRole("treeitem", { name: "config.yaml" }).click();
+  await page.getByRole("button", { name: "Go to a volume or file" }).click();
+  await page.getByRole("menuitem", { name: /config\.yaml/u }).click();
   await expect(page.getByRole("heading", { name: "config.yaml", level: 1 })).toBeVisible();
+  // The node outlives the test.
+  await node.call("PUT", "/v1/me/pins", { pin: { unitId: node.paper, path: FILE }, pinned: false });
 });
 
 /** A phone's keyboard, open over the lower half. */
@@ -425,7 +405,6 @@ test("asks before a phone leaves a changed file, by Back twice or its button, an
   const upright = page.viewportSize() ?? { width: 412, height: 839 };
   await page.setViewportSize({ width: upright.height, height: upright.width });
   await expect(kept).toBeVisible();
-  await expect(page.getByRole("tree")).toBeHidden();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeInViewport();
   await page.setViewportSize(upright);
   await expect(kept).toBeVisible();
@@ -474,99 +453,4 @@ test("shows permissions without moving anything else @mobile", async ({ page, no
     expect.soft(after, `at ${each}px`).toEqual(before);
     await toggle.click();
   }
-});
-
-test("keeps Hide explorer reachable with all three filters in a narrow split view", async ({
-  page,
-  node,
-}) => {
-  await page.setViewportSize({ width: 680, height: 840 });
-  await page.route("**/managed-files", (route) =>
-    route.fulfill({
-      json: {
-        cursor: "boot:1",
-        files: [
-          {
-            id: "mfl_222222",
-            unitId: node.paper,
-            target: "/data/managed.yaml",
-            executable: false,
-            content: "port: 80",
-            bytes: 8,
-            large: false,
-            revision: 1,
-            createdAt: "2026-01-01T00:00:00.000Z",
-          },
-        ],
-      },
-    }),
-  );
-  await page.route("**/key-patches", (route) =>
-    route.fulfill({
-      json: {
-        cursor: "boot:1",
-        patches: [
-          {
-            unitId: node.paper,
-            target: "/data/patched.yaml",
-            format: "yaml",
-            entries: [{ key: "port", value: "80" }],
-            revision: 1,
-            createdAt: "2026-01-01T00:00:00.000Z",
-          },
-        ],
-      },
-    }),
-  );
-  await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
-  // Below 768 px the file has the screen, with Pin in its menu. Its folder shares it with the tree.
-  await pick(page, "Pin file");
-  await page.getByRole("link", { name: `Back to ${FOLDER}` }).click();
-  await expect(page.getByRole("button", { name: /^Show only /u })).toHaveCount(3);
-  await waitUntilSettled(page);
-  await page.getByRole("button", { name: "Hide explorer" }).click();
-  await expect(page.getByRole("button", { name: "Show explorer" })).toBeVisible();
-  // The node outlives the test.
-  await node.call("PUT", "/v1/me/pins", { pin: { unitId: node.paper, path: FILE }, pinned: false });
-});
-
-test("resizes the explorer by pointer and by key, remembers it, and leaves the file its room", async ({
-  page,
-  node,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(FOLDER)}`);
-  await waitUntilSettled(page);
-  const edge = page.getByRole("separator", { name: "Resize explorer" });
-  const explorer = page.locator('[data-slot="explorer-inner"]');
-  const width = async () => (await boxOf(explorer)).width;
-  const initial = await width();
-  const { x, y, width: across, height } = await boxOf(edge);
-  const [grabX, grabY] = [x + across / 2, y + height * 0.8];
-  await page.mouse.move(grabX, grabY);
-  await page.mouse.down();
-  await page.mouse.move(grabX + 60, grabY);
-  await page.mouse.move(grabX + 120, grabY);
-  // At once: a transition would still be on its way.
-  expect(await width()).toBe(initial + 120);
-  await page.mouse.up();
-  await page.keyboard.press("ArrowLeft");
-  await expect(edge).toHaveAttribute("aria-valuenow", String(initial + 104));
-
-  await page.keyboard.press("End");
-  const widest = await width();
-  await page.reload();
-  await waitUntilSettled(page);
-  expect(await width()).toBe(widest);
-  await page.setViewportSize({ width: 1000, height: 900 });
-  await expect.poll(width).toBeLessThan(widest);
-  expect((await boxOf(page.getByRole("table"))).width).toBeGreaterThanOrEqual(350);
-  await expect(edge).toHaveAttribute("aria-valuenow", String(await width()));
-  // One above the other, there is no edge between them.
-  await page.setViewportSize({ width: 800, height: 900 });
-  await expect(edge).toBeHidden();
-
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await edge.dblclick();
-  await expect.poll(width).toBe(initial);
 });

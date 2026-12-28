@@ -72,7 +72,6 @@ const Stage = Html.component({
             OpenFile(h, {
               key: "file",
               props: { ...props, uploaded: round === 0 ? null : { round, size: 3 } },
-              slots: { back: null },
             }),
           ]),
       }),

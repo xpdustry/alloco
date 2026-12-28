@@ -22,6 +22,7 @@ import { cn } from "../ui/cn.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
+import { GroupHead } from "../ui/Group.ts";
 import { Icon, type IconName, Spinner } from "../ui/Icons.ts";
 import { failureNotice, notice, undoTaskNotice } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
@@ -227,7 +228,6 @@ const OffVolume = (
     readonly folder: string;
     readonly browsable: boolean;
     readonly manage: Gate;
-    readonly back: ReturnType<typeof PlaceMenu>;
   },
 ) =>
   h.section
@@ -236,7 +236,6 @@ const OffVolume = (
     .attr("aria-label", options.folder)
     .children(
       PaneBar(h, "gap-1 phone:gap-0").children(
-        options.back,
         h.div.class("min-w-0 flex-1 pr-1").children(
           CopyValue(h, {
             key: "path",
@@ -255,7 +254,7 @@ const OffVolume = (
             icon: "lock",
             title: "Managed files only",
             description:
-              "You can view this server's configuration, but not its volume files. Managed files and key patches are in the menu beside the path.",
+              "You can view this server's configuration, but not its volume files. Managed files and key patches are in the Go to menu.",
           }),
     );
 
@@ -579,7 +578,6 @@ export const FilesPanelNoDeps = Html.component({
           return usage === undefined ? [] : [[args.params.volumeId, usage] as const];
         }),
       );
-      const back = PlaceMenu(h, mounts, usages, notables, { file: shown, folder });
       const openPane = (path: string) => {
         const frame = { unitId, path, pinned: notable?.pinned === true, up, artwork };
         const close = () => FilesMessage.Opened({ path: folder, folder: true });
@@ -598,7 +596,6 @@ export const FilesPanelNoDeps = Html.component({
               write: config,
             },
             onEmit: events,
-            slots: { back },
           });
         const patch = notable?.patch ?? null;
         const { uploaded } = model;
@@ -636,88 +633,102 @@ export const FilesPanelNoDeps = Html.component({
                   }),
                 PickedFiles: ({ files, as }) => FilesMessage.PickedFiles({ folder, files, as }),
               },
-              slots: { back },
             }),
             patch === null
               ? null
               : ManagedKeysAside(h, { key: "keys", props: { unitId, patch, write: config } }),
           );
       };
-      return Pane(
-        h,
-        cn(
-          "flex h-0 min-h-0 grow flex-col overflow-hidden own-scroller desk:min-h-96",
-          phone && shown !== null && "border-b-0!",
-        ),
-      )
-        .key("workspace")
-        .onMount(
-          FileDragging({ mounts, enabled: write.allowed }).pipe(
-            Mount.map((signal) => FilesMessage.Dragged({ signal })),
+      return [
+        // An open file has a phone's whole screen.
+        phone && shown !== null
+          ? null
+          : h.div
+              .key("head")
+              .class("@container/group phone:px-4 phone:pt-4")
+              .children(
+                GroupHead(h, {
+                  id: h.id("files"),
+                  icon: "folder",
+                  title: "Files",
+                  actions: [PlaceMenu(h, mounts, usages, notables, { file: shown, folder })],
+                }),
+              ),
+        Pane(
+          h,
+          cn(
+            "flex h-0 min-h-0 grow flex-col overflow-hidden own-scroller desk:min-h-96",
+            phone && shown !== null && "border-b-0!",
           ),
         )
-        .children(
-          h.div
-            .key("pane")
-            .class("flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto")
-            .attr("data-dockless", shown !== null ? "" : undefined)
-            .children(
-              shown === null ? null : openPane(shown),
-              isOnVolume(mounts, folder)
-                ? h.div
-                    .key("folder")
-                    .class(shown === null ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden")
-                    .children(
-                      FolderBrowser(h, {
-                        key: "folder",
-                        props: {
-                          unitId,
-                          folder,
-                          mounts,
-                          write: writeAt(write, mounts, folder),
-                          manage,
-                          dotted: model.dotted,
-                          kept: extra,
-                          dragged: model.dragged,
-                          over: model.over,
-                          landed: model.landed.paths,
-                          busy: model.busy,
-                        },
-                        onEmit: {
-                          OpenedFolder: ({ path }) => FilesMessage.Opened({ path, folder: true }),
-                          OpenedFile: ({ path }) => FilesMessage.Opened({ path, folder: false }),
-                          PickedFiles: ({ folder: into, files }) =>
-                            FilesMessage.PickedFiles({ folder: into, files }),
-                          PickedMoves: ({ moves }) => FilesMessage.PickedMoves({ moves }),
-                          PickedManaged: ({ action }) => askedIn(action, folder),
-                          ToggledDotted: () => FilesMessage.PickedDotted({ on: !model.dotted }),
-                        },
-                        slots: { back },
-                      }),
-                    )
-                : null,
-              shown !== null || isOnVolume(mounts, folder)
-                ? null
-                : OffVolume(h, { folder, browsable, manage, back }),
+          .key("workspace")
+          .onMount(
+            FileDragging({ mounts, enabled: write.allowed }).pipe(
+              Mount.map((signal) => FilesMessage.Dragged({ signal })),
             ),
-          FileTransferBar(h, {
-            key: "transfers",
-            props: { unitId, picked: model.picked },
-            onEmit: { Uploaded: ({ files }) => FilesMessage.Uploaded({ files }) },
-          }),
-        );
+          )
+          .children(
+            h.div
+              .key("pane")
+              .class("flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto")
+              .attr("data-dockless", shown !== null ? "" : undefined)
+              .children(
+                shown === null ? null : openPane(shown),
+                isOnVolume(mounts, folder)
+                  ? h.div
+                      .key("folder")
+                      .class(shown === null ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden")
+                      .children(
+                        FolderBrowser(h, {
+                          key: "folder",
+                          props: {
+                            unitId,
+                            folder,
+                            mounts,
+                            write: writeAt(write, mounts, folder),
+                            manage,
+                            dotted: model.dotted,
+                            kept: extra,
+                            dragged: model.dragged,
+                            over: model.over,
+                            landed: model.landed.paths,
+                            busy: model.busy,
+                          },
+                          onEmit: {
+                            OpenedFolder: ({ path }) => FilesMessage.Opened({ path, folder: true }),
+                            OpenedFile: ({ path }) => FilesMessage.Opened({ path, folder: false }),
+                            PickedFiles: ({ folder: into, files }) =>
+                              FilesMessage.PickedFiles({ folder: into, files }),
+                            PickedMoves: ({ moves }) => FilesMessage.PickedMoves({ moves }),
+                            PickedManaged: ({ action }) => askedIn(action, folder),
+                            ToggledDotted: () => FilesMessage.PickedDotted({ on: !model.dotted }),
+                          },
+                        }),
+                      )
+                  : null,
+                shown !== null || isOnVolume(mounts, folder)
+                  ? null
+                  : OffVolume(h, { folder, browsable, manage }),
+              ),
+            FileTransferBar(h, {
+              key: "transfers",
+              props: { unitId, picked: model.picked },
+              onEmit: { Uploaded: ({ files }) => FilesMessage.Uploaded({ files }) },
+            }),
+          ),
+      ];
     };
     const screen = () => {
-      if (browsable && AsyncResult.isFailure(roots)) return RootsFailed(h, roots);
-      if (loading) return FilePlaceholder(h);
+      if (browsable && AsyncResult.isFailure(roots)) return [RootsFailed(h, roots)];
+      if (loading) return [FilePlaceholder(h)];
       if (mounts.length > 0 || notables.length > 0) return workspace();
-      return kept === "unread" ? null : NoVolumes(h, { readable, browsable, manage });
+      return kept === "unread" ? [] : [NoVolumes(h, { readable, browsable, manage })];
     };
     return h.div
       .class("@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 desk:-mb-7")
       .children(
         kept === "unread" ? ManagedUnread(h, [reads.managed, reads.patches]) : null,
-        screen(),
+        ...screen(),
         asking?._tag === "File"
           ? ManagedFileDialog(h, {
               key: `file:${model.asks}`,

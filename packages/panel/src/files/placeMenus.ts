@@ -74,45 +74,41 @@ export const PlaceMenu = (
   notables: ReadonlyArray<Notable>,
   { file, folder }: Pick<FilesPlace, "file" | "folder">,
 ) => {
-  if (mounts.length + notables.length === 0) return [];
   const volumes = new Set(mounts.map(({ target }) => target));
-  return [
-    Menu(h, {
-      key: "places",
-      props: {
-        label: "Go to a volume or file",
-        look: buttonLook({ variant: "ghost", size: "toolbar-icon" }),
-        attrs: { "data-compact-control": "toolbar-icon" },
-        align: "start",
-        popup: "w-80 max-w-[min(20rem,var(--available-width))] font-sans",
-        entries: [
-          ...mounts.map(({ target, volumeId, volumeName, readOnly }, at): MenuEntry => ({
-            ...(at === 0 ? { heading: "Volumes" } : {}),
-            value: target,
-            label: target,
-            note: readOnly ? `${volumeName}, read-only` : volumeName,
-            ...fullness(usages.get(volumeId)),
-            icon: "storage",
-            current: file === null && target === folder,
-          })),
-          ...GROUPS.flatMap(({ heading, icon, holds }) =>
-            headed(
-              heading,
-              notables.filter(holds).map(({ path }) => ({
-                value: path,
-                label: nameOf(path),
-                note: parentOf(path),
-                icon,
-                current: path === file,
-              })),
-            ),
+  return Menu(h, {
+    key: "places",
+    props: {
+      label: "Go to a volume or file",
+      look: buttonLook({}),
+      align: "end",
+      popup: "w-80 max-w-[min(20rem,var(--available-width))]",
+      entries: [
+        ...mounts.map(({ target, volumeId, volumeName, readOnly }, at): MenuEntry => ({
+          ...(at === 0 ? { heading: "Volumes" } : {}),
+          value: target,
+          label: target,
+          note: readOnly ? `${volumeName}, read-only` : volumeName,
+          ...fullness(usages.get(volumeId)),
+          icon: "storage",
+          current: file === null && target === folder,
+        })),
+        ...GROUPS.flatMap(({ heading, icon, holds }) =>
+          headed(
+            heading,
+            notables.filter(holds).map(({ path }) => ({
+              value: path,
+              label: nameOf(path),
+              note: parentOf(path),
+              icon,
+              current: path === file,
+            })),
           ),
-        ],
-      },
-      onEmit: {
-        Picked: ({ value }) => FilesMessage.Opened({ path: value, folder: volumes.has(value) }),
-      },
-      slots: { trigger: [Icon(h, "tree")], footer: null },
-    }),
-  ];
+        ),
+      ],
+    },
+    onEmit: {
+      Picked: ({ value }) => FilesMessage.Opened({ path: value, folder: volumes.has(value) }),
+    },
+    slots: { trigger: [Icon(h, "tree"), "Go to", Icon(h, "chevronDown")], footer: null },
+  });
 };

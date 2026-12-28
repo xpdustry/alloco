@@ -2,7 +2,7 @@ import type { Files, Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
-import { Command, type Query, type View } from "effect/ui";
+import { Command, type Query } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
@@ -83,12 +83,7 @@ const rowsOf = (listing: Files.FileListing, model: FolderModel, props: FolderPro
 const NESTED = "@max-md:w-8 @max-md:px-0";
 const TOP = "@max-xs:w-8 @max-xs:px-0";
 
-const FolderPath = <const B extends View.Children<FolderMessage>>(
-  h: Element,
-  props: FolderProps,
-  phone: boolean,
-  back: B,
-) => {
+const FolderPath = (h: Element, props: FolderProps, phone: boolean) => {
   const { folder, mounts, over } = props;
   const root = mountAt(mounts, folder)?.target ?? folder;
   const steps = crumbsOf(root, folder);
@@ -112,7 +107,6 @@ const FolderPath = <const B extends View.Children<FolderMessage>>(
     )
     .attr("aria-label", "Folder path")
     .children(
-      phone ? null : back,
       phone || current === undefined
         ? null
         : parents.map(({ name, path }) =>
@@ -303,7 +297,6 @@ export const FolderBrowser = Html.component({
   model: FolderModel,
   message: FolderMessage,
   events: FolderEvents,
-  slots: ["back"],
   reads: { viewport: Viewport },
   queries: {
     listing: {
@@ -561,7 +554,7 @@ export const FolderBrowser = Html.component({
         PaneBar(h, "gap-1 phone:gap-0")
           .key("bar")
           .children(
-            FolderPath(h, h.props, phone, [h.slots.back]),
+            FolderPath(h, h.props, phone),
             Button(h, {
               variant: "ghost",
               size: "toolbar-icon",
@@ -577,7 +570,6 @@ export const FolderBrowser = Html.component({
             }),
             NewMenu(h, h.props, nested, phone),
             Upload(h, h.props, nested, phone),
-            phone ? h.slots.back : null,
           ),
         view === null || current === null
           ? Unread(h, listing)

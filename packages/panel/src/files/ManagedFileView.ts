@@ -235,7 +235,6 @@ export const ManagedFileView = Html.component({
   }),
   message: ManagedMessage,
   events: ManagedEvents,
-  slots: ["back"],
   reads: { viewport: Viewport },
   queries: {
     volumes: {
@@ -339,7 +338,6 @@ export const ManagedFileView = Html.component({
           h,
           { path: target, phone, up, artwork },
           {
-            back: [h.slots.back],
             onClose: ManagedMessage.ClickedClose(),
             actions: [
               PinToggleButton(h, pinned, ManagedMessage.PickedAction({ action: "pin" })),
