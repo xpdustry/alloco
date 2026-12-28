@@ -186,6 +186,7 @@ export const ResourceKind = Schema.Literals([
   "variables",
   "recipe",
   "node_health",
+  "node_identity",
   "master_key",
   "volume",
   "integration",

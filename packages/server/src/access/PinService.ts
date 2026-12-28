@@ -16,7 +16,7 @@ import { Forbidden } from "./AccessErrors.ts";
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "./Authorizer.ts";
 import type * as PrincipalLoader from "./PrincipalLoader.ts";
 
-type Listed = Omit<Wire.PinList, "cursor">;
+type Listed = typeof Wire.Pinned.Type;
 
 interface Shape {
   /** The caller's own pins, or those of whoever they view as. */
@@ -38,10 +38,24 @@ const PinRow = Schema.Struct({
   path: Schema.NullOr(Schema.String),
 });
 
+type Person = Extract<PrincipalLoader.Caller, { readonly kind: "person" }>;
+
 /** Whether `actor` has pins: a signed-in person does, a token none. */
-export const hasPins = (
-  actor: PrincipalLoader.Caller,
-): actor is Extract<PrincipalLoader.Caller, { readonly kind: "person" }> => actor.kind === "person";
+export const hasPins = (actor: PrincipalLoader.Caller): actor is Person => actor.kind === "person";
+
+export const pinsOf = Effect.fn("Pins.of")(function* (actor: Person) {
+  const sql = yield* ReadSql;
+  const rows = yield* sql`
+    SELECT project_id, unit_id, path FROM pin
+    WHERE person_id = ${actor.personId} ORDER BY seq
+  `.pipe(Rows.all(PinRow));
+  return {
+    projects: Arr.flatMap(rows, (row) => (row.project_id === null ? [] : [row.project_id])),
+    files: Arr.flatMap(rows, (row) =>
+      row.unit_id === null || row.path === null ? [] : [{ unitId: row.unit_id, path: row.path }],
+    ),
+  };
+});
 
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
@@ -57,19 +71,7 @@ const make = Effect.gen(function* () {
             missing: [{ kind: "person" }],
           });
         }
-        const sql = yield* ReadSql;
-        const rows = yield* sql`
-          SELECT project_id, unit_id, path FROM pin
-          WHERE person_id = ${actor.personId} ORDER BY seq
-        `.pipe(Rows.all(PinRow));
-        return {
-          projects: Arr.flatMap(rows, (row) => (row.project_id === null ? [] : [row.project_id])),
-          files: Arr.flatMap(rows, (row) =>
-            row.unit_id === null || row.path === null
-              ? []
-              : [{ unitId: row.unit_id, path: row.path }],
-          ),
-        };
+        return yield* pinsOf(actor);
       }),
     );
 

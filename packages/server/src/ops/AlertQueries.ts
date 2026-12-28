@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import { Forbidden } from "#access/AccessErrors.ts";
 import * as Policy from "#access/AccessPolicy.ts";
@@ -40,6 +41,7 @@ import {
   pageOver,
   readsOperationsOn,
   scopedPage,
+  scopesWithin,
 } from "./OperationQueries.ts";
 
 interface AlertFilter {
@@ -52,7 +54,8 @@ interface AlertFilter {
 interface Shape {
   readonly notifications: (
     principal: PrincipalLoader.Principal,
-  ) => Effect.Effect<Seen<ReadonlyArray<Wire.Alert>>, ReadFailure>;
+    orgId: Ids.OrgId | undefined,
+  ) => Effect.Effect<Seen<Omit<Wire.Notifications, "cursor">>, ReadFailure>;
   readonly list: (
     principal: PrincipalLoader.Principal,
     filter: AlertFilter,
@@ -106,6 +109,18 @@ export const readsKeyAlert = (viewer: Viewer) =>
       )
     : Effect.succeed(false);
 
+const visibleAlerts = Effect.fn("AlertQueries.visibleAlerts")(function* (viewer: Viewer) {
+  const sql = yield* ReadSql;
+  const personal =
+    viewer.actor.kind === "token"
+      ? sql`(i.scope NOT GLOB 'person:*' OR i.subject = ${`token:${viewer.actor.tokenId}`})`
+      : sql`1 = 1`;
+  const key = (yield* readsKeyAlert(viewer))
+    ? sql`1 = 1`
+    : sql`i.kind <> 'master_key_not_backed_up'`;
+  return sql.and([personal, key]);
+});
+
 const loadPage = (filter: AlertFilter, viewer: Viewer) => (allowedJson: string, limit: number) =>
   ReadSql.use((sql) =>
     Effect.gen(function* () {
@@ -115,23 +130,8 @@ const loadPage = (filter: AlertFilter, viewer: Viewer) => (allowedJson: string, 
           : filter.state === "open"
             ? sql`i.resolved_at IS NULL`
             : sql`i.resolved_at IS NOT NULL`;
-      // A token reads of its owner's own alerts only the ones about itself.
-      const personal =
-        viewer.actor.kind === "token"
-          ? sql`(i.scope NOT GLOB 'person:*' OR i.subject = ${`token:${viewer.actor.tokenId}`})`
-          : sql`1 = 1`;
-      const key =
-        (filter.scope !== undefined && filter.scope !== "node") || (yield* readsKeyAlert(viewer))
-          ? sql`1 = 1`
-          : sql`i.kind <> 'master_key_not_backed_up'`;
-      const ids = yield* newestPerScope(
-        ALERTS,
-        allowedJson,
-        filter.before,
-        state,
-        limit,
-        sql.and([personal, key]),
-      );
+      const visible = yield* visibleAlerts(viewer);
+      const ids = yield* newestPerScope(ALERTS, allowedJson, filter.before, state, limit, visible);
       if (Option.isNone(ids)) return [];
       return yield* sql`
           SELECT a.id FROM json_each(${allowedJson}) AS s
@@ -204,31 +204,74 @@ const weighedOn = Effect.fn("AlertQueries.weighedOn")(function* (
   });
 });
 
+const LIMIT = 25;
+const NotificationId = Schema.Struct({ id: Ids.AlertId, unseen: Schema.Int });
+const Stuck = Schema.Struct({
+  ...Wire.NotificationOperation.fields,
+  createdAt: Schema.DateTimeUtcFromMillis,
+  total: Schema.Int,
+});
+
+const notificationScopes = Effect.fn("AlertQueries.notificationScopes")(function* (
+  viewer: Viewer,
+  orgId: Ids.OrgId,
+) {
+  const sql = yield* ReadSql;
+  const pending = yield* sql`
+    SELECT scope FROM alert WHERE resolved_at IS NULL AND scope <> 'node' AND scope NOT GLOB 'person:*'
+    UNION SELECT scope FROM operation WHERE state = 'needs_attention' AND finished_at IS NULL
+  `.pipe(Rows.all(Schema.Struct({ scope: Schema.String })));
+  if (pending.length === 0) return [];
+  const scopes = yield* scopesWithin(Access.orgScope(orgId));
+  const within = new Set(scopes);
+  const allowed: Array<string> = [];
+  for (const { scope } of pending) {
+    if (within.has(scope) && (yield* readsOperationsOn(viewer, scope))) allowed.push(scope);
+  }
+  return allowed;
+});
+
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
 
-  const notifications: Shape["notifications"] = (principal) =>
+  const notifications: Shape["notifications"] = (principal, orgId) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const sql = yield* ReadSql;
+        const org = orgId === undefined ? [] : yield* notificationScopes(viewer, orgId);
         const own = ownScope(viewer);
-        const limit = 25;
-        const personal = yield* pageOver(
-          own === undefined ? [] : [own],
-          loadPage({ scope: own, state: "open", limit }, viewer),
-          limit,
-        );
-        const ids = Arr.map(personal.items, (row) => row.id);
-        if (yield* readsOperationsOn(viewer, "node")) {
-          const key = yield* readsKeyAlert(viewer);
-          const node = yield* sql`
-            SELECT id FROM alert WHERE scope = 'node' AND resolved_at IS NULL
-              AND (${key ? 1 : 0} OR kind <> 'master_key_not_backed_up')
-            ORDER BY kind = 'master_key_not_backed_up' DESC, raised_at DESC, id DESC LIMIT ${limit}
-          `.pipe(Rows.all(IdRow));
-          for (const row of node) ids.push(row.id);
-        }
-        return yield* Alerts.byIds(ids, seesOf(viewer));
+        const scopes = [...org];
+        if (own !== undefined) scopes.push(own);
+        if (yield* readsOperationsOn(viewer, "node")) scopes.push("node");
+        const visible = yield* visibleAlerts(viewer);
+        const ids = yield* sql`
+          SELECT id, unseen FROM (
+            SELECT id, sum(acknowledged_at IS NULL) OVER () AS unseen,
+              row_number() OVER (
+                PARTITION BY CASE WHEN scope = 'node' OR scope GLOB 'person:*' THEN scope ELSE 'org' END
+                ORDER BY kind = 'master_key_not_backed_up' DESC, acknowledged_at IS NULL DESC,
+                  severity = 'critical' DESC, raised_at DESC, id DESC
+              ) AS position
+            FROM alert i WHERE resolved_at IS NULL AND ${sql.in("scope", scopes)} AND ${visible}
+          ) WHERE position <= ${LIMIT}
+        `.pipe(Rows.all(NotificationId));
+        const stuck =
+          org.length === 0
+            ? []
+            : yield* sql`
+                SELECT id, kind, scope, created_at AS createdAt, count(*) OVER () AS total
+                FROM operation WHERE state = 'needs_attention' AND finished_at IS NULL
+                  AND ${sql.in("scope", org)}
+                ORDER BY created_at DESC, id DESC LIMIT ${LIMIT}
+              `.pipe(Rows.all(Stuck));
+        return {
+          alerts: yield* Alerts.byIds(
+            Arr.map(ids, (row) => row.id),
+            seesOf(viewer),
+          ),
+          operations: Arr.map(stuck, (operation) => Struct.omit(operation, ["total"])),
+          unseen: (ids[0]?.unseen ?? 0) + (stuck[0]?.total ?? 0),
+        };
       }),
     );
 

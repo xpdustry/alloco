@@ -768,6 +768,8 @@ describe("mcp/Handlers", () => {
       tokenId,
       followsOwner: false,
       node: [],
+      organisations: [],
+      pins: { projects: [], files: [] },
     });
     const decodeLink = Schema.decodeUnknownEffect(
       Schema.Struct({ url: Schema.String, next: Schema.String }),
@@ -2060,6 +2062,24 @@ describe("mcp/Handlers", () => {
       alerts,
       nextBefore,
     });
+
+    it.effect("includes organisation notifications only when requested", () =>
+      Effect.gen(function* () {
+        const inbox = { cursor: "boot1:7", alerts: [], operations: [], unseen: 0 };
+        const operation = { id: OPERATION, kind: "restore", scope: `unit:${UNIT}`, createdAt: AT };
+        const node = over({
+          "GET /v1/notifications": [200, inbox],
+          [`GET /v1/notifications?orgId=${ORG}`]: [
+            200,
+            { ...inbox, operations: [operation], unseen: 1 },
+          ],
+        });
+        const [own] = yield* node.handle("alloco_notifications_get", {});
+        const [org] = yield* node.handle("alloco_notifications_get", { orgId: ORG });
+        assert.deepNestedInclude(own, { unseen: 0 });
+        assert.deepNestedInclude(org, { "operations[0].id": OPERATION, unseen: 1 });
+      }),
+    );
 
     it.effect("lists open alerts, a bounded page of them, unless asked for others", () =>
       Effect.gen(function* () {

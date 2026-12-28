@@ -393,13 +393,17 @@ const systemLogs = Command.make(
 const showNode = Render.answer(Catalog.NodeIdentitySnapshot, ({ node }) =>
   Render.fields([
     ["name", node.name],
+    ["version", node.version],
+    ...(node.availableVersion === null
+      ? []
+      : [["update available", node.availableVersion] as const]),
     ["addresses", Arr.join(node.addresses, ", ") || "-"],
   ]),
 );
 
 const systemNode = Command.make("node", {}, () =>
   Calls.read((api) => api.catalog.getNode(), showNode),
-).pipe(Command.withDescription("Show the node's name and the public addresses ports publish on"));
+).pipe(Command.withDescription("Show the node's name, version and public addresses"));
 
 export const system = Command.make("system").pipe(
   Command.withDescription(

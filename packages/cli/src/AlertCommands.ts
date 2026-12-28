@@ -116,14 +116,33 @@ const alertList = Command.make(
   ),
 );
 
-const notifications = Command.make("notifications", {}, () =>
-  Calls.read(
-    (api) => api.alerts.getNotifications(),
-    Render.answer(Alerts.Notifications, ({ alerts }, now) =>
-      alertTable(alerts, now, "no notifications"),
+const notifications = Command.make(
+  "notifications",
+  { org: Args.orgFlag.pipe(Flag.optional) },
+  ({ org }) =>
+    Calls.read(
+      (api) => api.alerts.getNotifications({ query: Args.some("orgId", org) }),
+      Render.answer(Alerts.Notifications, ({ alerts, operations, unseen }, now) => [
+        `Needs attention: ${unseen}`,
+        ...alertTable(alerts, now, "no open alerts"),
+        ...(operations.length === 0
+          ? []
+          : Render.table(
+              ["OPERATION", "KIND", "SCOPE", "AGE"],
+              Arr.map(operations, (op) => [
+                op.id,
+                op.kind,
+                op.scope,
+                Render.age(op.createdAt, now),
+              ]),
+            )),
+      ]),
     ),
+).pipe(
+  Command.withDescription(
+    "Show node and account notifications. Add --org to include that organisation's alerts and operations needing attention",
   ),
-).pipe(Command.withDescription("Show up to 25 open alerts each for the node and your account"));
+);
 
 const WRITES =
   "Needs power.control where the alert is filed; an alert about the node, node.settings";

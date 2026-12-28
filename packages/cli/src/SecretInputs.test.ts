@@ -36,6 +36,8 @@ const me = () =>
             tokenId: "tok_01m83gn9e8ef7bz15dxksj99sv",
             followsOwner: true,
             node: [],
+            organisations: [],
+            pins: { projects: [], files: [] },
             memberships: [],
           },
         }

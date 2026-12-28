@@ -475,7 +475,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "operations.cancelOperation": WRITER,
   "operations.recoverOperation": { ...WRITER, request: body({ decision: "abandon" }) },
   "history.listHistory": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
-  "alerts.getNotifications": ANY_NODE,
+  "alerts.getNotifications": { ...FILTER, query: (ids) => `?orgId=${ids.orgId}` },
   "alerts.listAlerts": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
   "alerts.acknowledgeAlert": ALERT_CHANGE,
   "alerts.resolveAlert": ALERT_CHANGE,

@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 
 import { EXIT } from "./CliErrors.ts";
-import { alloco, CURSOR, node, parsed, UNIT } from "./TestApi.ts";
+import { alloco, CURSOR, node, OPERATION, parsed, UNIT } from "./TestApi.ts";
 
 const NOW = "2026-12-09T12:00:00.000Z";
 const ALERT = "alr_01m83gn9e8ef7bz15dxksj99sv";
@@ -56,6 +56,25 @@ const run = (argv: ReadonlyArray<string>, answer: { status: number; json: unknow
     };
   });
 };
+
+it.effect("shows the full notification count and the operations needing attention", () =>
+  Effect.gen(function* () {
+    const org = "org_01m83gn9e8ef7bz15dxksj99sv";
+    const ran = yield* run(["notifications", "--org", org], {
+      status: 200,
+      json: {
+        cursor: CURSOR,
+        alerts: [alert()],
+        operations: [{ id: OPERATION, kind: "restore", scope: `unit:${UNIT}`, createdAt: NOW }],
+        unseen: 27,
+      },
+    });
+    assert.deepStrictEqual(ran.sent, [`GET /v1/notifications?orgId=${org}`]);
+    assert.include(ran.out, "Needs attention: 27");
+    assert.include(ran.out.join("\n"), ALERT);
+    assert.include(ran.out.join("\n"), OPERATION);
+  }),
+);
 
 describe("cli/api alert list", () => {
   it.effect("asks for open alerts, and says plainly when there are none", () =>

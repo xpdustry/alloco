@@ -94,9 +94,12 @@ const startedWithout = Effect.fn("Alerts.startedWithout")(function* (
 });
 
 /** `test`, on a project whose first unit and volume each have an alert, and one about the node. */
-const withAlerts = testWith(({ org }) => fixtureOf(org));
+const withAlerts = testWith(({ org, admin }) => fixtureOf(org, admin));
 
-const fixtureOf = Effect.fn("Alerts.fixtureOf")(function* (org: TestLifecycle.World["org"]) {
+const fixtureOf = Effect.fn("Alerts.fixtureOf")(function* (
+  org: TestLifecycle.World["org"],
+  admin: TestLifecycle.World["admin"],
+) {
   const { send, cookie, project, first, second } = yield* seeded(org);
   const late = yield* TestOps.alerted(Access.unitScope(first.id), `unit:${first.id}`, 1000);
   const halted = yield* TestOps.alerted(
@@ -121,6 +124,7 @@ const fixtureOf = Effect.fn("Alerts.fixtureOf")(function* (org: TestLifecycle.Wo
   return {
     send,
     cookie,
+    admin,
     org,
     project,
     first,
@@ -272,6 +276,42 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
   );
 
   it.effect(
+    "counts only visible open notifications and operations needing attention in the selected organisation",
+    withAlerts(function* ({ send, cookie, admin, org, first, second, late, halted, node, act }) {
+      const stuck = yield* TestLifecycle.stuckOperation(admin, first.id);
+      yield* answers(act(late, "acknowledge"), 200);
+      yield* answers(act(halted, "resolve"), 200);
+      const notifications = (who: string, query = `?orgId=${org}`) =>
+        send.get(`/v1/notifications${query}`, who).pipe(bodyAs(Alerts.Notifications));
+      const global = yield* notifications(cookie, "");
+      assert.deepStrictEqual(
+        global.alerts.map(({ id }) => id),
+        [node],
+      );
+      assert.isEmpty(global.operations);
+      assert.strictEqual(global.unseen, 1);
+      const all = yield* notifications(cookie);
+      assert.strictEqual(all.unseen, 3);
+      assert.lengthOf(all.alerts, 3);
+      assert.deepInclude(all.operations[0], {
+        id: stuck,
+        kind: "test",
+        scope: Access.unitScope(first.id),
+      });
+      yield* inviteBob(send, cookie, Access.unitScope(second.id));
+      const bob = yield* signIn(send, "bob");
+      const theirs = yield* TestOps.alerted(Access.unitScope(second.id), `unit:${second.id}`);
+      const own = yield* notifications(bob);
+      assert.deepStrictEqual(
+        own.alerts.map(({ id }) => id),
+        [theirs],
+      );
+      assert.isEmpty(own.operations);
+      assert.strictEqual(own.unseen, 1);
+    }),
+  );
+
+  it.effect(
     "only a person who can save the master key sees its alert, which only confirmation resolves",
     withAlerts(function* ({ send, cookie, node, act }) {
       const minted = yield* send
@@ -314,6 +354,10 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
       const busy = yield* notifications({ cookie });
       assert.lengthOf(busy, 25);
       assert.include(busy, key);
+      assert.strictEqual(
+        (yield* send.get("/v1/notifications", cookie).pipe(bodyAs(Alerts.Notifications))).unseen,
+        25,
+      );
     }),
   );
 

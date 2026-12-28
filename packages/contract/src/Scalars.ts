@@ -21,6 +21,14 @@ export const Name = Schema.Trimmed.check(
   identifier: "Name",
 });
 
+export const FilePath = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(4096),
+).annotate({
+  identifier: "FilePath",
+  description: "Absolute, normalized container path inside one of the unit's mounted volumes.",
+});
+
 export const OctalFileMode = Schema.String.check(Schema.isPattern(/^0[0-7]{3}$/u)).annotate({
   identifier: "OctalFileMode",
   description: 'Permission bits as a quoted four-digit octal string, such as `"0644"`.',

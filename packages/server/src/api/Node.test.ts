@@ -1,4 +1,4 @@
-import { Access, Catalog } from "@alloco/contract";
+import { Access, Catalog, VERSION } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 
 import { NODE_IP, NODE_NAME } from "#catalog/TestCatalog.ts";
@@ -21,7 +21,12 @@ layer(TestStore.platform, { buildPerTest: true })("node identity", (it) => {
           })
           .pipe(bodyAs(Created));
 
-        const expected = { name: NODE_NAME, addresses: [NODE_IP] };
+        const expected = {
+          name: NODE_NAME,
+          addresses: [NODE_IP],
+          version: VERSION,
+          availableVersion: null,
+        };
         for (const who of [{ cookie }, { cookie: bob }, { bearer: token.secret }]) {
           const { node } = yield* send("/v1/node", who).pipe(bodyAs(Catalog.NodeIdentitySnapshot));
           assert.deepStrictEqual(node, expected);

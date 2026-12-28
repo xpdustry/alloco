@@ -1,5 +1,5 @@
 /** A person's pins: kept in order, theirs alone, and shown to whoever views as them. */
-import { Access, Catalog, Pins } from "@alloco/contract";
+import { Access, Catalog, Pins, SessionEndpoints } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
@@ -9,6 +9,7 @@ import {
   answers,
   answersProblem,
   bodyAs,
+  Created,
   done,
   inviteBob,
   type Send,
@@ -43,6 +44,20 @@ layer(TestStore.platform, { buildPerTest: true })("pins", (it) => {
       }
       const pinned = { projects: [project.id], files: [motd, ops] };
       assert.deepStrictEqual(yield* pinsOf(send, bob), pinned);
+      const me = yield* send.get("/v1/me", bob).pipe(bodyAs(SessionEndpoints.MeSnapshot));
+      assert.deepStrictEqual(me.pins, pinned);
+      const token = yield* send
+        .post("/v1/me/tokens", bob, {
+          name: "agent",
+          expiresAt: null,
+          grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
+        })
+        .pipe(bodyAs(Created));
+      const agent = yield* send("/v1/me", { bearer: token.secret }).pipe(
+        bodyAs(SessionEndpoints.MeSnapshot),
+      );
+      assert.deepStrictEqual(agent.pins, NONE);
+      assert.deepStrictEqual(agent.organisations, me.organisations);
       const elsewhere = yield* signIn(send, "bob");
       assert.deepStrictEqual(yield* pinsOf(send, elsewhere), pinned);
       assert.deepStrictEqual(yield* pinsOf(send, cookie), NONE);
@@ -78,6 +93,8 @@ layer(TestStore.platform, { buildPerTest: true })("pins", (it) => {
       yield* answers(send.post(`/v1/people/${person.id}/view`, cookie), 204);
       const pinned = { projects: [project.id], files: [] };
       assert.deepStrictEqual(yield* pinsOf(send, cookie), pinned);
+      const me = yield* send.get("/v1/me", cookie).pipe(bodyAs(SessionEndpoints.MeSnapshot));
+      assert.deepStrictEqual(me.pins, pinned);
       yield* answersProblem(set(send, cookie, { projectId: project.id }, false), 403);
       assert.deepStrictEqual(yield* pinsOf(send, bob), pinned);
     }),

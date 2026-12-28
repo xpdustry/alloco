@@ -91,6 +91,8 @@ describe("cli/api people", () => {
           tokenId: "tok_01m83gn9e8ef7bz15dxksj99sv",
           followsOwner: false,
           node: ["console.read", "status.read", "node.read"],
+          organisations: [],
+          pins: { projects: [], files: [] },
         },
       }));
       const ran = yield* alloco(["auth", "whoami"], fake);
@@ -112,6 +114,8 @@ describe("cli/api people", () => {
             tokenId: TOKEN,
             followsOwner,
             node: ["console.read", "status.read"],
+            organisations: [],
+            pins: { projects: [], files: [] },
           },
         }));
       const account = yield* alloco(["auth", "whoami"], asking(true));

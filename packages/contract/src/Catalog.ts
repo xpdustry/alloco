@@ -612,6 +612,11 @@ export const NodeHealthCheck = Schema.Struct({
 export type NodeHealthCheck = typeof NodeHealthCheck.Type;
 
 export const NodeIdentity = Schema.Struct({
+  version: Schema.String,
+  availableVersion: Schema.NullOr(Schema.String).annotate({
+    description:
+      "Installable version from the last update check. Null before a check, when no update is offered, or without node.settings.",
+  }),
   name: Schema.String,
   addresses: Schema.Array(Schema.String),
 }).annotate({

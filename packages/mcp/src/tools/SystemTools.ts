@@ -72,9 +72,10 @@ export const definitions = [
     parameters: Schema.Struct(Gateway.DomainSettingsUpdate.fields),
     success: changed(Gateway.DomainSettings),
   }),
-  bare("alloco_notifications_get", READS, {
+  tool("alloco_notifications_get", READS, {
     description:
-      "Get up to 25 open alerts each for the node and your account. Use alloco_alerts_list for organisation alerts and older entries.",
+      "Get open node and account notifications. Pass orgId to include that organisation's alerts and operations needing attention. The unseen count includes unacknowledged alerts and stuck operations beyond the returned rows.",
+    parameters: Schema.Struct({ orgId: Schema.optionalKey(Ids.OrgId) }),
     success: Alerts.Notifications,
   }),
   tool("alloco_alerts_list", READS, {
@@ -153,7 +154,7 @@ export const handlers = (api: V1) =>
       awaited(api, waitMs, api.system.clearBuildCache()),
     alloco_system_domains_get: () => call(api.gateway.getDomainSettings()),
     alloco_system_domains_set: (payload) => change(api.gateway.updateDomainSettings({ payload })),
-    alloco_notifications_get: () => call(api.alerts.getNotifications()),
+    alloco_notifications_get: (query) => call(api.alerts.getNotifications({ query })),
     alloco_alerts_list: ({ state, limit, orgId, projectId, unitId, node, ...query }) =>
       Effect.flatMap(placeOf({ orgId, projectId, unitId, node }, false), (place) =>
         call(

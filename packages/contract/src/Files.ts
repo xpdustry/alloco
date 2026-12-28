@@ -4,17 +4,11 @@ import * as Schema from "effect/Schema";
 import { UnitMount } from "./Catalog.ts";
 import * as Ids from "./Ids.ts";
 import * as Media from "./Media.ts";
-import { OctalFileMode } from "./Scalars.ts";
+import { FilePath, OctalFileMode } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const FilePath = Schema.String.check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(4096),
-).annotate({
-  identifier: "FilePath",
-  description: "Absolute, normalized container path inside one of the unit's mounted volumes.",
-});
+export { FilePath };
 
 export const FileRoots = Schema.Struct({ mounts: Schema.Array(UnitMount) }).annotate({
   identifier: "FileRoots",

@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import { Authenticator } from "#access/Authenticator.ts";
 import { Users } from "#access/PeopleService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
+import { NodeIdentity } from "#domains/NodeIdentity.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
@@ -207,6 +208,8 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           // Checking still says what is out there; starting refuses before touching the engine.
           const checked = yield* updates.check(admin);
           assert.strictEqual(checked.available?.version, RELEASE.version);
+          const offered = yield* updates.availableVersion;
+          assert.isNull(offered);
           yield* refusedAs(updates.start(admin), "update_unsupported");
           const containers = yield* FakeSelfContainersControl;
           assert.deepStrictEqual(containers.calls(), []);
@@ -268,6 +271,8 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           upToDate: false,
         });
         // The node remembers it until it restarts.
+        const offered = yield* updates.availableVersion;
+        assert.strictEqual(offered, RELEASE.version);
         const remembered = yield* updates.status(admin);
         assert.strictEqual(remembered.available?.version, RELEASE.version);
       }),
@@ -281,6 +286,8 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           const updates = yield* SelfUpdate;
           const status = yield* updates.check(admin);
           assert.isTrue(status.available?.upToDate);
+          const offered = yield* updates.availableVersion;
+          assert.isNull(offered);
           yield* refusedAs(updates.start(admin), "update_unavailable");
         }),
       { releases: release({ ...RELEASE, version: VERSION }) },
@@ -423,6 +430,8 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         yield* updates.check(admin);
         const started = yield* updates.start(admin);
         assert.strictEqual(started.targetVersion, RELEASE.version);
+        const offered = yield* updates.availableVersion;
+        assert.isNull(offered);
         const updater = containers.byName(UPDATER_NAME);
         assert.isDefined(updater);
         assert.strictEqual(started.containerId, updater?.id);
@@ -536,9 +545,13 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
             const refused = yield* refusal;
             assert.include(refused, "The updater does not run: engine offline");
             assert.isDefined(containers.byName(UPDATER_NAME));
+            const retained = yield* updates.availableVersion;
+            assert.strictEqual(retained, RELEASE.version);
             begins = true;
             const begun = yield* refusal;
             assert.include(begun, "may have begun and stopped");
+            const interrupted = yield* updates.availableVersion;
+            assert.isNull(interrupted);
             assert.isDefined(containers.byName(UPDATER_NAME));
             yield* refusedAs(updates.start(admin), "update_in_progress");
           }),
@@ -682,7 +695,12 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         yield* users.create(admin, { username: "eve", password: TestAccess.PASSWORD });
         const { principal: eve } = yield* authenticator.login("eve", TestAccess.PASSWORD);
         const token = yield* TestAccess.agent(admin, []);
+        const identity = yield* NodeIdentity;
+        const offered = yield* identity.read(admin, updates.availableVersion);
+        assert.strictEqual(offered.value.availableVersion, RELEASE.version);
         for (const caller of [eve, token]) {
+          const visible = yield* identity.read(caller, updates.availableVersion);
+          assert.isNull(visible.value.availableVersion);
           yield* refusedAs(updates.status(caller), "Forbidden");
           yield* refusedAs(updates.check(caller), "Forbidden");
           yield* refusedAs(updates.start(caller), "Forbidden");

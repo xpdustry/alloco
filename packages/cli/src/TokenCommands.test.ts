@@ -25,6 +25,8 @@ const me = (tokenId: string | null) => ({
     tokenId,
     followsOwner: false,
     node: [],
+    organisations: [],
+    pins: { projects: [], files: [] },
   },
 });
 

@@ -4,7 +4,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { AlertQueries } from "#ops/AlertQueries.ts";
 
-import { call, snapshot } from "./HandlerContext.ts";
+import { call } from "./HandlerContext.ts";
 import { DEFAULT_PAGE_LIMIT } from "./OperationsHandlers.ts";
 import { concealed } from "./ProblemMap.ts";
 
@@ -15,7 +15,11 @@ export const layer = HttpApiBuilder.group(
     const alerts = yield* AlertQueries;
 
     return handlers
-      .handle("getNotifications", () => snapshot("alerts", alerts.notifications))
+      .handle("getNotifications", ({ query }) =>
+        call(alerts.notifications, query.orgId).pipe(
+          Effect.map(({ cursor, value }) => ({ cursor, ...value })),
+        ),
+      )
       .handle("listAlerts", ({ query }) =>
         call(alerts.list, {
           scope: query.scope,
