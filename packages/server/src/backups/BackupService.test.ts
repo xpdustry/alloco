@@ -286,6 +286,44 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
     }),
   );
 
+  it.effect("does not recreate a backup deleted while its interrupted store was pruning", () =>
+    onNode(function* (scene, backups, runner) {
+      yield* retainOne(scene);
+      const old = yield* takeBackup(scene, "scheduled");
+      const oldKey = yield* keyOf(old.id);
+      yield* TestClock.adjust("1 hour");
+      const pruning = yield* Deferred.make<void>();
+      const restart = yield* Deferred.make<void>();
+      yield* Ref.set(scene.script.aroundRemove, (key, remove) =>
+        key.endsWith(oldKey)
+          ? Effect.andThen(Deferred.succeed(pruning, undefined), Effect.never)
+          : remove,
+      );
+      yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+        tag === BackupStepStates.STEPS.store
+          ? Effect.andThen(Effect.raceFirst(run, Deferred.await(restart)), run)
+          : run,
+      );
+
+      const operation = yield* backups.scheduled(scene.volume.id);
+      yield* Deferred.await(pruning);
+      const stored = yield* firstRecord(scene);
+      assert.strictEqual(stored.state, "done");
+      yield* backups.delete(scene.admin, stored.id);
+      yield* expectValue(
+        TestAccess.select`
+          SELECT checkpoint_json ->> '$.state.phase' FROM operation_step
+          WHERE operation_id = ${operation} AND tag = ${BackupStepStates.STEPS.store}
+        `,
+        [["done"]],
+      );
+      yield* Deferred.succeed(restart, undefined);
+      const resumed = yield* runner.awaitOperation(operation);
+      assert.strictEqual(resumed.state, "done", resumed.error ?? "");
+      assert.isFalse((yield* recordsOf(scene)).some((row) => row.id === stored.id));
+    }),
+  );
+
   it.effect("keeps the latest capture when two prunes remove the same old object", () =>
     onNode(function* (scene, backups, operationRunner) {
       yield* retainOne(scene);
@@ -920,7 +958,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           mutated: true,
         });
         const first = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
-        assert.include(first.error ?? "", "Retry to restore the whole backup.");
+        assert.include(first.error ?? "", "Some files may already be replaced.");
         const safety = (yield* recordsOf(scene)).filter((found) => found.kind === "safety");
         assert.lengthOf(safety, 1);
         const pristine = safety[0]?.id;

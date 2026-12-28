@@ -42,7 +42,9 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import type * as BuildArgs from "./BuildArgs.ts";
 import { BuildDisks, type DiskFailure, holdCache, type Limit } from "./BuildDisks.ts";
+import * as BuildImage from "./BuildImage.ts";
 import { BuildKit, type BuildJob, type BuildOutcome, imageTag } from "./BuildKit.ts";
+import * as BuildLifecycle from "./BuildLifecycle.ts";
 import { BuildLogs } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
 import * as BuildRows from "./BuildRows.ts";
@@ -61,23 +63,12 @@ class ImageTooLarge extends Schema.TaggedError<ImageTooLarge>()("ImageTooLarge",
 
 const Build = Schema.Struct({ buildId: Ids.BuildId });
 const Limited = Schema.Struct({ buildId: Ids.BuildId, limits: System.BuildSettings });
-/**
- * `attempt` is the one whose cache is prepared: a rerun after a restart may find its builder
- * running on it. The image crosses a pipe once, so a rerun that finds it `arriving` cannot get it back.
- */
-const BuildState = Schema.Struct({
-  attempt: Schema.Int,
-  image: Schema.Union([
-    Schema.Literals(["expected", "arriving"]),
-    Schema.Struct({ bytes: Schema.Int }),
-  ]),
-});
 
 export const specs = {
   turn: StepDefinitions.spec(BUILD_STEPS.turn, Build, Schema.Never),
   prepare: StepDefinitions.spec(BUILD_STEPS.prepare, Limited, Schema.Never),
   fetch: StepDefinitions.spec(BUILD_STEPS.fetch, Limited, Schema.Never),
-  build: StepDefinitions.spec(BUILD_STEPS.build, Limited, BuildState),
+  build: StepDefinitions.spec(BUILD_STEPS.build, Limited, BuildImage.Checkpoint),
   cleanup: StepDefinitions.spec(BUILD_STEPS.cleanup, Build, Schema.Never),
   clearCache: StepDefinitions.spec(BUILD_STEPS.clearCache, Schema.Struct({}), Schema.Never),
 };
@@ -100,7 +91,6 @@ export const stepsOf = (
   { tag: BUILD_STEPS.cleanup, input: { buildId } },
 ];
 
-const IMAGE_LOST = "Alloco restarted while it received the built image. Run the build again.";
 const TAIL_LINES = 6;
 
 const tail = (logs: string) =>
@@ -272,24 +262,21 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   const say = (row: BuildRows.Row, lines: ReadonlyArray<Masking.MaskedText>) =>
     Effect.andThen(logs.append(row.id, lines), output.append(row.id, lines));
 
+  const finishInTx = Effect.fnUntraced(function* (
+    id: Ids.BuildId,
+    proposed: BuildLifecycle.Outcome,
+  ) {
+    const latest = yield* BuildRows.rowOf(id);
+    const now = yield* Clock.currentTimeMillis;
+    const events = yield* BuildRows.finish(latest, proposed, now);
+    return { result: undefined, events };
+  });
+
   const settle = (
     context: StepDefinitions.StepContext,
     row: BuildRows.Row,
-    ended: BuildRows.Outcome,
-  ) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      context.commitStepData(
-        Effect.gen(function* () {
-          const latest = yield* BuildRows.rowOf(row.id);
-          const effective: BuildRows.Outcome =
-            ended.outcome === "succeeded" && latest.cancel_requested_at !== null
-              ? { outcome: "cancelled", error: "Cancelled before it finished." }
-              : ended;
-          const events = yield* BuildRows.finish(latest, effective, now);
-          return { result: undefined, events };
-        }),
-      ),
-    );
+    ended: BuildLifecycle.Outcome,
+  ) => context.commitStepData(finishInTx(row.id, ended));
 
   const fail = (context: StepDefinitions.StepContext, row: BuildRows.Row, error: string) =>
     settle(context, row, { outcome: "failed", error });
@@ -300,27 +287,17 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       (current) => current.cancel_requested_at !== null,
     );
 
-  const failOrCancel = Effect.fn("BuildSteps.failOrCancel")(function* (
-    context: StepDefinitions.StepContext,
-    row: BuildRows.Row,
-    error: string,
-  ) {
-    return (yield* wasCancelled(row.id))
-      ? yield* settle(context, row, { outcome: "cancelled", error: "Cancelled while it ran." })
-      : yield* fail(context, row, error);
-  });
-
   const live = Effect.fn("BuildSteps.live")(function* (
     context: StepDefinitions.StepContext,
     build: Ids.BuildId,
   ) {
     const row = yield* readDb.read(BuildRows.rowOf(build));
-    if (row.outcome !== null) return Option.none<BuildRows.Row>();
-    if (row.cancel_requested_at !== null) {
+    const phase = BuildLifecycle.phaseOf(row);
+    if (phase === "running") return Option.some(row);
+    if (phase === "stopping") {
       yield* settle(context, row, { outcome: "cancelled", error: "Cancelled before it finished." });
-      return Option.none<BuildRows.Row>();
     }
-    return Option.some(row);
+    return Option.none<BuildRows.Row>();
   });
 
   /**
@@ -355,7 +332,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     const reason =
       full ??
       (ran.failure._tag === "WorkerTimedOut" ? `${summary} It ran past its time limit.` : summary);
-    yield* failOrCancel(context, row, withTail(reason, workerLogs(ran.failure)));
+    yield* fail(context, row, withTail(reason, workerLogs(ran.failure)));
     return Option.none();
   });
 
@@ -392,20 +369,12 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   });
 
   const settleAbandoned = (row: BuildRows.Row, failure: string | undefined) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      commits.commit(
-        Effect.map(
-          BuildRows.finish(
-            row,
-            row.cancel_requested_at !== null
-              ? { outcome: "cancelled", error: "Cancelled before it finished." }
-              : failure !== undefined
-                ? { outcome: "failed", error: failure }
-                : { outcome: "cancelled", error: "Abandoned while waiting for recovery." },
-            now,
-          ),
-          (events) => ({ result: undefined, events }),
-        ),
+    commits.commit(
+      finishInTx(
+        row.id,
+        failure !== undefined
+          ? { outcome: "failed", error: failure }
+          : { outcome: "cancelled", error: "Abandoned while waiting for recovery." },
       ),
     );
 
@@ -448,7 +417,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   const turn = StepDefinitions.define(specs.turn, {
     run: Effect.fn("BuildSteps.turn")(function* (context, { buildId }) {
       const wanted = Effect.flatMap(BuildRows.rowOf(buildId), (row) =>
-        row.outcome === null && row.cancel_requested_at === null
+        BuildLifecycle.phaseOf(row) === "running"
           ? Effect.void
           : Effect.fail(StepCancelled.make(saidOf(row.error ?? "Cancelled before it started."))),
       );
@@ -615,13 +584,13 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     context: StepDefinitions.StepContext,
     job: BuildJob,
     bytes: Pipe["bytes"],
-    checkpoint: StepDefinitions.Checkpoint<typeof BuildState.Type>,
+    checkpoint: StepDefinitions.Checkpoint<typeof BuildImage.Checkpoint.Type>,
     refusal: Ref.Ref<string | undefined>,
     isResumed: boolean,
   ) => {
     let received = 0;
     const archive = bytes.pipe(
-      Stream.onFirst(() => checkpoint.write({ attempt: context.attempt, image: "arriving" })),
+      Stream.onFirst(() => checkpoint.write(BuildImage.firstByte(context.attempt))),
       Stream.tap((chunk) => {
         received += chunk.length;
         return received > job.limits.diskBytes
@@ -638,7 +607,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     // A small image fits in the pipe, and is lost with it when its builder ended meanwhile.
     const engineRefused = (error: { readonly detail: string }) =>
       refused(
-        isResumed && received === 0 ? IMAGE_LOST : "The engine could not load the built image.",
+        isResumed && received === 0
+          ? BuildImage.LOST
+          : "The engine could not load the built image.",
         error.detail,
       );
     const stopBuilder = BuildObjects.stopWorkers(engine, context.operationId);
@@ -668,49 +639,23 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     }
   });
 
-  const succeeded = Effect.fn("BuildSteps.succeeded")(function* (
-    context: StepDefinitions.StepContext,
-    row: BuildRows.Row,
-    digest: string,
-    imageBytes: number,
-  ) {
-    yield* context.commitStepData(
-      WriteSql.use((sql) =>
-        Effect.as(
-          sql`
-            UPDATE build SET image_bytes = ${imageBytes}, manifest_digest = ${digest}
-            WHERE id = ${row.id}
-          `,
-          { result: undefined },
-        ),
-      ),
-    );
-    const current = yield* live(context, row.id);
-    if (Option.isNone(current)) return;
-    yield* settle(context, row, { outcome: "succeeded", imageId: digest, imageBytes });
-  });
-
   const build = StepDefinitions.define(specs.build, {
     run: Effect.fn("BuildSteps.build")(function* (context, input, checkpoint) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
       const row = found.value;
-      const kept = yield* checkpoint.read;
-      const saved = Option.filter(kept, (state) => state.attempt === context.attempt);
-      const image = Option.match(saved, {
-        onNone: () => "expected" as const,
-        onSome: (state) => state.image,
-      });
       const { attempt } = context;
+      const saved = yield* checkpoint.read;
+      const image = BuildImage.begin(Option.getOrUndefined(saved), attempt);
       const { diskBytes, timeoutMinutes } = input.limits;
-      if (image === "arriving") {
+      if (image === "lost") {
         yield* BuildObjects.stopWorkers(engine, context.operationId);
         yield* disks.trimCache(row.project_id, diskBytes);
-        return yield* failOrCancel(context, row, IMAGE_LOST);
+        return yield* fail(context, row, BuildImage.LOST);
       }
       yield* openOutput(row);
       const job = yield* jobOf(row, input.limits);
-      if (Option.isNone(saved)) {
+      if (image === "prepare") {
         const hold = yield* readDb.read(holdCache(row, context));
         yield* disks.prepareCache(hold, diskBytes);
         yield* checkpoint.write({ attempt, image: "expected" });
@@ -732,10 +677,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           yield* say(row, [Masking.ownText(`${why}: ${Arr.join(names, ", ")}`)]);
       }
 
+      const refusal = yield* Ref.make<string | undefined>(undefined);
       /** Runs the builder to its end; none when that ended the build. */
-      const built = Effect.fn("BuildSteps.built")(function* (
-        refusal: Effect.Effect<string | undefined>,
-      ) {
+      const built = Effect.fn("BuildSteps.built")(function* () {
         const ran = yield* Effect.result(
           whileCancellable(
             context,
@@ -755,22 +699,15 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         if (outcome.status === "ok") return Option.some(outcome.digest);
         // The cache is settled before the build is: a retry after a crash finds the build open.
         const ended = yield* endOf(row, job, outcome);
-        yield* failOrCancel(context, row, (yield* refusal) ?? buildError(ended, job));
+        yield* fail(context, row, (yield* Ref.get(refusal)) ?? buildError(ended, job));
         return Option.none();
       });
 
-      if (image !== "expected") {
-        const digest = yield* built(Effect.undefined);
-        if (Option.isNone(digest)) return;
-        return yield* succeeded(context, row, digest.value, image.bytes);
-      }
-
       const pipe = yield* disks.openPipe(row.id);
-      const refusal = yield* Ref.make<string | undefined>(undefined);
       yield* Attached.during(
-        receive(context, job, pipe.bytes, checkpoint, refusal, Option.isSome(saved)),
+        receive(context, job, pipe.bytes, checkpoint, refusal, image === "expected"),
         Effect.fnUntraced(function* (receiving) {
-          const digest = yield* built(Ref.get(refusal));
+          const digest = yield* built();
           if (Option.isNone(digest)) return;
           yield* pipe.end;
           const ended = yield* Effect.raceFirst(
@@ -796,15 +733,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
               break;
           }
           const { imageId, bytes } = ended.value;
-          if (imageId !== digest.value) {
-            return yield* fail(
-              context,
-              row,
-              `BuildKit exported ${digest.value}, and the engine loaded ${imageId}.`,
-            );
-          }
-          yield* checkpoint.write({ attempt, image: { bytes } });
-          yield* succeeded(context, row, digest.value, bytes);
+          yield* settle(context, row, BuildImage.verify(bytes, digest.value, imageId));
         }),
       );
     }, Effect.scoped),

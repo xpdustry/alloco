@@ -216,6 +216,34 @@ const rowCounts = (file: string) =>
   );
 
 layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
+  it.effect("keeps a completed backup when restoring a snapshot taken during pruning", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 46);
+      withFile(file, (db) => {
+        seed(db);
+        db.exec(
+          "UPDATE backup SET state = 'done', size_bytes = 12, sha256 = 'abc', format = 'tar.zst'",
+        );
+        db.prepare(
+          `UPDATE operation_step SET tag = 'lifecycle.backup.store',
+             checkpoint_json = json_object('input', json_object('backupId', ?), 'state', json_object('phase', 'packed'))`,
+        ).run(ID("bak"));
+      });
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+      withFile(file, (db) => {
+        assert.deepStrictEqual(
+          db
+            .prepare(`SELECT checkpoint_json ->> '$.input.backupId', checkpoint_json ->> '$.state.phase'
+                      FROM operation_step`)
+            .values(),
+          [[ID("bak"), "done"]],
+        );
+      });
+    }),
+  );
+
   it.effect("moves an interrupted rename to the upload so a new operation can recover it", () =>
     Effect.gen(function* () {
       const directory = yield* TestStore.dataDir;

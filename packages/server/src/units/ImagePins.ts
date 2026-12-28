@@ -105,5 +105,5 @@ export const make = Effect.gen(function* () {
     return fromImage;
   });
 
-  return { pinOnce, ensure, digestIn, concrete };
+  return { pinOnce, pinned, ensure, digestIn, concrete };
 });

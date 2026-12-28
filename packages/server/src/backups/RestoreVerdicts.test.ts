@@ -79,7 +79,7 @@ const ROWS: ReadonlyArray<Row> = [
     worker: refused(false),
     retried: true,
     ends: "needs_attention",
-    error: "If retrying keeps failing, abandon and restore the safety backup.",
+    error: "Some files may already be replaced.",
   },
   {
     said: "succeeded after an attempt that changed the volume",

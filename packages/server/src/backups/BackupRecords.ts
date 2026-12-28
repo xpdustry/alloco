@@ -16,6 +16,8 @@ import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import * as Archive from "./Archive.ts";
+
 export const BackupState = Schema.Literals(["running", "done", "failed", "deleting", "missing"]);
 
 export const BackupKind = Schema.Literals(["scheduled", "manual", "safety", "export", "uploaded"]);
@@ -145,22 +147,25 @@ export const forgetBackup = (backup: Named, now: number) =>
     }),
   );
 
+const Deletion = Schema.Struct({ state: BackupState, pinned: Schema.Int });
+
 /** Transitions `backup` to `deleting` unless it is `running` or pinned by an unfinished restore; returns `false` if unclaimed. */
 export const claimDeletion = (backup: Named, now: number) =>
   WriteSql.use((sql) =>
     Effect.gen(function* () {
-      const rows = yield* sql`
-        UPDATE backup SET state = 'deleting'
-        WHERE id = ${backup.id} AND state <> 'running' AND NOT ${restoringFrom(sql, sql`${backup.id}`)}
-          AND NOT ${pinnedBeforeRestore(sql, sql`${backup.id}`)}
-        RETURNING id
-      `;
+      const current = yield* sql`
+        SELECT b.state, (${restoringFrom(sql, sql`b.id`)} OR ${pinnedBeforeRestore(sql, sql`b.id`)}) AS pinned
+        FROM backup b WHERE b.id = ${backup.id}
+      `.pipe(Rows.oneOption(Deletion));
+      if (
+        Option.isNone(current) ||
+        !Archive.canDelete(current.value.state, current.value.pinned !== 0)
+      )
+        return { result: false, events: [] };
+      yield* sql`UPDATE backup SET state = 'deleting' WHERE id = ${backup.id}`;
       return {
-        result: rows.length > 0,
-        events:
-          rows.length > 0
-            ? [yield* backupChanged(backup.project_id, backup.id, "deleting", null, now)]
-            : [],
+        result: true,
+        events: [yield* backupChanged(backup.project_id, backup.id, "deleting", null, now)],
       };
     }),
   );

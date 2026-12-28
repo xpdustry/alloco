@@ -1022,6 +1022,31 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       }),
   );
 
+  it.effect("refuses the first write if the safety archive went missing after upload", () =>
+    onNode(function* (scene, backups, runner) {
+      const record = yield* takeBackup(scene);
+      const { uploading, upload } = yield* heldUpload(scene);
+      const id = yield* backups.restore(scene.admin, record.id, { keepStopped: true });
+      yield* Deferred.await(uploading);
+      const engine = yield* FakeEngineControl;
+      const creating = yield* engine.pauseNext("create container");
+      yield* Deferred.succeed(upload, undefined);
+      yield* Deferred.await(creating.reached);
+      yield* write(
+        WriteSql.use((sql) => sql`UPDATE backup SET state = 'missing' WHERE kind = 'safety'`),
+      );
+      yield* Deferred.succeed(creating.release, undefined);
+      const restore = yield* runner.awaitOperation(id);
+      assert.strictEqual(restore.state, "failed", restore.error ?? "");
+      assert.include(restore.error ?? "", "safety backup");
+      yield* expectValue(Ref.get(scene.script.restores), 0);
+      yield* expectValue(
+        TestAccess.select`SELECT interrupted_write, restore_safety_id FROM volume`,
+        [[null, null]],
+      );
+    }),
+  );
+
   it.effect("stops a writer that returned between the safety backup and replacement", () =>
     onNode(function* (scene, backups) {
       const writer = yield* server(scene, "paper", "game");
@@ -2078,7 +2103,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         // Episode two, any time later: another restore overwrites part of the volume and fails.
         // Its safety backup is the only copy of what the server wrote since.
         const second = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
-        assert.include(second.error ?? "", "Retry to restore the whole backup.");
+        assert.include(second.error ?? "", "Some files may already be replaced.");
         const current = (yield* safeties).filter((id) => !old.includes(id));
         assert.lengthOf(current, 1);
         yield* operationRunner.recover(scene.admin, second.id, "abandon");

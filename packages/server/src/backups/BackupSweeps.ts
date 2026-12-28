@@ -1,4 +1,4 @@
-import { Ids, Retention } from "@alloco/contract";
+import { type Events, Ids, Retention } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -10,6 +10,7 @@ import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import * as Archive from "./Archive.ts";
 import {
   pinnedBeforeRestore,
   restoringFrom,
@@ -216,8 +217,9 @@ export const makeBackupSweeps = Effect.fnUntraced(function* ({
   const checkArchives = Effect.gen(function* () {
     const rows = yield* readDb.read(sweptRows((sql) => sql`b.state IN ('done', 'missing')`));
     const groups = Arr.groupBy(rows, destinationKey);
-    const missing: Array<SweptRow> = [];
-    const found: Array<SweptRow> = [];
+    type Observation = { readonly row: SweptRow; readonly present: boolean };
+    const missing: Array<Observation> = [];
+    const found: Array<Observation> = [];
     for (const group of Object.values(groups)) {
       const [first] = group;
       if (first === undefined) continue;
@@ -234,8 +236,8 @@ export const makeBackupSweeps = Effect.fnUntraced(function* ({
       if (Option.isNone(keys)) continue;
       for (const row of group) {
         const present = keys.value.has(row.object_key);
-        if (row.state === "done" && !present) missing.push(row);
-        if (row.state === "missing" && present) found.push(row);
+        if (row.state === "done" && !present) missing.push({ row, present });
+        if (row.state === "missing" && present) found.push({ row, present });
       }
     }
     yield* sweepStaging;
@@ -245,45 +247,24 @@ export const makeBackupSweeps = Effect.fnUntraced(function* ({
         const sql = yield* WriteSql;
         const now = yield* Clock.currentTimeMillis;
         // Only update rows still in the listed state: a claim or restore since the listing wins.
-        const lost = yield* Effect.forEach(
-          missing,
-          (row) =>
-            Effect.flatMap(isRestoreSource(row.id), (pinned) =>
-              pinned
-                ? Effect.succeed([])
-                : sql`
-                    UPDATE backup SET state = 'missing' WHERE id = ${row.id} AND state = 'done'
-                    RETURNING id
-                  `.pipe(Effect.map((changed) => (changed.length > 0 ? [row] : []))),
-            ),
-          { concurrency: 1 },
-        );
-        const back = yield* Effect.forEach(
-          found,
-          (row) =>
-            sql`
-              UPDATE backup SET state = 'done' WHERE id = ${row.id} AND state = 'missing'
-              RETURNING id
-            `.pipe(Effect.map((changed) => (changed.length > 0 ? [row] : []))),
-          { concurrency: 1 },
-        );
-        const events = Arr.flatten([
-          ...(yield* Effect.forEach(
-            Arr.flatten(lost),
-            (row) => archiveChanged(row, "missing", now),
-            { concurrency: 1 },
-          )),
-          ...(yield* Effect.forEach(Arr.flatten(back), (row) => archiveChanged(row, "done", now), {
-            concurrency: 1,
-          })),
-        ]);
-        return {
-          result: {
-            missing: Arr.map(Arr.flatten(lost), (row) => row.id),
-            found: Arr.map(Arr.flatten(back), (row) => row.id),
-          },
-          events,
+        const result: { missing: Array<Ids.BackupId>; found: Array<Ids.BackupId> } = {
+          missing: [],
+          found: [],
         };
+        const events: Array<Events.EventDraft> = [];
+        for (const { row, present } of [...missing, ...found]) {
+          const reading = !present && (yield* isRestoreSource(row.id));
+          const state = Archive.listed(row.state, present, reading);
+          if (state === null) continue;
+          const changed = yield* sql`
+            UPDATE backup SET state = ${state} WHERE id = ${row.id} AND state = ${row.state}
+            RETURNING id
+          `;
+          if (changed.length === 0) continue;
+          result[state === "missing" ? "missing" : "found"].push(row.id);
+          events.push(...(yield* archiveChanged(row, state, now)));
+        }
+        return { result, events };
       }),
     );
   }).pipe(Effect.withSpan("Backups.checkArchives"));

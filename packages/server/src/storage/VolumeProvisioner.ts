@@ -50,6 +50,7 @@ import {
   type VolumeOwner,
   type VolumeRecord,
 } from "./VolumeRows.ts";
+import * as VolumeSeed from "./VolumeSeed.ts";
 import { Volumes } from "./VolumeService.ts";
 
 const VOLUME_DIRECTORY = FileMode.of({
@@ -337,14 +338,16 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
               : Effect.fail(missing),
         }),
       );
-      if (!Hardening.declaresVolume(declared.volumes, input.path)) {
-        if (done.seed === "started") return yield* leftBehind(input.path);
-        yield* record(context, allocation.id, { seed: "skipped" });
-        return;
-      }
+      const copy = VolumeSeed.inspect(
+        done.seed,
+        Hardening.declaresVolume(declared.volumes, input.path),
+      );
+      if (copy._tag === "skipped")
+        return yield* record(context, allocation.id, { seed: copy._tag });
+      if (copy._tag !== "copying") return yield* leftBehind(input.path);
       yield* requireUnmounted(context, volume, engineVolume, allocation.directory);
       // Record `"started"` before copying so an interrupted seed re-runs rather than handing over partial files.
-      if (done.seed === undefined) yield* record(context, allocation.id, { seed: "started" });
+      if (!copy.retry) yield* record(context, allocation.id, { seed: "started" });
       const storage = yield* host
         .storageOf(allocation.directory)
         .pipe(Effect.option, Effect.map(Option.getOrUndefined));
@@ -379,13 +382,9 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
       if (Option.isNone(said) || said.value.status !== "ok") {
         return yield* StepFailed.make({ reason: "the seed worker ended without saying it seeded" });
       }
-      // An optional missing path skips emptying the volume, so refuse if an earlier abandoned seed left partial files.
-      if (said.value.seeded === false && done.seed === "started") {
-        return yield* leftBehind(input.path);
-      }
-      yield* record(context, allocation.id, {
-        seed: said.value.seeded === false ? "skipped" : "done",
-      });
+      const seed = VolumeSeed.finish(copy, said.value.seeded !== false);
+      if (seed === "partial") return yield* leftBehind(input.path);
+      yield* record(context, allocation.id, { seed });
       yield* host.invalidateDiskUsageCache(allocation.directory);
     }),
   });
