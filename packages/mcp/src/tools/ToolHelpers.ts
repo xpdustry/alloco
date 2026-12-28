@@ -431,7 +431,7 @@ const NEXT: Readonly<
 > = {
   running: stillRunning,
   needs_attention: (id) =>
-    `Operation ${id} needs attention: read it with alloco_operation_get, then alloco_operation_recover.`,
+    `Operation ${id} needs attention. Check operation.machine.recovery with alloco_operation_get before using alloco_operation_recover.`,
   failed: (id) =>
     `Operation ${id} failed: see \`operation.problem\` and \`operation.error\`, and alloco_operation_get for its output.`,
   cancelled: (id) => `Operation ${id} was cancelled: see \`operation.error\`.`,

@@ -453,6 +453,13 @@ export const ended = Effect.fn("Calls.ended")(function* (
   if (accepted.has(operation.state)) return operation;
   const advice = hint === undefined ? {} : { hint };
   const hintLines = hint === undefined ? [] : [`  hint: ${hint}`];
+  const stuck = operation.state === "needs_attention";
+  const choices = operation.machine?.recovery ?? [];
+  const recovery = stuck
+    ? choices.length === 0
+      ? [`  next: alloco operation get ${operationId}`]
+      : Arr.map(choices, (choice) => `  next: alloco operation recover ${operationId} ${choice}`)
+    : [];
   const problem = operation.problem;
   if (problem !== null) {
     const wire = yield* Effect.orDie(encodeProblem(problem));
@@ -466,17 +473,18 @@ export const ended = Effect.fn("Calls.ended")(function* (
         ...refusal.wire,
         operationId,
         ...handles,
+        ...(stuck && { recovery: choices }),
         ...onWire([refusal.wire["hint"], hint]),
       },
       lines: [
         ...refusal.lines,
         `  operation: ${operationId}`,
         ...handleLines(handles),
+        ...recovery,
         ...hintLines,
       ],
     });
   }
-  const stuck = operation.state === "needs_attention";
   return yield* refuseWith({
     code: EXIT.operationFailed,
     wire: {
@@ -484,13 +492,14 @@ export const ended = Effect.fn("Calls.ended")(function* (
       detail: operation.error,
       operationId,
       ...handles,
+      ...(stuck && { recovery: choices }),
       ...advice,
     },
     lines: [
       `error: operation ${operationId} ${stuck ? "needs attention" : operation.state}`,
       ...errorLines(operation.error),
       ...handleLines(handles),
-      ...(stuck ? [`  next: alloco operation recover ${operationId} retry|abandon`] : []),
+      ...recovery,
       ...hintLines,
     ],
   });

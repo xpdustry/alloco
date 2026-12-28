@@ -34,6 +34,14 @@ const unit = configuredUnit({ config: { ...testConfig, mounts: [testMount()] } }
 const safety = backupWith({ kind: "safety", createdAt: AT });
 const restore = operationWith({ kind: "volume.restore", state: "cancelled", finishedAt: AT });
 
+const attention: Runtime.OperationMachine = {
+  phase: "attention",
+  next: "recover",
+  recovery: ["retry", "abandon"],
+  history: [{ phase: "attention", event: "Attention", at: AT }],
+  truncated: false,
+};
+
 type Incomplete = NonNullable<Runtime.Volume["incomplete"]>;
 
 const MOUNTERS = [{ unitId: unit.id, unitName: "survival", target: "/data", readOnly: false }];
@@ -175,7 +183,12 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
 
   it.effect("leads to the operation that still holds the volume", () =>
     Effect.gen(function* () {
-      const waiting = { ...restore, state: "needs_attention", finishedAt: null } as const;
+      const waiting = {
+        ...restore,
+        state: "needs_attention",
+        machine: attention,
+        finishedAt: null,
+      } as const;
       const play = yield* opened({}, waiting);
       yield* play
         .expect(words("The server survival stays stopped until you finish the restore."))
@@ -185,6 +198,36 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       yield* play.click(button("Finish the restore"));
       yield* pass(100);
       yield* play.expect(button("Abandon")).toHaveCount(1);
+    }),
+  );
+
+  it.effect("offers cleanup alone after a restore can no longer be retried", () =>
+    Effect.gen(function* () {
+      const play = yield* opened(
+        {},
+        {
+          ...restore,
+          state: "needs_attention",
+          finishedAt: null,
+          machine: {
+            ...attention,
+            phase: "blocked",
+            next: "cleanup",
+            recovery: ["abandon"],
+            history: [...attention.history, { phase: "blocked", event: "Blocked", at: AT }],
+          },
+        },
+      );
+      yield* play.click(button("Finish the restore"));
+      yield* pass(100);
+      yield* play.expect(button("Retry")).toBeAbsent();
+      yield* play
+        .expect(words("Cleanup paused. Resuming it won’t run the operation again."))
+        .toHaveCount(1);
+      yield* play.expect(HtmlLocator.role("list", { name: "Operation activity" })).toBeAbsent();
+      yield* play.click(button("Resume cleanup"));
+      yield* pass(100);
+      yield* play.expect(words("Resume cleanup?")).toHaveCount(1);
     }),
   );
 
@@ -313,6 +356,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
         ...restore,
         volumeId: testVolume().id,
         state: "needs_attention",
+        machine: attention,
         finishedAt: null,
       } as const;
       yield* serve({}, waiting);

@@ -2,6 +2,7 @@ import { Events, Ids, Runtime } from "@alloco/contract";
 import { Toolkit } from "effect/ai";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
@@ -17,6 +18,7 @@ import {
   awaited,
   call,
   changed,
+  ifReadable,
   limitUpTo,
   placeOf,
   plain,
@@ -26,7 +28,7 @@ import {
 
 const OperationDetail = Schema.Struct({
   operation: Runtime.Operation,
-  log: Runtime.OperationLog,
+  log: Schema.NullOr(Runtime.OperationLog),
 });
 
 export const definitions = [
@@ -43,7 +45,7 @@ export const definitions = [
     success: Runtime.OperationList,
   }),
   tool("alloco_operation_get", READS, {
-    description: `Get an operation, its steps, and worker output after \`logAfter\` (all output by default; the tail of each step's output, ${MAX_TEXT_CHARS} characters in all). Use alloco_operation_recover if state is \`needs_attention\`.`,
+    description: `Get an operation, its steps, machine phase, next action, recovery choices, recent transitions and worker output after \`logAfter\` (all output by default; the tail of each step's output, ${MAX_TEXT_CHARS} characters in all). The log is null when unreadable. Use only decisions in \`operation.machine.recovery\`.`,
     parameters: Schema.Struct({
       operationId: OperationId,
       logAfter: Schema.optionalKey(
@@ -56,7 +58,7 @@ export const definitions = [
     success: OperationDetail,
   }),
   tool("alloco_operation_recover", CHANGES, {
-    description: `Recover a \`needs_attention\` operation: \`retry\` reruns the failed step, \`abandon\` cancels remaining steps. Waits up to \`waitMs\` and returns the operation as it is then.`,
+    description: `Use a decision from \`operation.machine.recovery\` returned by alloco_operation_get. \`retry\` reruns a failed step. \`abandon\` cancels remaining steps or resumes cleanup. Waits up to \`waitMs\` and returns the operation as it is then.`,
     parameters: awaitable({
       operationId: OperationId,
       decision: Runtime.OperationRecover.fields.decision,
@@ -100,11 +102,13 @@ export const handlers = (api: V1) =>
               (snapshot) => snapshot.operation,
             ),
             log: Effect.map(
-              api.operations.readOperationLog({
-                params: { operationId },
-                query: logAfter === undefined ? {} : { after: logAfter },
-              }),
-              operationLogOf(raw),
+              ifReadable(
+                api.operations.readOperationLog({
+                  params: { operationId },
+                  query: logAfter === undefined ? {} : { after: logAfter },
+                }),
+              ),
+              (log) => Option.getOrNull(Option.map(log, operationLogOf(raw))),
             ),
           },
           { concurrency: 2 },

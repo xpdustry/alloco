@@ -44,7 +44,7 @@ const NOT_FOUND: Answer = {
 export const operationAt = (
   operationId: string,
   state: string,
-  extra: { readonly error?: string; readonly problem?: unknown } = {},
+  extra: { readonly error?: string; readonly problem?: unknown; readonly machine?: unknown } = {},
 ): Answer => ({
   status: 200,
   json: {
@@ -57,6 +57,7 @@ export const operationAt = (
       scope: "node",
       error: extra.error ?? null,
       problem: extra.problem ?? null,
+      ...(extra.machine === undefined ? {} : { machine: extra.machine }),
       steps: [],
       outputCursor: null,
       createdAt: "2026-12-06T12:00:00.000Z",

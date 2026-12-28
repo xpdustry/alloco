@@ -29,6 +29,13 @@ const operationLines = (operation: Runtime.Operation) => [
     ["operation", operation.id],
     ["kind", operation.kind],
     ["state", operation.state],
+    ...(operation.machine === undefined
+      ? []
+      : ([
+          ["phase", operation.machine.phase],
+          ["next", operation.machine.next],
+          ["recovery", Render.orDash(Arr.join(operation.machine.recovery, ", "))],
+        ] as const)),
     ["actor", operation.actor],
     ["error", Render.orDash(operation.error?.replaceAll("\n", " "))],
     ["output", Render.orDash(operation.outputCursor)],
@@ -43,6 +50,19 @@ const operationLines = (operation: Runtime.Operation) => [
       Render.when(step.finishedAt),
     ]),
   ),
+  ...(operation.machine === undefined || operation.machine.history.length === 0
+    ? []
+    : [
+        ...(operation.machine.truncated ? ["(earlier transitions omitted)"] : []),
+        ...Render.table(
+          ["TIME", "EVENT", "PHASE"],
+          Arr.map(operation.machine.history, (entry) => [
+            Render.when(entry.at),
+            entry.event,
+            entry.phase,
+          ]),
+        ),
+      ]),
 ];
 
 const showOperation = Render.answer(Runtime.OperationSnapshot, (snapshot) =>
@@ -99,7 +119,9 @@ const operationGet = Command.make("get", { operation: Args.operation }, ({ opera
     (api) => api.operations.getOperation({ params: { operationId: operation } }),
     showOperation,
   ),
-).pipe(Command.withDescription("Show an operation and its steps"));
+).pipe(
+  Command.withDescription("Show an operation, its steps, recovery choices and recent transitions"),
+);
 
 const operationWait = Command.make("wait", { operation: Args.operation }, ({ operation }) =>
   Effect.gen(function* () {
@@ -143,7 +165,7 @@ const operationRecover = Command.make(
     decision: Args.argument(
       "decision",
       Runtime.OperationRecover.fields.decision,
-      "Recovery action: retry or abandon",
+      "Recovery action listed by alloco operation get",
     ),
   },
   ({ operation, decision }) =>

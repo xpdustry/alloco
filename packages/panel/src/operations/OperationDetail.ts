@@ -1,4 +1,5 @@
 import { type Access, Bytes, Ids, Runtime } from "@alloco/contract";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -59,17 +60,19 @@ const FAILURES: Readonly<Record<Pending, string>> = {
 export const OperationDetailMessage = UiSchema.TaggedEnum({
   ToggledLog: { step: Schema.Finite },
   ClickedRetryStep: {},
-  ClickedAbandon: {},
+  ClickedAbandon: { key: Schema.String },
+  RefreshedRecovery: { key: Schema.NullOr(Schema.String) },
   ClosedAbandon: {},
-  ConfirmedAbandon: {},
+  ConfirmedAbandon: { cleanup: Schema.Boolean },
   ClickedStop: {},
   SucceededRetry: {},
   SucceededAbandon: {
+    cleanup: Schema.Boolean,
     state: Runtime.Operation.fields.state,
     error: Runtime.Operation.fields.error,
   },
   SucceededStop: {},
-  FailedAction: { action: Pending, problem: Problem },
+  FailedAction: { action: Pending, problem: Problem, cleanup: Schema.Boolean },
   ClickedReload: {},
   ActedLog: { action: LogAction },
   ClickedCopy: { output: Schema.String },
@@ -130,7 +133,7 @@ export const OperationDetail = Html.component({
     look: LogState,
     log: Schema.NullOr(Schema.Finite),
     pending: Schema.NullOr(Pending),
-    abandoning: Schema.Boolean,
+    abandoning: Schema.NullOr(Schema.String),
     problem: Schema.NullOr(Problem),
   }),
   message: OperationDetailMessage,
@@ -138,11 +141,19 @@ export const OperationDetail = Html.component({
     operation: {
       query: GetOperation,
       args: ({ props }) => ({ params: { operationId: props.operationId } }),
+      onChange: (result) =>
+        OperationDetailMessage.RefreshedRecovery({
+          key: recoveryKey(retainedQueryValue(result)?.operation),
+        }),
     },
     access: {
       query: CheckAccess,
       args: ({ queries }) =>
         checking(recoveryChecks(retainedQueryValue(queries.operation)?.operation ?? null)),
+      onChange: (result) =>
+        decisionsOf(result)?.[0]?.status === "deny"
+          ? OperationDetailMessage.ClosedAbandon()
+          : undefined,
     },
     log: {
       query: ReadOperationLog,
@@ -155,7 +166,7 @@ export const OperationDetail = Html.component({
     look: initialLog,
     log: null,
     pending: null,
-    abandoning: false,
+    abandoning: null,
     problem: null,
   }),
   subscriptions: ({ model }) =>
@@ -164,8 +175,10 @@ export const OperationDetail = Html.component({
       : followLogLook((action) => OperationDetailMessage.ActedLog({ action })),
   update: ($, message) => {
     const { operationId } = $.props;
-    const failed = (action: Pending) => (problem: Problem) =>
-      OperationDetailMessage.FailedAction({ action, problem });
+    const failed =
+      (action: Pending, cleanup = false) =>
+      (problem: Problem) =>
+        OperationDetailMessage.FailedAction({ action, problem, cleanup });
     const idle = $.model.pending === null;
     return OperationDetailMessage.match(message, {
       ToggledLog: ({ step }) => $.evolve({ log: (open) => (open === step ? null : step) }),
@@ -180,16 +193,20 @@ export const OperationDetail = Html.component({
               ),
             )
           : $.model,
-      ClickedAbandon: () => $.evolve({ abandoning: true, problem: null }),
-      ClosedAbandon: () => $.evolve({ abandoning: false, problem: null }),
-      ConfirmedAbandon: () =>
-        idle
+      ClickedAbandon: ({ key }) => $.evolve({ abandoning: key, problem: null }),
+      RefreshedRecovery: ({ key }) =>
+        $.model.abandoning === key || $.model.abandoning === null
+          ? $.model
+          : $.evolve({ abandoning: null, problem: null }),
+      ClosedAbandon: () => $.evolve({ abandoning: null, problem: null }),
+      ConfirmedAbandon: ({ cleanup }) =>
+        idle && $.model.abandoning !== null
           ? $.evolve({ pending: "abandon", problem: null }).run(
               RecoverOperation.make({ operationId, decision: "abandon" }).pipe(
                 Command.match({
                   onSuccess: ({ state, error }) =>
-                    OperationDetailMessage.SucceededAbandon({ state, error }),
-                  onFailure: failed("abandon"),
+                    OperationDetailMessage.SucceededAbandon({ state, error, cleanup }),
+                  onFailure: failed("abandon", cleanup),
                 }),
               ),
             )
@@ -209,19 +226,19 @@ export const OperationDetail = Html.component({
         $.evolve({ pending: null }).send(ToastProvider, notice("success", "Retrying step")),
       SucceededAbandon: (operation) => {
         const told = recoveryNotice(operation);
-        return $.evolve({ pending: null, abandoning: false }).send(
+        return $.evolve({ pending: null, abandoning: null }).send(
           ToastProvider,
           notice(told.type, told.title, "description" in told ? told.description : undefined),
         );
       },
       SucceededStop: () =>
         $.evolve({ pending: null }).send(ToastProvider, notice("info", "Stopping the operation")),
-      FailedAction: ({ action, problem }) =>
-        action === "abandon" && $.model.abandoning
+      FailedAction: ({ action, problem, cleanup }) =>
+        action === "abandon" && $.model.abandoning !== null && problem.status !== 409
           ? $.evolve({ pending: null, problem })
-          : $.evolve({ pending: null }).send(
+          : $.evolve({ pending: null, abandoning: null, problem: null }).send(
               ToastProvider,
-              failureNotice(FAILURES[action], problem),
+              failureNotice(cleanup ? "Could not resume cleanup" : FAILURES[action], problem),
             ),
       ClickedReload: () => $.run(RetryReads.make().pipe(Command.asNoop)),
       ActedLog: ({ action }) => {
@@ -294,64 +311,105 @@ export const OperationDetail = Html.component({
             }),
           )
         : null,
-      operation.state === "needs_attention"
-        ? h.div
-            .class("flex flex-wrap items-center gap-2", timeline && "my-2 ml-5")
-            .children(Recovery(h, operation, model.pending, h.queries.access))
+      operation.machine?.phase === "blocked"
+        ? h.p
+            .class("text-sm text-muted-foreground", timeline && "ml-5")
+            .children("Cleanup paused. Resuming it won’t run the operation again.")
         : null,
-      ConfirmDialog(h, {
-        key: "abandon",
-        props: {
-          open: model.abandoning,
-          title: "Abandon operation?",
-          description:
-            operation.kind === "volume.restore"
-              ? "Abandon can leave half of the files, and the volume locked. Retry first, as that can still finish the restore."
-              : "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
-          confirmLabel: "Abandon",
-          pending: model.pending === "abandon",
-          problem: model.problem,
-        },
-        onEmit: {
-          Confirmed: () => OperationDetailMessage.ConfirmedAbandon(),
-          Closed: () => OperationDetailMessage.ClosedAbandon(),
-        },
-      }),
+      Recovery(h, operation, model, h.queries.access, timeline),
     );
   },
 });
 
+const recoveryKey = (operation: Runtime.Operation | undefined) => {
+  const machine = operation?.machine;
+  if (machine === undefined || !machine.recovery.includes("abandon")) return null;
+  const last = machine.history.at(-1);
+  return `${machine.phase}/${last?.event}/${last === undefined ? "" : DateTime.toEpochMillis(last.at)}/${machine.recovery.join("/")}`;
+};
+
+const confirmationFor = (operation: Runtime.Operation) => {
+  if (operation.machine?.phase === "blocked")
+    return {
+      title: "Resume cleanup?",
+      description:
+        "Alloco will finish cleaning up and release the locks. The operation cannot run again.",
+      harmless: true,
+      confirmLabel: "Resume cleanup",
+    };
+  const retry = operation.machine?.recovery.includes("retry") === true;
+  return {
+    title: "Abandon operation?",
+    description:
+      operation.kind === "volume.restore"
+        ? "Abandon can leave half of the files, and the volume locked." +
+          (retry ? " Retry first, as that can still finish the restore." : "")
+        : "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
+    confirmLabel: "Abandon",
+  };
+};
+
 const Recovery = (
   h: H,
   operation: Runtime.Operation,
-  pending: Pending | null,
+  model: {
+    readonly pending: Pending | null;
+    readonly abandoning: string | null;
+    readonly problem: Problem | null;
+  },
   access: Query.Result<typeof CheckAccess>,
+  timeline: boolean,
 ) => {
+  const cleanup = operation.machine?.phase === "blocked";
+  const recovery = operation.machine?.recovery ?? [];
+  const key = recoveryKey(operation);
+  if (recovery.length === 0) return null;
   if (recoveryChecks(operation).length > 0 && !gatesOf(access)(0).allowed)
     return decisionsOf(access) === null
       ? null
       : [
           h.p
-            .class("text-sm text-muted-foreground")
-            .children("Ask someone who can restore this volume to retry or abandon this."),
+            .class("text-sm text-muted-foreground", timeline && "my-2 ml-5")
+            .children(
+              cleanup
+                ? "Ask someone who can restore this volume to resume cleanup."
+                : "Ask someone who can restore this volume to retry or abandon this.",
+            ),
         ];
-  return [
-    Button(h, {
-      size: "sm",
-      variant: operation.kind === "volume.restore" ? "default" : "outline",
-      loading: pending === "retry",
-      disabled: pending !== null,
-      onPress: OperationDetailMessage.ClickedRetryStep(),
-      children: ["Retry"],
+  return h.div.class("flex flex-wrap items-center gap-2", timeline && "my-2 ml-5").children(
+    recovery.includes("retry")
+      ? Button(h, {
+          size: "sm",
+          variant: operation.kind === "volume.restore" ? "default" : "outline",
+          loading: model.pending === "retry",
+          disabled: model.pending !== null,
+          onPress: OperationDetailMessage.ClickedRetryStep(),
+          children: ["Retry"],
+        })
+      : null,
+    key !== null
+      ? Button(h, {
+          size: "sm",
+          variant: cleanup ? "outline" : "destructive",
+          disabled: model.pending !== null,
+          onPress: OperationDetailMessage.ClickedAbandon({ key }),
+          children: [cleanup ? "Resume cleanup" : "Abandon"],
+        })
+      : null,
+    ConfirmDialog(h, {
+      key: "abandon",
+      props: {
+        open: key !== null && model.abandoning === key,
+        ...confirmationFor(operation),
+        pending: model.pending === "abandon",
+        problem: model.problem,
+      },
+      onEmit: {
+        Confirmed: () => OperationDetailMessage.ConfirmedAbandon({ cleanup }),
+        Closed: () => OperationDetailMessage.ClosedAbandon(),
+      },
     }),
-    Button(h, {
-      size: "sm",
-      variant: "destructive",
-      disabled: pending !== null,
-      onPress: OperationDetailMessage.ClickedAbandon(),
-      children: ["Abandon"],
-    }),
-  ];
+  );
 };
 
 const StepTiming = (h: H, step: Runtime.OperationStep) => {

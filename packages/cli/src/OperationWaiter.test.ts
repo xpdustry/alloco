@@ -416,14 +416,30 @@ describe("cli/api waits", () => {
       const ran = yield* run(["operation", "wait", OPERATION], ACCEPTED, [running, done]);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.requests, [READ, READ]);
-      const stuck = yield* run(["operation", "wait", OPERATION], ACCEPTED, [
-        operationAt(OPERATION, "needs_attention", { error: "worker unconfirmed" }),
-      ]);
+      const blocked = operationAt(OPERATION, "needs_attention", {
+        error: "worker unconfirmed",
+        machine: {
+          phase: "blocked",
+          next: "cleanup",
+          recovery: ["abandon"],
+          truncated: true,
+          history: [{ phase: "blocked", event: "Blocked", at: "2026-12-06T12:00:01.000Z" }],
+        },
+      });
+      const detail = yield* run(["operation", "get", OPERATION], ACCEPTED, [blocked]);
+      assert.strictEqual(detail.code, EXIT.ok);
+      assert.match(
+        detail.out.join("\n"),
+        /phase:\s+blocked\s+next:\s+cleanup\s+recovery:\s+abandon/u,
+      );
+      assert.include(detail.out, "(earlier transitions omitted)");
+      assert.match(detail.out.join("\n"), /Blocked\s+blocked/u);
+      const stuck = yield* run(["operation", "wait", OPERATION], ACCEPTED, [blocked]);
       assert.strictEqual(stuck.code, EXIT.operationFailed);
       assert.deepStrictEqual(stuck.err, [
         `error: operation ${OPERATION} needs attention`,
         "  detail: worker unconfirmed",
-        `  next: alloco operation recover ${OPERATION} retry|abandon`,
+        `  next: alloco operation recover ${OPERATION} abandon`,
       ]);
     }),
   );
