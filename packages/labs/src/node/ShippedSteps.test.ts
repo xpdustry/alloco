@@ -309,6 +309,24 @@ describe("shipped install steps", () => {
     }
   });
 
+  it("writes Palworld's start.sh once, and leaves an edited one alone", () => {
+    const at = volume();
+    try {
+      const write = scriptOf("palworld", "Write start.sh once").replaceAll(
+        "/data/",
+        `${at.root}/data/`,
+      );
+      assert.strictEqual(at.run(write).code, 0);
+      assert.match(at.read("start.sh") ?? "", /^#!\/bin\/sh\n/u);
+
+      at.write("start.sh", "#!/bin/sh\necho mine\n");
+      assert.strictEqual(at.run(write).code, 0);
+      assert.strictEqual(at.read("start.sh"), "#!/bin/sh\necho mine\n");
+    } finally {
+      at.removed();
+    }
+  });
+
   it("writes velocity.toml only from a whole default, never from a failed unzip", () => {
     const at = volume();
     try {
