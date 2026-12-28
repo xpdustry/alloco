@@ -40,6 +40,7 @@ import {
   type RecordInput,
   type RecordType,
 } from "./CloudflareDns.ts";
+import { type Located, locate, markerOf, owns } from "./DnsOwnership.ts";
 import type { CloudflareDnsError } from "./DomainErrors.ts";
 import { NodeIdentity } from "./NodeIdentity.ts";
 
@@ -63,7 +64,6 @@ export interface Options {
 const WAKE_DELAY = Duration.seconds(1);
 /** Backoff before a commit-woken pass retries an unchanged record Cloudflare refused. */
 const RETRY_AFTER_MS = 60_000;
-const KEEP_UNANSWERED_MS = Duration.toMillis(Duration.days(1));
 
 const VERIFICATION_PREFIX = "alloco-verify=";
 
@@ -72,24 +72,6 @@ export const verificationOf = (hostname: string, token: string) => ({
   name: Gateway.verificationName(hostname),
   value: `${VERIFICATION_PREFIX}${token}`,
 });
-
-/**
- * Ownership comment written on every Cloudflare record alloco creates. The installation keeps
- * nodes sharing a zone apart, as their record IDs need not be.
- */
-const markerOf = (installation: string, row: Ids.DnsRecordId) => `alloco ${installation} ${row}`;
-
-const madeFor = (
-  installation: string,
-  found: ReadonlyArray<FoundRecord>,
-  row: { readonly id: Ids.DnsRecordId; readonly type: string; readonly name: string },
-) =>
-  found.find(
-    (candidate) =>
-      candidate.type === row.type &&
-      candidate.name === row.name &&
-      candidate.comment === markerOf(installation, row.id),
-  );
 
 /** `verification_token` is `NULL` exactly on a `direct` claim, which has no TXT record. */
 const OwnerRow = Schema.Struct({
@@ -499,10 +481,6 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       return "synced" as const;
     });
 
-    const owned = (row: TrackedRow, live: LiveRecord) =>
-      live.comment === markerOf(installation, row.id) ||
-      (row.record_id !== null && live.comment === `alloco ${row.id}`);
-
     const read = (token: Redacted.Redacted<string>, zone: string, id: string) =>
       cloudflare.readRecord(token, zone, id).pipe(
         Effect.catchIf(isGone, () => Effect.succeed(null)),
@@ -513,9 +491,10 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     const keep = Effect.fn("DnsRecords.keep")(function* (
       token: Redacted.Redacted<string>,
       row: TrackedRow,
-      recordId: string,
+      located: Located,
       record: Wanted,
     ) {
+      const recordId = located.id;
       const stored = row.content === record.content && (row.proxied === 1) === record.proxied;
       if (!verify && stored) {
         const held = refusals.get(keyOf(record))?.refused;
@@ -523,7 +502,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
         return "synced" as const;
       }
       const live = yield* read(token, row.zone_id, recordId);
-      if (live !== null && !owned(row, live))
+      if (live !== null && !owns(installation, row, located, live))
         return yield* RecordRefused.make({
           state: "conflict",
           detail: `The ownership comment on the ${row.type} record at ${row.name} changed. Restore "${markerOf(installation, row.id)}" at Cloudflare, delete the record so alloco recreates it, or manage DNS manually.`,
@@ -551,24 +530,6 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       return yield* fresh(token, record);
     });
 
-    /** A tracked row Cloudflare never confirmed: adopt the record its comment names, or create it. */
-    const resume = Effect.fn("DnsRecords.resume")(function* (
-      token: Redacted.Redacted<string>,
-      row: TrackedRow,
-      record: Wanted,
-    ) {
-      const found = yield* list(token, row.zone_id, row.name);
-      const mine = madeFor(installation, found, row);
-      if (mine !== undefined) {
-        if (!(yield* adopt(row.id, mine.id))) return "skipped" as const;
-        ours.add(mine.id);
-        return yield* keep(token, row, mine.id, record);
-      }
-      const clash = clashIn(found, record);
-      if (clash !== undefined) return yield* clash;
-      return yield* create(token, row.id, row.zone_id, record);
-    });
-
     const fresh = Effect.fn("DnsRecords.fresh")(function* (
       token: Redacted.Redacted<string>,
       record: Wanted,
@@ -583,39 +544,54 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       return yield* create(token, row, zoneId, record);
     });
 
-    const converge = Effect.fn("DnsRecords.converge")(function* (record: Wanted) {
-      const token = yield* tokenFor(record.integration);
-      const row = tracked.get(keyOf(record));
-      if (row === undefined) return yield* fresh(token, record);
-      if (row.record_id === null) return yield* resume(token, row, record);
-      return yield* keep(token, row, row.record_id, record);
-    });
-
-    const retire = Effect.fn("DnsRecords.retire")(function* (row: TrackedRow) {
-      if (row.record_id === null && !verify && !wanted.some((record) => record.name === row.name))
-        return;
+    const reconcile = Effect.fn("DnsRecords.reconcile")(function* (
+      row: TrackedRow,
+      record: Wanted | null,
+    ) {
       const token = yield* tokenFor(row.integration_id);
-      let recordId = row.record_id;
-      if (recordId === null) {
+      let located: Located;
+      if (row.record_id !== null) {
+        located = { _tag: "tracked", id: row.record_id };
+      } else {
         const found = yield* list(token, row.zone_id, row.name);
-        const mine = madeFor(installation, found, row);
-        if (mine === undefined) {
-          const now = yield* Clock.currentTimeMillis;
-          if (now - row.created_at >= KEEP_UNANSWERED_MS) yield* forgetRow(row.id);
-          return;
+        const at = yield* Clock.currentTimeMillis;
+        const decision = locate(installation, row, found, record === null, at);
+        if (decision._tag === "forget") yield* forgetRow(row.id);
+        if (decision._tag === "create" && record !== null) {
+          const clash = clashIn(found, record);
+          if (clash !== undefined) return yield* clash;
+          return yield* create(token, row.id, row.zone_id, record);
         }
-        recordId = mine.id;
-        if (!(yield* adopt(row.id, recordId))) return;
+        if (decision._tag !== "adopted" || !(yield* adopt(row.id, decision.id)))
+          return "skipped" as const;
+        located = decision;
       }
-      const live = yield* read(token, row.zone_id, recordId);
-      if (live !== null && owned(row, live)) {
-        yield* cloudflare.deleteRecord(token, row.zone_id, recordId).pipe(
+      if (record !== null) {
+        if (located._tag === "adopted") ours.add(located.id);
+        return yield* keep(token, row, located, record);
+      }
+      const live = yield* read(token, row.zone_id, located.id);
+      if (live !== null && owns(installation, row, located, live)) {
+        yield* cloudflare.deleteRecord(token, row.zone_id, located.id).pipe(
           Effect.catchIf(isGone, () => Effect.void),
           Effect.mapError(writeFailedWith),
         );
       }
       yield* forgetRow(row.id);
+      return "skipped" as const;
     });
+
+    const converge = Effect.fn("DnsRecords.converge")(function* (record: Wanted) {
+      const row = tracked.get(keyOf(record));
+      if (row !== undefined) return yield* reconcile(row, record);
+      const token = yield* tokenFor(record.integration);
+      return yield* fresh(token, record);
+    });
+
+    const retire = (row: TrackedRow) =>
+      row.record_id === null && !verify && !wanted.some((record) => record.name === row.name)
+        ? Effect.void
+        : Effect.asVoid(reconcile(row, null));
 
     const attempted = new Set<string>();
     for (const row of snapshot.tracked) {

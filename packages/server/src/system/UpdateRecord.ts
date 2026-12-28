@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { binDirOf, shellQuote } from "./InstallSettings.ts";
+import * as Update from "./Update.ts";
 
 /** What `Marker` looks like. A release that changes it must refuse a newer one, as this does. */
 const FORMAT = 1;
@@ -187,17 +188,27 @@ const hasCopy = Effect.fnUntraced(function* (dataDir: string) {
 export const isAccepted = (dataDir: string, { copies }: Pick<Marker, "copies">) =>
   copies === null ? Effect.succeed(false) : Effect.map(hasCopy(dataDir), (is) => !is);
 
+export const direction = Effect.fnUntraced(function* (
+  dataDir: string,
+  marker: Marker,
+  back: boolean,
+) {
+  const accepted = marker.boots === "candidate" && (yield* isAccepted(dataDir, marker));
+  return Update.direction(marker.boots, accepted, back);
+});
+
+const status = {
+  previous: { stage: "rolling_back", next: "back" },
+  accepted: { stage: "done", next: "on" },
+  candidate: { stage: "running", next: "either" },
+} as const;
+
 export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
   const marker = yield* readMarker(dataDir);
   if (Option.isSome(marker)) {
-    const { updateId, kind, boots, to, failure, updatedAt } = marker.value;
+    const { updateId, kind, to, failure, updatedAt } = marker.value;
     const shown = { updateId, kind, to: { version: to.version }, failure, updatedAt };
-    const way: Pick<UpdateRecord, "stage" | "next"> =
-      boots === "previous"
-        ? { stage: "rolling_back", next: "back" }
-        : (yield* isAccepted(dataDir, marker.value))
-          ? { stage: "done", next: "on" }
-          : { stage: "running", next: "either" };
+    const way = status[yield* direction(dataDir, marker.value, false)];
     return Option.some<UpdateRecord>({ ...shown, ...way });
   }
   return yield* readLast(dataDir);

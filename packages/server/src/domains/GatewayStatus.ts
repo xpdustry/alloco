@@ -1,3 +1,4 @@
+import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -6,12 +7,14 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
 import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
 import type { CaddySync } from "./CaddySync.ts";
 import { CaddyError, type CaddyFailure } from "./DomainErrors.ts";
+import * as Pass from "./GatewayPass.ts";
 
 /**
  * The operator's `gateway-overlay.json`: `none` without one, `applied`, `refused` (unreadable,
@@ -112,17 +115,36 @@ export const makeGatewayStatus = Effect.gen(function* () {
 
   const rendered = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
 
-  const lastRead = yield* Ref.make<Option.Option<string | null>>(Option.none());
+  const pass = yield* Ref.make<Pass.Observation>({ _tag: "stale" });
+  const begin = Ref.update(pass, (before) => Pass.next(before, { _tag: "Begin", at: 0 }));
+  const stale = Effect.map(Ref.get(pass), (current) => current._tag === "stale");
+  const runPass = <A>(body: Effect.Effect<A>) =>
+    begin.pipe(Effect.andThen(body), Loops.repeat({ while: () => stale }));
+  const configOf = (current: Pass.Observation) =>
+    current._tag === "observed" ? Option.some(current.config) : Option.none<string | null>();
+  const lastRead = Effect.map(Ref.get(pass), configOf);
+  const takeRead = Ref.getAndUpdate(pass, (before) =>
+    Pass.next(before, { _tag: "Consumed", at: 0 }),
+  ).pipe(Effect.map(configOf));
+  const replaced = () =>
+    CaddyError.make({ operation: "read", detail: "the gateway restarted during the pass" });
 
-  /** Bumped by `forget`: a read begun under an older gateway says nothing of this one. */
-  const gateways = yield* Ref.make(0);
+  const trackLoad = Effect.fnUntraced(function* (load: Effect.Effect<void, CaddyFailure>) {
+    if (yield* stale) return Result.fail(replaced());
+    const result = yield* Effect.result(load);
+    const refused = Result.isFailure(result) && result.failure._tag === "CaddyRejected";
+    const after = yield* Ref.updateAndGet(pass, (before) =>
+      Pass.next(before, { _tag: "Load", refused, at: 0 }),
+    );
+    return after._tag === "stale" ? Result.fail(replaced()) : result;
+  });
 
-  /** Whether what `gateway` ran was stored; not once another took its place. One step with the check. */
-  const recordSeen = (config: string | null, hash: string | null | undefined, gateway: number) =>
+  const recordSeen = (config: string | null, hash: string | null | undefined) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
       Effect.sync(() => {
-        if (Ref.getUnsafe(gateways) !== gateway) return false;
-        MutableRef.set(lastRead.ref, Option.some(config));
+        const after = Pass.next(Ref.getUnsafe(pass), { _tag: "Read", config, at: now });
+        if (after._tag === "stale") return false;
+        MutableRef.set(pass.ref, after);
         if (hash === undefined) return true;
         MutableRef.update(state.ref, (current) => ({
           ...current,
@@ -135,8 +157,7 @@ export const makeGatewayStatus = Effect.gen(function* () {
     );
 
   const invalidate = () => {
-    MutableRef.update(gateways.ref, (gateway) => gateway + 1);
-    MutableRef.set(lastRead.ref, Option.none());
+    MutableRef.update(pass.ref, (before) => Pass.next(before, { _tag: "Restart", at: 0 }));
     MutableRef.update(state.ref, (current) => ({
       ...current,
       appliedHash: null,
@@ -158,13 +179,17 @@ export const makeGatewayStatus = Effect.gen(function* () {
 
   const recordSynced = (pushed: boolean) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      Ref.update(state, (current) => ({
-        ...current,
-        lastAppliedAt: pushed || current.lastAppliedAt === null ? now : current.lastAppliedAt,
-        lastError: null,
-        failures: 0,
-        ...answered(current, now),
-      })),
+      Ref.update(state, (current) =>
+        Ref.getUnsafe(pass)._tag === "stale"
+          ? current
+          : {
+              ...current,
+              lastAppliedAt: pushed || current.lastAppliedAt === null ? now : current.lastAppliedAt,
+              lastError: null,
+              failures: 0,
+              ...answered(current, now),
+            },
+      ),
     );
 
   const recordError = (
@@ -173,24 +198,28 @@ export const makeGatewayStatus = Effect.gen(function* () {
     transient: boolean,
   ) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      Ref.update(state, (current) => ({
-        ...current,
-        lastError: { tag: error._tag, detail: scrub(error.message, secretValues), at: now },
-        failures: transient ? current.failures + 1 : 0,
-        ...(unanswered(error)
-          ? { unreachableSince: current.unreachableSince ?? now, answeringSince: null }
-          : answeredBy(error)
-            ? answered(current, now)
-            : {}),
-      })),
+      Ref.update(state, (current) =>
+        Ref.getUnsafe(pass)._tag === "stale"
+          ? current
+          : {
+              ...current,
+              lastError: { tag: error._tag, detail: scrub(error.message, secretValues), at: now },
+              failures: transient ? current.failures + 1 : 0,
+              ...(unanswered(error)
+                ? { unreachableSince: current.unreachableSince ?? now, answeringSince: null }
+                : answeredBy(error)
+                  ? answered(current, now)
+                  : {}),
+            },
+      ),
     );
 
   const observe: Effect.Effect<string | null, CaddyFailure> = Effect.gen(function* () {
-    const gateway = yield* Ref.get(gateways);
+    if (yield* stale) return yield* replaced();
     const sealed = yield* caddy.running;
     const config = Option.getOrNull(Option.map(sealed, Redacted.value));
     const running = config === null ? null : GatewayConfig.hashOf(config);
-    if (!(yield* recordSeen(config, running, gateway))) return yield* observe;
+    if (!(yield* recordSeen(config, running))) return yield* replaced();
     if (running === undefined) {
       return yield* CaddyError.make({ operation: "read", detail: "Caddy's config is not JSON" });
     }
@@ -198,7 +227,10 @@ export const makeGatewayStatus = Effect.gen(function* () {
   });
 
   return {
-    gateways,
+    runPass,
+    takeRead,
+    stale,
+    trackLoad,
     lastRead,
     state,
     observe,
