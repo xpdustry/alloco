@@ -86,6 +86,7 @@ const NODE = { name: "fake-node", addresses: ["203.0.113.7", "2001:db8::7"] };
 const RECIPE = `
 slug: paper
 name: Paper
+icon: paper
 runtime:
   image: ${GAME_IMAGE}
   user: { uid: 1000, gid: 1000 }

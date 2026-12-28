@@ -1,6 +1,6 @@
 slug: grafana
 name: Grafana
-icon: chart
+icon: grafana
 description: Build dashboards and alerts for metrics and logs from sources such as Prometheus and Loki.
 kind: app
 runtime:

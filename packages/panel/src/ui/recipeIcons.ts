@@ -1,10 +1,13 @@
 import type { Catalog } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
+import grafana from "../recipes/marks/grafana.svg";
+import loki from "../recipes/marks/loki.svg";
 import mindustry from "../recipes/marks/mindustry.webp";
 import palworld from "../recipes/marks/palworld.webp";
 import paper from "../recipes/marks/papermc.svg";
 import postgresql from "../recipes/marks/postgresql.svg";
+import rustfs from "../recipes/marks/rustfs.svg";
 import satisfactory from "../recipes/marks/satisfactory.webp";
 import terraria from "../recipes/marks/terraria.webp";
 import velocity from "../recipes/marks/velocity.svg";
@@ -21,10 +24,13 @@ const FITS = {
 } as const;
 
 const PICTURES: Readonly<Record<string, readonly [src: string, fit: keyof typeof FITS]>> = {
+  grafana: [grafana, "round"],
+  loki: [loki, "round"],
   mindustry: [mindustry, "tile"],
   palworld: [palworld, "tile"],
   paper: [paper, "round"],
   postgresql: [postgresql, "round"],
+  rustfs: [rustfs, "round"],
   satisfactory: [satisfactory, "tile"],
   terraria: [terraria, "tall"],
   velocity: [velocity, "wide"],
@@ -206,11 +212,15 @@ export const RECIPE_GLYPHS = [
 ] as const;
 
 export const RECIPE_MARKS = [
+  ["caddy", "Caddy"],
+  ["grafana", "Grafana"],
+  ["loki", "Loki"],
   ["mariadb", "MariaDB"],
   ["mindustry", "Mindustry"],
   ["palworld", "Palworld"],
   ["paper", "Paper"],
   ["postgresql", "PostgreSQL"],
+  ["rustfs", "RustFS"],
   ["satisfactory", "Satisfactory"],
   ["terraria", "Terraria"],
   ["uptime-kuma", "Uptime Kuma"],

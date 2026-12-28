@@ -1,6 +1,6 @@
 slug: loki
 name: Loki
-icon: terminal
+icon: loki
 description: Collect and search logs from your servers with Grafana Loki.
 notes: Loki has no authentication. Keep its port private.
 kind: app

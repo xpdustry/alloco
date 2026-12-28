@@ -1,6 +1,6 @@
 slug: rustfs
 name: RustFS
-icon: storage
+icon: rustfs
 description: Store files in S3-compatible buckets and manage them through the RustFS console.
 kind: app
 runtime:
