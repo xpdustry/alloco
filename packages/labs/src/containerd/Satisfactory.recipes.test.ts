@@ -1,6 +1,6 @@
 import { Catalog } from "@alloco/contract";
 import { as, jsonText } from "@alloco/server/api/TestHttp.ts";
-import { Files } from "@alloco/server/storage/UnitFilesService.ts";
+import { UnitFiles } from "@alloco/server/storage/UnitFiles.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -148,7 +148,7 @@ const satisfactory = () =>
       Shipped.exitedCleanly(run, "130");
 
       // The owner's edit of start.sh stays, and the game learns its new reliable port.
-      const files = yield* Files;
+      const files = yield* UnitFiles;
       const startText = Effect.map(
         files.readFile(scene.admin, unit.id, "/data/start.sh"),
         ({ content }) => new TextDecoder().decode(content),

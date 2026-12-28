@@ -6,7 +6,7 @@
  * type, size, contents, link target, which names share an inode, its owner's uid, and its owner
  * and other permission bits; the share group owns everything and may read and write it.
  */
-import { Backups } from "@alloco/server/backups/BackupService.ts";
+import { Backups } from "@alloco/server/backups/Backups.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";

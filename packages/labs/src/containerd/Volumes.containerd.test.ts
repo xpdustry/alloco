@@ -1,5 +1,5 @@
 /**
- * The live engine and host, a uid-1000 volume prepared and mounted by real helpers, Files
+ * The live engine and host, a uid-1000 volume prepared and mounted by real helpers, UnitFiles
  * through the contained helpers, and a real console attach.
  */
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
@@ -8,11 +8,11 @@ import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
-import { Compressions } from "@alloco/server/storage/files/FileCompressions.ts";
+import { FileCompressions } from "@alloco/server/storage/files/FileCompressions.ts";
 import { UPLOAD_CHUNK_BYTES } from "@alloco/server/storage/files/UploadChunks.ts";
 import * as TestFiles from "@alloco/server/storage/TestFiles.ts";
-import * as Files from "@alloco/server/storage/UnitFilesService.ts";
-import { Volumes } from "@alloco/server/storage/VolumeService.ts";
+import * as UnitFiles from "@alloco/server/storage/UnitFiles.ts";
+import { Volumes } from "@alloco/server/storage/Volumes.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -179,7 +179,7 @@ layer(Lab.platform, { excludeTestServices: true })(
               Stream.runHead,
               Effect.forkChild({ startImmediately: true }),
             );
-            const { compressArchive } = yield* Files.Files;
+            const { compressArchive } = yield* UnitFiles.UnitFiles;
             const slow = yield* compressArchive(
               admin,
               unit.id,
@@ -188,7 +188,7 @@ layer(Lab.platform, { excludeTestServices: true })(
               true,
             );
             yield* Fiber.join(packing);
-            const compressions = yield* Compressions;
+            const compressions = yield* FileCompressions;
             const operationRunner = yield* OperationRunner;
             const told = yield* Lab.eventually(
               compressions

@@ -25,10 +25,10 @@ import { as } from "@alloco/server/api/TestHttp.ts";
 import * as WebSocketTransport from "@alloco/server/api/WebSocketTransport.ts";
 import * as Assembly from "@alloco/server/app/Assembly.ts";
 import * as BuildKit from "@alloco/server/builds/BuildKit.ts";
-import * as ServerSecrets from "@alloco/server/catalog/ServerSecrets.ts";
+import * as ServerSecrets from "@alloco/server/catalog/UnitSecrets.ts";
 import * as Caddy from "@alloco/server/domains/Caddy.ts";
 import * as CaddySync from "@alloco/server/domains/CaddySync.ts";
-import * as Cloudflare from "@alloco/server/domains/Cloudflare.ts";
+import * as CloudflareIps from "@alloco/server/domains/CloudflareIps.ts";
 import * as DnsCheck from "@alloco/server/domains/DnsCheck.ts";
 import * as DomainsLayer from "@alloco/server/domains/DomainsLayer.ts";
 import * as FakeCloudflareDns from "@alloco/server/domains/FakeCloudflareDns.ts";
@@ -701,7 +701,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
         httpsPort: gatewayPorts.httpsPort,
       }),
     ),
-    Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(publicHttp))),
+    Layer.provideMerge(CloudflareIps.layer().pipe(Layer.provide(publicHttp))),
     Layer.provideMerge(NodeIdentity.layer({ name: "lab", addresses: ["127.0.0.1"] })),
     Layer.provideMerge(
       DnsCheck.layer({

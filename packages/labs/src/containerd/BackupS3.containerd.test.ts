@@ -12,13 +12,13 @@
  */
 import { Ids } from "@alloco/contract";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
-import { BackupPolicies } from "@alloco/server/backups/BackupPolicies.ts";
-import { Backups } from "@alloco/server/backups/BackupService.ts";
+import * as BackupPolicies from "@alloco/server/backups/BackupPolicies.ts";
+import { Backups } from "@alloco/server/backups/Backups.ts";
 import type { Destination } from "@alloco/server/backups/store/BackupDestination.ts";
 import { BackupStore } from "@alloco/server/backups/store/BackupStore.ts";
-import { Integrations } from "@alloco/server/catalog/IntegrationService.ts";
+import { Integrations } from "@alloco/server/catalog/Integrations.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
-import { Files } from "@alloco/server/storage/UnitFilesService.ts";
+import { UnitFiles } from "@alloco/server/storage/UnitFiles.ts";
 import { CommitCoordinator } from "@alloco/server/store/Commit.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import { ReadSql } from "@alloco/server/store/ReadSql.ts";
@@ -190,9 +190,8 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
           const bucket = yield* garage;
           const scene = yield* Lab.setUp("/data/eula.txt");
           const unit = yield* Lab.created(scene, Lab.echoGame(scene));
-          const files = yield* Files;
+          const files = yield* UnitFiles;
           const integrations = yield* Integrations;
-          const policies = yield* BackupPolicies;
           const integration = yield* integrations.create(scene.admin, scene.org, {
             name: "garage",
             kind: "s3",
@@ -200,7 +199,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
             accessKeyId: USER,
             credential: Redacted.make(SECRET),
           });
-          const policy = yield* policies.create(scene.admin, scene.org, {
+          const policy = yield* BackupPolicies.create(scene.admin, scene.org, {
             name: "offsite",
             tiers: { last: 2, hourly: 1 },
             destination: {

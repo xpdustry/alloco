@@ -7,7 +7,7 @@ import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import * as TestAccess from "@alloco/server/access/TestAccess.ts";
 import { as, jsonText, refused, revisionAt } from "@alloco/server/api/TestHttp.ts";
 import * as BuiltinRecipes from "@alloco/server/app/BuiltinRecipes.ts";
-import { PREPARATION_STEPS } from "@alloco/server/storage/VolumeProvisioner.ts";
+import { PREPARATION_STEPS } from "@alloco/server/storage/VolumeSteps.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { NodeProbe } from "@alloco/server/system/NodeProbe.ts";
 import { assert, layer } from "@effect/vitest";

@@ -2,9 +2,9 @@ import * as NodeChildProcess from "node:child_process";
 
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
-import { Backups } from "@alloco/server/backups/BackupService.ts";
+import { Backups } from "@alloco/server/backups/Backups.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
-import { Files } from "@alloco/server/storage/UnitFilesService.ts";
+import { UnitFiles } from "@alloco/server/storage/UnitFiles.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import { ReadSql } from "@alloco/server/store/ReadSql.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
@@ -98,7 +98,7 @@ layer(Lab.platform, { excludeTestServices: true })("Storage failure qualificatio
         const scratch = `${dirs.root}/volumes/.scratch`;
         const backups = yield* Backups;
         const operationRunner = yield* OperationRunner;
-        const files = yield* Files;
+        const files = yield* UnitFiles;
 
         // 40 MiB to copy, about 20 MiB beyond the reserve: refused before anything stops.
         const refused = yield* Effect.flip(backups.backup(scene.admin, scene.volume.id));
@@ -139,7 +139,7 @@ layer(Lab.platform, { excludeTestServices: true })("Storage failure qualificatio
         Effect.gen(function* () {
           const scene = yield* Lab.setUp("/etc/eula.txt");
           const unit = yield* Lab.created(scene, Lab.echoGame(scene));
-          const files = yield* Files;
+          const files = yield* UnitFiles;
           yield* files.writeFile(scene.admin, unit.id, "/data/empty.txt", new Uint8Array());
           yield* files.writeFile(
             scene.admin,

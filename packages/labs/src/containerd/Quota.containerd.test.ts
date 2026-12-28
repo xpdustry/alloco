@@ -10,7 +10,7 @@ import { Ids, Runtime } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import { as } from "@alloco/server/api/TestHttp.ts";
-import { Volumes } from "@alloco/server/storage/VolumeService.ts";
+import { Volumes } from "@alloco/server/storage/Volumes.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { NodeProbe } from "@alloco/server/system/NodeProbe.ts";

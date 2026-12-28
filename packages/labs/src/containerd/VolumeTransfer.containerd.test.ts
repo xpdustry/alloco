@@ -10,9 +10,9 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
 
 import type { Ids } from "@alloco/contract";
-import { Backups } from "@alloco/server/backups/BackupService.ts";
+import { Backups } from "@alloco/server/backups/Backups.ts";
 import * as BackupStepStates from "@alloco/server/backups/BackupStepStates.ts";
-import { Variables } from "@alloco/server/catalog/VariableService.ts";
+import { Variables } from "@alloco/server/catalog/Variables.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { ManagedFiles } from "@alloco/server/storage/ManagedFiles.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";

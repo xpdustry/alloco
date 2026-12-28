@@ -1,8 +1,8 @@
 import { Catalog, Ids } from "@alloco/contract";
 import { Logger } from "@alloco/core/observability/Logger.ts";
-import { Organisations } from "@alloco/server/access/OrganisationService.ts";
+import { Organisations } from "@alloco/server/access/Organisations.ts";
 import { as, jsonText } from "@alloco/server/api/TestHttp.ts";
-import { Builds } from "@alloco/server/builds/BuildService.ts";
+import { Builds } from "@alloco/server/builds/Builds.ts";
 import * as Parser from "@alloco/server/recipes/format/Parser.ts";
 import { CommitCoordinator } from "@alloco/server/store/Commit.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";

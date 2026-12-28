@@ -3,7 +3,7 @@ import type { Resolved } from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import * as TestAccess from "@alloco/server/access/TestAccess.ts";
 import { as } from "@alloco/server/api/TestHttp.ts";
-import { Builds } from "@alloco/server/builds/BuildService.ts";
+import { Builds } from "@alloco/server/builds/Builds.ts";
 import * as TestOps from "@alloco/server/ops/TestOps.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";

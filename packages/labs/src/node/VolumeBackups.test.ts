@@ -8,7 +8,7 @@ import { as } from "@alloco/server/api/TestHttp.ts";
 import * as WebSocketTransport from "@alloco/server/api/WebSocketTransport.ts";
 import * as Assembly from "@alloco/server/app/Assembly.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
-import * as Files from "@alloco/server/storage/UnitFilesService.ts";
+import * as UnitFiles from "@alloco/server/storage/UnitFiles.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -46,7 +46,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume backups", (it) => {
         const port = yield* freePort;
         const routes = Assembly.buildRouter({ port, origins: [] }).pipe(
           Layer.provide(
-            Files.layer({ workerImage: "alloco/alloco:1" }).pipe(Layer.provide(Host.layer())),
+            UnitFiles.layer({ workerImage: "alloco/alloco:1" }).pipe(Layer.provide(Host.layer())),
           ),
         );
         yield* Layer.build(

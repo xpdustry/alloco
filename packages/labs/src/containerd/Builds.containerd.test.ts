@@ -4,7 +4,7 @@ import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { BuildDisks } from "@alloco/server/builds/BuildDisks.ts";
 import { BuildKit, imageTag } from "@alloco/server/builds/BuildKit.ts";
-import { Builds } from "@alloco/server/builds/BuildService.ts";
+import { Builds } from "@alloco/server/builds/Builds.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import { ReadSql } from "@alloco/server/store/ReadSql.ts";

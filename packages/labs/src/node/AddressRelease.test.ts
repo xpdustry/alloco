@@ -7,7 +7,7 @@ import { Catalog } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
-import { Organisations } from "@alloco/server/access/OrganisationService.ts";
+import { Organisations } from "@alloco/server/access/Organisations.ts";
 import { ADMIN } from "@alloco/server/access/TestAccess.ts";
 import { as, type Sent } from "@alloco/server/api/TestHttp.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";

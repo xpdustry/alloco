@@ -5,7 +5,7 @@ import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { isPrepared } from "@alloco/runtime/engine/VolumePresence.ts";
 import { as, jsonText } from "@alloco/server/api/TestHttp.ts";
-import { Builds } from "@alloco/server/builds/BuildService.ts";
+import { Builds } from "@alloco/server/builds/Builds.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { fetchVolume } from "@alloco/server/storage/VolumeRows.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
