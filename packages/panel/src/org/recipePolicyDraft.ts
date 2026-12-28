@@ -25,7 +25,7 @@ export const withRecipeToggled = (policy: Policy, recipe: Ids.RecipeId): Policy 
 };
 
 export const ONLY_RECIPES =
-  "Blocks custom images, app presets and Git builds for everyone here, node admins included. Servers already running one keep running and can still be deleted.";
+  "Blocks custom images and Git builds for everyone here, node admins included. Servers already running one keep running and can still be deleted.";
 
 export const allowedCount = ({ allowedRecipeIds: chosen }: Policy) => {
   if (chosen === null) return "All";

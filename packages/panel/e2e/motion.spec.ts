@@ -410,8 +410,10 @@ const press = (name: string | RegExp) => async (page: Page) => {
 const toNetworkStep = async (page: Page) => {
   await page.getByLabel("Find a source").fill("grafana/grafana");
   await page.getByRole("button", { name: /^Grafana/u }).click();
+  await page.getByLabel("Name", { exact: true }).fill("grafana");
   const next = page.getByRole("button", { name: "Next", exact: true });
   await next.click();
+  await page.getByRole("button", { name: "Customize resources & network" }).click();
   await expect(page.getByLabel("Volume name", { exact: true })).toBeVisible();
   await next.click();
   await expect(page.getByRole("heading", { name: "Network", level: 2 })).toBeAttached();
@@ -654,6 +656,14 @@ test.describe("scrolls to what a press opens", () => {
       EVERYWHERE,
       async ({ page, node }) => {
         await page.setViewportSize({ width: isCompactViewport(page) ? 390 : 1280, height: 520 });
+        // The entire fold must fit between its trigger and the unsaved pill.
+        await patchJson<{ recipes: Array<Schemas["Recipe"]> }>(
+          page,
+          "**/v1/recipes",
+          ({ recipes }) => {
+            recipes.splice(3);
+          },
+        );
         await page.goto(`${node.orgPath}/settings`);
         await waitUntilSettled(page);
         const chosen = page.getByRole("main").getByText("Chosen recipes", { exact: true });

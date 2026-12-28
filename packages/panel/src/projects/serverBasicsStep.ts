@@ -68,18 +68,6 @@ export const ServerBasicsStep = <M>(
   const recipe = draft.source === "recipe";
   const quick = isQuick(draft);
   const problems = basicsProblems(draft);
-  const ImageField = (className: string) =>
-    UnitTextField(h, {
-      key: "image",
-      className,
-      label: "Image",
-      mono: true,
-      placeholder: "ghcr.io/acme/web:1",
-      value: draft.image,
-      error: Str.isEmpty(draft.image.trim()) ? null : problems.image,
-      disabled,
-      onUpdate: (image) => onEdit({ image }),
-    });
   return h.div.class("grid gap-4 sm:grid-cols-3").children(
     recipe && facts !== null && facts.notes.length > 0
       ? h.div
@@ -93,7 +81,19 @@ export const ServerBasicsStep = <M>(
             }),
           )
       : null,
-    draft.source === "image" ? ImageField(WIDE) : null,
+    draft.source === "image"
+      ? UnitTextField(h, {
+          key: "image",
+          className: WIDE,
+          label: "Image",
+          mono: true,
+          placeholder: "ghcr.io/acme/web:1",
+          value: draft.image,
+          error: Str.isEmpty(draft.image.trim()) ? null : problems.image,
+          disabled,
+          onUpdate: (image) => onEdit({ image }),
+        })
+      : null,
     UnitTextField(h, {
       key: "name",
       className: recipe || draft.source === "image" ? WIDE : "@max-xl/form:sm:col-span-3",
@@ -113,7 +113,6 @@ export const ServerBasicsStep = <M>(
         }).key("values")
       : null,
     draft.source === "build" ? BuildLine(h, draft, options.build) : null,
-    draft.source === "preset" ? ImageField("sm:col-span-3 sm:@xl/form:col-span-2") : null,
     recipe
       ? null
       : UnitTextArea(h, {

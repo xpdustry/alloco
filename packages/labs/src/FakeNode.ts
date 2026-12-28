@@ -423,9 +423,12 @@ const seed = Effect.fn("FakeNode.seed")(function* (
 ) {
   const showcase = travel !== undefined;
   const control = yield* FakeEngineControl;
-  // The showcase seeds the shipped recipes: a server made from one pulls its image.
-  const shipped = showcase ? yield* shippedImages : [];
-  const images = [GAME_IMAGE, APP_IMAGE, ...(showcase ? [...FakeShowcase.IMAGES, ...shipped] : [])];
+  const images = [
+    GAME_IMAGE,
+    APP_IMAGE,
+    ...(yield* shippedImages),
+    ...(showcase ? FakeShowcase.IMAGES : []),
+  ];
   yield* Effect.forEach(
     [WORKER, ...images],
     (image) => control.addImage(image, showcase ? FakeShowcase.imageOf(image) : undefined),
@@ -499,6 +502,7 @@ const seed = Effect.fn("FakeNode.seed")(function* (
     name: "Paper",
     yaml: RECIPE,
   });
+  yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
   yield* created(admin, project.id, {
     name: "paper",
     kind: "game",

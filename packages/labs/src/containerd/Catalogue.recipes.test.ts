@@ -269,6 +269,57 @@ const uptimeKuma = () =>
     }),
   );
 
+// Caddy --------------------------------------------------------------------------------------
+
+class NotServed extends Schema.TaggedError<NotServed>()("NotServed", { said: Schema.String }) {}
+
+const caddy = () =>
+  Shipped.live(() =>
+    Effect.gen(function* () {
+      const made = yield* madeFrom("caddy");
+      const { scene, unit } = made;
+      let container = yield* Lab.serverOf(unit.id);
+      yield* Shipped.listensOnBoth(container, 8080);
+      const get = (path: string) =>
+        Effect.map(
+          Lab.execRun(container, ["wget", "-qO-", `http://127.0.0.1:8080${path}`]),
+          ({ output }) => Str.trim(output),
+        );
+      const answers = (path: string, text: string) =>
+        Lab.eventually(
+          get(path).pipe(
+            Effect.filterOrFail(Str.includes(text), (said) => NotServed.make({ said })),
+          ),
+          { within: "30 seconds", every: "500 millis" },
+        );
+      const edit = (script: string) => Lab.exec(container, ["sh", "-c", script]);
+      yield* answers("/", "It works.");
+
+      yield* edit("sed -i 's|file_server|respond /ping pong\\n\\tfile_server|' /srv/Caddyfile");
+      yield* answers("/ping", "pong");
+      yield* edit("cp /srv/Caddyfile /srv/good && echo 'nonsense {' >> /srv/Caddyfile");
+      yield* Lab.eventually(
+        Lab.logsOf(container).pipe(
+          Effect.filterOrFail(Str.includes("unable to load latest config"), (said) =>
+            NotServed.make({ said }),
+          ),
+        ),
+        { within: "30 seconds", every: "500 millis" },
+      );
+      yield* answers("/ping", "pong");
+      yield* edit("mv /srv/good /srv/Caddyfile && echo mine > /srv/www/index.html");
+
+      const run = yield* Shipped.stoppedRun(scene, unit.id);
+      exitedCleanly(run);
+      container = yield* startedAgain(made);
+      yield* answers("/ping", "pong");
+      container = yield* updated(made);
+      yield* answers("/ping", "pong");
+      yield* answers("/", "mine");
+      yield* Lab.noLockOrderViolations;
+    }),
+  );
+
 // Velocity -----------------------------------------------------------------------------------
 
 /** A Minecraft server list ping to 127.0.0.1:25565: prints the status the proxy answers. */
@@ -564,7 +615,28 @@ layer(Lab.platform, {
   it.effect("PostgreSQL keeps its rows through a pause, a stop and an update on 18", postgresql);
   it.effect("MariaDB keeps its rows through a stop and an update on 12.3", mariadb);
   it.effect("Valkey keeps its keys through a stop and an update", valkey);
+  it.effect("Caddy applies a saved Caddyfile, survives a broken one and keeps both", caddy);
   it.effect("Uptime Kuma keeps its admin through a stop and an update", uptimeKuma);
+  it.effect.each([
+    { slug: "grafana", secret: "GF_SECURITY_ADMIN_PASSWORD" },
+    { slug: "loki", secret: null },
+    { slug: "rustfs", secret: "RUSTFS_SECRET_KEY" },
+  ] as const)(
+    "$slug starts from its recipe and restarts with its data volume",
+    ({ slug, secret }) =>
+      Shipped.live(() =>
+        Effect.gen(function* () {
+          const made = yield* madeFrom(slug);
+          if (secret !== null) {
+            const value = yield* Shipped.revealed(made.scene, made.unit.id, secret);
+            assert.match(value, /^[A-Za-z0-9]{24}$/u);
+          }
+          yield* Shipped.stoppedRun(made.scene, made.unit.id);
+          yield* startedAgain(made);
+          yield* Lab.noLockOrderViolations;
+        }),
+      ),
+  );
   it.effect("Velocity forwards from the start and keeps the owner's velocity.toml", velocity);
   it.effect("Terraria gives a player a slot and keeps its world", terraria);
 });

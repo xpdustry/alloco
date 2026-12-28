@@ -1,0 +1,25 @@
+slug: grafana
+name: Grafana
+icon: chart
+description: Build dashboards and alerts for metrics and logs from sources such as Prometheus and Loki.
+kind: app
+runtime:
+  image: grafana/grafana:12.3
+  user: { uid: 472, gid: 10000 }
+limits: { cpuMillis: 1000, memoryMiB: 512 }
+ports:
+  - { name: web, containerPort: 3000, exposure: http }
+volumes:
+  - { name: data, target: /var/lib/grafana, sizeGiB: 2 }
+variables:
+  GF_SECURITY_ADMIN_USER:
+    description: The first administrator's username.
+    default: admin
+  GF_SECURITY_ADMIN_PASSWORD:
+    description: The administrator's password. Grafana reads it only on first start.
+    secret: true
+    generate: { length: 24 }
+  GF_LOG_MODE:
+    description: Where Grafana writes logs. Use console to see them in Alloco.
+    default: console
+readiness: { type: http, port: 3000, path: /api/health, timeoutSeconds: 300 }

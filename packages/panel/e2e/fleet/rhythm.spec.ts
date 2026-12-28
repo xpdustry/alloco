@@ -60,7 +60,7 @@ test("lines the figures of every recipe up, and sets its facts apart @mobile", a
       all.map((row) => {
         const left = row.getBoundingClientRect().left + row.clientLeft;
         return [...row.querySelectorAll("svg.lucide")]
-          .filter((icon) => icon.closest("button") === null)
+          .filter((icon) => icon.closest("button, [data-recipe-icon]") === null)
           .map((icon) => Math.round(icon.getBoundingClientRect().left - left));
       }),
     );

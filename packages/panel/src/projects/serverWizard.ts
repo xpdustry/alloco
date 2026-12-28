@@ -25,7 +25,6 @@ import { buildLabel, sourceName } from "./buildSourceView.ts";
 import { isDeployableBuild } from "./buildStates.ts";
 import {
   isModified,
-  presetOf,
   reachableStep,
   type ServerContext,
   serverCreateOf,
@@ -306,8 +305,6 @@ export const sourceLine = (draft: ServerDraft, wizard: Wizard) => {
   switch (draft.source) {
     case "recipe":
       return wizard.recipe?.name ?? "Recipe";
-    case "preset":
-      return presetOf(draft.presetId)?.title ?? "Preset";
     case "image":
       return "Custom image";
     case "build":

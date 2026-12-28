@@ -1,0 +1,28 @@
+slug: rustfs
+name: RustFS
+icon: storage
+description: Store files in S3-compatible buckets and manage them through the RustFS console.
+kind: app
+runtime:
+  image: rustfs/rustfs:latest
+  user: { uid: 10001, gid: 10001 }
+  env: { RUSTFS_OBS_LOG_DIRECTORY: "" }
+limits: { cpuMillis: 1000, memoryMiB: 1024 }
+ports:
+  - { name: api, containerPort: 9000, exposure: http }
+  - { name: console, containerPort: 9001, exposure: http }
+volumes:
+  - { name: data, target: /data, sizeGiB: 20 }
+variables:
+  RUSTFS_ACCESS_KEY:
+    description: The administrator's access key.
+    default: rustfsadmin
+  RUSTFS_SECRET_KEY:
+    description: The administrator's secret key.
+    secret: true
+    generate: { length: 24 }
+  RUSTFS_CONSOLE_ENABLE:
+    description: Enable the web console on port 9001.
+    type: boolean
+    default: "true"
+readiness: { type: tcp, port: 9000, timeoutSeconds: 300 }

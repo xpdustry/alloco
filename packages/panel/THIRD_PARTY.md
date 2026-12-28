@@ -50,7 +50,7 @@ SOFTWARE.
 ## Simple Icons
 
 `src/org/BrandIcon.ts` and `src/ui/recipeBrands.ts` carry the marks of Cloudflare, Discord, Git, GitHub, GitLab, Codeberg, Docker, the
-Open Containers Initiative, MinIO, Backblaze, MariaDB and Uptime Kuma as drawn by Simple Icons 16.41.0
+Open Containers Initiative, MinIO, Backblaze, Caddy, MariaDB and Uptime Kuma as drawn by Simple Icons 16.41.0
 (https://simpleicons.org, https://github.com/simple-icons/simple-icons), released under CC0 1.0
 Universal. The Git logo is by Jason Long, licensed under CC BY 3.0
 (https://creativecommons.org/licenses/by/3.0/). The marks are trademarks of their owners and name

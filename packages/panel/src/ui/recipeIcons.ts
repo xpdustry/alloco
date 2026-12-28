@@ -39,6 +39,7 @@ const TONES = {
 
 /** MariaDB and Valkey ask that their colours are kept, which need a light tile. */
 const MARKS: Readonly<Record<string, readonly [brand: RecipeBrand, tile: string]>> = {
+  caddy: ["caddy", "bg-white"],
   mariadb: ["mariadb", "bg-white"],
   "uptime-kuma": ["uptime-kuma", "bg-muted"],
   valkey: ["valkey", "bg-white"],

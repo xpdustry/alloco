@@ -39,23 +39,20 @@ import { Link } from "../ui/Link.ts";
 import { Page } from "../ui/Page.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { generatedSecretCount, PRESET_SECRET_LENGTH } from "./appPresets.ts";
 import {
   draftOwner,
   EMPTY_SERVER,
   isModified,
-  presetOf,
   ServerDraft,
   ServerDraftPatch,
   ServerStep,
   withBuild,
   withImage,
-  withPreset,
   withRecipe,
 } from "./createServerDraft.ts";
 import { GitBuildStep } from "./GitBuildStep.ts";
 import { KeepServerDraft, ReadServerDraft } from "./keptServerDraft.ts";
-import { CreateServer, GenerateSecrets, GetBuild, ListBuilds } from "./projectsRecipesApi.ts";
+import { CreateServer, GenerateSecret, GetBuild, ListBuilds } from "./projectsRecipesApi.ts";
 import { ServerBasicsStep } from "./serverBasicsStep.ts";
 import { type PortAccess, ServerNetworkStep } from "./serverNetworkStep.ts";
 import { ServerResourcesStep } from "./serverResourcesStep.ts";
@@ -88,11 +85,6 @@ export const CreateServerMessage = UiSchema.TaggedEnum({
   ReachedOrigin: { draft: ServerDraft },
   UpdatedSearch: { search: Schema.String },
   PickedRecipe: { recipeId: Ids.RecipeId },
-  PickedPreset: { presetId: Schema.String },
-  GeneratedSecrets: {
-    presetId: Schema.String,
-    secrets: Schema.Array(Schema.Redacted(Schema.String)),
-  },
   PickedImage: {},
   PickedBuild: { build: Schema.toType(Builds.Build) },
   ClickedGit: {},
@@ -316,7 +308,6 @@ const SourceStage = (h: H, { model, wizard, reads, orgId }: Stage) =>
     on: {
       search: (search) => Message.UpdatedSearch({ search }),
       recipe: (recipeId) => Message.PickedRecipe({ recipeId }),
-      preset: (presetId) => Message.PickedPreset({ presetId }),
       build: (build) => Message.PickedBuild({ build }),
       image: Message.PickedImage(),
       git: Message.ClickedGit(),
@@ -751,21 +742,6 @@ export const CreateServerScreenNoDeps = Html.component({
           ? $.model
           : pick(withRecipe(draft, recipe, facts, context.room));
       },
-      PickedPreset: ({ presetId }) => {
-        const preset = presetOf(presetId);
-        if (preset === undefined) return $.model;
-        if (draft.source === "preset" && draft.presetId === presetId) return pick(draft);
-        return $.run(
-          GenerateSecrets.make({
-            count: generatedSecretCount(preset),
-            length: PRESET_SECRET_LENGTH,
-          }).pipe(Command.map((secrets) => Message.GeneratedSecrets({ presetId, secrets }))),
-        );
-      },
-      GeneratedSecrets: ({ presetId, secrets }) => {
-        const preset = presetOf(presetId);
-        return preset === undefined ? $.model : pick(withPreset(draft, preset, secrets));
-      },
       PickedImage: () => pick(withImage(draft)),
       PickedBuild: ({ build }) => pick(withBuild(draft, build)),
       ClickedGit: () => open("git"),
@@ -791,9 +767,7 @@ export const CreateServerScreenNoDeps = Html.component({
       },
       ClickedGenerate: ({ id }) =>
         $.run(
-          GenerateSecrets.make({ count: 1, length: PRESET_SECRET_LENGTH }).pipe(
-            Command.map(([value = Redacted.make("")]) => Message.GeneratedValue({ id, value })),
-          ),
+          GenerateSecret.make().pipe(Command.map((value) => Message.GeneratedValue({ id, value }))),
         ),
       GeneratedValue: ({ id, value }) =>
         edit({
