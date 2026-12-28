@@ -90,7 +90,8 @@ export const stepToBlame = ({ steps, state }: Operation) => {
 };
 
 /** The node can only stop an operation while it packs a files archive. */
-export const isStoppable = ({ state, steps }: Operation) =>
+export const isStoppable = ({ state, steps, machine }: Operation) =>
+  (machine === undefined || machine.next === "run_steps") &&
   state === "running" &&
   steps.some((step) => step.tag === OperationSteps.FILES.archive && step.state === "running");
 
@@ -101,26 +102,38 @@ export const plainLog = (output: string) =>
     .join("")
     .trimEnd();
 
-export const recoveryNotice = (operation: Pick<Operation, "state" | "error">) => {
+export const recoveryNotice = (
+  operation: Pick<Operation, "state" | "error"> & { readonly cleanup: boolean },
+) => {
   switch (operation.state) {
     case "cancelled":
-      return { type: "success", title: "Operation abandoned" } as const;
+      return {
+        type: "success",
+        title: operation.cleanup ? "Cleanup finished" : "Operation abandoned",
+      } as const;
     case "needs_attention":
       return {
         type: "danger",
-        title: "Could not abandon the operation",
+        title: operation.cleanup ? "Cleanup is still paused" : "Could not abandon the operation",
         description: operation.error ?? "It still needs attention.",
       } as const;
     case "running":
       return {
         type: "info",
-        title: "Abandoning operation",
-        description: "Alloco is stopping its workers.",
+        title: operation.cleanup ? "Cleaning up" : "Abandoning operation",
+        description: operation.cleanup
+          ? "Alloco is resuming cleanup."
+          : "Alloco is stopping its workers.",
       } as const;
     case "done":
       return { type: "info", title: "The operation already finished" } as const;
     case "failed":
-      return { type: "info", title: "The operation already failed" } as const;
+      return {
+        type: "info",
+        title: operation.cleanup
+          ? "Cleanup finished after failure"
+          : "The operation already failed",
+      } as const;
   }
 };
 

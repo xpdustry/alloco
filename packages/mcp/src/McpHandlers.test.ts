@@ -305,13 +305,14 @@ describe("mcp/Handlers", () => {
   describe("waiting", () => {
     const READ = `GET /v1/operations/${OPERATION}`;
     const DELETE = `DELETE /v1/units/${UNIT}`;
-    const operation = (state: string): Answer => [
+    const operation = (state: string, machine?: unknown): Answer => [
       200,
       {
         cursor: "boot1:7",
         operation: {
           id: OPERATION,
           kind: "unit.delete",
+          ...(machine === undefined ? {} : { machine }),
           actor: "system",
           state,
           scope: "node",
@@ -324,6 +325,25 @@ describe("mcp/Handlers", () => {
         },
       },
     ];
+    it.effect("keeps the operation history visible when its worker log is forbidden", () =>
+      Effect.gen(function* () {
+        const machine = {
+          phase: "blocked",
+          next: "cleanup",
+          recovery: ["abandon"],
+          truncated: false,
+          history: [{ phase: "blocked", event: "Blocked", at: AT }],
+        };
+        const node = over({
+          [READ]: operation("needs_attention", machine),
+          [`${READ}/log`]: [403, forbidden([NODE_READ])],
+        });
+        const [detail] = yield* node.handle("alloco_operation_get", { operationId: OPERATION });
+        assert.nestedPropertyVal(detail, "log", null);
+        assert.deepNestedPropertyVal(detail, "operation.machine", machine);
+      }),
+    );
+
     const deleting = Effect.fn("deleting")(function* (
       reads: ReadonlyArray<Answer>,
       waitMs?: number,

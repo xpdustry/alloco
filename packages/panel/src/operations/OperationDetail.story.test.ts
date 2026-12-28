@@ -18,8 +18,9 @@ describe("OperationDetail", () => {
       {
         messages: [
           Message.ClickedRetryStep(),
-          Message.ClickedAbandon(),
-          Message.ConfirmedAbandon(),
+          Message.ClickedAbandon({ key: "attention" }),
+          Message.RefreshedRecovery({ key: null }),
+          Message.ConfirmedAbandon({ cleanup: false }),
           Message.ClosedAbandon(),
           Message.ClickedStop(),
         ],
@@ -29,7 +30,7 @@ describe("OperationDetail", () => {
         ],
         invariant: ({ model, pending }) => {
           assert.strictEqual(pending.length, model.pending === null ? 0 : 1);
-          if (model.problem !== null) assert.isTrue(model.abandoning);
+          if (model.problem !== null) assert.isNotNull(model.abandoning);
         },
         depth: 20,
       },
