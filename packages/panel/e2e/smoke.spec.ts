@@ -370,7 +370,7 @@ test("includes a volume's managed files in its backups only once confirmed @phon
   await setting();
   await confirm.getByRole("button", { name: "Include managed files", exact: true }).click();
   await expect(badge).toBeVisible();
-  const marked = page.getByRole("cell", { name: /Managed files/u });
+  const marked = page.getByRole("listitem").filter({ hasText: "with managed files" });
   const listed = page
     .getByText("No backups yet")
     .or(page.getByRole("button", { name: /^Backup actions for /u }).first());

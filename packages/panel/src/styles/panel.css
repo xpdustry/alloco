@@ -826,14 +826,6 @@
 @utility grid-cols-volume-detail {
   grid-template-columns: 6rem minmax(0, 1fr);
 }
-/* A name beside "This node" has the rest of the line. Beside a bucket it takes what it needs, up to
-   half, and the narrowest phones give each a line of its own. */
-@utility grid-cols-backup-local {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-@utility grid-cols-backup-offsite {
-  grid-template-columns: fit-content(50%) minmax(0, 1fr);
-}
 @utility grid-cols-volume-phone {
   grid-template-columns: minmax(0, 1fr) 2rem;
 }
