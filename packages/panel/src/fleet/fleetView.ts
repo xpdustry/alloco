@@ -40,25 +40,19 @@ export type Summary = Catalog.Fleet["projects"][number];
 
 export interface Shown {
   readonly summary: Summary;
-  /** The servers a search or a state filter matched. Null shows the project whole. */
+  /** The servers a state filter matched. Null shows the project whole. */
   readonly only: ReadonlyArray<Catalog.FleetUnit> | null;
 }
 
-const has = (text: string, needle: string) => text.toLowerCase().includes(needle);
-
 export const narrow = (
   summaries: ReadonlyArray<Summary>,
-  needle: string,
   state: StateFilter,
 ): ReadonlyArray<Shown> =>
-  summaries.flatMap((summary): ReadonlyArray<Shown> => {
-    const named = needle === "" || has(summary.project.name, needle);
-    const found = named ? summary.units : summary.units.filter(({ name }) => has(name, needle));
-    if (!named && found.length === 0) return [];
-    if (state === "all") return [{ summary, only: named ? null : found }];
-    const only = found.filter(STATE_FILTERS[state].matches);
-    return only.length === 0 ? [] : [{ summary, only }];
-  });
+  state === "all"
+    ? summaries.map((summary) => ({ summary, only: null }))
+    : summaries
+        .map((summary) => ({ summary, only: summary.units.filter(STATE_FILTERS[state].matches) }))
+        .filter(({ only }) => only.length > 0);
 
 const TONES: ReadonlyArray<Tone> = ["ok", "danger", "warn", "busy", "idle"];
 

@@ -9,7 +9,6 @@ import { testMe, testOrg as org } from "../access/TestAccount.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { ReadChoice } from "../browser/localChoices.ts";
 import { RetryButton } from "../ui/Callout.ts";
-import { FilterKeys } from "../ui/FilterField.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { Fleet } from "./Fleet.ts";
 
@@ -42,7 +41,6 @@ describe("Fleet", () => {
         .expect(loading)
         .toHaveCount(1)
         .loaded("fleet", { cursor, projects: [], canCreateProject: false })
-        .expectMount(FilterKeys())
         .expect(loading)
         .toBeAbsent()
         .expect(Locator.text("No projects yet"))
@@ -62,7 +60,6 @@ describe("Fleet", () => {
       const scene = yield* fleetOf(org.id);
       scene
         .loadFailed("fleet", unreachable)
-        .expectMount(FilterKeys())
         .expect(HtmlLocator.role("alert"))
         .toHaveText(/Could not load projects/u);
       const retry = yield* HtmlScene.make(RetryButton, { pending: false });

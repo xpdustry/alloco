@@ -18,7 +18,6 @@ import { UnitTile } from "../ui/recipeIcons.ts";
 import { StatePill } from "../ui/UnitState.ts";
 import { attentionTone, stoppedOnPurpose, type Summary } from "./fleetView.ts";
 import {
-  Highlight,
   isDimmed,
   PinnedIcon,
   ProjectActions,
@@ -192,11 +191,7 @@ const Health = <M>(h: Html.H<M>, options: ProjectOptions) => {
   );
 };
 
-const FoundServer = <M>(
-  h: Html.H<M>,
-  unit: Catalog.FleetUnit,
-  { orgId, needle }: ProjectOptions,
-) => {
+const FoundServer = <M>(h: Html.H<M>, unit: Catalog.FleetUnit, { orgId }: ProjectOptions) => {
   const { tone, highlight } = cardOf(unit);
   const cause = needsAttention(unit) || tone === "busy" ? (unit.runtime.cause?.trim() ?? "") : "";
   return h.li.key(unit.id).children(
@@ -219,7 +214,7 @@ const FoundServer = <M>(
           .children(
             h.div
               .class("max-w-full truncate text-sm leading-4.5 font-semibold")
-              .children(Highlight(h, unit.name, needle)),
+              .children(unit.name),
             StatePill(h, unit),
             cause === ""
               ? null
@@ -231,19 +226,13 @@ const FoundServer = <M>(
   );
 };
 
-/** The filter's servers, or the search's own when it named the project too. */
-const foundIn = ({ shown: { summary, only }, needle }: ProjectOptions) =>
-  only ??
-  (needle === "" ? [] : summary.units.filter(({ name }) => name.toLowerCase().includes(needle)));
-
 export const PhoneProjects = <M>(h: Html.H<M>, projects: ReadonlyArray<ProjectOptions>) =>
   Card(h).children(
     h.ul.class("divide-y divide-border/64").children(
       projects.map((options) => {
-        const { shown, orgId, needle, pinned } = options;
-        const { summary } = shown;
+        const { shown, orgId, pinned } = options;
+        const { summary, only } = shown;
         const { project, units } = summary;
-        const found = foundIn(options);
         return h.li
           .key(project.id)
           .class("min-w-0")
@@ -267,7 +256,7 @@ export const PhoneProjects = <M>(h: Html.H<M>, projects: ReadonlyArray<ProjectOp
                         .children(
                           h.span
                             .class("truncate text-sm leading-4.5 font-semibold")
-                            .children(Highlight(h, project.name, needle)),
+                            .children(project.name),
                           pinned ? PinnedIcon(h, "size-3") : null,
                         ),
                       Health(h, options),
@@ -281,13 +270,13 @@ export const PhoneProjects = <M>(h: Html.H<M>, projects: ReadonlyArray<ProjectOp
                 ),
               ProjectActions(h, options, "phone"),
             ),
-            found.length === 0
+            only === null
               ? null
               : h.ul
                   .key("found")
                   .class("divide-y divide-border/64 border-t border-border/64")
                   .attr("aria-label", `Matches in ${project.name}`)
-                  .children(found.map((unit) => FoundServer(h, unit, options))),
+                  .children(only.map((unit) => FoundServer(h, unit, options))),
           );
       }),
     ),
@@ -307,22 +296,9 @@ export const FleetPlaceholder = <M>(h: Html.H<M>) =>
     .children(
       h.span.class("sr-only").children("Loading servers…"),
       h.div
-        .class("flex flex-col gap-2")
+        .class("flex h-9 items-center gap-3")
         .attr("data-slot", "skeleton")
-        .children(
-          h.div
-            .class("flex h-9 items-center gap-3")
-            .children(
-              h.div.class(skeleton("size-8 rounded-lg")),
-              h.div.class(skeleton("h-4 w-20")),
-            ),
-          h.div
-            .class("flex gap-2")
-            .children(
-              h.div.class(skeleton("h-9 flex-1 rounded-lg")),
-              h.div.class(skeleton("size-9 rounded-lg")),
-            ),
-        ),
+        .children(h.div.class(skeleton("size-8 rounded-lg")), h.div.class(skeleton("h-4 w-20"))),
       Card(h).children(
         h.div
           .class("divide-y divide-border/64")

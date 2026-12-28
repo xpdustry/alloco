@@ -39,7 +39,7 @@ const clearOnEscape = (field: HTMLInputElement) => (event: KeyboardEvent) => {
   field.dispatchEvent(new InputEvent("input", { bubbles: true }));
 };
 
-export const FilterKeys = Mount.make("FilterKeys", {}, (field: HTMLInputElement) =>
+const FilterKeys = Mount.make("FilterKeys", {}, (field: HTMLInputElement) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const listening = new AbortController();

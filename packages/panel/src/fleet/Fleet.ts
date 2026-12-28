@@ -18,7 +18,7 @@ import { Button, buttonLook } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { Card } from "../ui/Card.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
-import { FilterField, FocusOnClick } from "../ui/FilterField.ts";
+import { FocusOnClick } from "../ui/FilterField.ts";
 import { GroupHead } from "../ui/Group.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { Menu } from "../ui/Menu.ts";
@@ -36,11 +36,9 @@ const Layout = Schema.Literals(["cards", "list"]);
 const isLayout = Schema.is(Layout);
 
 const FleetMessage = UiSchema.TaggedEnum({
-  UpdatedSearch: { search: Schema.String },
   PickedState: { state: StateFilter },
   PickedLayout: { layout: Layout },
   ReadLayout: { value: Schema.NullOr(Schema.String) },
-  PressedEnter: {},
   ToggledIncidents: { open: Schema.Boolean },
   ClickedClear: {},
   ClickedNewProject: { forServer: Schema.Boolean },
@@ -60,7 +58,6 @@ const NoOrganisation = <M>(h: Html.H<M>) =>
   });
 
 const FleetModel = Schema.Struct({
-  search: Schema.String,
   state: StateFilter,
   layout: Layout,
   incidentsOpen: Schema.Boolean,
@@ -137,41 +134,26 @@ const NoProjects = (h: H, canCreateProject: boolean) =>
       : [],
   });
 
-const NoProjectMatch = (h: H, { search, state }: FleetModel) => {
-  const typed = search.trim();
-  const byState = state !== "all";
-  const under = byState ? ` under ${STATE_FILTERS[state].label}` : "";
-  return Card(h).children(
-    NoMatch(h, {
-      title:
-        typed === "" && byState ? STATE_FILTERS[state].none : "No matching projects or servers",
-      ...(typed === "" ? {} : { description: `No projects or servers match “${typed}”${under}.` }),
-      clear: typed !== "" && byState ? "Clear filters" : "Clear filter",
-      onClear: FleetMessage.ClickedClear(),
-    }),
+const NoProjectMatch = (h: H, { state }: FleetModel) =>
+  Card(h).children(
+    NoMatch(h, { title: STATE_FILTERS[state].none, onClear: FleetMessage.ClickedClear() }),
   );
-};
 
-const Toolbar = (h: H, { search, state, layout }: FleetModel, phone: boolean, empty: boolean) => [
-  FilterField(h, {
-    label: "Filter projects and servers",
-    ...(phone ? { placeholder: "Project or server" } : {}),
-    value: search,
-    onUpdate: (next) => FleetMessage.UpdatedSearch({ search: next }),
-    onEnter: FleetMessage.PressedEnter(),
+const Toolbar = (h: H, { state, layout }: FleetModel, phone: boolean) => [
+  StateMenu(h, {
+    state,
+    iconOnly: phone,
+    onPick: (next) => FleetMessage.PickedState({ state: next }),
   }),
-  empty
-    ? null
-    : StateMenu(h, { state, onPick: (next) => FleetMessage.PickedState({ state: next }) }),
-  empty || phone || state === "all"
+  phone || state === "all"
     ? null
     : Button(h, {
         variant: "ghost",
         className: "text-muted-foreground",
         onPress: FleetMessage.ClickedClear(),
         children: [Icon(h, "close"), "Clear"],
-      }).onMount(FocusOnClick({ target: "input" })),
-  empty || phone
+      }).onMount(FocusOnClick({ target: "h2[tabindex]" })),
+  phone
     ? null
     : ViewPicker(h, {
         label: "Project view",
@@ -225,7 +207,7 @@ interface Section {
 }
 
 const Projects = (h: H, { model, read, summaries, entries, phone }: Section) => {
-  const { search, state } = model;
+  const { state } = model;
   const fleet = retainedQueryValue(read);
   const failed = AsyncResult.isFailure(read);
   const empty = summaries.length === 0;
@@ -253,8 +235,9 @@ const Projects = (h: H, { model, read, summaries, entries, phone }: Section) => 
         title: "Projects",
         focusable: true,
         ...(empty ? {} : { count: { shown: entries.length, total: summaries.length } }),
-        ...(empty && phone ? {} : { toolbar: Toolbar(h, model, phone, empty) }),
+        ...(empty || phone ? {} : { toolbar: Toolbar(h, model, false) }),
         actions: [
+          ...(empty || !phone ? [] : Toolbar(h, model, true)),
           fleet?.canCreateProject === true ? NewProject(h, phone) : null,
           fleet === null ? null : NewServer(h, summaries, fleet.canCreateProject, phone),
         ],
@@ -262,11 +245,7 @@ const Projects = (h: H, { model, read, summaries, entries, phone }: Section) => 
       h.span
         .class("sr-only")
         .attr("role", "status")
-        .children(
-          search.trim() === "" && state === "all"
-            ? ""
-            : `${entries.length} of ${summaries.length} projects`,
-        ),
+        .children(state === "all" ? "" : `${entries.length} of ${summaries.length} projects`),
       failed
         ? h.div.key("problem").children(
             ProblemBanner(h, {
@@ -299,7 +278,6 @@ export const Fleet = Html.component({
 }).make({
   init: ($) =>
     $.set({
-      search: "",
       state: "all",
       layout: "cards",
       incidentsOpen: false,
@@ -309,31 +287,14 @@ export const Fleet = Html.component({
       ),
     ),
   update: {
-    UpdatedSearch: ($, { search }) => $.evolve({ search }),
     PickedState: ($, { state }) => $.evolve({ state }),
     PickedLayout: ($, { layout }) =>
       $.evolve({ layout }).run(
         KeepChoice.make({ key: LAYOUT, value: layout }).pipe(Command.asNoop),
       ),
     ReadLayout: ($, { value }) => (isLayout(value) ? $.evolve({ layout: value }) : $.model),
-    PressedEnter: ($) => {
-      const needle = $.model.search.trim().toLowerCase();
-      const { orgId } = $.props;
-      const [first] = narrow(
-        summariesOf($.queries.fleet, $.props.me.pins.projects),
-        needle,
-        $.model.state,
-      );
-      if (needle === "" || first === undefined) return $.model;
-      const unit = first.only?.[0];
-      const to =
-        unit === undefined
-          ? paths.project(first.summary.project.id, "servers", orgId)
-          : paths.server(unit.id, "overview", orgId);
-      return $.run(GoTo.make({ to }).pipe(Command.asNoop));
-    },
     ToggledIncidents: ($, { open }) => $.evolve({ incidentsOpen: open }),
-    ClickedClear: ($) => $.evolve({ search: "", state: "all" }),
+    ClickedClear: ($) => $.evolve({ state: "all" }),
     ClickedNewProject: ($, { forServer }) =>
       $.props.orgId === null
         ? $.model
@@ -356,11 +317,9 @@ export const Fleet = Html.component({
     const failed = AsyncResult.isFailure(read);
     const pins = me.pins.projects;
     const summaries = summariesOf(read, pins);
-    const needle = model.search.trim().toLowerCase();
-    const entries = narrow(summaries, needle, model.state).map((shown): ProjectOptions => ({
+    const entries = narrow(summaries, model.state).map((shown): ProjectOptions => ({
       shown,
       orgId,
-      needle,
       pinned: pins.includes(shown.summary.project.id),
     }));
     const section = Projects(h, {

@@ -7,9 +7,13 @@ import { STATE_FILTERS, StateFilter, stateFilterOf } from "./fleetView.ts";
 
 export const StateMenu = <M>(
   h: Html.H<M>,
-  options: { readonly state: StateFilter; readonly onPick: (state: StateFilter) => M },
+  options: {
+    readonly state: StateFilter;
+    readonly iconOnly?: boolean;
+    readonly onPick: (state: StateFilter) => M;
+  },
 ) => {
-  const { state, onPick } = options;
+  const { state, iconOnly = false, onPick } = options;
   const idle = state === "all";
   const { label } = STATE_FILTERS[state];
   return Menu(h, {
@@ -21,6 +25,7 @@ export const StateMenu = <M>(
         idle
           ? "text-muted-foreground desk:border-input desk:bg-input/30 desk:hover:bg-input/50 desk:hover:text-foreground"
           : "border-brand/40 px-3 text-brand desk:bg-brand/10 desk:hover:bg-brand/15",
+        iconOnly && "min-w-9 px-0 pointer-coarse:h-9 pointer-coarse:min-w-9",
       ),
       entries: StateFilter.literals.map((value) => ({
         value,
@@ -32,9 +37,13 @@ export const StateMenu = <M>(
     slots: {
       trigger: [
         Icon(h, "funnel"),
-        h.span
-          .class(cn(idle && "hidden desk:inline", state === "attention" && "max-[23rem]:hidden"))
-          .children(label),
+        iconOnly
+          ? null
+          : h.span
+              .class(
+                cn(idle && "hidden desk:inline", state === "attention" && "max-[23rem]:hidden"),
+              )
+              .children(label),
       ],
       footer: [],
     },
