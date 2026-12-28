@@ -75,6 +75,7 @@ const READERS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "people reset-password --password": [id("per")],
   "recover reset-password --password": ["--data-dir", "/nonexistent", "--username", "ada"],
   "system backups offsite set --secret-access-key": S3,
+  "system crowdsec set --key": ["--url", "http://127.0.0.1:8080"],
   "system docker-hub set --token": ["--username", "bob"],
   "system master-key export --password": ["--show"],
   "system master-key verify --key": [],

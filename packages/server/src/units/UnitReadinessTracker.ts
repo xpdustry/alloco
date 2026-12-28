@@ -11,10 +11,12 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
 import { CaddyContainer, MAX_ADMIN_RESTARTS } from "#domains/CaddyContainer.ts";
-import { type CaddySync } from "#domains/CaddySync.ts";
+import { CaddySync } from "#domains/CaddySync.ts";
+import { CrowdSec } from "#domains/CrowdSec.ts";
 import { stateOf } from "#domains/GatewayStatus.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as ReadDb from "#store/ReadDb.ts";
+import * as HealthChecks from "#system/HealthChecks.ts";
 
 const CHECK_TIMEOUT = Duration.seconds(2);
 const SILENT = `No response within ${Duration.format(CHECK_TIMEOUT)}`;
@@ -215,15 +217,28 @@ export const check = Effect.map(looks, ([seenStore, seenEngine, seen]) => [
   gatewayOf(seen, "anyone"),
 ]);
 
-/** Readiness as a Node › Health check, then the gateway findings that do not block it. */
+const crowdsecCheck = Effect.gen(function* () {
+  const gateway = yield* Effect.flatMap(CaddySync, (sync) => sync.status);
+  const { state } = yield* CrowdSec;
+  const seen = yield* state(gateway);
+  return HealthChecks.crowdsec(seen);
+});
+
+/** Readiness as a Node › Health check, then the gateway findings that do not block it, CrowdSec's last. */
 export const healthChecks = (observedAt: number) =>
-  Effect.map(looks, ([seenStore, seenEngine, seen]) => [
-    asHealthCheck([seenStore, seenEngine, gatewayOf(seen, "admin")], observedAt),
-    ...Option.match(seen, {
-      onNone: () => [],
-      onSome: ({ container, sync }) => heldGatewayCheck(container, sync, observedAt),
-    }),
-  ]);
+  Effect.zipWith(
+    looks,
+    crowdsecCheck,
+    ([seenStore, seenEngine, seen], crowdsec) => [
+      asHealthCheck([seenStore, seenEngine, gatewayOf(seen, "admin")], observedAt),
+      ...Option.match(seen, {
+        onNone: () => [],
+        onSome: ({ container, sync }) => heldGatewayCheck(container, sync, observedAt),
+      }),
+      { ...crowdsec, ranAt: DateTime.makeUnsafe(observedAt) },
+    ],
+    { concurrent: true },
+  );
 
 export const isReady = (checks: ReadonlyArray<ReadinessCheck>) =>
   checks.every((entry) => entry.ready);

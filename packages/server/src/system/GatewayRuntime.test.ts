@@ -3,7 +3,7 @@ import { MiB } from "@alloco/core/http/BoundedBody.ts";
 import { envLines } from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
-import { Label } from "@alloco/runtime/engine/Labels.ts";
+import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
 import { gatewayMounts } from "@alloco/runtime/engine/VolumePresence.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -163,6 +163,29 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         assert.notStrictEqual(next, first);
         const volumes = yield* engine.listVolumes({ [Label.kind]: "gateway-volume" });
         assert.lengthOf(volumes, 2, "the certificates stay");
+      }),
+    ),
+  );
+
+  it.effect("starts another image without the saved config, which may name a module it lacks", () =>
+    onNode((dir) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const fs = yield* FileSystem.FileSystem;
+        const name = objectName(engine.installation, "gateway", "config");
+        yield* engine.createVolume({ name, kind: "gateway-volume", device: `${dir}/config` });
+        yield* withGateway(optionsIn(dir), ensure);
+        const saved = `${dir}/config/caddy/autosave.json`;
+        yield* fs.makeDirectory(`${dir}/config/caddy`, { recursive: true });
+        yield* fs.writeFileString(saved, '{"apps":{"crowdsec":{}}}');
+        const gateway = yield* only;
+        yield* engine.stopContainer(gateway);
+        yield* withGateway(optionsIn(dir), ensure);
+        const kept = yield* fs.exists(saved);
+        assert.isTrue(kept, "the same container resumes from it");
+        yield* withGateway({ ...optionsIn(dir), image: NEXT_IMAGE }, ensure);
+        const left = yield* fs.exists(saved);
+        assert.isFalse(left);
       }),
     ),
   );

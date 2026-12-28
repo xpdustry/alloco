@@ -5,6 +5,8 @@ export const NODE_SETTINGS_BOUNDS = {
   nodeName: { maxLength: 63 },
   otlpEndpoint: { maxLength: 2048 },
   otlpHeaders: { maxLength: 8192 },
+  crowdsecUrl: { maxLength: 2048 },
+  crowdsecKey: { maxLength: 512 },
   gatewayCpuMillis: { minimum: 100, maximum: 64_000 },
   gatewayMemoryMib: { minimum: 128, maximum: 65_536 },
 } as const;

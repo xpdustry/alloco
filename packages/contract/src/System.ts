@@ -522,6 +522,46 @@ export const NodeRestart = Schema.Struct({
 });
 export type NodeRestart = typeof NodeRestart.Type;
 
+export const CrowdSec = Schema.Struct({
+  url: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(NODE_SETTINGS_BOUNDS.crowdsecUrl.maxLength),
+  ).annotate({
+    description:
+      "`http(s)://` origin of CrowdSec's Local API without a path, as the node's host reaches it.",
+  }),
+  guardPanel: Schema.Boolean.annotate({
+    description:
+      "Whether bans also apply to the panel's domain, where a wrong one locks its admin out.",
+  }),
+  appsecUrl: Schema.NullOr(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(NODE_SETTINGS_BOUNDS.crowdsecUrl.maxLength),
+    ),
+  ).annotate({
+    description:
+      "`http(s)://` origin of CrowdSec's AppSec, which inspects each request to every domain but the panel's, or `null` when off. Requests pass while it is down.",
+  }),
+}).annotate({ identifier: "CrowdSec" });
+export type CrowdSec = typeof CrowdSec.Type;
+
+export const CrowdSecUpdate = Schema.Struct({
+  url: CrowdSec.fields.url,
+  guardPanel: Schema.optionalKey(CrowdSec.fields.guardPanel),
+  appsecUrl: Schema.optionalKey(CrowdSec.fields.appsecUrl),
+  key: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(NODE_SETTINGS_BOUNDS.crowdsecKey.maxLength),
+    ).annotate({
+      description:
+        "Bouncer key from `cscli bouncers add alloco`. Write-only, encrypted at rest. Required on setup; omit to keep.",
+    }),
+  ),
+}).annotate({ identifier: "CrowdSecUpdate" });
+export type CrowdSecUpdate = typeof CrowdSecUpdate.Type;
+
 export const NodeSettings = Schema.Struct({
   logLevel: NodeLogLevel.annotate({
     description: "Applies immediately.",
@@ -530,6 +570,10 @@ export const NodeSettings = Schema.Struct({
   systemBackupS3: Schema.NullOr(SystemBackupS3).annotate({
     description:
       "Off-site `alloco.db` destination, or `null` for local only. Secret key is never returned. Applies immediately.",
+  }),
+  crowdsec: Schema.NullOr(CrowdSec).annotate({
+    description:
+      "CrowdSec whose bans the gateway enforces, or `null` when off. The key is never returned. Applies immediately.",
   }),
   nodeName: Schema.NullOr(Schema.String).annotate({
     description:
@@ -572,6 +616,11 @@ export const NodeSettingsUpdate = Schema.Struct({
   systemBackupS3: Schema.optionalKey(
     Schema.NullOr(SystemBackupS3Update).annotate({
       description: "Replaces off-site destination. `null` stops uploading (existing copies stay).",
+    }),
+  ),
+  crowdsec: Schema.optionalKey(
+    Schema.NullOr(CrowdSecUpdate).annotate({
+      description: "Refuses the visitors that this CrowdSec bans. `null` turns it off.",
     }),
   ),
   nodeName: Schema.optionalKey(

@@ -176,6 +176,26 @@ layer(Lab.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) 
         assert.include(proxied, "x-alloco-client-ip: 127.0.0.1");
         assert.isFalse(proxied.some((line) => line.startsWith("cf-connecting-ip:")));
 
+        // The lab's stock Caddy lacks the CrowdSec module: domains stay up, and Health says why.
+        yield* Effect.flatMap(CaddySync, (sync) => sync.refreshCloudflare);
+        const changed = yield* scene.send.patch("/v1/system/settings", scene.cookie, {
+          revision: 1,
+          crowdsec: { url: "http://127.0.0.1:9", key: "lab-bouncer-key" },
+        });
+        assert.strictEqual(changed.status, 200);
+        yield* Lab.until(
+          Effect.flatMap(CaddySync, (sync) => sync.status),
+          ({ crowdsecRefused }) => crowdsecRefused !== null,
+        );
+        yield* converged;
+        const unguarded = yield* Lab.httpsGet(TENANT);
+        assert.strictEqual(unguarded.status, 200);
+        const { report } = yield* scene.send
+          .get("/v1/node/health", scene.cookie)
+          .pipe(bodyAs(Catalog.NodeHealthSnapshot));
+        const check = report.checks.find(({ id }) => id === "crowdsec");
+        assert.strictEqual(check?.found, "The gateway's image does not have the CrowdSec module.");
+
         // One-time credentials in a URL never reach the world-readable access log.
         yield* Lab.httpsGet(PANEL, {}, "/invite?code=lab-invite-code-1&x=1");
         yield* Lab.httpsGet(

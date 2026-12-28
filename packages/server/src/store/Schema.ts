@@ -9,6 +9,7 @@ import * as Migration0046 from "./migrations/0046_upload_landing.ts";
 import * as Migration0047 from "./migrations/0047_stored_backup.ts";
 import * as Migration0048 from "./migrations/0048_no_port_forward.ts";
 import * as Migration0049 from "./migrations/0049_run_paused.ts";
+import * as Migration0050 from "./migrations/0050_node_settings_secrets.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -22,6 +23,7 @@ const MIGRATIONS = {
   "0047_stored_backup": Migration0047.migration,
   "0048_no_port_forward": Migration0048.migration,
   "0049_run_paused": Migration0049.migration,
+  "0050_node_settings_secrets": Migration0050.migration,
 };
 
 export const LATEST_MIGRATION = Math.max(

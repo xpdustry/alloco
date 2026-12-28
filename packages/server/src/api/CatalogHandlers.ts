@@ -48,12 +48,13 @@ export const layer = HttpApiBuilder.group(
     const engine = yield* engineGate;
 
     /** Checks run on every read: what an operator changed shows at once, not at the next probe. */
-    const readiness = yield* Spans.services<Effect.Services<typeof Readiness.check>>();
+    const readiness =
+      yield* Spans.services<Effect.Services<ReturnType<typeof Readiness.healthChecks>>>();
     const live = Clock.currentTimeMillis.pipe(
       Effect.flatMap(Readiness.healthChecks),
       Effect.provideContext(readiness),
     );
-    const liveIds = new Set(["readiness"]);
+    const liveIds = new Set(["readiness", "crowdsec"]);
 
     const madeUp = Effect.fnUntraced(function* (
       who: Principal,

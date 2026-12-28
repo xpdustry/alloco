@@ -3,6 +3,8 @@ import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 import * as Str from "effect/String";
 
+import type * as CrowdSec from "./CrowdSec.ts";
+
 export interface GatewayStatus {
   readonly desiredRevision: number | null;
   readonly desiredHash: string | null;
@@ -13,6 +15,15 @@ export interface GatewayStatus {
   /** Credentials are scrubbed from `detail`. */
   readonly lastError: {
     readonly tag: string;
+    readonly detail: string;
+    readonly at: number;
+  } | null;
+  /** The CrowdSec in the last config Caddy took. */
+  readonly crowdsec: CrowdSec.Stored | null;
+  /** Why Caddy runs the config without CrowdSec, and for which key it refused the one with it. */
+  readonly crowdsecRefused: {
+    readonly url: string;
+    readonly key: string;
     readonly detail: string;
     readonly at: number;
   } | null;
@@ -34,6 +45,8 @@ export const NOTHING_SEEN: GatewayStatus = {
   checkedAt: null,
   lastAppliedAt: null,
   lastError: null,
+  crowdsec: null,
+  crowdsecRefused: null,
   failures: 0,
   unreachableSince: null,
   answeringSince: null,

@@ -7,10 +7,13 @@ import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
+import * as CrowdSec from "#domains/CrowdSec.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
+import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as NodeSettings from "./NodeSettings.ts";
@@ -204,5 +207,60 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
         assert.deepInclude(stale, { _tag: "Conflict", code: "stale_revision" });
       }).pipe(boot(directory));
     }),
+  );
+
+  it.effect(
+    "seals CrowdSec's key, keeps it when only the address changes, and never shows it",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        yield* Effect.gen(function* () {
+          const secrets = yield* Secrets;
+          const url = "http://127.0.0.1:8080";
+          const keyless = yield* Effect.flip(save({ crowdsec: { url } }));
+          assert.deepInclude(keyless, { _tag: "Invalid", pointer: "/crowdsec/key" });
+          for (const [crowdsec, pointer] of [
+            [{ url: `${url}/v1`, key: SECRET }, "/crowdsec/url"],
+            [{ url, key: `{env.${SECRET}}` }, "/crowdsec/key"],
+            [{ url, key: SECRET, appsecUrl: "7422" }, "/crowdsec/appsecUrl"],
+          ] as const) {
+            const error = yield* Effect.flip(save({ crowdsec }));
+            assert.deepInclude(error, { _tag: "Invalid", pointer });
+            const said = yield* textOf(error);
+            assert.notInclude(said, SECRET);
+          }
+
+          const first = yield* save({ crowdsec: { url: `${url}/`, key: SECRET } });
+          assert.deepStrictEqual(first.result.crowdsec, {
+            url,
+            guardPanel: false,
+            appsecUrl: null,
+          });
+          const appsecUrl = "http://127.0.0.1:7422";
+          yield* save({ crowdsec: { url, guardPanel: true, appsecUrl } });
+          assert.deepStrictEqual(first.result.pendingRestart, []);
+          const moved = yield* save({ crowdsec: { url: "https://crowdsec.example" } });
+          assert.deepStrictEqual(moved.changed, ["crowdsec"]);
+          assert.deepStrictEqual(
+            moved.result.crowdsec,
+            { url: "https://crowdsec.example", guardPanel: true, appsecUrl },
+            "what an edit leaves out stays",
+          );
+          const [seen, stored] = [yield* view, yield* columns];
+          const said = yield* textOf([moved.result, seen, stored]);
+          assert.notInclude(said, SECRET);
+
+          yield* TestClock.adjust("30 days");
+          yield* secrets.purgeUnreferenced;
+          const kept = yield* ReadDb.use((db) => db.read(CrowdSec.read));
+          assert.strictEqual(kept?.url, "https://crowdsec.example");
+          if (kept === null) return;
+          const opened = yield* secrets.decryptVersion(kept.key);
+          assert.strictEqual(Redacted.value(opened), SECRET, "a purge leaves the key in use");
+
+          const off = yield* save({ crowdsec: null });
+          assert.isNull(off.result.crowdsec);
+        }).pipe(boot(directory));
+      }),
   );
 });

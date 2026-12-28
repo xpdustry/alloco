@@ -125,6 +125,68 @@ describe("domains/CaddyConfig", () => {
     assert.lengthOf(routesOf(config), 3, "a domain at the panel's name gets no route");
   });
 
+  it("asks CrowdSec first on every domain, path and redirect, and on the panel only when told to", () => {
+    const domains = [
+      domain("app.example.com", {
+        paths: [{ path: "/api/*", upstream: upstream(3), stripPrefix: true }],
+      }),
+      domain("moved.example.com", {
+        redirect: { to: "https://example.com", status: 301, preservePath: false },
+      }),
+      domain("locked.example.com", { originLock: true }),
+    ];
+    const crowdsec = {
+      url: "http://127.0.0.1:8080",
+      key: Redacted.make("bouncer-key"),
+      guardPanel: false,
+      appsecUrl: null,
+    };
+    const off = configOf({ domains });
+    const on = configOf({ domains, crowdsec });
+    assert.notInclude(GatewayConfig.canonical(off), "crowdsec");
+    assert.deepStrictEqual(at(on, "apps", "crowdsec"), {
+      api_url: "http://127.0.0.1:8080",
+      api_key: "bouncer-key",
+      ticker_interval: "10s",
+    });
+    const guard = { handler: "crowdsec" };
+    assert.deepStrictEqual(
+      answerTo(on, "panel.example.com"),
+      answerTo(off, "panel.example.com"),
+      "a wrong ban never locks the admin out",
+    );
+    assert.deepStrictEqual(answerTo(on, "locked.example.com", EDGE_PEER), [
+      tag(2),
+      guard,
+      proxy(2),
+    ]);
+    const [tagged, target] = redirect(301, "https://example.com");
+    assert.deepStrictEqual(answerTo(on, "moved.example.com"), [tagged, guard, target]);
+    const routes = listOf(at(answerTo(on, "app.example.com"), 0, "routes"));
+    assert.deepStrictEqual(
+      routes.map((route) => at(route, "handle")),
+      [
+        [{ handler: "rewrite", strip_path_prefix: "/api" }, tag(3), guard, proxy(3)],
+        [tag(2), guard, proxy(2)],
+      ],
+    );
+
+    const appsecUrl = "http://127.0.0.1:7422";
+    const all = configOf({ domains, crowdsec: { ...crowdsec, guardPanel: true, appsecUrl } });
+    assert.deepStrictEqual(answerTo(all, "panel.example.com"), [
+      guard,
+      ...listOf(answerTo(off, "panel.example.com")),
+    ]);
+    assert.deepStrictEqual(answerTo(all, "locked.example.com", EDGE_PEER), [
+      tag(2),
+      guard,
+      { handler: "appsec" },
+      proxy(2),
+    ]);
+    assert.strictEqual(at(all, "apps", "crowdsec", "appsec_url"), appsecUrl);
+    assert.isTrue(at(all, "apps", "crowdsec", "appsec_fail_open"));
+  });
+
   it("answers 403 outside Cloudflare on a locked origin, to everybody while no range is known", () => {
     const wanted = {
       panel: { ...PANEL, originLock: true },

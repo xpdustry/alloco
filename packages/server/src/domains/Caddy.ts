@@ -66,6 +66,10 @@ const refusalOf = Effect.fnUntraced(function* (
     : CaddyError.make({ operation, status, detail });
 });
 
+const decodeBouncer = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ DecisionStorePopulated: Schema.Boolean })),
+);
+
 const decodeLogLine = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -164,6 +168,10 @@ const make = Effect.fn("Caddy.make")(function* (options: CaddyOptions) {
     /** The config Caddy runs, if any: it answers `null` without one. */
     running: call("read", HttpClientRequest.get("/config/"), MAX_CONFIG_BYTES, (body) =>
       ["", "null"].includes(Str.trim(body)) ? Option.none() : Option.some(Redacted.make(body)),
+    ),
+    /** Whether the CrowdSec module has pulled its bans since the last load: until then all get in. */
+    hasBans: call("crowdsec", HttpClientRequest.post("/crowdsec/info"), MAX_ANSWER_BYTES, (body) =>
+      Option.exists(decodeBouncer(body), (bouncer) => bouncer.DecisionStorePopulated),
     ),
     /** The certificate served for `serverName`, else why Caddy has none for `identifier`. */
     certificate: Effect.fn("Caddy.certificate")(function* (identifier: string, serverName: string) {

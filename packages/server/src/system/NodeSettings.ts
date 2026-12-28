@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { isBucket, isKey } from "#backups/store/BackupDestination.ts";
+import * as CrowdSec from "#domains/CrowdSec.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -44,6 +45,7 @@ const Stored = Schema.Struct({
   logLevel: Wire.NodeLogLevel,
   keepSystemBackups: Schema.Int,
   systemBackupS3: Schema.NullOr(Target),
+  crowdsec: Schema.NullOr(CrowdSec.Stored),
   nodeName: Schema.NullOr(Schema.String),
   otlpEndpoint: Schema.NullOr(Schema.String),
   gatewayCpuMillis: Schema.Int,
@@ -53,6 +55,7 @@ const Stored = Schema.Struct({
 const DEFAULTS: typeof Stored.Type = {
   ...Wire.DEFAULT_NODE_SETTINGS,
   systemBackupS3: null,
+  crowdsec: null,
   nodeName: null,
   otlpEndpoint: null,
 };
@@ -107,6 +110,8 @@ const invalid = (name: string, problem: string) =>
   });
 
 const TARGET_TEXT = /^[\x21-\x7e]+$/u;
+/** Caddy's bouncer would fill in a `{placeholder}`. */
+const CROWDSEC_KEY = /^[\x21-\x7a\x7c\x7e]+$/u;
 
 const checkedTarget = Effect.fnUntraced(function* (given: Wire.SystemBackupS3) {
   const { bucket, region, accessKeyId } = given;
@@ -199,11 +204,12 @@ export class NodeSettings extends Context.Service<NodeSettings>()("alloco/system
     yield* setLevel(settings.logLevel);
 
     const viewOf = (
-      { systemBackupS3, otlpHeaders, ...shown }: Settings,
+      { systemBackupS3, crowdsec, otlpHeaders, ...shown }: Settings,
       revision: number,
     ): Omit<Wire.NodeSettings, "restart" | "host"> => ({
       ...shown,
       systemBackupS3: systemBackupS3 === null ? null : shownTarget(systemBackupS3),
+      crowdsec: crowdsec === null ? null : Struct.omit(crowdsec, ["key"]),
       hostName,
       hasOtlpHeaders: otlpHeaders !== null,
       pendingRestart: Arr.filter(
@@ -233,6 +239,41 @@ export class NodeSettings extends Context.Service<NodeSettings>()("alloco/system
       return { ...target, secret: yield* seal("system-backups:s3", secretAccessKey) };
     });
 
+    const crowdsecOf = Effect.fn("NodeSettings.crowdsecOf")(function* (
+      { url, key, ...given }: Wire.CrowdSecUpdate,
+      before: CrowdSec.Stored | null,
+    ) {
+      const originOf = (field: string, address: string, example: string) => {
+        const origin = bareOrigin(address);
+        return origin === undefined
+          ? invalid(
+              `crowdsec/${field}`,
+              `is not an HTTP or HTTPS address such as ${example}, without a path or credentials`,
+            )
+          : Effect.succeed(origin);
+      };
+      const { guardPanel = before?.guardPanel ?? false, appsecUrl = before?.appsecUrl ?? null } =
+        given;
+      const shown = {
+        url: yield* originOf("url", url, "http://127.0.0.1:8080"),
+        guardPanel,
+        appsecUrl:
+          appsecUrl === null
+            ? null
+            : yield* originOf("appsecUrl", appsecUrl, "http://127.0.0.1:7422"),
+      };
+      if (key === undefined && before !== null) return { ...shown, key: before.key };
+      if (key === undefined || !CROWDSEC_KEY.test(key)) {
+        return yield* invalid(
+          "crowdsec/key",
+          key === undefined
+            ? "is required the first time"
+            : "cannot contain spaces, braces or control characters",
+        );
+      }
+      return { ...shown, key: yield* seal("crowdsec:key", key) };
+    });
+
     /** Saves `edit` inside the caller's commit; `hotUpdates` applies it once that lands. */
     const write = Effect.fn("NodeSettings.write")(function* (
       edit: Wire.NodeSettingsUpdate,
@@ -246,7 +287,7 @@ export class NodeSettings extends Context.Service<NodeSettings>()("alloco/system
           detail: `The node settings changed since revision ${edit.revision}. Reload and retry.`,
         });
       }
-      const { revision: _, otlpHeaders, systemBackupS3, ...rest } = edit;
+      const { revision: _, otlpHeaders, systemBackupS3, crowdsec, ...rest } = edit;
       const given = {
         ...rest,
         ...(typeof rest.nodeName === "string" ? { nodeName: rest.nodeName.trim() } : {}),
@@ -268,9 +309,16 @@ export class NodeSettings extends Context.Service<NodeSettings>()("alloco/system
           : systemBackupS3 === null
             ? null
             : yield* offsiteOf(systemBackupS3, before.systemBackupS3);
+      const guard =
+        crowdsec === undefined
+          ? before.crowdsec
+          : crowdsec === null
+            ? null
+            : yield* crowdsecOf(crowdsec, before.crowdsec);
       const saved: Settings = {
         ...before,
         ...given,
+        crowdsec: guard,
         otlpHeaders: headers,
         systemBackupS3: offsite,
       };

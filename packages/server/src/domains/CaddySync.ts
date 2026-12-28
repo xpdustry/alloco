@@ -27,7 +27,8 @@ import { WriteSql } from "#store/WriteSql.ts";
 import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
 import { CloudflareIps } from "./CloudflareIps.ts";
-import { CaddyError } from "./DomainErrors.ts";
+import * as CrowdSec from "./CrowdSec.ts";
+import { CaddyError, type CaddyRejected } from "./DomainErrors.ts";
 import type { GatewayPorts } from "./GatewayPorts.ts";
 import * as GatewaySettings from "./GatewaySettings.ts";
 import { type GatewayStatus, NOTHING_SEEN, scrub } from "./GatewayStatus.ts";
@@ -48,6 +49,11 @@ export interface CaddySyncOptions {
 
 const RETRY_BASE = Duration.millis(200);
 const RETRY_MAX = Duration.seconds(30);
+/** A gateway that somebody else runs can get the CrowdSec module without Alloco hearing of it. */
+const MODULE_RETRY = Duration.minutes(10);
+/** Under `checkEvery`, so that the next check tries again but a burst of route changes does not. */
+const REFUSED_RETRY = Duration.seconds(20);
+const CLOUDFLARE_RETRY = Duration.minutes(10);
 
 const DomainRow = Schema.Struct({
   id: Ids.DomainClaimId,
@@ -113,7 +119,8 @@ const selectSnapshot = Effect.gen(function* () {
   `.pipe(Rows.all(PathRow));
   const fences = yield* sql`SELECT kind, revision FROM gateway_fence`.pipe(Rows.all(FenceRow));
   const panelCredential = Option.getOrNull(panel)?.credential ?? null;
-  return { settings, revision, panelCredential, domains, paths, fences };
+  const crowdsec = yield* CrowdSec.read;
+  return { settings, revision, panelCredential, crowdsec, domains, paths, fences };
 });
 
 const fencedIn = (fences: ReadonlyArray<typeof FenceRow.Type>) => ({
@@ -168,6 +175,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
 
   const render = Effect.fn("CaddySync.render")(function* (
     snapshot: Effect.Success<typeof selectSnapshot>,
+    crowdsec: CrowdSec.Stored | null,
   ) {
     const { settings, panelCredential } = snapshot;
     const tokens = new Map<Ids.SecretVersionId | null, Redacted.Redacted<string>>();
@@ -176,6 +184,12 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       const token = yield* secrets.decryptVersion(id);
       tokens.set(id, token);
     }
+    // Without a key it can read, the gateway goes on without CrowdSec: routes still have to change.
+    const key =
+      crowdsec === null
+        ? Option.none()
+        : yield* Effect.option(secrets.decryptVersion(crowdsec.key));
+    const guard = crowdsec === null || Option.isNone(key) ? null : { ...crowdsec, key: key.value };
     const desired: GatewayConfig.Desired = {
       adminSocket: options.adminSocket,
       panel: {
@@ -197,14 +211,19 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
           (path) => ({ ...path, upstream: path }),
         ),
       })),
+      crowdsec: guard,
       accessLog,
       tlsLog,
       gatewayPorts: options.gatewayPorts,
     };
     return {
+      crowdsec: guard === null ? null : crowdsec,
       config: GatewayConfig.render(desired),
       hostnames: GatewayConfig.servedHostnames(desired),
-      secrets: Arr.map([proxyToken, ...tokens.values()], Redacted.value),
+      secrets: Arr.map(
+        [proxyToken, ...tokens.values(), ...(guard === null ? [] : [guard.key])],
+        Redacted.value,
+      ),
     };
   });
 
@@ -276,6 +295,28 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     }));
   });
 
+  const refusedLately = Effect.fnUntraced(function* ({ url, key }: CrowdSec.Stored) {
+    const { crowdsecRefused: last } = yield* Ref.get(state);
+    const now = yield* Clock.currentTimeMillis;
+    if (last?.url !== url || last.key !== key) return false;
+    const wait = CrowdSec.lacksModule(last.detail) ? MODULE_RETRY : REFUSED_RETRY;
+    return now - last.at < Duration.toMillis(wait);
+  });
+
+  /** Caddy took the same config without CrowdSec, so CrowdSec is what it refused. */
+  const crowdsecRefused = Effect.fnUntraced(function* (
+    seen: number,
+    { url, key }: CrowdSec.Stored,
+    refusal: CaddyRejected,
+    secretValues: ReadonlyArray<string>,
+  ) {
+    const detail = scrub(refusal.detail, secretValues);
+    if ((yield* Ref.get(state)).crowdsecRefused?.detail !== detail) {
+      yield* Effect.logWarning("gateway refused CrowdSec; serving without it", { detail });
+    }
+    yield* record(seen, (_current, now) => ({ crowdsecRefused: { url, key, detail, at: now } }));
+  });
+
   /**
    * Hands out again the addresses and hostnames that `revision` no longer routes, unless the gateway
    * numbered `seen` was replaced since: when Caddy cannot save a config it took, it only logs that,
@@ -296,15 +337,39 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     const seen = yield* Ref.get(gateway);
     yield* Effect.gen(function* () {
       const { value: snapshot } = yield* readDb.snapshotRead("gateway", selectSnapshot);
-      const { revision, fences } = snapshot;
-      const rendered = yield* render(snapshot);
+      const { revision, fences, crowdsec } = snapshot;
+      // Until Cloudflare's networks are known, its visitors come from its own addresses: banning one
+      // would refuse everybody behind it.
+      const guarded =
+        crowdsec !== null &&
+        snapshot.settings.cloudflare !== null &&
+        !(yield* refusedLately(crowdsec));
+      const rendered = yield* render(snapshot, guarded ? crowdsec : null);
       yield* Ref.set(served, rendered.hostnames);
-      yield* record(seen, () => ({
-        desiredRevision: revision,
-        desiredHash: rendered.config.hash,
-        fenced: fencedIn(fences),
-      }));
-      yield* converge(seen, rendered.config, revision).pipe(
+      const serve = ({ config, crowdsec: used }: typeof rendered) =>
+        record(seen, () => ({
+          desiredRevision: revision,
+          desiredHash: config.hash,
+          fenced: fencedIn(fences),
+        })).pipe(
+          Effect.andThen(converge(seen, config, revision)),
+          Effect.andThen(record(seen, () => ({ crowdsec: used }))),
+        );
+      yield* serve(rendered).pipe(
+        Effect.tap(() =>
+          guarded || crowdsec === null
+            ? record(seen, () => ({ crowdsecRefused: null }))
+            : Effect.void,
+        ),
+        Effect.catchTags({
+          CaddyRejected: (refusal) =>
+            guarded
+              ? Effect.andThen(
+                  Effect.flatMap(render(snapshot, null), serve),
+                  crowdsecRefused(seen, crowdsec, refusal, rendered.secrets),
+                )
+              : Effect.fail(refusal),
+        }),
         Effect.andThen(
           fences.length === 0
             ? Effect.void
@@ -355,11 +420,15 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   });
   if (options.cloudflareEvery !== null) {
     yield* refreshCloudflare.pipe(
+      Effect.as(options.cloudflareEvery ?? Duration.hours(12)),
       Effect.catch((error) =>
-        Effect.logWarning("Cloudflare ranges could not be refreshed", { detail: error.message }),
+        Effect.as(
+          Effect.logWarning("Cloudflare ranges could not be refreshed", { detail: error.message }),
+          CLOUDFLARE_RETRY,
+        ),
       ),
       Effect.withSpan("CaddySync.refreshCloudflare", { root: true }),
-      Effect.andThen(Effect.sleep(options.cloudflareEvery ?? Duration.hours(12))),
+      Effect.flatMap(Effect.sleep),
       Loops.forever,
       Background.forkScoped,
     );
@@ -385,6 +454,8 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
           unreachableSince: null,
           answeringSince: null,
           failures: 0,
+          crowdsec: null,
+          crowdsecRefused: null,
         })),
       ),
     ),
