@@ -10,7 +10,7 @@ import { Query, UiHttpApi } from "effect/ui";
 import { lasting } from "../api/Mutations.ts";
 import { ServerClient } from "../api/ServerApi.ts";
 import { PowerUnit } from "../api/serverCommands.ts";
-import { live } from "../api/tracked.ts";
+import { live, tracked } from "../api/tracked.ts";
 import { PAGE_SIZE, trackedPages } from "../operations/trackedPages.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 
@@ -29,6 +29,22 @@ class AlertsClient extends Context.Service<AlertsClient, HttpApiClient.ForApi<ty
 }
 
 const contract = { api: AlertsApi, client: AlertsClient, group: "alerts" } as const;
+
+export class GetNotifications extends UiHttpApi.QueryService<GetNotifications>()(
+  "panel/GetNotifications",
+  {
+    ...contract,
+    endpoint: "getNotifications",
+    ...live,
+  },
+) {
+  static readonly layerLive = tracked(GetNotifications, {
+    shape: "list",
+    topics: ["alert"],
+    ids: ({ alerts }) => alerts.map(({ id }) => id),
+    cursor: ({ cursor }) => cursor,
+  }).pipe(Layer.provide(GetNotifications.layer));
+}
 
 export class ListAlerts extends Query.InfiniteService<ListAlerts>()("panel/ListAlerts", {
   args: { scope: Schema.NullOr(Alerts.AlertScope), state: Alerts.AlertState },
@@ -66,9 +82,9 @@ export class AcknowledgeAlert extends UiHttpApi.CommandService<AcknowledgeAlert>
   { ...contract, endpoint: "acknowledgeAlert" },
 ) {
   static readonly layerLasting = lasting(AcknowledgeAlert, () => ({
-    done: "Alert acknowledged",
-    refused: "Could not acknowledge the alert",
-    invalidates: [ListAlerts],
+    done: "Notification acknowledged",
+    refused: "Could not acknowledge the notification",
+    invalidates: [ListAlerts, GetNotifications],
   })).pipe(Layer.provide(AcknowledgeAlert.layer));
 }
 
@@ -77,13 +93,14 @@ export class ResolveAlert extends UiHttpApi.CommandService<ResolveAlert>()("pane
   endpoint: "resolveAlert",
 }) {
   static readonly layerLasting = lasting(ResolveAlert, () => ({
-    done: "Alert resolved",
-    refused: "Could not resolve the alert",
-    invalidates: [ListAlerts],
+    done: "Notification resolved",
+    refused: "Could not resolve the notification",
+    invalidates: [ListAlerts, GetNotifications],
   })).pipe(Layer.provide(ResolveAlert.layer));
 }
 
 export const alertsLayer = Layer.mergeAll(
+  GetNotifications.layerLive,
   ListAlerts.layerLive,
   AcknowledgeAlert.layerLasting,
   ResolveAlert.layerLasting,

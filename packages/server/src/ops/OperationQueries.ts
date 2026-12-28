@@ -252,6 +252,7 @@ export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(funct
   before: string | undefined,
   where: Statement.Fragment,
   limit: number,
+  visible?: Statement.Fragment,
 ) {
   const sql = yield* ReadSql;
   const table = sql.literal(of.table);
@@ -262,8 +263,9 @@ export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(funct
     before === undefined
       ? undefined
       : yield* sql`
-          SELECT ${at} AS at, ${tie} AS tie FROM ${table}
+          SELECT ${at} AS at, ${tie} AS tie FROM ${table} i
           WHERE id = ${before} AND ${scope} IN (SELECT value FROM json_each(${allowedJson}))
+            AND ${visible ?? sql`1 = 1`}
         `.pipe(Rows.oneOption(CursorRow));
   if (cursor !== undefined && Option.isNone(cursor)) return Option.none<Statement.Fragment>();
   return Option.some(sql`
@@ -271,6 +273,7 @@ export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(funct
     WHERE ${sql.and([
       sql`i.${scope} = s.value`,
       where,
+      visible ?? sql`1 = 1`,
       cursor === undefined
         ? sql`1 = 1`
         : sql`(i.${at}, i.${tie}) < (${cursor.value.at}, ${cursor.value.tie})`,

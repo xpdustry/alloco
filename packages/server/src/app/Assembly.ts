@@ -48,6 +48,7 @@ import * as Files from "#storage/UnitFilesService.ts";
 import * as DiscordDelivery from "#system/discord/DiscordDelivery.ts";
 import type { Discord } from "#system/discord/DiscordWebhook.ts";
 import * as Retention from "#system/HistoryRetention.ts";
+import { ensureBackupAlert } from "#system/MasterKey.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
 import * as NodeBuild from "#system/NodeBuild.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
@@ -351,6 +352,7 @@ export const background = Layer.effectDiscard(
     const metrics = yield* MetricsLoop;
     const scheduler = yield* BackupScheduler.BackupScheduler;
     const systemBackups = yield* SystemBackups;
+    yield* ensureBackupAlert;
     yield* VolumeMounters.thawInterrupted;
     yield* reconciler.boot;
     yield* watcher.start;

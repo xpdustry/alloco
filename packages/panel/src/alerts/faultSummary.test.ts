@@ -100,7 +100,7 @@ describe("the fault summary", () => {
   it("counts what nobody has acknowledged", () => {
     assert.deepStrictEqual(faultSummaryOf([halted, seen, stuck]), {
       unseen: 2,
-      urgentKey: halted.key,
+      urgentKey: [halted.key, stuck.key].toSorted().join(","),
     });
   });
 });

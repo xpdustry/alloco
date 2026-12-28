@@ -142,8 +142,8 @@ const NOTHING = {
     description: "Halted servers, failed backups and stuck operations show up here.",
   },
   resolved: {
-    title: "No resolved alerts",
-    description: "Alerts stay here for a while after they are resolved.",
+    title: "No resolved notifications",
+    description: "Notifications stay here for a while after they are resolved.",
   },
 } as const;
 
@@ -198,11 +198,11 @@ export const AlertsCenter = Html.component({
     return h.div.class("flex min-w-0 flex-col gap-3").children(
       h.div
         .class("grid gap-3 sm:flex sm:flex-wrap")
-        .attrs({ role: "search", "aria-label": "Filter alerts" })
+        .attrs({ role: "search", "aria-label": "Filter notifications" })
         .children(
           ChoiceField(h, {
             key: "state",
-            label: "Alert status",
+            label: "Notification status",
             className: "sm:w-40",
             value: model.state,
             choices: STATES,
@@ -233,7 +233,7 @@ export const AlertsCenter = Html.component({
       Card(h).children(
         PagedList(h, {
           read: h.queries.alerts,
-          what: "alerts",
+          what: "notifications",
           onRetry: AlertsCenterMessage.ClickedRetry(),
           onLoadMore: AlertsCenterMessage.ClickedLoadMore(),
           children: (alerts) => {
@@ -245,7 +245,7 @@ export const AlertsCenter = Html.component({
               faults.length === 0
                 ? filtered
                   ? NoMatch(h, {
-                      title: "No matching alerts",
+                      title: "No matching notifications",
                       clear: "Clear filters",
                       onClear: AlertsCenterMessage.ClickedClear(),
                     })
@@ -294,7 +294,7 @@ export const AlertsCenterScreen = Html.component({
   view: (h) =>
     Page(h, {
       shell: h.reads.viewport.shell,
-      title: "Alerts",
+      title: "Notifications",
       children: [AlertsCenter(h, { key: "center", props: { scope: h.props.scope } })],
     }),
 });

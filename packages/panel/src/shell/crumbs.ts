@@ -41,7 +41,7 @@ const LABELS: { readonly [Tag in Route["_tag"]]: string } = {
 const FEEDS = {
   history: "Activity",
   operations: "Operations",
-  alerts: "Alerts",
+  alerts: "Notifications",
   backups: "Backups",
 } as const;
 

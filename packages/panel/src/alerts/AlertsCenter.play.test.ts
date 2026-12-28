@@ -122,7 +122,7 @@ layer(PanelTest, { buildPerTest: true })("AlertsCenter", (it) => {
       yield* play.expect(button(/crash loop/u)).toBeAbsent();
       yield* play.expect(button(/ci expires soon/u)).toHaveCount(1);
       yield* node.answer(LIST, listed([]));
-      yield* play.click(HtmlLocator.role("combobox", { name: "Alert status" }));
+      yield* play.click(HtmlLocator.role("combobox", { name: "Notification status" }));
       yield* pass(20);
       yield* play.click(HtmlLocator.role("option", { name: "Resolved" }));
       yield* pass(20);

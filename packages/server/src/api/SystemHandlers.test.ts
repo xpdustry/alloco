@@ -1,4 +1,4 @@
-import { Access, Catalog, Errors, type Ids, System } from "@alloco/contract";
+import { Access, Alerts, Catalog, Errors, type Ids, System } from "@alloco/contract";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -16,6 +16,7 @@ import { CaddySync } from "#domains/CaddySync.ts";
 import { Domains } from "#domains/DomainService.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { DEFAULTS } from "#system/LoginThrottle.ts";
+import { ensureBackupAlert } from "#system/MasterKey.ts";
 import { DISK_FAILED } from "#system/SelfUpdate.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
@@ -309,6 +310,13 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         );
       });
 
+      const alerts = (state: Alerts.AlertState) =>
+        send.get(`/v1/alerts?scope=node&state=${state}`, cookie).pipe(
+          bodyAs(Alerts.AlertList),
+          Effect.map(({ alerts }) => alerts.map(({ kind, occurrences }) => [kind, occurrences])),
+        );
+      yield* ensureBackupAlert;
+      yield* ensureBackupAlert;
       const before = yield* status();
       assert.isNull(before.masterKeyBackedUpAt);
       assert.strictEqual(yield* reminder, "report");
@@ -365,11 +373,15 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       yield* refused(confirm({ key: "my dog's name" }), 422);
       yield* refused(confirm({ fingerprint: "0".repeat(64) }), 422);
       assert.strictEqual(yield* reminder, "report");
+      assert.deepStrictEqual(yield* alerts("open"), [["master_key_not_backed_up", 1]]);
       const confirmed = yield* confirm({ key: ` ${exported.key}\n` }).pipe(
         bodyAs(System.MasterKeyStatus),
       );
       assert.isNotNull(confirmed.masterKeyBackedUpAt);
       assert.strictEqual(yield* reminder, "pass");
+      yield* ensureBackupAlert;
+      assert.deepStrictEqual(yield* alerts("open"), []);
+      assert.deepStrictEqual(yield* alerts("resolved"), [["master_key_not_backed_up", 1]]);
 
       const history = yield* send.get("/v1/history?scope=node&limit=50", cookie);
       const entries = yield* encodeJson(history.json);

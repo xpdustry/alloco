@@ -71,7 +71,12 @@ export const MasterKeyDialog = Html.component({
   }),
   message: Message,
   events: Closed,
-  queries: { gates: { query: CheckAccess, args: () => ({ checks: [MASTER_KEY_CHECK] }) } },
+  queries: {
+    gates: {
+      query: CheckAccess,
+      args: ({ props }) => (props.open ? { checks: [MASTER_KEY_CHECK] } : undefined),
+    },
+  },
 }).make({
   init: () => EMPTY,
   onPropsChange: ({ open }, previous) => (open && !previous.open ? Message.Opened() : undefined),

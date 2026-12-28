@@ -157,10 +157,11 @@ export const AlertKind = Schema.Literals([
   "volume_near_full",
   "token_expiring",
   "token_expired",
+  "master_key_not_backed_up",
 ]).annotate({
   identifier: "AlertKind",
   description:
-    "`dependency_ready_timeout`: a server started after a dependency failed to become ready in time. `ready_timeout`: a server is not ready after its readiness timeout. `crash_loop_halted`: alloco stopped restarting a crashing server. `backup_failed`: a volume backup failed. `certificate_failed`: TLS certificate issuance or renewal failed. `volume_near_full`: a volume is close to its disk or inode limit. `token_expiring`: an API token expires within 7 days. `token_expired`: an API token has expired.",
+    "`dependency_ready_timeout`: a server started after a dependency failed to become ready in time. `ready_timeout`: a server is not ready after its readiness timeout. `crash_loop_halted`: alloco stopped restarting a crashing server. `backup_failed`: a volume backup failed. `certificate_failed`: TLS certificate issuance or renewal failed. `volume_near_full`: a volume is close to its disk or inode limit. `token_expiring`: an API token expires within 7 days. `token_expired`: an API token has expired. `master_key_not_backed_up`: no administrator has confirmed a backup of the node master key.",
 });
 export type AlertKind = typeof AlertKind.Type;
 

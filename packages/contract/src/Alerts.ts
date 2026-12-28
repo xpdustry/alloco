@@ -52,7 +52,7 @@ export const Alert = Schema.Struct({
 }).annotate({
   identifier: "Alert",
   description:
-    "Alert on `scope` about `subject` (`unit:…`, `volume:…`, `domain:…`, or `token:…`). Repeated occurrences while open update `summary`, `detail`, and `lastRaisedAt` and increment `occurrences`. `acknowledgedAt` marks operator review; `resolvedAt` marks resolution. `summary` only names other units the caller can view and summarizes hidden ones by count; `detail` never exposes resources outside `scope`.",
+    "Alert on `scope` about `subject` (`node`, `unit:…`, `volume:…`, `domain:…`, or `token:…`). Repeated occurrences while open update `summary`, `detail`, and `lastRaisedAt` and increment `occurrences`. `acknowledgedAt` marks operator review; `resolvedAt` marks resolution. `summary` only names other units the caller can view and summarizes hidden ones by count; `detail` never exposes resources outside `scope`.",
 });
 export type Alert = typeof Alert.Type;
 
@@ -66,3 +66,13 @@ export const AlertList = Schema.Struct({
     "Alerts visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older alerts; `null` means there are no more.",
 });
 export type AlertList = typeof AlertList.Type;
+
+export const Notifications = Schema.Struct({
+  cursor: Cursor,
+  alerts: Schema.Array(Alert),
+}).annotate({
+  identifier: "Notifications",
+  description:
+    "Open alerts across organisations for the signed-in account and node. Up to 25 per scope, always including an outstanding master key reminder for administrators who can save it.",
+});
+export type Notifications = typeof Notifications.Type;

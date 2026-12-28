@@ -73,7 +73,8 @@ export const AlertsBell = Html.component({
   view: (h, { open, opened }) => {
     const { faults, places, pending, failure } = orgFaultsOf(h.queries);
     const { unseen, urgentKey } = faultSummaryOf(faults);
-    const label = unseen === 0 ? "Alerts" : `${unseen} active alert${unseen === 1 ? "" : "s"}`;
+    const label =
+      unseen === 0 ? "Notifications" : `${unseen} active notification${unseen === 1 ? "" : "s"}`;
     const phone = h.reads.viewport.shell === "phone";
     const shape = PlainButton(h)
       .class(
@@ -115,7 +116,7 @@ export const AlertsBell = Html.component({
             .children(
               ProblemBanner(h, {
                 raised: false,
-                title: "Could not load all alerts",
+                title: "Could not load all notifications",
                 error: failure,
                 retry: { onPress: AlertsBellMessage.ClickedRetry(), pending: false },
               }),
@@ -141,7 +142,7 @@ export const AlertsBell = Html.component({
                     .children(Icon(h, "success")),
                   h.div(
                     h.p.class("text-sm").children("All clear"),
-                    h.p.class("text-xs text-muted-foreground").children("No active faults."),
+                    h.p.class("text-xs text-muted-foreground").children("No active notifications."),
                   ),
                 )
             : null,
@@ -155,7 +156,7 @@ export const AlertsBell = Html.component({
         Dialog(h, {
           key: "sheet",
           open,
-          title: "Alerts",
+          title: "Notifications",
           onClose: AlertsBellMessage.RequestedOpen({ open: false }),
           onClosed: AlertsBellMessage.Closed(),
           body: () => [h.div.class("-mx-4 border-t").children(list)],
@@ -180,7 +181,7 @@ export const AlertsBell = Html.component({
                   h.div
                     .class("flex shrink-0 items-center gap-2 border-b px-3 py-2.5")
                     .children(
-                      popover.title(h.h2.class("text-sm font-semibold")).children("Alerts"),
+                      popover.title(h.h2.class("text-sm font-semibold")).children("Notifications"),
                       unseen === 0 ? null : Count(h, unseen),
                     ),
                   h.div.class("min-h-0 overflow-y-auto").children(list),
