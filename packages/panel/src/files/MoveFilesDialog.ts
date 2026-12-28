@@ -9,6 +9,7 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { plural } from "../ui/format.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
+import { FileGlyph } from "./FileGlyph.ts";
 import { sortEntries } from "./fileListing.ts";
 import { joinPath, mountAt, movesInto, parentOf } from "./filePaths.ts";
 import { ListFiles } from "./filesApi.ts";
@@ -112,7 +113,7 @@ export const MoveFilesDialog = Html.component({
                           .disabled(paths.includes(path))
                           .on("click", MoveMessage.OpenedFolder({ path }))
                           .children(
-                            Icon(h, "folder", "text-muted-foreground"),
+                            FileGlyph(h, { type: "directory" }),
                             h.span.class("min-w-0 flex-1 truncate").children(name),
                             Icon(h, "chevronRight", "text-muted-foreground"),
                           );

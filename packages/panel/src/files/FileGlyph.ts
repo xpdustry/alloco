@@ -36,7 +36,12 @@ export const FileGlyph = <M>(
   h: Html.H<M>,
   { type }: Pick<Files.FileEntry, "type">,
   className?: string,
-) => Svg(h, LOOKS[type] ?? Lucide.File, cn("text-muted-foreground", className));
+) =>
+  Svg(
+    h,
+    LOOKS[type] ?? Lucide.File,
+    cn(type === "directory" ? "fill-brand/15 text-chart-1" : "text-muted-foreground", className),
+  );
 
 const MARKS = {
   mixed: Lucide.Minus,
