@@ -21,6 +21,9 @@
 # in the volume's backups. -players sets the player limit over the file's own. Both read the
 # environment, so a value removed or left empty falls back to the default.
 #
+# The install writes /data/start.sh once. After that the file is the owner's, kept through updates
+# and reinstalls.
+#
 # start.sh runs the game itself, not PalServer.sh: its shell would keep the stop signal from the
 # game. It copies Steam's client library beside the game, as PalServer.sh does. The -ini option
 # turns off the game's Sentry reporter, which prints its every upload to the console, hundreds of
@@ -34,6 +37,7 @@ notes: |
   Edit the other world settings in PalWorldSettings.ini, under server/Pal/Saved/Config/LinuxServer, only while the server is stopped: the game rewrites the file when it stops.
   Give the server 8 GiB of memory, or 16 GiB for many players or a long-running world, as Pocketpair recommends.
   The world saves every 30 seconds, and stopping the server can lose up to 30 seconds of progress. A backup holds the last of these saves.
+  Edit /data/start.sh to change how the game starts. To get the original back, delete the file and reinstall.
 architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl
@@ -58,40 +62,44 @@ variables:
   JOIN_PASSWORD:
     description: Password for joining the server, without double quotes or backslashes. Leave blank to let anyone join.
     secret: true
-managedFiles:
-  - target: /data/start.sh
-    executable: true
-    content: |
-      #!/bin/sh
-      set -e
-      cd /data/server
-      settings=Pal/Saved/Config/LinuxServer/PalWorldSettings.ini
-      if ! grep -qs '^OptionSettings=' "$settings"; then
-        mkdir -p "${settings%/*}"
-        grep -v '^;' DefaultPalWorldSettings.ini > "$settings"
-      fi
-      awk '
-        BEGIN {
-          password = ENVIRON["JOIN_PASSWORD"]
-          if (password ~ /["\\\n]/) {
-            print "JOIN_PASSWORD cannot hold a double quote, a backslash or a line break" > "/dev/stderr"
-            exit 1
-          }
-        }
-        /^OptionSettings=/ && (at = index($0, "ServerPassword=\"")) {
-          rest = substr($0, at + 16)
-          $0 = substr($0, 1, at + 15) password substr(rest, index(rest, "\""))
-        }
-        { print }
-      ' "$settings" > "$settings.new"
-      mv -f "$settings.new" "$settings"
-      cp -f linux64/steamclient.so Pal/Binaries/Linux/steamclient.so
-      exec /data/server/Pal/Binaries/Linux/PalServer-Linux-Shipping Pal -port=8211 -players="${MAX_PLAYERS:-8}" \
-        '-ini:Engine:[/Script/Sentry.SentrySettings]:InitAutomatically=False'
 readiness: { type: console, doneLine: Running Palworld, timeoutSeconds: 600 }
 install:
   - name: Download the server
-    steamcmd: { appId: 2394010, installDir: /data/server }
-reinstall:
-  - name: Check the server against Steam
     steamcmd: { appId: 2394010, installDir: /data/server, validate: true }
+  - name: Write start.sh once
+    shell:
+      script: |
+        if [ -e /data/start.sh ]; then
+          echo "start.sh is kept as it is"
+          exit 0
+        fi
+        cat > /data/start.sh.new <<'EOF'
+        #!/bin/sh
+        set -e
+        cd /data/server
+        settings=Pal/Saved/Config/LinuxServer/PalWorldSettings.ini
+        if ! grep -qs '^OptionSettings=' "$settings"; then
+          mkdir -p "${settings%/*}"
+          grep -v '^;' DefaultPalWorldSettings.ini > "$settings"
+        fi
+        awk '
+          BEGIN {
+            password = ENVIRON["JOIN_PASSWORD"]
+            if (password ~ /["\\\n]/) {
+              print "JOIN_PASSWORD cannot hold a double quote, a backslash or a line break" > "/dev/stderr"
+              exit 1
+            }
+          }
+          /^OptionSettings=/ && (at = index($0, "ServerPassword=\"")) {
+            rest = substr($0, at + 16)
+            $0 = substr($0, 1, at + 15) password substr(rest, index(rest, "\""))
+          }
+          { print }
+        ' "$settings" > "$settings.new"
+        mv -f "$settings.new" "$settings"
+        cp -f linux64/steamclient.so Pal/Binaries/Linux/steamclient.so
+        exec /data/server/Pal/Binaries/Linux/PalServer-Linux-Shipping Pal -port=8211 -players="${MAX_PLAYERS:-8}" \
+          '-ini:Engine:[/Script/Sentry.SentrySettings]:InitAutomatically=False'
+        EOF
+        chmod 755 /data/start.sh.new
+        mv /data/start.sh.new /data/start.sh

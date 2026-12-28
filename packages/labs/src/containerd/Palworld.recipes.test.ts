@@ -164,12 +164,19 @@ const palworld = () =>
         settings,
       ]);
 
+      // The owner's edit of start.sh stays through a start, an update and a reinstall.
+      const startFile = `${saves?.source ?? ""}/start.sh`;
+      yield* Lab.host("sed", ["-i", "$a # mine", startFile]);
+      const mine = yield* Effect.map(fs.readFileString(startFile), Str.trim);
+
       const expected = { servername: "alloco-lab", worldguid: world ?? "", players: 5 };
       const kept = Effect.fn("kept")(function* (at: string, after: string) {
         const seen = yield* worldOf(at);
         assert.deepStrictEqual(seen, expected, `its world and settings ${after}`);
         const settings = yield* Lab.exec(at, ["cat", SETTINGS]);
         assert.strictEqual(passwordIn(settings), JOIN_PASSWORD, `its password ${after}`);
+        const start = yield* Lab.exec(at, ["cat", "/data/start.sh"]);
+        assert.strictEqual(start, mine, `its start.sh ${after}`);
       });
       container = yield* Shipped.startedAgain(made);
       yield* kept(container, "after a stop");
