@@ -95,9 +95,6 @@ export interface Located {
 
 const UNCONFIRMED_CAUSE = "Not read from the engine since alloco started.";
 
-const observedOf = (row: typeof UnitRow.Type): Events.UnitState | null =>
-  row.observed_unconfirmed === 1 ? null : (row.observed_state ?? "stopped");
-
 /** Redacts `config` and `setup.error` for callers lacking `config.read`. */
 export const withoutConfig = (unit: Catalog.Unit): Catalog.Unit => ({
   ...unit,
@@ -280,6 +277,66 @@ const restartOf = ({ reasons, notes }: UnitConfig.Difference) => ({
   restartNotes: notes,
 });
 
+const setupJoin = (sql: Query) => sql`
+    LEFT JOIN operation c ON c.scope = 'unit:' || u.id AND c.kind = 'unit.create'
+      AND c.state <> 'done' AND u.observed_run_id IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM operation l
+        WHERE l.scope = c.scope AND l.created_at >= c.created_at AND l.state = 'done'
+          AND ${sql.in("l.kind", SETUP_RUNS)}
+      )
+`;
+
+const FleetRow = Schema.Struct(
+  Struct.pick(UnitRow.fields, [
+    "id",
+    "project_id",
+    "name",
+    "kind",
+    "recipe_id",
+    "limits_json",
+    "wanted_state",
+    "observed_state",
+    "observed_cause",
+    "observed_run_id",
+    "observed_unconfirmed",
+    "setup_state",
+  ]),
+);
+
+const summaryOf = (row: typeof FleetRow.Type) => ({
+  id: row.id,
+  projectId: row.project_id,
+  name: row.name,
+  kind: row.kind,
+  recipeId: row.recipe_id,
+  limits: row.limits_json,
+  wantedState: row.wanted_state,
+  observedState: row.observed_unconfirmed === 1 ? null : (row.observed_state ?? "stopped"),
+});
+
+const runOf = (row: typeof FleetRow.Type) => ({
+  cause: row.observed_unconfirmed === 1 ? UNCONFIRMED_CAUSE : row.observed_cause,
+  runId: row.observed_run_id,
+});
+
+export const fleetUnits = Effect.fn("UnitRows.fleetUnits")(function* (org: Ids.OrgId) {
+  const sql = yield* ReadSql;
+  const rows = yield* sql`
+    SELECT u.id, u.project_id, u.name, u.kind, u.recipe_id, u.limits_json, u.wanted_state,
+      u.observed_state, u.observed_cause, u.observed_run_id, u.observed_unconfirmed, c.state AS setup_state
+    FROM unit u JOIN project p ON p.id = u.project_id
+    ${setupJoin(sql)}
+    WHERE p.organisation_id = ${org} AND p.deleted_at IS NULL AND u.deleted_at IS NULL
+    ORDER BY u.name
+  `.pipe(Rows.all(FleetRow));
+  return Arr.map(rows, (row) => ({
+    ...summaryOf(row),
+    setup: row.setup_state === null ? null : { state: row.setup_state },
+    runtime: runOf(row),
+  }));
+});
+
 export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
   where: ReturnType<Query["and"]>,
 ) {
@@ -301,13 +358,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
     LEFT JOIN effective_spec applied ON applied.id = u.applied_spec_id
     LEFT JOIN run r ON r.id = u.observed_run_id
     LEFT JOIN unit_source src ON src.unit_id = u.id AND src.place = 'current'
-    LEFT JOIN operation c ON c.scope = 'unit:' || u.id AND c.kind = 'unit.create'
-      AND c.state <> 'done' AND u.observed_run_id IS NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM operation l
-        WHERE l.scope = c.scope AND l.created_at >= c.created_at AND l.state = 'done'
-          AND ${sql.in("l.kind", SETUP_RUNS)}
-      )
+    ${setupJoin(sql)}
     WHERE u.deleted_at IS NULL AND ${where} ORDER BY u.name
   `.pipe(Rows.all(UnitRow));
   const all = yield* edges;
@@ -318,20 +369,12 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
     organisationId: row.organisation_id,
     unconfirmed: row.observed_unconfirmed === 1,
     unit: {
-      id: row.id,
-      projectId: row.project_id,
-      name: row.name,
-      kind: row.kind,
-      recipeId: row.recipe_id,
+      ...summaryOf(row),
       bridgeIp: row.bridge_ip,
-      limits: row.limits_json,
-      wantedState: row.wanted_state,
-      observedState: observedOf(row),
       setup: setupOf(row),
       runtime: {
         ...(row.applied_console === null ? {} : { console: row.applied_console === 1 }),
-        cause: row.observed_unconfirmed === 1 ? UNCONFIRMED_CAUSE : row.observed_cause,
-        runId: row.observed_run_id,
+        ...runOf(row),
         startedAt: row.run_started_at === null ? null : DateTime.makeUnsafe(row.run_started_at),
         observedAt: row.observed_at === null ? null : DateTime.makeUnsafe(row.observed_at),
         ...readinessOf(row),

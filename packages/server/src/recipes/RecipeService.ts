@@ -200,6 +200,20 @@ const selectRecipes = (where: Where) =>
     `.pipe(Rows.all(RecipeRow), Effect.map(Arr.map(recipeOf))),
   );
 
+export const iconsOf = Effect.fn("Recipes.iconsOf")(function* (
+  viewer: Viewer,
+  ids: ReadonlyArray<Ids.RecipeId>,
+) {
+  if (ids.length === 0) return new Map<Ids.RecipeId, string | null>();
+  const sql = yield* ReadSql;
+  const recipes = yield* selectRecipes(
+    sql.and([sql.in("r.id", ids), seenBy(sql, viewer.organisationsSeen)]),
+  );
+  return new Map(
+    recipes.map(({ id, latestRevision }) => [id, Catalog.recipeIcon(latestRevision.yaml)]),
+  );
+});
+
 const fetchRecipe = (id: Ids.RecipeId, where?: Where) =>
   ReadSql.use((sql) =>
     selectRecipes(sql.and([sql`r.id = ${id}`, ...(where === undefined ? [] : [where])])),

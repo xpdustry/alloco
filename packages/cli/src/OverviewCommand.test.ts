@@ -50,18 +50,33 @@ const fake = () =>
     if (method !== "GET") return undefined;
     const answers: Readonly<Record<string, unknown>> = {
       "/v1/orgs": { cursor: CURSOR, organisations: [ORGANISATION] },
-      [`/v1/orgs/${ORG}/projects`]: { cursor: CURSOR, projects: [SURVIVAL] },
-      [`/v1/projects/${PROJECT}/units`]: {
+      [`/v1/orgs/${ORG}/fleet`]: {
         cursor: CURSOR,
-        units: [
+        canCreateProject: true,
+        projects: [
           {
-            ...unitJson(3),
-            wantedState: "running",
-            observedState: "halted",
-            runtime: { ...unitJson(3).runtime, cause: "Crashed 5 times in a row." },
+            project: SURVIVAL,
+            canCreate: true,
+            canCustomize: true,
+            units: [
+              {
+                id: UNIT,
+                projectId: PROJECT,
+                name: "web",
+                kind: "app",
+                recipeId: null,
+                limits: unitJson(3).limits,
+                wantedState: "running",
+                observedState: "halted",
+                runtime: { cause: "Crashed 5 times in a row.", runId: null },
+                icon: null,
+                setup: null,
+              },
+            ],
           },
         ],
       },
+      [`/v1/projects/${PROJECT}/units`]: { cursor: CURSOR, units: [unitJson(3)] },
       [`/v1/projects/${PROJECT}/volumes`]: { cursor: CURSOR, volumes: [] },
       "/v1/operations?state=needs_attention": {
         cursor: CURSOR,

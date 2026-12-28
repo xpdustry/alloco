@@ -71,24 +71,19 @@ export const overview = Effect.fn("OverviewQuery.overview")(function* (
   const organisations = yield* Effect.forEach(
     orgs.organisations,
     Effect.fnUntraced(function* (org) {
-      const listed = yield* api.catalog.listProjects({ params: { orgId: org.id } });
-      const projects = yield* Effect.forEach(
-        listed.projects,
-        (project) =>
-          Effect.map(api.catalog.listUnits({ params: { projectId: project.id } }), (units) => ({
-            id: project.id,
-            name: project.name,
-            units: Arr.map(units.units, (unit) => ({
-              id: unit.id,
-              name: unit.name,
-              kind: unit.kind,
-              wantedState: unit.wantedState,
-              observedState: unit.observedState,
-              cause: unit.runtime.cause,
-            })),
-          })),
-        { concurrency: 4 },
-      );
+      const fleet = yield* api.catalog.getFleet({ params: { orgId: org.id } });
+      const projects = Arr.map(fleet.projects, ({ project, units }) => ({
+        id: project.id,
+        name: project.name,
+        units: Arr.map(units, (unit) => ({
+          id: unit.id,
+          name: unit.name,
+          kind: unit.kind,
+          wantedState: unit.wantedState,
+          observedState: unit.observedState,
+          cause: unit.runtime.cause,
+        })),
+      }));
       const integrations = yield* ifReadable(
         api.gateway.listIntegrations({ params: { orgId: org.id } }),
       );

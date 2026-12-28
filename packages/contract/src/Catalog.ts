@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import * as Struct from "effect/Struct";
 
 import { builtImage } from "./Builds.ts";
 import { UNIT_CAPABILITIES } from "./Capabilities.ts";
@@ -316,6 +317,44 @@ export const Unit = Schema.Struct({
     "Server backed by one container with a static IP on its project bridge. `config` is `null` if the caller lacks `settings.read` on the unit.",
 });
 export type Unit = typeof Unit.Type;
+
+/** The recipe tile's top-level icon, without parsing the entire recipe. */
+export const recipeIcon = (yaml: string) => /^icon:\s*["']?([\w-]+)/mu.exec(yaml)?.[1] ?? null;
+
+export const FleetUnit = Schema.Struct({
+  ...Struct.pick(Unit.fields, [
+    "id",
+    "projectId",
+    "name",
+    "kind",
+    "recipeId",
+    "limits",
+    "wantedState",
+    "observedState",
+  ]),
+  setup: Schema.NullOr(Schema.Struct({ state: OperationState })),
+  runtime: Schema.Struct(Struct.pick(UnitRuntime.fields, ["cause", "runId"])),
+  icon: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "FleetUnit" });
+export type FleetUnit = typeof FleetUnit.Type;
+
+export const Fleet = Schema.Struct({
+  cursor: Cursor,
+  canCreateProject: Schema.Boolean,
+  projects: Schema.Array(
+    Schema.Struct({
+      project: Project,
+      canCreate: Schema.Boolean,
+      canCustomize: Schema.Boolean,
+      units: Schema.Array(FleetUnit),
+    }),
+  ),
+}).annotate({
+  identifier: "Fleet",
+  description:
+    "Visible projects and their readable servers in one snapshot. Actions indicate whether the caller can create a project, create a server in it or customize the project.",
+});
+export type Fleet = typeof Fleet.Type;
 
 export const Protocol = Schema.Literals(["tcp", "udp"])
   .annotate({ identifier: "Protocol" })

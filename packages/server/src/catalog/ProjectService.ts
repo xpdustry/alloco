@@ -11,9 +11,11 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import type { Forbidden } from "#access/AccessErrors.ts";
+import type { Check, Viewer } from "#access/AccessPolicy.ts";
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import { iconsOf } from "#recipes/RecipeService.ts";
 import * as EndedAlerts from "#store/EndedAlerts.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
@@ -25,6 +27,7 @@ import * as AddressPool from "./AddressPool.ts";
 import * as Environment from "./Environment.ts";
 import { ProjectNetworks } from "./ProjectNetworks.ts";
 import { endScope } from "./ScopeLookup.ts";
+import { fleetUnits } from "./UnitRows.ts";
 
 const encodeDetail = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
@@ -62,6 +65,10 @@ const appendHistory = Effect.fn("Projects.appendHistory")(function* (entry: {
 });
 
 interface Shape {
+  readonly fleet: (
+    principal: Principal,
+    org: Ids.OrgId,
+  ) => Effect.Effect<Seen<Omit<Catalog.Fleet, "cursor">>, ReadFailure<Forbidden | NotFound>>;
   /** Lists projects in `org` reachable by the caller (directly or via a child unit). */
   readonly list: (
     principal: Principal,
@@ -250,15 +257,56 @@ const make = Effect.gen(function* () {
     return Option.some(new Set(Arr.flatMap(kept, (bridge) => bridge.subnets)));
   });
 
+  const visibleProjects = Effect.fn("Projects.visibleProjects")(function* (
+    viewer: Viewer,
+    org: Ids.OrgId,
+  ) {
+    const sql = yield* ReadSql;
+    yield* viewer.require("org.read", { org });
+    const projects = yield* selectProjects(sql.and([sql`organisation_id = ${org}`]));
+    return yield* Effect.filter(projects, (project) =>
+      Effect.map(viewer.reach(Access.projectScope(project.id)), (reach) => reach !== "none"),
+    );
+  });
+
   const list: Shape["list"] = (principal, org) =>
+    authorizer.read(principal, (viewer) => visibleProjects(viewer, org));
+
+  const fleet: Shape["fleet"] = (principal, org) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
-        const sql = yield* ReadSql;
-        yield* viewer.require("org.read", { org });
-        const projects = yield* selectProjects(sql.and([sql`organisation_id = ${org}`]));
-        return yield* Effect.filter(projects, (project) =>
-          Effect.map(viewer.reach(Access.projectScope(project.id)), (reach) => reach !== "none"),
+        const projects = yield* visibleProjects(viewer, org);
+        const allows = (check: Check) =>
+          Effect.map(viewer.decide(check), ({ status }) => status === "allow");
+        const canCreateProject = yield* allows({ action: "project.create", targets: { org } });
+        const units = yield* fleetUnits(org);
+        const readable = yield* Effect.filter(units, ({ id }) =>
+          allows({ action: "power.read", targets: { unit: id } }),
         );
+        const icons = yield* iconsOf(
+          viewer,
+          Arr.dedupe(readable.flatMap(({ recipeId }) => (recipeId === null ? [] : [recipeId]))),
+        );
+        const grouped = Arr.groupBy(readable, ({ projectId }) => projectId);
+        const entries = yield* Effect.forEach(
+          projects,
+          Effect.fnUntraced(function* (project) {
+            const targets = { project: project.id };
+            const canCreate = yield* allows({ action: "unit.create", targets });
+            const canCustomize = yield* allows({ action: "project.update", targets });
+            return {
+              project,
+              canCreate,
+              canCustomize,
+              units: (grouped[project.id] ?? []).map((unit) => ({
+                ...unit,
+                icon: unit.recipeId === null ? null : (icons.get(unit.recipeId) ?? null),
+              })),
+            };
+          }),
+          { concurrency: 1 },
+        );
+        return { canCreateProject, projects: entries };
       }),
     );
 
@@ -452,7 +500,7 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  return Projects.of({ list, get, create, update, delete: remove });
+  return Projects.of({ fleet, list, get, create, update, delete: remove });
 });
 
 export const layer = Layer.effect(Projects, make);

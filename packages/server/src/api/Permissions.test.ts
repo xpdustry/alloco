@@ -362,6 +362,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     // Decides without acting: another organisation's ids are denied as unseen ones are.
     ...FILTER,
   },
+  "catalog.getFleet": SEEN,
   "catalog.listProjects": SEEN,
   "catalog.createProject": { ...ADMINISTERS, request: body({ name: "x" }) },
   "catalog.getProject": SEEN,
