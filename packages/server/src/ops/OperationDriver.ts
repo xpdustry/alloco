@@ -12,7 +12,7 @@ import * as Schema from "effect/Schema";
 import { ReadDb } from "#store/ReadDb.ts";
 
 import * as Journal from "./Journal.ts";
-import { endingOf } from "./OperationLifecycle.ts";
+import { endingOf, next } from "./OperationLifecycle.ts";
 import {
   stateEnded,
   failureOf,
@@ -60,9 +60,10 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
    */
   const abandon = Effect.fn("OperationRunner.abandon")(function* (
     operation: Journal.OperationRecord,
-    failure?: string,
+    work: Extract<ReturnType<typeof next>, { _tag: "Unwind" }>,
   ) {
     const id = operation.id;
+    const failure = Option.getOrUndefined(failureOf(operation));
     const failAbandon = (reason: string) =>
       transition(id, { _tag: "Blocked" }, (now) =>
         Journal.setOperationState(
@@ -72,7 +73,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
           now,
         ),
       );
-    for (const step of operation.steps) {
+    for (const step of work.stop) {
       const stopped = yield* Effect.result(stopStepWorker(id, step, false));
       if (Result.isFailure(stopped)) {
         yield* failAbandon(`abandon could not stop worker: ${stopped.failure.message}`);
@@ -83,30 +84,21 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
         return;
       }
     }
-    const needsCleanup = Arr.filter(
-      operation.steps,
-      (step) =>
-        step.writers.length > 0 ||
-        step.state === "needs_attention" ||
-        step.state === "running" ||
-        step.state === "cancelled" ||
-        step.state === "failed",
-    );
-    const toCancel = Arr.filter(
-      needsCleanup,
-      (step) => step.state === "needs_attention" || step.state === "running",
-    );
-    if (toCancel.length > 0) {
+    if (work.cancel.length > 0) {
       // Point of no return: mark active steps cancelled before cleanup discards anything, so a
       // crash or cleanup failure can never allow a retry after its inputs are gone.
       yield* transition(id, { _tag: "WorkersStopped" }, (now) =>
-        Effect.forEach(toCancel, (step) => Journal.setStepState(id, step.idx, "cancelled", now), {
-          concurrency: 1,
-          discard: true,
-        }),
+        Effect.forEach(
+          work.cancel,
+          (step) => Journal.setStepState(id, step.idx, "cancelled", now),
+          {
+            concurrency: 1,
+            discard: true,
+          },
+        ),
       );
     }
-    for (const step of needsCleanup) {
+    for (const step of work.clean) {
       const cleaned = yield* cleanup(id, step.idx, "abandon");
       if (!cleaned) {
         yield* failAbandon(`abandon cleanup failed for step ${step.tag}`);
@@ -145,28 +137,30 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
       const found = yield* readDb.read(Journal.readOperation(operationId));
       if (Option.isNone(found)) return;
       const operation = found.value;
-      if (endingOf(operation)) {
-        return yield* abandon(operation, Option.getOrUndefined(failureOf(operation)));
+      const action = next(operation, verified);
+      switch (action._tag) {
+        case "Wait":
+          return;
+        case "Unwind":
+          return yield* abandon(operation, action);
+        case "Verify":
+          yield* reverify(operation);
+          verified = true;
+          continue;
+        case "RunStep":
+          verified = yield* runStep(operationId, action.step);
+          continue;
+        case "Complete":
+          yield* transition(
+            operationId,
+            (current) => ({
+              _tag: "Completed",
+              verified: Option.isNone(Journal.currentStep(current)),
+            }),
+            (now) => stateDone(operationId, now),
+          );
+          return;
       }
-      if (operation.state !== "running") return;
-      if (!verified) {
-        verified = true;
-        yield* reverify(operation);
-        continue;
-      }
-      const step = Journal.currentStep(operation);
-      if (Option.isNone(step)) {
-        yield* transition(
-          operationId,
-          (current) => ({
-            _tag: "Completed",
-            verified: Option.isNone(Journal.currentStep(current)),
-          }),
-          (now) => stateDone(operationId, now),
-        );
-        return;
-      }
-      verified = yield* runStep(operationId, step.value);
     }
   });
 
