@@ -50,7 +50,7 @@ SOFTWARE.
 ## Simple Icons
 
 `src/org/BrandIcon.ts` and `src/ui/recipeBrands.ts` carry the marks of Cloudflare, Discord, Git, GitHub, GitLab, Codeberg, Docker, the
-Open Containers Initiative, MinIO, Backblaze, MariaDB and Uptime Kuma as drawn by Simple Icons 16.41.0
+Open Containers Initiative, MinIO, Backblaze, Caddy, MariaDB and Uptime Kuma as drawn by Simple Icons 16.41.0
 (https://simpleicons.org, https://github.com/simple-icons/simple-icons), released under CC0 1.0
 Universal. The Git logo is by Jason Long, licensed under CC BY 3.0
 (https://creativecommons.org/licenses/by/3.0/). The marks are trademarks of their owners and name
@@ -74,6 +74,19 @@ are not under this repository's licence but under PaperMC's own terms
 (https://docs.papermc.io/misc/assets), which allow showing them for Paper and Velocity in server
 selectors and the like, but not altered, and Paper's not sold as part of another product without
 permission. Keep the files as they are.
+
+## Grafana, Loki and RustFS logos
+
+These files are unmodified. They name the software a recipe runs, imply no endorsement, and are
+trademarks of their owners:
+
+- `src/recipes/marks/grafana.svg` and `src/recipes/marks/loki.svg` are `public/img/grafana_icon.svg`
+  and `public/app/features/loki-helpers/loki_icon.svg` of Grafana
+  (https://github.com/grafana/grafana), under AGPL-3.0
+  (https://www.gnu.org/licenses/agpl-3.0.html). Both are trademarks of Grafana Labs.
+- `src/recipes/marks/rustfs.svg` is `assets/logo-symbol.svg` of the RustFS console
+  (https://github.com/rustfs/console), under Apache-2.0
+  (https://www.apache.org/licenses/LICENSE-2.0). RustFS is a trademark of its owner.
 
 ## Game icons
 

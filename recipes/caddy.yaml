@@ -1,0 +1,53 @@
+# Caddy behind Alloco's gateway, which holds the certificates: Caddy itself speaks plain HTTP on 8080.
+# The first install writes a Caddyfile and a first page. After that both are the owner's, kept through
+# updates and reinstalls. --watch applies a saved Caddyfile at once, and keeps the one before when the
+# new one has a mistake.
+slug: caddy
+name: Caddy
+icon: caddy
+description: Serve a website or route requests to your other servers with Caddy.
+notes: |
+  Upload your site to /srv/www.
+  Edit /srv/Caddyfile to change how Caddy answers. It applies when you save, and mistakes show in the console.
+  Alloco takes care of HTTPS. Keep your sites on :8080 and add domains in the Network tab.
+kind: app
+runtime:
+  image: caddy:2-alpine
+  user: { uid: 1000, gid: 1000 }
+  cmd: [ caddy, run, --config, /srv/Caddyfile, --watch ]
+  env: { XDG_DATA_HOME: /srv/.data, XDG_CONFIG_HOME: /srv/.config }
+limits: { cpuMillis: 500, memoryMiB: 256 }
+ports:
+  - { name: web, containerPort: 8080, exposure: http }
+volumes:
+  - { name: site, target: /srv, sizeGiB: 2 }
+readiness: { type: tcp, port: 8080, timeoutSeconds: 300 }
+install:
+  - name: Write a Caddyfile and a first page, once
+    shell:
+      script: |
+        if [ -e Caddyfile ]; then
+          echo "Caddyfile is kept as it is"
+        else
+          cat > Caddyfile.new <<'END'
+        {
+        	admin off
+        	persist_config off
+        	auto_https off
+        	servers {
+        		trusted_proxies static private_ranges
+        	}
+        }
+
+        :8080 {
+        	root /srv/www
+        	encode
+        	file_server
+        }
+        END
+          mv Caddyfile.new Caddyfile
+        fi
+        if [ ! -e www ]; then
+          mkdir www
+          echo '<!doctype html><title>Caddy</title><p>It works. Put your site in /srv/www.</p>' > www/index.html
+        fi

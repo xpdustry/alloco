@@ -18,11 +18,15 @@ const slugsOf = (recipes: ReadonlyArray<{ readonly slug: string }>) =>
 
 /** Every recipe in `recipes/`, by slug. */
 const SHIPPED = [
+  "caddy",
+  "grafana",
+  "loki",
   "mariadb",
   "mindustry",
   "palworld",
   "paper",
   "postgresql",
+  "rustfs",
   "satisfactory",
   "terraria",
   "uptime-kuma",
@@ -149,7 +153,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
           yaml: recipe.latestRevision.yaml,
         }));
         const fresh = yield* Effect.forEach(
-          ["mariadb", "palworld", "satisfactory", "terraria", "uptime-kuma", "valkey", "velocity"],
+          SHIPPED.filter((slug) => !["mindustry", "paper", "postgresql"].includes(slug)),
           (slug) =>
             Effect.map(shipped(`${slug}.yaml`), (yaml) => ({
               slug,

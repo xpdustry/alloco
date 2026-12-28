@@ -414,24 +414,21 @@ export class CheckRecipeYaml extends Command.Service<CheckRecipeYaml>()("panel/C
 
 const SECRET_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 
-export class GenerateSecrets extends Command.Service<GenerateSecrets>()("panel/GenerateSecrets", {
-  args: { count: Schema.Finite, length: Schema.Finite },
-  success: Schema.Array(Schema.Redacted(Schema.String)),
+export class GenerateSecret extends Command.Service<GenerateSecret>()("panel/GenerateSecret", {
+  args: {},
+  success: Schema.Redacted(Schema.String),
   error: Schema.Never,
 }) {
-  static readonly layer = GenerateSecrets.toLayer(
+  static readonly layer = GenerateSecret.toLayer(
     Effect.map(SecureRandom.SecureRandom, ({ randomBytes }) => {
       const letter = randomBytes(1).pipe(
         Effect.map(([byte = 255]) => byte),
         Effect.repeat({ until: (byte) => byte < SECRET_LETTERS.length * 4 }),
         Effect.map((byte) => SECRET_LETTERS.charAt(byte % SECRET_LETTERS.length)),
       );
-      return ({ count, length }) =>
-        Effect.replicateEffect(
-          Effect.map(Effect.replicateEffect(letter, length), (letters) =>
-            Redacted.make(letters.join("")),
-          ),
-          count,
+      return () =>
+        Effect.map(Effect.replicateEffect(letter, 24), (letters) =>
+          Redacted.make(letters.join("")),
         );
     }),
   ).pipe(Layer.provide(SecureRandom.layerWebCrypto));
@@ -467,7 +464,7 @@ const Commands = Layer.mergeAll(
   DeleteRecipe.layerLasting,
   SetRecipePolicy.layerLasting,
   CheckRecipeYaml.layer,
-  GenerateSecrets.layer,
+  GenerateSecret.layer,
   OpenPath.layer,
   AskToLeave.layer,
 );

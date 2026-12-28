@@ -14,7 +14,7 @@ import { paths, ServerOrigin } from "../navigation/routes.ts";
 import { EMPTY_SERVER } from "./createServerDraft.ts";
 import { CreateServerMessage, CreateServerScreenNoDeps } from "./CreateServerScreen.ts";
 import { KeepServerDraft, ReadServerDraft } from "./keptServerDraft.ts";
-import { CreateServer, GenerateSecrets } from "./projectsRecipesApi.ts";
+import { CreateServer } from "./projectsRecipesApi.ts";
 import { orgChecks, projectChecks } from "./serverWizard.ts";
 
 const cursor = "boot:1";
@@ -163,20 +163,19 @@ describe("CreateServerScreen", () => {
     }),
   );
 
-  it.effect("keeps an app's settings when the same app is picked again", () =>
+  it.effect("keeps a custom image's settings when it is picked again", () =>
     Effect.gen(function* () {
       const story = yield* wizard;
-      const pick = CreateServerMessage.PickedPreset({ presetId: "grafana" });
+      const pick = CreateServerMessage.PickedImage();
       story
         .send(pick)
-        .resolve(GenerateSecrets, [Redacted.make("generated")])
         .resolve(KeepServerDraft, kept)
-        .send(CreateServerMessage.Edited({ patch: { name: "charts" } }))
+        .send(CreateServerMessage.Edited({ patch: { name: "charts", image: "grafana/grafana" } }))
         .resolve(KeepServerDraft, kept)
         .send(CreateServerMessage.ClickedBack())
         .send(pick)
         .resolve(KeepServerDraft, kept);
-      assert.deepInclude(story.model.draft, { name: "charts", presetId: "grafana" });
+      assert.deepInclude(story.model.draft, { name: "charts", image: "grafana/grafana" });
     }),
   );
 

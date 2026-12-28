@@ -7,7 +7,6 @@ import * as Struct from "effect/Struct";
 
 import { type RecipeFacts, recipeValueProblem } from "../recipes/recipeFacts.ts";
 import { scratchPathsOf, scratchProblems, userIn } from "../unit-sections/unitProcessDraft.ts";
-import { APP_PRESETS, type AppPreset } from "./appPresets.ts";
 import { sourceName } from "./buildSourceView.ts";
 import {
   nextRowId,
@@ -18,7 +17,7 @@ import {
   publishPorts,
 } from "./serverPortDraft.ts";
 
-const ServerSource = Schema.Literals(["recipe", "preset", "image", "build"]);
+const ServerSource = Schema.Literals(["recipe", "image", "build"]);
 type ServerSource = typeof ServerSource.Type;
 
 const MountDraft = Schema.Struct({
@@ -44,7 +43,6 @@ export const ServerDraft = Schema.Struct({
   source: ServerSource,
   recipeId: Schema.NullOr(Ids.RecipeId),
   recipeRevisionId: Schema.NullOr(Ids.RecipeRevisionId),
-  presetId: Schema.NullOr(Schema.String),
   buildId: Schema.NullOr(Ids.BuildId),
   name: Schema.String,
   suggestedName: Schema.String,
@@ -78,7 +76,6 @@ export const EMPTY_SERVER: ServerDraft = {
   source: "image",
   recipeId: null,
   recipeRevisionId: null,
-  presetId: null,
   buildId: null,
   name: "",
   suggestedName: "",
@@ -117,7 +114,7 @@ const switchSource = (
   suggestedName: string,
 ): ServerDraft => {
   const typed = draft.name.trim() !== "" && draft.name !== draft.suggestedName;
-  const supplied = draft.source === "preset" || draft.source === "recipe";
+  const supplied = draft.source === "recipe";
   return {
     ...EMPTY_SERVER,
     source,
@@ -125,7 +122,7 @@ const switchSource = (
     suggestedName,
     cores: supplied ? EMPTY_SERVER.cores : draft.cores,
     memoryGiB: supplied ? EMPTY_SERVER.memoryGiB : draft.memoryGiB,
-    processes: draft.source === "recipe" ? EMPTY_SERVER.processes : draft.processes,
+    processes: supplied ? EMPTY_SERVER.processes : draft.processes,
     startsAfter: draft.startsAfter,
     start: draft.start,
     customize: draft.customize,
@@ -211,35 +208,6 @@ export const withRecipe = (
         ),
         ports: recipePorts(facts, room),
       };
-
-export const withPreset = (
-  draft: ServerDraft,
-  preset: AppPreset,
-  secrets: ReadonlyArray<Redacted.Redacted<string>>,
-): ServerDraft => {
-  const unused = [...secrets];
-  return {
-    ...switchSource(draft, "preset", preset.serverName),
-    presetId: preset.id,
-    image: preset.image,
-    cores: preset.cores,
-    memoryGiB: preset.memoryGiB,
-    mounts: [createdMount(1, preset.dataPath, "data", preset.dataSizeGiB)],
-    ports: preset.httpPorts.map((port, index) => ({
-      id: index + 1,
-      container: `${port}`,
-      protocol: "tcp",
-      exposure: "http",
-      host: "",
-    })),
-    variables: preset.variables.map(({ key, value, generated }, index) => ({
-      id: index + 1,
-      key,
-      value: (generated === true ? unused.shift() : undefined) ?? Redacted.make(value),
-      secret: generated === true,
-    })),
-  };
-};
 
 export const withBuild = (
   draft: ServerDraft,
@@ -333,9 +301,6 @@ const sourceProblem = (draft: ServerDraft, context: ServerContext) => {
           !context.offeredRevisions.some((id) => id === draft.recipeRevisionId))
         ? "Select a recipe."
         : null;
-    case "preset":
-      if (context.recipesOnly) return "Select a recipe.";
-      return presetOf(draft.presetId) === undefined ? "Select an app preset." : null;
     case "build":
       if (context.recipesOnly) return "Select a recipe.";
       if (draft.buildId === null) return "Select a build to deploy.";
@@ -367,7 +332,7 @@ const isProcessInput = Schema.is(Schema.toType(Catalog.ProcessInput));
 export const basicsProblems = (draft: ServerDraft) => {
   const custom = draft.source !== "recipe";
   const named = draft.name.trim();
-  const imaged = draft.source === "image" || draft.source === "preset";
+  const imaged = draft.source === "image";
   const image = draft.image.trim();
   return {
     image: !imaged
@@ -622,8 +587,6 @@ export const volumeOwnerWarning = (
   (volume.ownerUid === owner.uid && volume.ownerGid === owner.gid)
     ? null
     : `This volume is owned by ${volume.ownerUid}:${volume.ownerGid}, while the server runs as ${owner.uid}:${owner.gid}. Mounting it will be rejected.`;
-
-export const presetOf = (id: string | null) => APP_PRESETS.find((preset) => preset.id === id);
 
 /** What a tab keeps of a draft: everything but its secrets. */
 export const KeptServer = ServerDraft.mapFields((fields) => ({

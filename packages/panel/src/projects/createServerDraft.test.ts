@@ -6,7 +6,6 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import type { RecipeFacts } from "../recipes/recipeFacts.ts";
-import { APP_PRESETS } from "./appPresets.ts";
 import {
   addMount,
   addPort,
@@ -31,7 +30,6 @@ import {
   volumeOwnerWarning,
   withBuild,
   withImage,
-  withPreset,
   withRecipe,
 } from "./createServerDraft.ts";
 
@@ -323,30 +321,6 @@ describe("changing the source", () => {
     });
     assert.strictEqual(withImage(typed), typed);
   });
-
-  it("gives each generated secret of a preset its own value", () => {
-    const preset = APP_PRESETS.find(({ id }) => id === "rustfs");
-    assert.isDefined(preset);
-    const draft = withPreset(EMPTY_SERVER, preset, [Redacted.make("generated")]);
-    assert.deepStrictEqual(
-      draft.variables.map(({ id, key, value, secret }) => [id, key, Redacted.value(value), secret]),
-      [
-        [1, "RUSTFS_ACCESS_KEY", "rustfsadmin", false],
-        [2, "RUSTFS_SECRET_KEY", "generated", true],
-        [3, "RUSTFS_CONSOLE_ENABLE", "true", false],
-        [4, "RUSTFS_OBS_LOG_DIRECTORY", "", false],
-      ],
-    );
-    assert.deepStrictEqual(created(draft).ports, [
-      { containerPort: 9000, protocol: "tcp", http: true },
-      { containerPort: 9001, protocol: "tcp", http: true },
-    ]);
-    assert.deepStrictEqual(created(draft).mounts, [
-      { create: { name: "rustfs_data", capBytes: 20 * Bytes.GiB }, target: "/data" },
-    ]);
-    const missing = withPreset(EMPTY_SERVER, preset, []);
-    assert.strictEqual(refusal(missing), "Enter a value for the secret RUSTFS_SECRET_KEY.");
-  });
 });
 
 describe("the source step", () => {
@@ -355,8 +329,7 @@ describe("the source step", () => {
 
   it("holds an organisation to recipes when its policy says so", () => {
     const build = imageDraft({ source: "build", buildId: BUILD });
-    const preset = imageDraft({ source: "preset", presetId: "grafana" });
-    for (const draft of [imageDraft(), build, preset]) {
+    for (const draft of [imageDraft(), build]) {
       assert.isNull(problem(draft));
       assert.strictEqual(problem(draft, { recipesOnly: true }), "Select a recipe.");
     }
@@ -370,9 +343,7 @@ describe("the source step", () => {
     assert.strictEqual(problem(recipeDraft({ recipeRevisionId: null })), "Select a recipe.");
   });
 
-  it("needs a known preset and a build that still exists", () => {
-    const preset = imageDraft({ source: "preset", presetId: "gone" });
-    assert.strictEqual(problem(preset), "Select an app preset.");
+  it("needs a build that still exists", () => {
     const build = imageDraft({ source: "build" });
     assert.strictEqual(problem(build), "Select a build to deploy.");
     const picked = { ...build, buildId: BUILD };
@@ -424,10 +395,6 @@ describe("the basics step", () => {
     });
     assert.strictEqual(
       basicsProblems(imageDraft({ image: " " })).image,
-      "Enter a container image.",
-    );
-    assert.strictEqual(
-      basicsProblems(imageDraft({ source: "preset", image: "" })).image,
       "Enter a container image.",
     );
   });

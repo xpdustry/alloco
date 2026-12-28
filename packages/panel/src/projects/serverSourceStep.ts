@@ -16,21 +16,14 @@ import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { Hint } from "../ui/Hint.ts";
-import { Icon, type IconName, Spinner } from "../ui/Icons.ts";
+import { Icon, Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import type { Problem } from "../ui/problem.ts";
 import { RecipeTile } from "../ui/recipeIcons.ts";
 import { formatRelative } from "../ui/RelativeTime.ts";
-import { APP_PRESETS, type AppPreset } from "./appPresets.ts";
 import { BUILD_STATES, shortCommit, sourceName } from "./buildSourceView.ts";
 import { isActiveBuild, isDeployableBuild } from "./buildStates.ts";
 import type { ServerDraft } from "./createServerDraft.ts";
-
-const TILES: Readonly<Record<AppPreset["tone"] | "build", readonly [IconName, string]>> = {
-  web: ["globe", "bg-tone-web/12 text-tone-web"],
-  service: ["layers", "bg-tone-service/12 text-tone-service"],
-  build: ["git", "bg-muted text-muted-foreground"],
-};
 
 const MANY_BUILDS = 8;
 const FIRST_BUILDS = 6;
@@ -69,7 +62,6 @@ export interface SourceOptions<M> {
   readonly on: {
     readonly search: (search: string) => M;
     readonly recipe: (recipeId: Ids.RecipeId) => M;
-    readonly preset: (presetId: string) => M;
     readonly build: (build: Builds.Build) => M;
     readonly image: M;
     readonly git: M;
@@ -98,13 +90,12 @@ const Choice = <
     readonly tile: T;
     readonly detail: D;
     readonly badge?: B;
-    readonly compact?: boolean;
     readonly picked: boolean;
     readonly disabled?: boolean;
     readonly onPick: M;
   },
 ) => {
-  const { compact = false, picked } = options;
+  const { picked } = options;
   return Hint(h, {
     key: options.key,
     props: {
@@ -132,24 +123,13 @@ const Choice = <
                 h.span.class("contents").children(options.badge ?? []),
               ),
             h.span
-              .class(
-                "block truncate font-mono text-xs text-muted-foreground",
-                compact && "@[17rem]/form:@max-sm/form:sr-only",
-              )
+              .class("block truncate font-mono text-xs text-muted-foreground")
               .children(options.detail),
           ),
-        picked && !compact ? Icon(h, "check", "size-4 shrink-0 text-brand") : null,
+        picked ? Icon(h, "check", "size-4 shrink-0 text-brand") : null,
       ],
     },
   });
-};
-
-const Tile = <M>(h: Html.H<M>, tone: keyof typeof TILES, picked: boolean) => {
-  const [icon, look] = TILES[tone];
-  return h.span
-    .class("flex size-7 shrink-0 items-center justify-center rounded-md", look)
-    .attr("aria-hidden", "true")
-    .children(picked ? Icon(h, "check", "size-4 text-brand") : Icon(h, icon, "size-4"));
 };
 
 const Group = <M, const C extends View.Children<M>, const A extends View.Children<M> = []>(
@@ -157,7 +137,6 @@ const Group = <M, const C extends View.Children<M>, const A extends View.Childre
   options: {
     readonly title: string;
     readonly aside?: A;
-    readonly compact?: boolean;
     readonly children: C;
   },
 ) =>
@@ -173,10 +152,7 @@ const Group = <M, const C extends View.Children<M>, const A extends View.Childre
           h.span.class("contents text-xs text-muted-foreground").children(options.aside ?? []),
         ),
       h.div
-        .class(
-          "-mx-2 grid gap-x-3 gap-y-0.5 @sm/form:grid-cols-2 @3xl/form:grid-cols-3",
-          options.compact === true && "@[17rem]/form:@max-sm/form:grid-cols-2",
-        )
+        .class("-mx-2 grid gap-x-3 gap-y-0.5 @sm/form:grid-cols-2 @3xl/form:grid-cols-3")
         .attrs({ role: "group", "aria-label": options.title })
         .children(options.children),
     );
@@ -280,7 +256,14 @@ const BuildGroup = <M>(
               key: `build-${build.id}`,
               title: sourceName(build.repository),
               about: `${build.ref}${build.commit === null ? "" : ` ${shortCommit(build.commit)}`}`,
-              tile: [Tile(h, "build", false)],
+              tile: [
+                h.span
+                  .class(
+                    "flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground",
+                  )
+                  .attr("aria-hidden", "true")
+                  .children(Icon(h, "git", "size-4")),
+              ],
               detail: [
                 h.span
                   .class("flex min-w-0 gap-2")
@@ -358,7 +341,7 @@ const Toolbar = <M>(
 };
 
 export const ServerSourceStep = <M>(h: Html.H<M>, options: SourceOptions<M>) => {
-  const { custom, draft, search, on } = options;
+  const { custom, search, on } = options;
   if (options.recipes?.length === 0 && custom.state === "denied") {
     return EmptyState(h, {
       icon: "file",
@@ -379,11 +362,6 @@ export const ServerSourceStep = <M>(h: Html.H<M>, options: SourceOptions<M>) => 
   const isApp = (recipe: Catalog.Recipe) => revisionFacts(recipe.latestRevision)?.kind === "app";
   const games = recipes.filter((recipe) => !isApp(recipe));
   const apps = recipes.filter(isApp);
-  const presets = custom.allowed
-    ? APP_PRESETS.filter(({ title, description, image }) =>
-        matches(search, title, description, image),
-      )
-    : [];
   const builds = options.builds.filter(
     (build) =>
       (isDeployableBuild(build) || isActiveBuild(build.state)) &&
@@ -393,7 +371,7 @@ export const ServerSourceStep = <M>(h: Html.H<M>, options: SourceOptions<M>) => 
   const git =
     custom.allowed && options.createBuild.allowed && matches(search, "Git repository", "New build");
   const olderToSearch = searching && custom.allowed && options.older.more;
-  const found = image || git || [presets, games, apps, builds].some((group) => group.length > 0);
+  const found = image || git || [games, apps, builds].some((group) => group.length > 0);
   return h.div.class("flex flex-col gap-5").children(
     Toolbar(h, options, { image, git }),
     h.div
@@ -422,25 +400,6 @@ export const ServerSourceStep = <M>(h: Html.H<M>, options: SourceOptions<M>) => 
         : "Checking available ports…",
     ),
     RecipeGroup(h, options, "App recipes", apps, null),
-    presets.length === 0
-      ? null
-      : Group(h, {
-          title: "Apps and services",
-          compact: true,
-          children: presets.map((preset) => {
-            const picked = draft.source === "preset" && draft.presetId === preset.id;
-            return Choice(h, {
-              key: `preset-${preset.id}`,
-              title: preset.title,
-              about: preset.image,
-              tile: [Tile(h, preset.tone, picked)],
-              detail: [preset.image],
-              compact: true,
-              picked,
-              onPick: on.preset(preset.id),
-            });
-          }),
-        }),
     builds.length > 0 || olderToSearch ? BuildGroup(h, options, builds) : null,
     options.loading ? Spinner(h, "text-muted-foreground").key("loading") : null,
     searching && !found && !olderToSearch && !options.loading

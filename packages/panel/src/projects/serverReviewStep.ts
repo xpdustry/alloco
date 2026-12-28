@@ -7,7 +7,7 @@ import { BudgetPreview } from "../org/BudgetPreview.ts";
 import type { RecipeFacts, RecipeVariable } from "../recipes/recipeFacts.ts";
 import { cn } from "../ui/cn.ts";
 import { buildLabel } from "./buildSourceView.ts";
-import { isQuick, newVolumeNames, presetOf, type ServerDraft } from "./createServerDraft.ts";
+import { isQuick, newVolumeNames, type ServerDraft } from "./createServerDraft.ts";
 import { CustomizeButton, type EditServerDraft } from "./serverBasicsStep.ts";
 import { type PortAccess, PortReach } from "./serverNetworkStep.ts";
 import { portSummary } from "./serverPortDraft.ts";
@@ -44,14 +44,6 @@ const sourceRow = (
       );
     case "build":
       return row("Git build", build === null ? (draft.buildId ?? "") : buildLabel(build), true);
-    case "preset": {
-      const preset = presetOf(draft.presetId);
-      return row(
-        "Image",
-        `${draft.image.trim()}${preset === undefined ? "" : ` (${preset.title} preset)`}`,
-        true,
-      );
-    }
     case "image":
       return row("Image", draft.image.trim(), true);
   }

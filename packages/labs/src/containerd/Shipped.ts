@@ -1,5 +1,4 @@
 import { Catalog, type Ids, Runtime } from "@alloco/contract";
-import type { Recipe } from "@alloco/contract/recipe-format";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { as, jsonText } from "@alloco/server/api/TestHttp.ts";
@@ -175,23 +174,27 @@ export const stoppedRun = Effect.fn("Shipped.stoppedRun")(function* (
   return { logs, state };
 });
 
-/** Logs what the server takes: its memory now, and the size of what it keeps under `target`. */
+/** Distroless images such as Loki have no du, so ask the node for volume usage. */
 const measured = Effect.fn("Shipped.measured")(function* (
-  recipe: Recipe,
-  unitId: Ids.UnitId,
+  scene: Scene,
+  unit: Catalog.Unit,
   installedMs: number,
 ) {
-  const container = yield* Lab.serverOf(unitId);
+  const container = yield* Lab.serverOf(unit.id);
   const { memoryBytes } = yield* Effect.flatMap(Engine, (engine) => engine.stats(container));
   const memory = `${Math.round(memoryBytes / 1024 / 1024)} MiB`;
   const disk = yield* Effect.forEach(
-    recipe.volumes,
-    (volume) => Lab.exec(container, ["du", "-sh", volume.target]),
+    unit.config?.mounts ?? [],
+    ({ volumeId, target }) =>
+      scene.send(`/v1/volumes/${volumeId}/usage`, { cookie: scene.cookie }).pipe(
+        Effect.flatMap((sent) => as(Runtime.VolumeUsageSnapshot)(sent.json)),
+        Effect.map(({ usage }) => `${usage.bytesUsed} bytes at ${target}`),
+      ),
     { concurrency: 1 },
   );
   // Printed, not logged: the lab shows only warnings from its loggers.
   yield* Console.log(
-    `recipe: ${recipe.slug} ready ${Math.round(installedMs / 1000)} s after its creation, memory ${memory}, disk ${Arr.join(disk, ", ")}`,
+    `recipe: ${unit.name} ready ${Math.round(installedMs / 1000)} s after its creation, memory ${memory}, disk ${Arr.join(disk, ", ")}`,
   );
 });
 
@@ -367,7 +370,7 @@ export const madeFrom = Effect.fn("Shipped.madeFrom")(function* (
     start: true,
   });
   yield* ready(scene, unit.id, options.within);
-  yield* measured(recipe, unit.id, (yield* Clock.currentTimeMillis) - startedAt);
+  yield* measured(scene, unit, (yield* Clock.currentTimeMillis) - startedAt);
   const [mount] = unit.config?.mounts ?? [];
   if (mount === undefined) return yield* Effect.die(`${slug} mounts no volume`);
   const made: Made = { unit, scene, volumeId: mount.volumeId };

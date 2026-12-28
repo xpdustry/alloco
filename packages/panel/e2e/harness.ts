@@ -53,13 +53,13 @@ const buildNode = async ({ api, url, call, state }: Session) => {
   const [{ units }, { volumes }, { recipes }] = await Promise.all([
     call<{ readonly units: ReadonlyArray<Named> }>("GET", `/v1/projects/${project.id}/units`),
     call<{ readonly volumes: ReadonlyArray<Named> }>("GET", `/v1/projects/${project.id}/volumes`),
-    call<{ readonly recipes: ReadonlyArray<{ readonly id: string }> }>("GET", "/v1/recipes"),
+    call<{ readonly recipes: ReadonlyArray<Named> }>("GET", "/v1/recipes"),
   ]);
   const server = pick(units, () => true, "server");
   const paper = pick(units, (each) => each.name === "paper", "paper server");
   const map = pick(units, (each) => each.name === "map", "map server");
   const world = pick(volumes, (each) => each.name === "world", "world volume");
-  const recipe = pick(recipes, () => true, "recipe");
+  const recipe = pick(recipes, (each) => each.name === "Paper", "Paper recipe");
 
   const wait = async (operationId: string) => {
     await expect

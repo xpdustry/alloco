@@ -1815,7 +1815,7 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
   }
 });
 
-test("reviews a Grafana preset, resets the new server form, and selects startup dependencies", async ({
+test("reviews the Grafana recipe, resets the new server form, and selects startup dependencies", async ({
   page,
   node,
 }) => {
@@ -1827,24 +1827,34 @@ test("reviews a Grafana preset, resets the new server form, and selects startup 
   await expect(main.getByText("No matching sources")).toBeVisible();
   await expect(next).toHaveCount(0);
   await filter.fill("grafana/grafana");
-  await main.getByRole("button", { name: /^Grafana/u }).press("Enter");
+  const grafana = main.getByRole("button", { name: /^Grafana/u });
+  await expect(grafana).toBeEnabled();
+  await grafana.press("Enter");
   await expect(main.getByRole("heading", { name: "Basics", level: 2 })).toBeFocused();
-  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("grafana");
+  await main.getByLabel("Name", { exact: true }).fill("grafana");
+  await expect(main.getByText(/Leave blank to generate a secret/u)).toBeVisible();
   await next.click();
+  await main.getByRole("button", { name: "Customize resources & network" }).click();
   await expect(main.getByLabel("Volume name", { exact: true })).toHaveValue("grafana_data");
   await next.click();
-  const password = main.getByLabel("Value of GF_SECURITY_ADMIN_PASSWORD", { exact: true });
-  const generated = await password.inputValue();
-  expect(generated).not.toBe("");
-  await expect(password).toHaveAttribute("type", "password");
   const variables = main.getByRole("list", { name: "Environment variables" });
+  for (const key of ["USER", "TOKEN"]) {
+    await main.getByRole("button", { name: "Add variable" }).click();
+    await variables.getByLabel("Name", { exact: true }).last().fill(key);
+  }
+  await variables.getByRole("checkbox", { name: "Secret" }).last().click();
+  await variables.getByRole("button", { name: "Generate a value for TOKEN" }).click();
+  const password = main.getByLabel("Value of TOKEN", { exact: true });
+  await expect(password).not.toHaveValue("");
+  const generated = await password.inputValue();
+  await expect(password).toHaveAttribute("type", "password");
   await variables.getByRole("checkbox", { name: "Secret" }).first().click();
-  await variables.getByRole("button", { name: "Show GF_SECURITY_ADMIN_USER" }).click();
-  await variables.getByRole("button", { name: "Remove variable GF_SECURITY_ADMIN_USER" }).click();
+  await variables.getByRole("button", { name: "Show USER" }).click();
+  await variables.getByRole("button", { name: "Remove variable USER" }).click();
   await expect(password).toHaveAttribute("type", "password");
   await next.click();
   await expect(main.getByRole("heading", { name: "Review" })).toBeFocused();
-  await expect(main.getByText("GF_SECURITY_ADMIN_PASSWORD=(secret)")).toBeVisible();
+  await expect(main.getByText("TOKEN=(secret)")).toBeVisible();
   await expect(main).not.toContainText(generated);
   const reset = main.getByRole("button", { name: "Reset form" });
   await reset.click();
@@ -1860,11 +1870,12 @@ test("reviews a Grafana preset, resets the new server form, and selects startup 
 
   await main.getByRole("button", { name: "Back", exact: true }).click();
   await main
-    .getByRole("button", { name: /^Nginx/iu })
+    .getByRole("button", { name: /^Caddy/iu })
     .first()
     .click();
   await main.getByLabel("Name", { exact: true }).fill("startup-test");
   await next.click();
+  await main.getByRole("button", { name: "Customize resources & network" }).click();
   await next.click();
   const pick = page.getByRole("button", { name: "Choose servers to wait for" });
   await pick.click();
@@ -2611,8 +2622,8 @@ test("rechecks a saved Git build before opening the new server form", async ({ p
   ready.resolve();
   await expect(unavailable).toBeVisible();
   await main.getByRole("button", { name: /^Grafana/u }).click();
-  await expect(main.getByText("Step 2 of 5")).toBeVisible();
-  await expect(name).toHaveValue("grafana");
+  await expect(main.getByText("Step 2 of 3")).toBeVisible();
+  await expect(name).toHaveValue("");
 });
 
 test("checks a saved draft's build by its own ID, and tells a refusal from a failure", async ({
