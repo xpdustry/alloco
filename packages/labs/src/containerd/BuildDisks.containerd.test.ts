@@ -13,7 +13,7 @@
 import { Gateway, type Ids } from "@alloco/contract";
 import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
 import { as } from "@alloco/server/api/TestHttp.ts";
-import { Builds } from "@alloco/server/builds/BuildService.ts";
+import { Builds } from "@alloco/server/builds/Builds.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import { ReadSql } from "@alloco/server/store/ReadSql.ts";

@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 
-import { ALLOWED, type Gate } from "../account/shared/accessGates.ts";
+import { ALLOWED, type Gate } from "../api/accessGates.ts";
 import { FileTextEditor } from "../files/FileTextEditor.ts";
 import { CheckRecipeYaml } from "../projects/projectsRecipesApi.ts";
 import { Button } from "../ui/Button.ts";

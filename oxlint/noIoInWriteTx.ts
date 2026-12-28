@@ -10,7 +10,7 @@ const FENCED = new Set([
   "HostPorts",
   "ProjectNetworks",
   "Caddy",
-  "Cloudflare",
+  "CloudflareIps",
   "CloudflareDns",
   "BackupStore",
   "Discord",

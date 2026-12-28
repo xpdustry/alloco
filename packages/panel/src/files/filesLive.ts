@@ -1,13 +1,12 @@
 import * as Layer from "effect/Layer";
 
+import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
 import { UpdatePin } from "../account/accountCommands.ts";
-import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
 import { ServerClient } from "../api/ServerApi.ts";
 import { GetVolumeUsage, ListVolumes } from "../api/sharedQueries.ts";
 import { AskToLeave, LookAt } from "../navigation/Navigation.ts";
-import { UnitManagedFilesApiLive } from "../unit-sections/unitManagedFilesApi.ts";
-import { UnitSectionsClient } from "../unit-sections/unitSectionsApi.ts";
-import { ListProjectVariables, ListUnitVariables } from "../unit-sections/unitVariablesApi.ts";
+import { UnitSectionsClient } from "../server/settings/unitSectionsApi.ts";
+import { ListProjectVariables, ListUnitVariables } from "../variables/unitVariablesApi.ts";
 import {
   CancelTransfer,
   CompressFiles,
@@ -32,6 +31,7 @@ import {
 } from "./filesApi.ts";
 import { FilesClient } from "./filesHttpClient.ts";
 import { UploadsLive } from "./fileUploads.ts";
+import { UnitManagedFilesApiLive } from "./unitManagedFilesApi.ts";
 
 const Reads = Layer.mergeAll(
   ListFileRoots.layer,

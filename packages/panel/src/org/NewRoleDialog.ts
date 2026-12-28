@@ -1,17 +1,16 @@
 import { Access, Ids, Permissions } from "@alloco/contract";
 import * as Equal from "effect/Equal";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { CreateRole } from "../account/shared/accessCommands.ts";
-import { Gate } from "../account/shared/accessGates.ts";
-import { catalogOfHome, homeScope, listedIn } from "../account/shared/accessRoles.ts";
-import { AccessHome, AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
-import { PermissionOutline } from "../account/shared/PermissionOutline.ts";
+import { CreateRole } from "../access/accessCommands.ts";
+import { catalogOfHome, homeScope, listedIn } from "../access/accessRoles.ts";
+import { AccessHome } from "../access/accountOrgNodeApi.ts";
+import { PermissionOutline } from "../access/PermissionOutline.ts";
+import { Gate } from "../api/accessGates.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
@@ -40,7 +39,7 @@ const Message = NewRoleMessage;
 
 const NewRoleEvents = UiSchema.TaggedEnum({ Closed: {} });
 
-const NewRoleDialogNoDeps = Html.component({
+export const NewRoleDialog = Html.component({
   name: "NewRoleDialog",
   props: Schema.Struct({ home: AccessHome, seed: Schema.NullOr(RoleSeed), gate: Gate }),
   model: Schema.Struct({
@@ -199,7 +198,3 @@ const NewRoleDialogNoDeps = Html.component({
     );
   },
 });
-
-export const NewRoleDialog = NewRoleDialogNoDeps.pipe(
-  Component.provide(CreateRole.layerLasting.pipe(Layer.provide(AccountOrgNodeClient.layer))),
-);

@@ -1,6 +1,8 @@
-import type { View } from "effect/ui";
-import type { Html } from "effect/ui/html";
+import * as Schema from "effect/Schema";
+import { Command, UiSchema, type View } from "effect/ui";
+import { Html } from "effect/ui/html";
 
+import { RetryReads } from "../api/refetch.ts";
 import { Button } from "./Button.ts";
 import { Icon, type IconName, Spinner } from "./Icons.ts";
 import { type Problem, problemOf, problemUnder } from "./problem.ts";
@@ -137,6 +139,27 @@ const explain = <M>(h: Html.H<M>, problem: Problem) => [
         ),
 ];
 
+const RetryButtonMessage = UiSchema.TaggedEnum({ Pressed: {} });
+
+export const RetryButton = Html.component({
+  name: "RetryButton",
+  props: Schema.Struct({ pending: Schema.Boolean }),
+  model: Schema.Struct({}),
+  message: RetryButtonMessage,
+}).make({
+  init: () => ({}),
+  update: {
+    Pressed: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+  },
+  view: (h) =>
+    Button(h, {
+      size: "sm",
+      loading: h.props.pending,
+      onPress: RetryButtonMessage.Pressed(),
+      children: ["Try again"],
+    }),
+});
+
 export const ProblemBanner = <M>(
   h: Html.H<M>,
   options: {
@@ -144,8 +167,10 @@ export const ProblemBanner = <M>(
     readonly title?: string;
     readonly raised?: boolean;
     readonly retry?: {
-      readonly onPress: M;
+      /** Omit to automatically run `RetryReads` when pressed. */
+      readonly onPress?: M;
       readonly pending: boolean;
+      readonly key?: string;
       /** Nothing reads it again once the person has the right, so a refusal keeps its button too. */
       readonly untracked?: boolean;
     };
@@ -161,13 +186,20 @@ export const ProblemBanner = <M>(
     actions:
       options.retry === undefined || (problem.denied === true && options.retry.untracked !== true)
         ? []
-        : [
-            Button(h, {
-              size: "sm",
-              loading: options.retry.pending,
-              onPress: options.retry.onPress,
-              children: ["Try again"],
-            }),
-          ],
+        : options.retry.onPress === undefined
+          ? [
+              RetryButton(h, {
+                key: options.retry.key ?? `retry:${shown.title}`,
+                props: { pending: options.retry.pending },
+              }),
+            ]
+          : [
+              Button(h, {
+                size: "sm",
+                loading: options.retry.pending,
+                onPress: options.retry.onPress,
+                children: ["Try again"],
+              }),
+            ],
   });
 };

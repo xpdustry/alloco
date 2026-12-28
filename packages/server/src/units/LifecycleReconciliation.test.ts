@@ -34,20 +34,20 @@ import * as TestClock from "effect/testing/TestClock";
 import { expectTypeOf } from "vitest";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { Organisations } from "#access/OrganisationService.ts";
+import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BuildObjects from "#builds/BuildObjects.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import { Units } from "#catalog/UnitService.ts";
-import { Variables } from "#catalog/VariableService.ts";
+import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
 import { holdUnit } from "#ops/Holds.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as RecipeParser from "#recipes/format/Parser.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
-import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
-import * as Volumes from "#storage/VolumeService.ts";
+import * as Volumes from "#storage/Volumes.ts";
+import * as VolumeSteps from "#storage/VolumeSteps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { FailpointsControl } from "#store/FailpointsControl.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -58,16 +58,17 @@ import { organisationBudgets } from "#system/BudgetChecks.ts";
 import { gatewayPorts } from "#system/GatewayChecks.ts";
 import { lsm, managedFiles, storageHeadroom, projectQuotas } from "#system/HostChecks.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
-import { asOf, NodeHealth, PROBE_EVERY_MS, STALE_AFTER_MS } from "#system/NodeHealth.ts";
+import * as NodeHealth from "#system/NodeHealth.ts";
+import { asOf, PROBE_EVERY_MS, STALE_AFTER_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import { parseSeccompGuardOutput, seccomp, SECCOMP_GUARD_OK_LINE } from "#system/SeccompGuard.ts";
 import { stepsOf } from "#system/TestHealth.ts";
 
-import { EnginePhase } from "./EnginePhase.ts";
+import { EngineAvailability } from "./EngineAvailability.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import * as LostVolumes from "./LostVolumes.ts";
 import { NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
-import type { UnitStarts } from "./reconciler/StartAdmission.ts";
+import type { UnitStarts } from "./reconciler/ReconcilerPasses.ts";
 import { expectValue } from "./TestLifecycle.ts";
 import {
   awaitActivity,
@@ -457,12 +458,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("starts a server once the disk that hung at recovery shows its files", () =>
     onNode(function* (scene) {
+      const { engine, host, watcher } = scene;
       const paper = yield* server(scene, "paper");
       const data = yield* volume(scene, "paper-data");
       yield* mount(paper.id, data.id, "/data");
-      const engine = yield* Engine;
-      const host = yield* FakeHostControl;
-      const watcher = yield* EngineWatcher;
       yield* engine.removeVolume(objectName(engine.installation, data.id));
       yield* host.addFile(`${data.directory}/world.dat`);
       yield* host.interceptOnce("listDir", `${data.directory}/`, Effect.never);
@@ -483,6 +482,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("checks the disk limit of a volume that returns while a check is running", () =>
     onNode(function* (scene) {
+      const { engine, host, watcher } = scene;
       const made = [yield* volume(scene, "one"), yield* volume(scene, "two")];
       // The check goes by ID: it has passed the one that returns when it waits for the other.
       const [back, slow] = Arr.sortWith(made, ({ id }) => id, Order.String);
@@ -496,10 +496,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           `,
         ),
       );
-      const engine = yield* Engine;
       const readDb = yield* ReadDb;
-      const host = yield* FakeHostControl;
-      const watcher = yield* EngineWatcher;
       const probe = yield* NodeProbe;
       yield* engine.removeVolume(objectName(engine.installation, back.id));
       yield* host.addFile(`${back.directory}/world.dat`);
@@ -532,19 +529,18 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("stays offline when its recovery fails, then recovers on the next tick", () =>
     onNode(function* (scene) {
+      const { engine, watcher } = scene;
       const lost = yield* volume(scene, "lost");
-      const engine = yield* Engine;
       const readDb = yield* ReadDb;
-      const watcher = yield* EngineWatcher;
       const recovered = Effect.map(
         scene.logged,
         (events) => events.filter((event) => event === "engine.recovered").length,
       );
       yield* engine.removeVolume(objectName(engine.installation, lost.id));
       yield* (yield* FakeHostControl).addFile(`${lost.directory}/world.dat`);
-      yield* (yield* EnginePhase).tell("lost");
+      yield* (yield* EngineAvailability).tell("lost");
       yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
-      const health = yield* NodeHealth;
+      const health = NodeHealth;
       const recovery = Effect.map(health.read(scene.admin), ({ value }) =>
         value.checks.filter(({ id }) => id === "engine-recovery").map(({ status }) => status),
       );
@@ -566,7 +562,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const lost = yield* volume(scene, "lost");
       const engine = yield* Engine;
       yield* engine.removeVolume(objectName(engine.installation, lost.id));
-      yield* (yield* EnginePhase).tell("full");
+      yield* (yield* EngineAvailability).tell("full");
       const report = yield* (yield* NodeProbe).runSystem;
       const check = report.checks.find(({ id }) => id === "lost-volumes");
       assert.strictEqual(check?.status, "report");
@@ -581,7 +577,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const { reached, release } = yield* (yield* FakeEngineControl).pauseNext("inspect volume");
       const checking = yield* Effect.forkChild((yield* NodeProbe).runSystem);
       yield* Deferred.await(reached);
-      yield* (yield* EnginePhase).tell("full");
+      yield* (yield* EngineAvailability).tell("full");
       yield* Deferred.succeed(release, undefined);
       const report = yield* Fiber.join(checking);
       const check = report.checks.find(({ id }) => id === "lost-volumes");
@@ -592,7 +588,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
   it.effect("creates no container while the engine recovers", () =>
     onNode(function* (scene) {
       const paper = yield* server(scene, "paper");
-      yield* (yield* EnginePhase).tell("full");
+      yield* (yield* EngineAvailability).tell("full");
       const refused = yield* Effect.flip(startNow(paper.id));
       assert.strictEqual(refused._tag, "EngineOffline");
       yield* expectValue(Effect.map((yield* FakeEngineControl).created, Arr.length), 0);
@@ -621,17 +617,16 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("checks the hard caps of volumes the engine still knows after a file restore", () =>
     onNode(function* (scene) {
+      const { engine, watcher } = scene;
       const names = ["copied", "nested", "limitless", "intact", "deleted"] as const;
       const volumes = yield* Effect.forEach(names, (name) => volume(scene, name), {
         concurrency: 1,
       });
       const [copied, nested, limitless, intact, deleted] = volumes;
       assert.ok(copied && nested && limitless && intact && deleted);
-      const engine = yield* Engine;
       const host = yield* Host;
       const readDb = yield* ReadDb;
       const control = yield* FakeHostControl;
-      const watcher = yield* EngineWatcher;
       const probe = yield* NodeProbe;
       const { reapplyQuota } = yield* Volumes.Volumes;
       const quotaGuard = yield* QuotaGuard;
@@ -1225,7 +1220,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
               scope: `project:${scene.project.id}`,
               steps: [
                 {
-                  tag: VolumeProvisioner.PREPARATION_STEPS.allocate,
+                  tag: VolumeSteps.PREPARATION_STEPS.allocate,
                   input: { volumeId: created.id, workerImage: "alloco/alloco:1" },
                 },
               ],
@@ -1265,10 +1260,9 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("applies a cap the kernel refused on the next light pass", () =>
     onNode(function* (scene) {
+      const { host, watcher } = scene;
       const volumes = yield* Volumes.Volumes;
       const operationRunner = yield* OperationRunner;
-      const host = yield* FakeHostControl;
-      const watcher = yield* EngineWatcher;
       yield* watcher.onEngineBack;
       const created = yield* volumes.create(scene.admin, scene.project.id, {
         name: "world",
@@ -1285,7 +1279,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           scope: `project:${scene.project.id}`,
           steps: [
             {
-              tag: VolumeProvisioner.PREPARATION_STEPS.allocate,
+              tag: VolumeSteps.PREPARATION_STEPS.allocate,
               input: { volumeId: created.id, workerImage: "alloco/alloco:1" },
             },
           ],
@@ -1313,10 +1307,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     "notices an engine restart between two pings: the exit it missed is restarted, events flow again",
     () =>
       onNode(function* (scene) {
-        const watcher = yield* EngineWatcher;
-        const supervisor = yield* UnitReconciler;
+        const { watcher, supervisor, control } = scene;
         const activity = yield* supervisor.activity;
-        const control = yield* FakeEngineControl;
         const paper = yield* runningServer(scene, "paper");
         const container = yield* containerOf(paper.id);
         yield* watcher.start;
@@ -1354,10 +1346,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("backs off when the events stream keeps ending while the engine still answers", () =>
     onNode(function* (scene) {
-      const watcher = yield* EngineWatcher;
-      const supervisor = yield* UnitReconciler;
+      const { watcher, supervisor, control } = scene;
       const activity = yield* supervisor.activity;
-      const control = yield* FakeEngineControl;
       const ended = awaitActivity(activity, (entry) => entry._tag === "eventsEnded");
       yield* watcher.start;
       yield* watcher.onEngineBack;
@@ -1417,13 +1407,12 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("recovers volumes when the engine drops during a light pass", () =>
     onNode(function* (scene) {
-      const watcher = yield* EngineWatcher;
-      const engine = yield* Engine;
+      const { watcher, engine } = scene;
       const data = yield* volume(scene, "lost");
       const { reached, release } = yield* (yield* FakeEngineControl).pauseNext("info");
       const pass = yield* Effect.forkChild(watcher.reconcile);
       yield* Deferred.await(reached);
-      yield* (yield* EnginePhase).tell("lost");
+      yield* (yield* EngineAvailability).tell("lost");
       yield* engine.removeVolume(objectName(engine.installation, data.id));
       yield* (yield* FakeHostControl).addFile(`${data.directory}/world.dat`);
       yield* Deferred.succeed(release, undefined);
@@ -1454,9 +1443,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     "on engine-back reconciles, starts in Starts after order, and admits what did not run",
     () =>
       onNode(function* (scene) {
-        const supervisor = yield* UnitReconciler;
-        const watcher = yield* EngineWatcher;
-        const control = yield* FakeEngineControl;
+        const { supervisor, watcher, control } = scene;
         const db = yield* server(scene, "db");
         const web = yield* server(scene, "web", { startsAfter: [db.id] });
         const locked = yield* server(scene, "locked");
@@ -1640,9 +1627,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     "adopts a running container left under the unit's name instead of killing it, on the next start",
     () =>
       onNode(function* (scene) {
+        const { control, engine } = scene;
         const failpoints = yield* FailpointsControl;
-        const control = yield* FakeEngineControl;
-        const engine = yield* Engine;
         const paper = yield* runningServer(scene, "paper");
         yield* stopNow(scene.admin, paper.id);
         const recorded = yield* containerOf(paper.id);
@@ -1683,8 +1669,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     "leaves a unit whose start is under way to that start: a full pass neither inspects nor records it",
     () =>
       onNode(function* (scene) {
-        const supervisor = yield* UnitReconciler;
-        const control = yield* FakeEngineControl;
+        const { supervisor, control } = scene;
         const paper = yield* runningServer(scene, "paper");
         yield* stopNow(scene.admin, paper.id);
         const held = yield* Deferred.make<void>();
@@ -1715,8 +1700,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     "reads the container again when it starts between a start's inspect and its removal, never killing it",
     () =>
       onNode(function* (scene) {
-        const control = yield* FakeEngineControl;
-        const engine = yield* Engine;
+        const { control, engine } = scene;
         const activity = yield* (yield* UnitReconciler).activity;
         const paper = yield* runningServer(scene, "paper");
         const container = yield* containerOf(paper.id);
@@ -1792,8 +1776,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("binds a server made again under a new id as its container starts", () =>
     onNode(function* (scene) {
-      const control = yield* FakeEngineControl;
-      const engine = yield* Engine;
+      const { control, engine } = scene;
       const activity = yield* (yield* UnitReconciler).activity;
       const paper = yield* runningServer(scene, "paper");
       yield* stopNow(scene.admin, paper.id);
@@ -1828,8 +1811,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("records a start that failed in the background in History, with its reason", () =>
     onNode(function* (scene) {
-      const control = yield* FakeEngineControl;
-      const supervisor = yield* UnitReconciler;
+      const { control, supervisor } = scene;
       const live = yield* (yield* EventBus.EventBus).subscribe({});
       const paper = yield* server(scene, "paper");
       yield* control.failNext("create container");
@@ -1858,9 +1840,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("removes every container the unit's labels name when the unit is discarded", () =>
     onNode(function* (scene) {
+      const { control, engine } = scene;
       const failpoints = yield* FailpointsControl;
-      const control = yield* FakeEngineControl;
-      const engine = yield* Engine;
       const paper = yield* runningServer(scene, "paper");
       yield* stopNow(scene.admin, paper.id);
       const recorded = yield* containerOf(paper.id);
@@ -1882,9 +1863,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     "takes over the container a failed create left behind on the next start, and replaces a stale one",
     () =>
       onNode(function* (scene) {
+        const { control, engine } = scene;
         const failpoints = yield* FailpointsControl;
-        const control = yield* FakeEngineControl;
-        const engine = yield* Engine;
         const paper = yield* server(scene, "paper");
         const failNextCommit = Ref.set(
           scene.hooks.afterCreate,
@@ -2098,11 +2078,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
   it.effect("rolls up the traffic of every run in a minute: 100 then 50 bytes make 150", () =>
     Effect.flatMap(toMinuteBoundary, (minute) =>
       onNode(function* (scene) {
+        const { host, control } = scene;
         const paper = yield* runningServer(scene, "paper");
         const container = yield* containerOf(paper.id);
-        const host = yield* FakeHostControl;
         yield* host.setCgroup(Cgroups.containerPath(container), FakeHost.freshCgroup);
-        const control = yield* FakeEngineControl;
         const received = (rxBytes: number) =>
           control.setStats(container, {
             networks: { rxBytes, txBytes: 0 },
@@ -2191,9 +2170,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("stops a recreated running replacement when Stop interrupts a waiting start", () =>
     onNode(function* (scene) {
-      const control = yield* FakeEngineControl;
-      const engine = yield* Engine;
-      const supervisor = yield* UnitReconciler;
+      const { control, engine, supervisor } = scene;
       const db = yield* server(scene, "db");
       const app = yield* server(scene, "app", { startsAfter: [db.id] });
       yield* startNow(db.id);
@@ -2222,8 +2199,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
     "settles and starts again a server whose death no event reported, the engine answering",
     () =>
       onNode(function* (scene) {
-        const watcher = yield* EngineWatcher;
-        const supervisor = yield* UnitReconciler;
+        const { watcher, supervisor } = scene;
         yield* watcher.start;
         yield* watcher.onEngineBack;
         const activity = yield* supervisor.activity;
@@ -2274,8 +2250,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
 
   it.effect("replaces an events subscription the engine took but never answered", () =>
     onNode(function* (scene) {
-      const watcher = yield* EngineWatcher;
-      const control = yield* FakeEngineControl;
+      const { watcher, control } = scene;
       const activity = yield* (yield* UnitReconciler).activity;
       const paper = yield* runningServer(scene, "paper");
       const id = yield* containerOf(paper.id);
@@ -2297,8 +2272,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
 
   it.effect("starts a wanted server again once the inspect the engine failed answers", () =>
     onNode(function* (scene) {
-      const watcher = yield* EngineWatcher;
-      const control = yield* FakeEngineControl;
+      const { watcher, control } = scene;
       const paper = yield* runningServer(scene, "paper");
       const id = yield* containerOf(paper.id);
       yield* control.exitUnseen(id);
@@ -2336,14 +2310,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
 
   it.effect("notices the engine go away while an engine-back start waits on its dependencies", () =>
     onNode(function* (scene) {
-      const watcher = yield* EngineWatcher;
-      const control = yield* FakeEngineControl;
+      const { watcher, control } = scene;
       const db = yield* server(scene, "db");
       const web = yield* server(scene, "web", { startsAfter: [db.id] });
       yield* write(
         WriteSql.use((sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE id = ${web.id}`),
       );
-      yield* (yield* EnginePhase).tell("lost");
+      yield* (yield* EngineAvailability).tell("lost");
       yield* watcher.start;
       yield* unitIs(web.id, (unit) => unit.state === "waiting");
       yield* control.disconnect;
@@ -2432,8 +2405,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
     "keeps the recorded server through stop, start, pause and unpause beside a copy named like it",
     () =>
       onNode(function* (scene) {
-        const engine = yield* Engine;
-        const supervisor = yield* UnitReconciler;
+        const { engine, supervisor } = scene;
         const paper = yield* runningServer(scene, "paper");
         const id = yield* containerOf(paper.id);
         // Named as the previous alloco named it: the engine no longer refuses it beside the server.
@@ -2527,9 +2499,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
 
   it.effect("refuses to act on a server two containers are named for, with none recorded", () =>
     onNode(function* (scene) {
-      const engine = yield* Engine;
-      const control = yield* FakeEngineControl;
-      const supervisor = yield* UnitReconciler;
+      const { engine, control, supervisor } = scene;
       const paper = yield* runningServer(scene, "paper");
       const id = yield* containerOf(paper.id);
       const copy = yield* engine.createContainer({
@@ -2580,8 +2550,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
     "never touches a server container that maps to no server: a sweep passes it, Health names it",
     () =>
       onNode(function* (scene) {
-        const engine = yield* Engine;
-        const control = yield* FakeEngineControl;
+        const { engine, control } = scene;
         yield* runningServer(scene, "paper");
         // Left by a server deleted while alloco was down, under that server's own name.
         const ghost = yield* Ids.make("unt");
@@ -2667,9 +2636,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       const millis = () => timer.currentTimeMillisUnsafe() + wallOffset;
       const nanos = () => timer.currentTimeNanosUnsafe() + BigInt(wallOffset) * 1_000_000n;
       return onNode(function* (scene) {
-        const supervisor = yield* UnitReconciler;
+        const { supervisor, control } = scene;
         const activity = yield* supervisor.activity;
-        const control = yield* FakeEngineControl;
         const paper = yield* runningServer(scene, "paper");
         const id = yield* containerOf(paper.id);
         yield* awaitStarted(activity, [id]);
@@ -2786,8 +2754,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
 
   it.effect("tries a start that keeps failing again later and later, not on every pass", () =>
     onNode(function* (scene) {
-      const watcher = yield* EngineWatcher;
-      const control = yield* FakeEngineControl;
+      const { watcher, control } = scene;
       const paper = yield* runningServer(scene, "paper");
       const id = yield* containerOf(paper.id);
       yield* control.exitUnseen(id);
@@ -2806,9 +2773,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
     "turns every Node › Health verdict unknown while the engine is away, and when stale",
     () =>
       onNode(function* (scene) {
-        const watcher = yield* EngineWatcher;
-        const health = yield* NodeHealth;
-        const control = yield* FakeEngineControl;
+        const { watcher, control } = scene;
+        const health = NodeHealth;
         yield* watcher.start;
         yield* watcher.onEngineBack;
         // These are read live without the engine: they stay as they are.
@@ -2939,9 +2905,8 @@ install: []
 
   it.effect("refuses a crash restart whose managed-file source went missing", () =>
     onNode(function* (scene) {
-      const host = yield* FakeHostControl;
+      const { host, supervisor } = scene;
       const files = yield* ManagedFiles;
-      const supervisor = yield* UnitReconciler;
       const activity = yield* supervisor.activity;
       const paper = yield* server(scene, "paper");
       const world = yield* volume(scene, "world");
@@ -2969,9 +2934,8 @@ install: []
 
   it.effect("records the desired spec of a running container it adopts only if made from it", () =>
     onNode(function* (scene) {
+      const { control, engine } = scene;
       const failpoints = yield* FailpointsControl;
-      const control = yield* FakeEngineControl;
-      const engine = yield* Engine;
       for (const made of ["desired", "other"] as const) {
         const unit = yield* server(scene, `paper-${made}`);
         // Its first create commits nothing: no applied spec, a container under its name.

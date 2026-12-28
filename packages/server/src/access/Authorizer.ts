@@ -87,92 +87,6 @@ export type ReadFailure<E = never> =
   | WithoutSqlError<E | Unauthenticated | SqlError.SqlError>
   | StoreFailure;
 
-interface Shape {
-  readonly run: <A extends Access.Action, R, E>(
-    principal: PrincipalLoader.Principal,
-    action: A,
-    targets: ActionTargets[A],
-    body: Body<A, R, E>,
-    options?: RunOptions,
-  ) => Effect.Effect<R, RunFailure<E>>;
-  readonly runRecorded: <R, E>(
-    principal: PrincipalLoader.Principal,
-    checks: Arr.NonEmptyReadonlyArray<Policy.Check | Policy.RecordedCheck>,
-    body: (
-      proof: Authorized<Access.Action, Access.Targets, PrincipalLoader.Caller>,
-    ) => Effect.Effect<Mutation<R>, E, Tx>,
-  ) => Effect.Effect<R, RunFailure<E>>;
-  readonly runNeeding: <A extends Access.Action, R, E>(
-    principal: PrincipalLoader.Principal,
-    needs: (
-      viewer: Policy.Viewer,
-    ) => Effect.Effect<Arr.NonEmptyReadonlyArray<Need<A>>, SqlError.SqlError, ReadSql>,
-    body: Body<A, R, E>,
-  ) => Effect.Effect<R, RunFailure<E>>;
-  /** Authorizes a call before external side effects run, returning a proof for `record`. */
-  readonly authorize: <A extends Access.Action>(
-    principal: PrincipalLoader.Principal,
-    action: A,
-    targets: ActionTargets[A],
-    options?: RunOptions,
-  ) => Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, RunFailure>;
-  /**
-   * As `authorize`, decided in a read snapshot and committing nothing: for a side effect that must
-   * not wait on the disk, as a command stopping a server whose disk is full.
-   */
-  readonly vouch: <A extends Access.Action>(
-    principal: PrincipalLoader.Principal,
-    action: A,
-    targets: ActionTargets[A],
-  ) => Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, ReadFailure<Refusal>>;
-  /** Commits database state for an external change already authorized via `authorize`, `vouch` or `watch`. */
-  readonly record: <A extends Access.Action, R, E>(
-    proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
-    body: Body<A, R, E>,
-  ) => Effect.Effect<R, WithoutSqlError<E> | CommitFailure>;
-  /** Runs `body` as the system actor without caller authorization checks. */
-  readonly runSystem: <A extends Access.Action | SystemAction, T extends Access.Targets, R, E>(
-    reason: string,
-    action: A,
-    targets: T,
-    body: (proof: Authorized<A, T, PrincipalLoader.System>) => Effect.Effect<Mutation<R>, E, Tx>,
-  ) => Effect.Effect<R, WithoutSqlError<E> | CommitFailure>;
-  /** Evaluates wire-supplied checks in a single read snapshot without mutating state. */
-  readonly evaluate: (
-    principal: PrincipalLoader.Principal,
-    checks: ReadonlyArray<Access.Check>,
-  ) => Effect.Effect<Access.CheckResult, Unauthenticated | StoreFailure>;
-  /**
-   * Verifies a change's checks and referenced IDs in a read snapshot before the change is run,
-   * without mutating state, and rejects unseen referenced IDs as nonexistent.
-   */
-  readonly admits: (
-    principal: PrincipalLoader.Principal,
-    checks: Arr.NonEmptyReadonlyArray<Access.Check>,
-    referenced?: ReadonlyArray<References.Reference>,
-  ) => Effect.Effect<void, Refusal | Invalid | StoreFailure>;
-  /** Rejects referenced IDs the caller cannot reach as nonexistent without mutating state. */
-  readonly sees: (
-    principal: PrincipalLoader.Principal,
-    referenced: ReadonlyArray<References.Reference>,
-  ) => Effect.Effect<void, Unauthenticated | NotFound | Invalid | StoreFailure>;
-  /** Reads in one snapshot. */
-  readonly read: <A, E>(
-    principal: PrincipalLoader.Principal,
-    body: (viewer: Policy.Viewer) => Effect.Effect<A, E, ReadSql>,
-  ) => Effect.Effect<Seen<A>, ReadFailure<E>>;
-  /**
-   * Reads a stream's standing in one snapshot, and says when its credential ends. A stream that
-   * acts too often to take the write lock each time gets its proof from `prove`.
-   */
-  readonly watch: <A, E>(
-    principal: PrincipalLoader.Principal,
-    body: (viewer: Policy.Viewer, prove: Prove) => Effect.Effect<A, E, ReadSql>,
-  ) => Effect.Effect<Watched<A>, ReadFailure<E>>;
-}
-
-export class Authorizer extends Context.Service<Authorizer, Shape>()("alloco/access/Authorizer") {}
-
 type Body<A extends Access.Action, R, E> = (
   proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
 ) => Effect.Effect<Mutation<R>, E, Tx>;
@@ -245,10 +159,22 @@ const make = Effect.gen(function* () {
     return yield* body(mint(loaded.actor, action, targets));
   });
 
-  const run: Shape["run"] = (principal, action, targets, body, options = {}) =>
+  const run = <A extends Access.Action, R, E>(
+    principal: PrincipalLoader.Principal,
+    action: A,
+    targets: ActionTargets[A],
+    body: Body<A, R, E>,
+    options: RunOptions = {},
+  ): Effect.Effect<R, RunFailure<E>> =>
     commits.commit(attempt(principal, action, targets, body, options));
 
-  const runRecorded: Shape["runRecorded"] = (principal, checks, body) =>
+  const runRecorded = <R, E>(
+    principal: PrincipalLoader.Principal,
+    checks: Arr.NonEmptyReadonlyArray<Policy.Check | Policy.RecordedCheck>,
+    body: (
+      proof: Authorized<Access.Action, Access.Targets, PrincipalLoader.Caller>,
+    ) => Effect.Effect<Mutation<R>, E, Tx>,
+  ): Effect.Effect<R, RunFailure<E>> =>
     commits.commit(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -259,7 +185,13 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const runNeeding: Shape["runNeeding"] = (principal, needs, body) =>
+  const runNeeding = <A extends Access.Action, R, E>(
+    principal: PrincipalLoader.Principal,
+    needs: (
+      viewer: Policy.Viewer,
+    ) => Effect.Effect<Arr.NonEmptyReadonlyArray<Need<A>>, SqlError.SqlError, ReadSql>,
+    body: Body<A, R, E>,
+  ): Effect.Effect<R, RunFailure<E>> =>
     commits.commit(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -271,12 +203,28 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const authorize: Shape["authorize"] = (principal, action, targets, options) =>
+  /** Authorizes a call before external side effects run, returning a proof for `record`. */
+  const authorize = <A extends Access.Action>(
+    principal: PrincipalLoader.Principal,
+    action: A,
+    targets: ActionTargets[A],
+    options?: RunOptions,
+  ): Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, RunFailure> =>
     run(principal, action, targets, (proof) => Effect.succeed({ result: proof }), options);
 
-  const record: Shape["record"] = (proof, body) => commits.commit(body(proof));
+  /** Commits database state for an external change already authorized via `authorize`, `vouch` or `watch`. */
+  const record = <A extends Access.Action, R, E>(
+    proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
+    body: Body<A, R, E>,
+  ): Effect.Effect<R, WithoutSqlError<E> | CommitFailure> => commits.commit(body(proof));
 
-  const runSystem: Shape["runSystem"] = (reason, action, targets, body) =>
+  /** Runs `body` as the system actor without caller authorization checks. */
+  const runSystem = <A extends Access.Action | SystemAction, T extends Access.Targets, R, E>(
+    reason: string,
+    action: A,
+    targets: T,
+    body: (proof: Authorized<A, T, PrincipalLoader.System>) => Effect.Effect<Mutation<R>, E, Tx>,
+  ): Effect.Effect<R, WithoutSqlError<E> | CommitFailure> =>
     commits.commit(body(mint({ kind: "system", reason }, action, targets)));
 
   const readAs = <A, E>(
@@ -291,7 +239,15 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const vouch: Shape["vouch"] = (principal, action, targets) =>
+  /**
+   * As `authorize`, decided in a read snapshot and committing nothing: for a side effect that must
+   * not wait on the disk, as a command stopping a server whose disk is full.
+   */
+  const vouch = <A extends Access.Action>(
+    principal: PrincipalLoader.Principal,
+    action: A,
+    targets: ActionTargets[A],
+  ): Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, ReadFailure<Refusal>> =>
     Effect.map(
       readAs(principal, (loaded, now) =>
         Effect.as(decided(loaded, now, [{ action, targets }]), mint(loaded.actor, action, targets)),
@@ -299,7 +255,14 @@ const make = Effect.gen(function* () {
       ({ value }) => value,
     );
 
-  const watch: Shape["watch"] = (principal, body) =>
+  /**
+   * Reads a stream's standing in one snapshot, and says when its credential ends. A stream that
+   * acts too often to take the write lock each time gets its proof from `prove`.
+   */
+  const watch = <A, E>(
+    principal: PrincipalLoader.Principal,
+    body: (viewer: Policy.Viewer, prove: Prove) => Effect.Effect<A, E, ReadSql>,
+  ): Effect.Effect<Watched<A>, ReadFailure<E>> =>
     readAs(principal, (loaded, now) =>
       Effect.flatMap(Policy.viewerOf(loaded, now), (viewer) =>
         Effect.map(body(viewer, proverOf(loaded, now)), (value) => ({
@@ -309,7 +272,11 @@ const make = Effect.gen(function* () {
       ),
     ).pipe(Effect.map(({ cursor, value: seen }) => ({ cursor, ...seen })));
 
-  const read: Shape["read"] = (principal, body) =>
+  /** Reads in one snapshot. */
+  const read = <A, E>(
+    principal: PrincipalLoader.Principal,
+    body: (viewer: Policy.Viewer) => Effect.Effect<A, E, ReadSql>,
+  ): Effect.Effect<Seen<A>, ReadFailure<E>> =>
     Effect.map(watch(principal, body), ({ cursor, value }) => ({ cursor, value }));
 
   const seenBy = (
@@ -324,19 +291,35 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const admits: Shape["admits"] = (principal, checks, referenced = []) =>
+  /**
+   * Verifies a change's checks and referenced IDs in a read snapshot before the change is run,
+   * without mutating state, and rejects unseen referenced IDs as nonexistent.
+   */
+  const admits = (
+    principal: PrincipalLoader.Principal,
+    checks: Arr.NonEmptyReadonlyArray<Access.Check>,
+    referenced: ReadonlyArray<References.Reference> = [],
+  ): Effect.Effect<void, Refusal | Invalid | StoreFailure> =>
     Effect.asVoid(
       readAs(principal, (loaded, now) =>
         Effect.andThen(decided(loaded, now, checks), seenBy(loaded, now, referenced)),
       ),
     );
 
-  const sees: Shape["sees"] = (principal, referenced) =>
+  /** Rejects referenced IDs the caller cannot reach as nonexistent without mutating state. */
+  const sees = (
+    principal: PrincipalLoader.Principal,
+    referenced: ReadonlyArray<References.Reference>,
+  ): Effect.Effect<void, Unauthenticated | NotFound | Invalid | StoreFailure> =>
     referenced.length === 0
       ? Effect.void
       : Effect.asVoid(readAs(principal, (loaded, now) => seenBy(loaded, now, referenced)));
 
-  const evaluate: Shape["evaluate"] = (principal, checks) =>
+  /** Evaluates wire-supplied checks in a single read snapshot without mutating state. */
+  const evaluate = (
+    principal: PrincipalLoader.Principal,
+    checks: ReadonlyArray<Access.Check>,
+  ): Effect.Effect<Access.CheckResult, Unauthenticated | StoreFailure> =>
     readAs(principal, (loaded, now) => {
       const decide = Policy.decisionOf(loaded, now);
       return Effect.forEach(
@@ -347,7 +330,7 @@ const make = Effect.gen(function* () {
       );
     }).pipe(Effect.map(({ cursor, value }) => ({ cursor, decisions: value })));
 
-  return Authorizer.of({
+  return {
     run,
     runRecorded,
     runNeeding,
@@ -360,7 +343,11 @@ const make = Effect.gen(function* () {
     evaluate,
     read,
     watch,
-  });
+  };
 });
+
+export class Authorizer extends Context.Service<Authorizer, Effect.Success<typeof make>>()(
+  "alloco/access/Authorizer",
+) {}
 
 export const layer = Layer.effect(Authorizer, make);

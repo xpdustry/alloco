@@ -8,7 +8,7 @@ import { TestClock } from "effect/testing";
 import { Renderer } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { at, bodyOf } from "../account/shared/TestAccount.ts";
+import { at, bodyOf } from "../access/TestAccount.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
 import { PanelLive, PanelTest } from "../api/TestPanel.ts";
 import { CompressFiles } from "./fileCommands.ts";

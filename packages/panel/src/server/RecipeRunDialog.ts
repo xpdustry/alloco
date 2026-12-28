@@ -4,7 +4,6 @@ import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ListVolumes } from "../api/sharedQueries.ts";
 import { OperationDetail } from "../operations/OperationDetail.ts";
@@ -14,15 +13,14 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { Spinner } from "../ui/Icons.ts";
 import { Problem } from "../ui/problem.ts";
-import { recipeRunWords } from "./consequences.ts";
 import { RECIPE_RUNS, RecipeVerb, RunRecipe } from "./runRecipe.ts";
+import { recipeRunWords } from "./serverActionWording.ts";
 
 const RecipeRunMessage = UiSchema.TaggedEnum({
   Opened: {},
   ClickedRun: {},
   Started: { operationId: Ids.OperationId },
   Failed: { problem: Problem },
-  ClickedRetry: {},
   ClickedClose: {},
 });
 
@@ -80,7 +78,6 @@ export const RecipeRunDialog = Html.component({
       },
       Started: ($, { operationId }) => $.evolve({ pending: false, operationId }),
       Failed: ($, { problem }) => $.evolve({ pending: false, problem }),
-      ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
       ClickedClose: ($) => $.emit(RecipeRunEvents.Closed()),
     },
     view: (h, { pending, problem, operationId }) => {
@@ -106,10 +103,7 @@ export const RecipeRunDialog = Html.component({
                       ? ProblemBanner(h, {
                           error: read.cause,
                           title: "Could not load the volumes",
-                          retry: {
-                            onPress: RecipeRunMessage.ClickedRetry(),
-                            pending: read.waiting,
-                          },
+                          retry: { pending: read.waiting },
                         })
                       : Spinner(h, "mx-auto text-muted-foreground"),
                   problem === null ? null : ProblemBanner(h, { error: problem }),

@@ -11,8 +11,8 @@ import { type Check, type Refusal } from "#access/Authorizer.ts";
 import * as Locks from "#ops/Locks.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { RECIPE_STEPS, type RecipePhase } from "#recipes/RecipeSteps.ts";
-import { preparationSteps } from "#storage/VolumeProvisioner.ts";
 import { writersOf } from "#storage/VolumeRows.ts";
+import { preparationSteps } from "#storage/VolumeSteps.ts";
 import { type Invalid, type StoreFailure } from "#store/StoreErrors.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 

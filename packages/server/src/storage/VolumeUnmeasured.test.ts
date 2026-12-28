@@ -15,7 +15,7 @@ import * as Ref from "effect/Ref";
 import * as TestStore from "#store/TestStore.ts";
 
 import { onNode } from "./TestFiles.ts";
-import { Volumes } from "./VolumeService.ts";
+import { Volumes } from "./Volumes.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("A volume its walk could not measure", (it) => {
   it.effect("counts as over its cap, for the start gate and the metrics alike", () =>

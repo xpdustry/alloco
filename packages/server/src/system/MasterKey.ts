@@ -3,47 +3,25 @@ import { type System as Wire } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import type { Forbidden } from "#access/AccessErrors.ts";
 import { Authenticator } from "#access/Authenticator.ts";
-import { Authorizer, type ReadFailure, type Refusal, type RunFailure } from "#access/Authorizer.ts";
-import { appendNodeHistory } from "#access/PeopleService.ts";
+import { Authorizer } from "#access/Authorizer.ts";
+import { appendNodeHistory } from "#access/People.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import * as Alerts from "#ops/AlertService.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as KeyFile from "#store/KeyFile.ts";
 import { KeyRing } from "#store/KeyRing.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { Invalid, type NotFound } from "#store/StoreErrors.ts";
+import { Invalid } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import { LoginThrottle } from "./LoginThrottle.ts";
-import type { LoginThrottled } from "./SystemErrors.ts";
-
-interface Shape {
-  readonly status: (
-    principal: Principal,
-  ) => Effect.Effect<Wire.MasterKeyStatus, ReadFailure<Forbidden | NotFound>>;
-  /** For a signed-in node admin who enters their password again; wrong ones are throttled per `address`. */
-  readonly reveal: (
-    principal: Principal,
-    password: Redacted.Redacted<string>,
-    address: string,
-  ) => Effect.Effect<Wire.MasterKey, RunFailure | ReadFailure<Refusal> | Invalid | LoginThrottled>;
-  readonly confirm: (
-    principal: Principal,
-    saved: Wire.MasterKeyConfirm,
-  ) => Effect.Effect<Wire.MasterKeyStatus, RunFailure<Invalid>>;
-}
-
-export class MasterKey extends Context.Service<MasterKey, Shape>()("alloco/system/MasterKey") {}
 
 const StatusRow = Schema.Struct({ id: Schema.String, at: Schema.NullOr(Schema.Int) });
 
@@ -92,40 +70,43 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const status: Shape["status"] = (principal) =>
+  const status = (principal: Principal) =>
     authorizer
       .read(principal, (viewer) => Effect.andThen(viewer.require("system.read", {}), read))
       .pipe(Effect.map(({ value }) => value));
 
-  const reveal: Shape["reveal"] = Effect.fn("MasterKey.reveal")(
-    function* (principal, password, address) {
-      const { actor } = yield* authorizer.vouch(principal, "masterKey.manage", {});
-      if (actor.kind !== "person") return yield* Effect.die("masterKey.manage admitted a token");
-      yield* throttle.guard(
-        `confirm:${address}`,
-        `confirm:${actor.personId}`,
-        authenticator.confirmPassword({ kind: "session", id: actor.sessionId }, password),
-        (error) => error._tag === "Invalid",
-      );
-      return yield* authorizer.run(principal, "masterKey.manage", {}, (proof) =>
-        Effect.gen(function* () {
-          const { installationId } = yield* read;
-          const appended = yield* appendNodeHistory({
-            actor: proof.actor,
-            verb: "system.masterKey.exported",
-            detail: {},
-            at: yield* Clock.currentTimeMillis,
-          });
-          const revealed: Wire.MasterKey = {
-            key: Redacted.value(masterKey),
-            fingerprint,
-            installationId,
-          };
-          return { result: revealed, events: [appended] };
-        }),
-      );
-    },
-  );
+  /** For a signed-in node admin who enters their password again; wrong ones are throttled per `address`. */
+  const reveal = Effect.fn("MasterKey.reveal")(function* (
+    principal: Principal,
+    password: Redacted.Redacted<string>,
+    address: string,
+  ) {
+    const { actor } = yield* authorizer.vouch(principal, "masterKey.manage", {});
+    if (actor.kind !== "person") return yield* Effect.die("masterKey.manage admitted a token");
+    yield* throttle.guard(
+      `confirm:${address}`,
+      `confirm:${actor.personId}`,
+      authenticator.confirmPassword({ kind: "session", id: actor.sessionId }, password),
+      (error) => error._tag === "Invalid",
+    );
+    return yield* authorizer.run(principal, "masterKey.manage", {}, (proof) =>
+      Effect.gen(function* () {
+        const { installationId } = yield* read;
+        const appended = yield* appendNodeHistory({
+          actor: proof.actor,
+          verb: "system.masterKey.exported",
+          detail: {},
+          at: yield* Clock.currentTimeMillis,
+        });
+        const revealed: Wire.MasterKey = {
+          key: Redacted.value(masterKey),
+          fingerprint,
+          installationId,
+        };
+        return { result: revealed, events: [appended] };
+      }),
+    );
+  });
 
   const matches = (saved: Wire.MasterKeyConfirm) => {
     if ("fingerprint" in saved) return saved.fingerprint === fingerprint;
@@ -133,7 +114,7 @@ const make = Effect.gen(function* () {
     return typeof key !== "string" && KeyFile.fingerprintOf(key) === fingerprint;
   };
 
-  const confirm: Shape["confirm"] = (principal, saved) =>
+  const confirm = (principal: Principal, saved: Wire.MasterKeyConfirm) =>
     authorizer.run(principal, "masterKey.manage", {}, (proof) =>
       Effect.gen(function* () {
         if (!matches(saved)) {
@@ -165,7 +146,7 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  return MasterKey.of({ status, reveal, confirm });
+  return { status, reveal, confirm };
 });
 
-export const layer = Layer.effect(MasterKey, make);
+export const MasterKey = make;

@@ -4,7 +4,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
-import { lasting, Mutations } from "../api/Mutations.ts";
+import { lastingLayer } from "../api/apiBundle.ts";
+import { Mutations } from "../api/Mutations.ts";
 import { ServerClient } from "../api/ServerApi.ts";
 import { plural } from "../ui/format.ts";
 import { Undos } from "../ui/undo.ts";
@@ -19,6 +20,7 @@ import {
   fileProblem,
   fileProblemOf,
   isAboutOnePath,
+  isBlockedByPermissions,
 } from "./fileProblem.ts";
 import { ListFiles, ListKeyPatches } from "./filesApi.ts";
 import { FilesApi, FilesClient } from "./filesHttpClient.ts";
@@ -60,10 +62,10 @@ export class CreateItem extends Command.Service<CreateItem>()("panel/CreateItem"
       return created.pipe(Effect.asVoid, Effect.mapError(fileProblemOf));
     }),
   );
-  static readonly layerLasting = lasting(CreateItem, ({ path }) => ({
+  static readonly layerLasting = lastingLayer(CreateItem, CreateItem.layer, ({ path }) => ({
     done: `${nameOf(path)} created`,
     refused: `Could not create ${nameOf(path)}`,
-  })).pipe(Layer.provide(CreateItem.layer));
+  }));
 }
 
 const changeEach = Effect.fn("changeEach")(function* <A>(
@@ -182,6 +184,26 @@ export class MoveFiles extends Command.Service<MoveFiles>()("panel/MoveFiles", {
 
 const CHANGED = "folder_changed";
 
+const BLOCKED_SHOWN = 3;
+
+/** The node names each path that it could not delete. */
+const blockedLines = (detail: string) => {
+  const lines = detail.split("\n").filter((line) => line.trim() !== "");
+  const more = lines.length - BLOCKED_SHOWN;
+  return [...lines.slice(0, BLOCKED_SHOWN), ...(more > 0 ? [`And ${more} more`] : [])];
+};
+
+const explainBlocked = (problem: FileProblem): FileProblem =>
+  isBlockedByPermissions(problem)
+    ? {
+        ...problem,
+        title: "Permissions blocked some deletions",
+        detail:
+          "The owner needs write and execute permission on these folders. Change that in the server's shell, then try again.",
+        points: blockedLines(problem.detail ?? ""),
+      }
+    : problem;
+
 export class DeleteFiles extends Command.Service<DeleteFiles>()("panel/DeleteFiles", {
   args: { ...UnitRef, folder: Schema.String, entries: Schema.Array(Files.FileEntry) },
   success: Schema.Void,
@@ -223,15 +245,15 @@ export class DeleteFiles extends Command.Service<DeleteFiles>()("panel/DeleteFil
                       () => Effect.void,
                     ),
                   ),
-            });
+            }).pipe(Effect.mapError(explainBlocked));
           }),
         );
     }),
   );
-  static readonly layerLasting = lasting(DeleteFiles, ({ entries }) => ({
+  static readonly layerLasting = lastingLayer(DeleteFiles, DeleteFiles.layer, ({ entries }) => ({
     done: `${plural(entries.length, "item")} deleted`,
     refused: "Could not delete every item",
-  })).pipe(Layer.provide(DeleteFiles.layer));
+  }));
 }
 
 export class ExtractArchive extends Command.Service<ExtractArchive>()("panel/ExtractArchive", {
@@ -253,10 +275,14 @@ export class ExtractArchive extends Command.Service<ExtractArchive>()("panel/Ext
         );
     }),
   );
-  static readonly layerLasting = lasting(ExtractArchive, ({ archive }) => ({
-    done: `${nameOf(archive)} extracted`,
-    refused: `Could not extract ${nameOf(archive)}`,
-  })).pipe(Layer.provide(ExtractArchive.layer));
+  static readonly layerLasting = lastingLayer(
+    ExtractArchive,
+    ExtractArchive.layer,
+    ({ archive }) => ({
+      done: `${nameOf(archive)} extracted`,
+      refused: `Could not extract ${nameOf(archive)}`,
+    }),
+  );
 }
 
 const sourcesLabel = (paths: ReadonlyArray<string>) => {
@@ -305,10 +331,14 @@ export class CompressFiles extends Command.Service<CompressFiles>()("panel/Compr
       };
     }),
   );
-  static readonly layerLasting = lasting(CompressFiles, ({ archive }) => ({
-    done: `Created ${nameOf(archive)}`,
-    refused: `Could not create ${nameOf(archive)}`,
-  })).pipe(Layer.provide(CompressFiles.layer));
+  static readonly layerLasting = lastingLayer(
+    CompressFiles,
+    CompressFiles.layer,
+    ({ archive }) => ({
+      done: `Created ${nameOf(archive)}`,
+      refused: `Could not create ${nameOf(archive)}`,
+    }),
+  );
 }
 
 export class CancelTransfer extends Command.Service<CancelTransfer>()("panel/CancelTransfer", {
@@ -332,10 +362,10 @@ export class SetKeyPatch extends UiHttpApi.CommandService<SetKeyPatch>()("panel/
   request: ({ unitId, ...payload }) => ({ params: { unitId }, payload }),
   invalidates: ({ unitId }) => [ListKeyPatches.entry({ params: { unitId } })],
 }) {
-  static readonly layerLasting = lasting(SetKeyPatch, ({ target }) => ({
+  static readonly layerLasting = lastingLayer(SetKeyPatch, SetKeyPatch.layer, ({ target }) => ({
     done: `Managed keys of ${nameOf(target)} saved`,
     refused: `Could not save the managed keys of ${nameOf(target)}`,
-  })).pipe(Layer.provide(SetKeyPatch.layer));
+  }));
 }
 
 export class RemoveKeyPatch extends UiHttpApi.CommandService<RemoveKeyPatch>()(
@@ -349,10 +379,14 @@ export class RemoveKeyPatch extends UiHttpApi.CommandService<RemoveKeyPatch>()(
     invalidates: ({ unitId }) => [ListKeyPatches.entry({ params: { unitId } })],
   },
 ) {
-  static readonly layerLasting = lasting(RemoveKeyPatch, ({ target }) => ({
-    done: `Managed keys of ${nameOf(target)} removed`,
-    refused: `Could not remove the managed keys of ${nameOf(target)}`,
-  })).pipe(Layer.provide(RemoveKeyPatch.layer));
+  static readonly layerLasting = lastingLayer(
+    RemoveKeyPatch,
+    RemoveKeyPatch.layer,
+    ({ target }) => ({
+      done: `Managed keys of ${nameOf(target)} removed`,
+      refused: `Could not remove the managed keys of ${nameOf(target)}`,
+    }),
+  );
 }
 
 export class RestartServer extends Command.Service<RestartServer>()("panel/RestartServer", {
@@ -368,10 +402,10 @@ export class RestartServer extends Command.Service<RestartServer>()("panel/Resta
           runtime.restartUnit({ params }).pipe(Effect.asVoid, Effect.mapError(fileProblemOf)),
     ),
   );
-  static readonly layerLasting = lasting(RestartServer, () => ({
+  static readonly layerLasting = lastingLayer(RestartServer, RestartServer.layer, () => ({
     done: "The server is restarting",
     refused: "Could not restart the server",
-  })).pipe(Layer.provide(RestartServer.layer));
+  }));
 }
 
 export const isCancelled = ({ code }: FileProblem) => code === CANCELLED;

@@ -1,14 +1,13 @@
 import { Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { GetUnit } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { type ActivityPlace, ActivityTile, Sentence } from "../history/ActivityRow.ts";
-import { followUpOf, sentenceOf } from "../history/activityWords.ts";
+import { followUpOf, sentenceOf } from "../history/activityWording.ts";
 import { actorDisplay } from "../history/historyActor.ts";
 import { ListHistory } from "../history/historyApi.ts";
 import { digest, type EventRow, readingOf } from "../history/historyTimeline.ts";
@@ -21,7 +20,7 @@ import { Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 
-const RecentActivityMessage = UiSchema.TaggedEnum({ ClickedRetry: {} });
+const RecentActivityMessage = UiSchema.TaggedEnum({});
 type H = Html.H<typeof RecentActivityMessage.Type>;
 
 export const historyOf = (unitId: Ids.UnitId) =>
@@ -74,7 +73,7 @@ export const RecentActivity = Html.component({
   },
 }).make({
   init: () => ({}),
-  update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+  update: {},
   view: (h) => {
     const { unitId, orgId, limit } = h.props;
     const { history } = h.queries;
@@ -118,10 +117,7 @@ export const RecentActivity = Html.component({
               AsyncResult.isFailure(history)
                 ? ProblemBanner(h, {
                     error: history.cause,
-                    retry: {
-                      onPress: RecentActivityMessage.ClickedRetry(),
-                      pending: history.waiting,
-                    },
+                    retry: { pending: history.waiting },
                   })
                 : Spinner(h, "mx-auto text-muted-foreground"),
             )

@@ -13,15 +13,12 @@
  */
 import { Access, Bytes, Catalog, type Events, Ids, type Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { type Forbidden } from "#access/AccessErrors.ts";
-import { Authorizer, type ReadFailure, type Seen } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ceilMiB, freeUnder, joinBytes, leftUnder, SplitSum } from "#store/ByteTotals.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
@@ -29,15 +26,6 @@ import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
 
 import { BudgetExceeded } from "./OperationErrors.ts";
-
-interface Shape {
-  readonly read: (
-    principal: Principal,
-    org: Ids.OrgId,
-  ) => Effect.Effect<Seen<Runtime.OrganisationUsage>, ReadFailure<Forbidden | NotFound>>;
-}
-
-export class BudgetUsage extends Context.Service<BudgetUsage, Shape>()("alloco/ops/BudgetUsage") {}
 
 const ACTIVE: ReadonlySet<Events.UnitState> = new Set([
   "starting",
@@ -257,10 +245,8 @@ const budgetHoldOf = (hold: Hold): Runtime.BudgetHold => ({
 const leftOf = (budget: number | null, held: bigint) =>
   budget === null ? null : leftUnder(budget, held);
 
-const make = Effect.gen(function* () {
-  const authorizer = yield* Authorizer;
-
-  const read: Shape["read"] = (principal, org) =>
+export const read = (principal: Principal, org: Ids.OrgId) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(
       principal,
       Effect.fn("BudgetUsage.read")(function* (viewer) {
@@ -286,9 +272,5 @@ const make = Effect.gen(function* () {
           holds: Arr.map(held, budgetHoldOf),
         };
       }),
-    );
-
-  return BudgetUsage.of({ read });
-});
-
-export const layer = Layer.effect(BudgetUsage, make);
+    ),
+  );

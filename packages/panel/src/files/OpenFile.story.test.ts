@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import { ToastProvider } from "effect/ui/kit";
 import { Story } from "effect/ui/testing";
 
-import { ALLOWED } from "../account/shared/accessGates.ts";
+import { ALLOWED } from "../api/accessGates.ts";
 import { unitWith } from "../api/TestUnits.ts";
 import { notice } from "../ui/notices.ts";
 import { RestartServer } from "./fileCommands.ts";

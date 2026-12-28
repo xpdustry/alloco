@@ -1,41 +1,21 @@
-import { Access, type Events, type History, type HistoryVerbs, Ids } from "@alloco/contract";
-import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
+import { Access, type History, type HistoryVerbs } from "@alloco/contract";
 
-import { WriteSql } from "#store/WriteSql.ts";
+import * as StoreHistory from "#store/History.ts";
 
-import type { Home } from "./RoleService.ts";
-
-const encodeDetail = Schema.encodeEffect(
-  Schema.fromJsonString(
-    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])),
-  ),
-);
+import type { Home } from "./Roles.ts";
 
 /** Persist in the mutation's transaction. Only the entry ID goes on the live stream. */
-export const append = Effect.fn("AccessHistory.append")(function* (entry: {
+export const append = (entry: {
   readonly actor: History.HistoryActor;
   readonly home: Home;
   readonly verb: HistoryVerbs.Verb;
   readonly detail: Readonly<Record<string, string | boolean>>;
   readonly at: number;
-}) {
-  const sql = yield* WriteSql;
-  const id = yield* Ids.make("aud");
-  const detail = yield* Effect.orDie(encodeDetail(entry.detail));
-  const org = entry.home === Access.NODE_SCOPE ? null : entry.home;
-  yield* sql`
-    INSERT INTO history_entry (id, at, organisation_id, actor, verb, detail_json)
-    VALUES (${id}, ${entry.at}, ${org}, ${entry.actor}, ${entry.verb}, ${detail})
-  `;
-  const appended: Events.EventDraft = {
-    type: "history.appended",
-    at: DateTime.makeUnsafe(entry.at),
-    scope: org === null ? Access.NODE_SCOPE : Access.orgScope(org),
-    resourceId: id,
-    revision: null,
-    data: { entryId: id },
-  };
-  return appended;
-});
+}) =>
+  StoreHistory.append({
+    target: entry.home === Access.NODE_SCOPE ? { kind: "node" } : { kind: "org", id: entry.home },
+    actor: entry.actor,
+    verb: entry.verb,
+    detail: entry.detail,
+    at: entry.at,
+  });

@@ -10,29 +10,26 @@ import type * as Client from "./ApiClient.ts";
 import * as Args from "./CliArgs.ts";
 import { EXIT, stop, usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 import * as Input from "./FileInput.ts";
 import * as Parents from "./ResourceParentClient.ts";
 
-const integrationRow = (integration: Gateway.Integration) => [
-  integration.id,
-  integration.name,
-  integration.kind,
-  integration.address,
-  Render.orDash(integration.accessKeyId ?? integration.username),
-  integration.hasCredential ? "set" : "-",
-];
-
-const HEADERS = ["INTEGRATION", "NAME", "KIND", "ADDRESS", "ACCESS KEY/USER", "CREDENTIAL"];
-
-const showIntegrations = Render.answer(Gateway.IntegrationList, (list) =>
-  Render.table(HEADERS, Arr.map(list.integrations, integrationRow)),
-);
-const showIntegration = Render.answer(Gateway.Integration, (integration) =>
-  Render.table(HEADERS, [integrationRow(integration)]),
-);
+const integrations = Render.presenter({
+  item: Gateway.Integration,
+  list: Gateway.IntegrationList,
+  items: (l) => l.integrations,
+  headers: ["INTEGRATION", "NAME", "KIND", "ADDRESS", "ACCESS KEY/USER", "CREDENTIAL"],
+  row: (i) => [
+    i.id,
+    i.name,
+    i.kind,
+    i.address,
+    Render.orDash(i.accessKeyId ?? i.username),
+    i.hasCredential ? "set" : "-",
+  ],
+});
 
 const integrationId = Args.argument("integration", Ids.IntegrationId, "Integration ID (int_...)");
-
 const Address = Gateway.IntegrationCreate.fields.address;
 const AccessKeyId = Gateway.IntegrationCreate.fields.accessKeyId.schema;
 const Username = Gateway.IntegrationCreate.fields.username.schema;
@@ -79,21 +76,26 @@ interface Sends {
   readonly pingRoles: ReadonlyArray<string>;
 }
 
-/** What a `discord` integration is asked to send and ping, if anything was said. */
 const discordOf = (given: Sends, clearPings = false) => {
   const isOn = (choice: "on" | "off") => choice === "on";
   const choices = {
-    ...Args.some("startsAndStops", Option.map(given.startsAndStops, isOn)),
-    ...Args.some("deploys", Option.map(given.deploys, isOn)),
+    ...Args.pickSome({
+      startsAndStops: Option.map(given.startsAndStops, isOn),
+      deploys: Option.map(given.deploys, isOn),
+    }),
     ...(clearPings || given.pingUsers.length > 0 ? { pingUsers: given.pingUsers } : {}),
     ...(clearPings || given.pingRoles.length > 0 ? { pingRoles: given.pingRoles } : {}),
   };
   return Object.keys(choices).length === 0 ? {} : { discord: choices };
 };
 
-const integrationList = Command.make("list", { org: Args.orgFlag }, ({ org }) =>
-  Calls.read((api) => api.gateway.listIntegrations({ params: { orgId: org } }), showIntegrations),
-).pipe(Command.withDescription("List an organisation's integrations; credentials never show"));
+const integrationList = Res.readCmd(
+  "list",
+  "List an organisation's integrations; credentials never show",
+  { org: Args.orgFlag },
+  (api, { org }) => api.gateway.listIntegrations({ params: { orgId: org } }),
+  integrations.list,
+);
 
 const integrationCreate = Command.make(
   "create",
@@ -105,17 +107,13 @@ const integrationCreate = Command.make(
         "cloudflare (DNS certificates), git (private builds), s3 (backups), registry (private images), or discord (problems in a channel)",
       ),
     ),
-    address: Args.flag("address", Address.schema, ADDRESS).pipe(Flag.optional),
-    accessKeyId: Args.flag("access-key-id", AccessKeyId, "S3 access key ID (s3 only)").pipe(
-      Flag.optional,
-    ),
-    username: Args.flag("username", Username, "Registry username (registry only)").pipe(
-      Flag.optional,
-    ),
+    address: Args.optFlag("address", Address.schema, ADDRESS),
+    accessKeyId: Args.optFlag("access-key-id", AccessKeyId, "S3 access key ID (s3 only)"),
+    username: Args.optFlag("username", Username, "Registry username (registry only)"),
     ...sends,
     ...credential,
   },
-  ({ org, name, kind, address, accessKeyId, username, file, env, ...sends }) =>
+  ({ org, name, kind, address, accessKeyId, username, file, env, ...rest }) =>
     Effect.gen(function* () {
       const secret = yield* Input.requiredSecret("credential", { file, env });
       const created = yield* Calls.send((api) =>
@@ -124,15 +122,13 @@ const integrationCreate = Command.make(
           payload: {
             name,
             kind,
-            ...Args.some("address", address),
-            ...Args.some("accessKeyId", accessKeyId),
-            ...Args.some("username", username),
-            ...discordOf(sends),
+            ...Args.pickSome({ address, accessKeyId, username }),
+            ...discordOf(rest),
             credential: Redacted.value(secret),
           },
         }),
       );
-      yield* showIntegration(created);
+      yield* integrations.one(created);
     }),
 ).pipe(
   Command.withDescription(
@@ -140,20 +136,6 @@ const integrationCreate = Command.make(
   ),
 );
 
-const listedRevision = (api: Client.V1, org: Ids.OrgId, integration: Ids.IntegrationId) =>
-  api.gateway.listIntegrations({ params: { orgId: org } }).pipe(
-    Effect.flatMap((list) =>
-      Option.match(
-        Arr.findFirst(list.integrations, (one) => one.id === integration),
-        {
-          onNone: () => stop(EXIT.notFound, `error: no integration ${integration} in ${org}`),
-          onSome: (found) => Effect.succeed(found.revision),
-        },
-      ),
-    ),
-  );
-
-/** The integration's organisation, and the revision a change to it is based on. */
 const basis = Effect.fn("Integrations.basis")(function* (
   api: Client.V1,
   integration: Ids.IntegrationId,
@@ -162,7 +144,17 @@ const basis = Effect.fn("Integrations.basis")(function* (
   const orgId = yield* Parents.orgOf(api, integration);
   const based = Option.isSome(revision)
     ? revision.value
-    : yield* listedRevision(api, orgId, integration);
+    : yield* api.gateway.listIntegrations({ params: { orgId } }).pipe(
+        Effect.flatMap((list) =>
+          Option.match(
+            Arr.findFirst(list.integrations, (one) => one.id === integration),
+            {
+              onNone: () => stop(EXIT.notFound, `error: no integration ${integration} in ${orgId}`),
+              onSome: (found) => Effect.succeed(found.revision),
+            },
+          ),
+        ),
+      );
   return { orgId, based };
 });
 
@@ -171,19 +163,13 @@ const integrationUpdate = Command.make(
   {
     integration: integrationId,
     name: Args.name("New integration name").pipe(Flag.optional),
-    address: Args.flag("address", Address.schema, ADDRESS).pipe(Flag.optional),
-    accessKeyId: Args.flag("access-key-id", AccessKeyId, "New S3 access key ID (s3 only)").pipe(
-      Flag.optional,
-    ),
-    username: Args.flag("username", Username, "New registry username (registry only)").pipe(
-      Flag.optional,
-    ),
+    address: Args.optFlag("address", Address.schema, ADDRESS),
+    accessKeyId: Args.optFlag("access-key-id", AccessKeyId, "New S3 access key ID (s3 only)"),
+    username: Args.optFlag("username", Username, "New registry username (registry only)"),
     ...sends,
-    clearPings: Flag.Boolean("clear-pings").pipe(
-      Flag.withDescription(
-        "Clear both Discord ping lists before applying --ping-user and --ping-role",
-      ),
-      Flag.withDefault(false),
+    clearPings: Args.boolFlag(
+      "clear-pings",
+      "Clear both Discord ping lists before applying --ping-user and --ping-role",
     ),
     ...credential,
     revision: Args.revision,
@@ -198,19 +184,22 @@ const integrationUpdate = Command.make(
     file,
     env,
     revision,
-    ...sends
+    ...rest
   }) =>
     Effect.gen(function* () {
-      const discord = discordOf(sends, clearPings);
+      const discord = discordOf(rest, clearPings);
       const secret = yield* Input.secret("credential", { file, env });
-      if (
-        Option.isNone(name) &&
-        Option.isNone(address) &&
-        Option.isNone(accessKeyId) &&
-        Option.isNone(username) &&
-        !("discord" in discord) &&
-        Option.isNone(secret)
-      ) {
+      const fields = {
+        ...Args.pickSome({
+          name,
+          address,
+          accessKeyId,
+          username,
+          credential: Option.map(secret, Redacted.value),
+        }),
+        ...discord,
+      };
+      if (Object.keys(fields).length === 0) {
         return yield* usage(
           "pass --name, --address, --access-key-id, --username, --starts-and-stops, --deploys, --ping-user, --ping-role, --clear-pings, --credential-file, or --credential-env",
         );
@@ -219,19 +208,11 @@ const integrationUpdate = Command.make(
         Effect.flatMap(basis(api, integration, revision), ({ orgId, based }) =>
           api.gateway.updateIntegration({
             params: { orgId, integrationId: integration },
-            payload: {
-              revision: based,
-              ...Args.some("name", name),
-              ...Args.some("address", address),
-              ...Args.some("accessKeyId", accessKeyId),
-              ...Args.some("username", username),
-              ...discord,
-              ...Args.some("credential", Option.map(secret, Redacted.value)),
-            },
+            payload: { revision: based, ...fields },
           }),
         ),
       );
-      yield* showIntegration(updated);
+      yield* integrations.one(updated);
     }),
 ).pipe(
   Command.withDescription(
@@ -239,18 +220,16 @@ const integrationUpdate = Command.make(
   ),
 );
 
-const integrationDelete = Command.make(
+const integrationDelete = Res.deleteCmd(
   "delete",
+  "Delete an integration nothing uses",
   { integration: integrationId },
-  ({ integration }) =>
-    Calls.send((api) =>
-      Effect.flatMap(Parents.orgOf(api, integration), (orgId) =>
-        api.gateway.deleteIntegration({
-          params: { orgId, integrationId: integration },
-        }),
-      ),
-    ).pipe(Effect.andThen(Render.done(`deleted ${integration}`, { integrationId: integration }))),
-).pipe(Command.withDescription("Delete an integration nothing uses"));
+  (api, { integration }) =>
+    Effect.flatMap(Parents.orgOf(api, integration), (orgId) =>
+      api.gateway.deleteIntegration({ params: { orgId, integrationId: integration } }),
+    ),
+  ({ integration }) => [`deleted ${integration}`, { integrationId: integration }],
+);
 
 const integrationTest = Command.make("test", { integration: integrationId }, ({ integration }) =>
   Effect.gen(function* () {
@@ -272,15 +251,8 @@ const integrationTest = Command.make("test", { integration: integrationId }, ({ 
   }),
 ).pipe(Command.withDescription("Send a test message through a Discord integration"));
 
-export const integration = Command.make("integration").pipe(
-  Command.withDescription(
-    "Manage an organisation's Cloudflare, Git, S3, registry and Discord integrations; credentials come from a file, stdin, or the environment (org.manage to change or test them; settings.read on the organisation too to say what Discord gets)",
-  ),
-  Command.withSubcommands([
-    integrationList,
-    integrationCreate,
-    integrationUpdate,
-    integrationTest,
-    integrationDelete,
-  ]),
+export const integration = Res.group(
+  "integration",
+  "Manage an organisation's Cloudflare, Git, S3, registry and Discord integrations; credentials come from a file, stdin, or the environment (org.manage to change or test them; settings.read on the organisation too to say what Discord gets)",
+  [integrationList, integrationCreate, integrationUpdate, integrationTest, integrationDelete],
 );

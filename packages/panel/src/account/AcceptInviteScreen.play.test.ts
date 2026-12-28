@@ -4,11 +4,11 @@ import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
+import { at, bodyOf, orgId } from "../access/TestAccount.ts";
+import { stageOf } from "../access/TestStage.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { AcceptInviteScreen } from "./AcceptInviteScreen.ts";
-import { at, bodyOf, orgId } from "./shared/TestAccount.ts";
-import { stageOf } from "./shared/TestStage.ts";
 
 const Invited = stageOf(
   (h) => [AcceptInviteScreen(h, { key: "invite", props: { signedIn: false } })],

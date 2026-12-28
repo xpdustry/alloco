@@ -11,7 +11,7 @@
 import type { Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { ContainerId, EngineEvent } from "@alloco/runtime/engine/EngineTypes.ts";
-import { Backups } from "@alloco/server/backups/BackupService.ts";
+import { Backups } from "@alloco/server/backups/Backups.ts";
 import { STEPS as BACKUP_STEPS } from "@alloco/server/backups/BackupStepStates.ts";
 import * as Journal from "@alloco/server/ops/Journal.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";

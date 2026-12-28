@@ -10,7 +10,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { Variables } from "#catalog/VariableService.ts";
+import { Variables } from "#catalog/Variables.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { ManagedFiles } from "./ManagedFiles.ts";

@@ -7,11 +7,11 @@ import * as Schema from "effect/Schema";
 import { HtmlCommand } from "effect/ui/html";
 import { Story } from "effect/ui/testing";
 
+import { acme, answered, directory, night, web } from "../access/TestDirectory.ts";
 import { ReadClock } from "../ui/RelativeTime.ts";
 import { MintToken } from "./accountCommands.ts";
-import { AgentTokenDialogMessage as Message, AgentTokenDialogNoDeps } from "./AgentTokenDialog.ts";
+import { AgentTokenDialog, AgentTokenDialogMessage as Message } from "./AgentTokenDialog.ts";
 import { TokenRequest } from "./agentTokenForm.ts";
-import { acme, answered, directory, night, web } from "./shared/TestDirectory.ts";
 
 const now = DateTime.makeUnsafe("2026-12-26T12:00:00Z");
 const { OPERATOR_ROLE_ID, OWNER_ROLE_ID } = BuiltInRoles;
@@ -19,34 +19,31 @@ const OPERATOR = Ids.RoleId.make(OPERATOR_ROLE_ID);
 const isChecks = Schema.is(Schema.Struct({ checks: Schema.Array(Access.Check) }));
 const QUERIES = ["gives", "offers", "whole"] as const;
 
-const opened = Effect.map(
-  Story.make(AgentTokenDialogNoDeps, { request: null, directory }),
-  (story) => {
-    const answer = () => {
-      for (const name of QUERIES) {
-        const { args } = story.queryInfo.find((each) => each.name === name) ?? {};
-        if (!isChecks(args)) continue;
-        story.loaded(name, {
-          answers: args.checks.map((check) => ({
-            check,
-            decision: {
-              status: answered(check).allowed ? ("allow" as const) : ("deny" as const),
-              reason: null,
-              missing: [],
-              extendUrl: null,
-            },
-          })),
-        });
-      }
-    };
-    story.props({ request: TokenRequest.Mint(), directory }).resolve(ReadClock, now);
-    answer();
-    answer();
-    if (story.pending.some(({ command }) => command.name === HtmlCommand.Focus.name))
-      story.resolve(HtmlCommand.Focus, { found: true });
-    return { story, answer };
-  },
-);
+const opened = Effect.map(Story.make(AgentTokenDialog, { request: null, directory }), (story) => {
+  const answer = () => {
+    for (const name of QUERIES) {
+      const { args } = story.queryInfo.find((each) => each.name === name) ?? {};
+      if (!isChecks(args)) continue;
+      story.loaded(name, {
+        answers: args.checks.map((check) => ({
+          check,
+          decision: {
+            status: answered(check).allowed ? ("allow" as const) : ("deny" as const),
+            reason: null,
+            missing: [],
+            extendUrl: null,
+          },
+        })),
+      });
+    }
+  };
+  story.props({ request: TokenRequest.Mint(), directory }).resolve(ReadClock, now);
+  answer();
+  answer();
+  if (story.pending.some(({ command }) => command.name === HtmlCommand.Focus.name))
+    story.resolve(HtmlCommand.Focus, { found: true });
+  return { story, answer };
+});
 
 describe("AgentTokenDialog", () => {
   it.effect("saves a role everywhere on the scopes it showed when it was saved", () =>

@@ -2,8 +2,8 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Catalog from "../Catalog.ts";
+import { Resources } from "../Catalog.ts";
 import * as Ids from "../Ids.ts";
-import * as Resources from "../Resources.ts";
 import { Authentication } from "./Authentication.ts";
 import {
   EngineRefusals,

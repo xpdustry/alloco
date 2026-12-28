@@ -12,8 +12,16 @@ import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import { BuildNotDeployable } from "./BuildErrors.ts";
 import * as BuildLifecycle from "./BuildLifecycle.ts";
+
+/** Referenced build cannot be deployed (wrong project, not succeeded, or image pruned). */
+class BuildNotDeployable extends Schema.TaggedError<BuildNotDeployable>()("BuildNotDeployable", {
+  detail: Schema.String,
+}) {
+  override get message() {
+    return this.detail;
+  }
+}
 
 const Row = Schema.Struct({
   id: Ids.BuildId,

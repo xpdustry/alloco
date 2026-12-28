@@ -4,7 +4,7 @@ import * as Str from "effect/String";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { MAX_INVITE_SCOPES, setInviteScope } from "../account/shared/inviteDetails.ts";
+import { MAX_INVITE_SCOPES, setInviteScope } from "../access/inviteDetails.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
@@ -33,13 +33,11 @@ const PickerMessage = UiSchema.TaggedEnum({
   UpdatedQuery: { query: Schema.String },
   Toggled: { scope: Access.Scope, on: Schema.Boolean },
   ClickedClear: {},
-  ClickedRetry: {},
 });
 const Message = PickerMessage;
 
 const PickerEvents = UiSchema.TaggedEnum({
   Changed: { scopes: Schema.NullOr(Schema.Array(Access.Scope)) },
-  Retried: {},
 });
 
 /** As tall with none picked as with two lines of them, so a pick does not move the list above. */
@@ -72,7 +70,6 @@ export const InviteScopePicker = Html.component({
     Toggled: ($, { scope, on }) =>
       $.emit(PickerEvents.Changed({ scopes: setInviteScope($.props.scopes ?? [], scope, on) })),
     ClickedClear: ($) => $.emit(PickerEvents.Changed({ scopes: [] })),
-    ClickedRetry: ($) => $.emit(PickerEvents.Retried()),
   },
   view: (h, { query }) => {
     const { scopes, choices, denied, entireDenied, loading, problem, disabled } = h.props;
@@ -240,7 +237,7 @@ export const InviteScopePicker = Html.component({
                 : ProblemBanner(h, {
                     title: "Could not load projects and servers",
                     error: problem,
-                    retry: { onPress: Message.ClickedRetry(), pending: loading },
+                    retry: { pending: loading },
                   }),
           ),
         ],

@@ -4,7 +4,7 @@ import * as Str from "effect/String";
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
-import type { Gate } from "../account/shared/accessGates.ts";
+import type { Gate } from "../api/accessGates.ts";
 import { paths } from "../navigation/routes.ts";
 import { filterRecipes } from "../recipes/recipeCatalogView.ts";
 import { revisionFacts } from "../recipes/recipeFacts.ts";
@@ -67,7 +67,6 @@ export interface SourceOptions<M> {
     readonly git: M;
     readonly older: M;
     readonly expand: M;
-    readonly retry: M;
   };
 }
 
@@ -383,7 +382,7 @@ export const ServerSourceStep = <M>(h: Html.H<M>, options: SourceOptions<M>) => 
             ProblemBanner(h, {
               title,
               error: problem,
-              retry: { onPress: on.retry, pending: options.retrying },
+              retry: { pending: options.retrying },
             }),
           ),
         ),

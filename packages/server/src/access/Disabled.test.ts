@@ -15,14 +15,13 @@ import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
 import type { Principal } from "./PrincipalLoader.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./TokenService.ts";
+import * as Tokens from "./Tokens.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("access/Disabled", (it) => {
   it.effect("refuses a disabled person's live session and token, with neither revoked", () =>
     TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
         const authenticator = yield* Authenticator;
-        const tokens = yield* Tokens;
         const authorizer = yield* Authorizer;
         const commits = yield* CommitCoordinator;
         const { person } = yield* TestAccess.join(
@@ -32,7 +31,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Disabled", (it) => {
           Access.VIEWER_ROLE_ID,
         );
         const session = yield* authenticator.login("kim", TestAccess.PASSWORD);
-        const minted = yield* tokens.mint(session.principal, {
+        const minted = yield* Tokens.mint(session.principal, {
           expiresAt: null,
           name: "agent",
           grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],

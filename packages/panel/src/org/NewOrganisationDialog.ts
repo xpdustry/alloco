@@ -5,10 +5,10 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { BudgetDraft, budgetOf, UNLIMITED_DRAFT } from "../account/shared/budgetDraft.ts";
-import { BudgetFields } from "../account/shared/BudgetFields.ts";
-import { FormDialog } from "../account/shared/FormDialog.ts";
+import { BudgetDraft, budgetOf, UNLIMITED_DRAFT } from "../access/budgetDraft.ts";
+import { BudgetFields } from "../access/BudgetFields.ts";
 import { FormField } from "../ui/FormField.ts";
+import { FormDialog } from "../ui/makeFormDialog.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { CreateOrganisation } from "./orgCommands.ts";
@@ -86,10 +86,8 @@ export const NewOrganisationDialog = Html.component({
       saving,
       ready: Str.isNonEmpty(name.trim()) && budgetOf(budget) !== null,
       problem,
-      on: {
-        submit: Message.Submitted(),
-        close: Message.ClickedClose(),
-      },
+      onSubmit: Message.Submitted(),
+      onClose: Message.ClickedClose(),
       body: (dialog) => [
         FormField(h, {
           key: "name",

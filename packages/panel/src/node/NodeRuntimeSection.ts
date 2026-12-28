@@ -1,19 +1,15 @@
 import type { System } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { GetSystem } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetSystem } from "../access/accountOrgNodeApi.ts";
 import { StatusDot } from "../ui/Badge.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { ValueRow } from "../ui/FormRows.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
-
-const Message = UiSchema.TaggedEnum({ ClickedRetry: {} });
+import { TitledGroup } from "../ui/TitledGroup.ts";
 
 const CONTAINER = {
   running: { label: "Running", tone: "ok" },
@@ -48,11 +44,11 @@ const uptimeText = (seconds: number) => {
 export const NodeRuntimeSection = Html.component({
   name: "NodeRuntimeSection",
   model: Schema.Struct({}),
-  message: Message,
+  message: Schema.Never,
   queries: { system: { query: GetSystem, args: () => ({}) } },
 }).make({
   init: () => ({}),
-  update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+  update: ($) => $.model,
   view: (h) =>
     TitledGroup(h, {
       id: h.id("runtime"),
@@ -62,7 +58,6 @@ export const NodeRuntimeSection = Html.component({
         result: h.queries.system,
         what: "the runtime status",
         className: "p-4",
-        onRetry: Message.ClickedRetry(),
         children: ({ startedAt, uptimeSeconds, gateway: { container }, lastBackup }) => {
           const { label, tone } = CONTAINER[container.state];
           return [
@@ -113,7 +108,7 @@ export const NodeRuntimeSection = Html.component({
                       .class("flex flex-wrap gap-x-2 text-sm")
                       .children(
                         RelativeTime(h, { key: "backup", props: { at: lastBackup.createdAt } }),
-                        DataSize(h, { key: "size", props: { bytes: lastBackup.sizeBytes } }),
+                        DataSize(h, { key: "size", bytes: lastBackup.sizeBytes }),
                       ),
               ],
             }),

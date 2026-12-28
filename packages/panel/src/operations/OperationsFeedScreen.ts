@@ -1,9 +1,8 @@
 import { Events, Ids, Runtime } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { RetryReads } from "../api/refetch.ts";
 import { Badge } from "../ui/Badge.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Card } from "../ui/Card.ts";
@@ -40,7 +39,6 @@ const OperationsFeedMessage = UiSchema.TaggedEnum({
   ToggledOperation: { id: Ids.OperationId, open: Schema.Boolean },
   ClickedClear: {},
   ClickedLoadMore: {},
-  ClickedRetry: {},
 });
 type OperationsFeedMessage = typeof OperationsFeedMessage.Type;
 
@@ -119,7 +117,6 @@ export const OperationsFeed = Html.component({
       $.evolve({ opened: (opened) => (open ? id : opened === id ? null : opened) }),
     ClickedClear: ($) => $.evolve({ state: "all", place: null }),
     ClickedLoadMore: ($) => $.loadMore("operations"),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const filtered = model.state !== "all" || model.place !== null;
@@ -148,7 +145,6 @@ export const OperationsFeed = Html.component({
       PagedList(h, {
         read: h.queries.operations,
         what: "operations",
-        onRetry: OperationsFeedMessage.ClickedRetry(),
         onLoadMore: OperationsFeedMessage.ClickedLoadMore(),
         children: (operations) => [
           operations.length === 0

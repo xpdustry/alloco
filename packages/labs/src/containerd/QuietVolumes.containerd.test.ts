@@ -6,7 +6,7 @@
 import type { Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
-import { Backups } from "@alloco/server/backups/BackupService.ts";
+import { Backups } from "@alloco/server/backups/Backups.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import { ReadSql } from "@alloco/server/store/ReadSql.ts";

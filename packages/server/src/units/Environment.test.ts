@@ -15,14 +15,14 @@ import type { SqlError } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as Environment from "#catalog/Environment.ts";
-import { Projects } from "#catalog/ProjectService.ts";
-import { Units } from "#catalog/UnitService.ts";
-import { Variables } from "#catalog/VariableService.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
-import { Recipes } from "#recipes/RecipeService.ts";
+import * as Recipes from "#recipes/Recipes.ts";
 import * as RecipeSteps from "#recipes/RecipeSteps.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
-import * as Volumes from "#storage/VolumeService.ts";
+import * as Volumes from "#storage/Volumes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -200,15 +200,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
         assert.deepStrictEqual(Arr.filter(text.split("\n"), Str.isNonEmpty), EXPECTED);
         assert.deepInclude(rendered, { mode: FileMode.fromStat(0o400) }, "it holds a secret");
 
-        const recipe = yield* (yield* Recipes).create(world.admin, {
+        const recipe = yield* Recipes.create(world.admin, {
           slug: "paper",
           name: "Paper",
           yaml: RECIPE,
         });
-        const steps = yield* Effect.provide(
-          Effect.service(RecipeSteps.RecipeSteps),
-          RecipeSteps.layer,
-        );
+        const steps = yield* RecipeSteps.RecipeSteps;
         const step = steps.steps[RecipeSteps.RECIPE_STEPS.step];
         assert.isDefined(step);
         yield* TestLifecycle.stopNow(world.admin, unit);

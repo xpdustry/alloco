@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { Command } from "effect/ui";
 
-import { appeared } from "../browser/appeared.ts";
+import { appeared } from "../browser/whenAppeared.ts";
 import { keyOf, Path } from "./recipeText.ts";
 
 export const recipeFieldId = (path: Path) =>

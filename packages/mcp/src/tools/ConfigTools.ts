@@ -8,7 +8,6 @@ import {
   Runtime,
   Sources,
 } from "@alloco/contract";
-import { Tool, Toolkit } from "effect/ai";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -34,20 +33,22 @@ import {
   WAITS,
   awaitable,
   awaited,
+  bundle,
   call,
   change,
   changed,
+  deadlineOf,
+  defineTool,
   emptied,
   needsNode,
   op,
+  proxyTool,
   refused,
-  started,
-  tool,
-  deadlineOf,
   restartParams,
   restartedAfter,
   restarting,
   savedThenRestarted,
+  started,
 } from "./ToolHelpers.ts";
 
 const RecipePhase = Schema.Literals([
@@ -69,7 +70,6 @@ const VariableScope = {
 };
 
 const SCOPE = "Pass exactly one of `projectId` (variables every unit in it sees) or `unitId`.";
-
 const SafeVariables = Schema.Array(Catalog.Variable);
 
 const PortsEdit = Schema.Union([
@@ -138,132 +138,18 @@ const VolumeEdit = Schema.Union([
     "`create` a volume in a project, capped in bytes against its disk budget; `cap` changes the cap (send the volume's `revision`; refused below what it holds); `delete` an unmounted volume and its data.",
 });
 
-export const definitions = [
-  tool("alloco_unit_create", CREATES, {
-    description: `Create a server in a project. For a recipe, pass \`orgId\` to alloco_recipes_list, then supply \`recipeRevisionId\`, the recipe's \`kind\` (default \`game\`) and any required \`values\`. Otherwise use \`kind: app\` with \`process.image\` or a successful build's \`process.buildId\` from this project. You can set limits, mounts (including new volumes), ports, variables and \`startsAfter\`. Returns the unit and an \`operationId\` for setup, or null if none. \`start: true\` requests a start after setup. If setup fails, check the operation and call alloco_unit_get. Early failures can undo creation. If the server remains, check \`unit.setup.error\`. Retry with alloco_unit_recipe (phase \`install\`) for a recipe or alloco_unit_power (action \`start\`) otherwise. ${READINESS} ${WAITS}`,
-    parameters: awaitable({ projectId: ProjectId, ...Catalog.UnitCreate.fields }),
-    success: started(Catalog.UnitChange),
-  }),
-  tool("alloco_unit_edit", CHANGES, {
-    description: `Edit a server using its \`revision\` from alloco_unit_get. A stale revision returns \`stale_revision\` without changes. Set the name, limits, \`startsAfter\` or complete mount list. In \`process\`, omitted fields keep their values, lists replace whole lists and \`null\` resets a field. To switch recipe revisions, send \`recipeRevisionId\` and any required \`values\` together. They replace the server's own values for those keys. Besides \`settings.write\`, changing limits needs \`servers.resize\` and switching revisions needs \`power.update\`. alloco tries to apply limits immediately. Check \`config.pendingRestart\` for changes that need a restart, including process, recipe and mount changes, or pass \`restart: true\` to restart once saved. ${READINESS} ${WAITS}`,
-    parameters: awaitable({
-      ...UnitParams,
-      ...Catalog.UnitUpdate.fields,
-      ...restartParams(
-        "the server if it waits for a restart for any reason (`config.pendingRestart`)",
-      ),
-    }),
-    success: restarting(started(Catalog.UnitChange)),
-  }),
-  tool("alloco_unit_delete", REMOVES, {
-    description: `Stop and delete a server. Remove it from other servers' \`startsAfter\` lists first. Volumes stay unless setup never finished. In that case alloco also deletes volumes created during setup if no other server or backup needs them. Returns \`operationId\`. ${WAITS}`,
-    parameters: awaitable(UnitParams),
-    success: started(Backups.OperationAccepted),
-  }),
-  tool("alloco_unit_recipe", CHANGES, {
-    description: `Run a recipe phase. Use \`install\` to retry setup. Both \`update\` and \`reinstall\` back up writable volumes first. Reinstall also deletes the paths in \`wipe\`. alloco stops and restarts other servers writing to these volumes. Repeating the request while it runs returns the same \`operationId\`. ${WAITS}`,
-    parameters: awaitable({
-      ...UnitParams,
-      phase: RecipePhase,
-    }),
-    success: started(Backups.OperationAccepted),
-  }),
-  tool("alloco_unit_source", READS, {
-    description:
-      "Read where a server's image comes from (registry image, Git repository or recipe), the image and commit it runs, the image an undo goes back to, and its latest deploy with the state, `buildId` and error. `running` is the image it still runs when it waits for a restart. Read a build's output with alloco_build_log.",
-    parameters: Schema.Struct(UnitParams),
-    success: Schema.Struct({ source: Sources.UnitSourceView }),
-  }),
-  tool("alloco_unit_deploy", CHANGES, {
-    description: `Deploy an existing server from its source. Without \`source\` or \`undo\`, build the latest commit of its Git ref, or check its image tag. The server keeps running during the build, then only its image changes and it restarts if it should be running. A failed build changes nothing. Pass \`undo: true\` to go back one step. Pass \`source\` to change the image, or any part of the Git source. What is left out stays as it is. Needs \`power.update\`. Changing \`source\` also needs \`settings.write\` and \`servers.custom\`. A newer deploy replaces one that waits for the build slot. If the image tag did not move, nothing restarts and \`upToDate\` in alloco_unit_source is true. Stop a deploy with alloco_operation_cancel. ${WAITS}`,
-    parameters: awaitable({ ...UnitParams, ...Sources.DeployRequest.fields }),
-    success: started(Sources.DeployResult),
-  }),
-  tool("alloco_variables_list", READS, {
-    description: `List environment variables with their \`revision\`. ${SCOPE} Secret values are always null.`,
-    parameters: Schema.Struct(VariableScope),
-    success: Schema.Struct({ variables: SafeVariables }),
-  }),
-  tool("alloco_variables_edit", CHANGES, {
-    description: `Set, generate or remove environment variables, all or nothing. ${SCOPE} For a new secret, use \`op: "generate"\`: the node makes up the value and never returns it, so you do not handle it. To store a secret that already exists, have it set from a file or environment variable with \`alloco variable set KEY --secret --value-file FILE\` (or \`--value-env NAME\`), and do not put its value in \`set\`. \`generate\` with \`revision: null\` only creates. With the revision of an existing variable it replaces the value for good, so do that only when asked to. Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start, or at once with \`restart: true\`. Returns the variables, secret values null. Needs \`settings.write\` where they are set for plain variables, \`secrets.manage\` for secrets, and both to turn one into the other.`,
-    parameters: awaitable({
-      ...VariableScope,
-      ...Catalog.VariableEdits.fields,
-      ...restartParams(
-        "each server the variables apply to (the unit, or every unit of the project) that waits for a restart for its variables",
-      ),
-    }),
-    success: restarting(changed(SafeVariables)),
-  }),
-  tool("alloco_ports_edit", CHANGES, {
-    description: `Add, publish or remove one of a unit's ports per call. A running unit publishes a new port on its next start, or at once with \`restart: true\`; moving a published one is refused (\`port_live\`) until it stops. Returns the port (null on remove).`,
-    parameters: awaitable({
-      ...UnitParams,
-      edit: PortsEdit,
-      ...restartParams("the server if it waits for a restart for its ports"),
-    }),
-    success: restarting(changed(Schema.NullOr(Catalog.UnitPort))),
-  }),
-  tool("alloco_domains_edit", CHANGES, {
-    description: `Claim, update, retry, verify, or release one unit domain per call (\`http\` for HTTP ports, \`direct\` for published TCP/UDP ports). Returns the domain (null on release), with \`next\` saying what an unverified one waits for. ${DOMAIN_DIAGNOSTICS} Inspect domains via alloco_unit_get; find Cloudflare integration IDs via alloco_overview.`,
-    parameters: Schema.Struct({ ...UnitParams, edit: DomainsEdit }),
-    success: changed(Schema.NullOr(Gateway.Domain)),
-  }),
-  tool("alloco_domain_verification_get", READS, {
-    description:
-      "Get how an organisation's domain claims are verified: the domains a node admin approved (exact hostnames, and `*.` suffixes covering every name beneath but not the apex; claims they cover are verified at once without a TXT record), the `zones` it has proven, `zoneRecordValue` (the value of its TXT record at `_alloco-verify.` before a zone's apex, which proves that zone for all its claims), and the `revision` alloco_domain_verification_edit takes (0 until first set).",
-    parameters: Schema.Struct({ orgId: OrgId }),
-    success: Gateway.OrgDomainVerification,
-  }),
-  tool("alloco_domain_verification_edit", CHANGES, {
-    description: `Change an organisation's domain verification: set the domains approved for it, or revoke a zone it proved. Returns the settings (null on revoke). ${needsNode("node.settings")}`,
-    parameters: Schema.Struct({ orgId: OrgId, edit: DomainVerificationEdit }),
-    success: changed(Schema.NullOr(Gateway.OrgDomainVerification)),
-  }),
-  tool("alloco_integrations_list", READS, {
-    description:
-      "List integrations (cloudflare, git, s3, registry, discord) with their `revision`, without credentials. For Discord, check `discord.lastDelivery` for the last delivery attempt.",
-    parameters: Schema.Struct({ orgId: OrgId }),
-    success: Schema.Struct({ integrations: Gateway.IntegrationList.fields.integrations }),
-  }),
-  tool("alloco_integrations_edit", CHANGES, {
-    description: `Create, update, test or delete one of an organisation's integrations per call. Returns the integration (null on delete). Needs \`org.manage\` on the organisation, and \`settings.read\` there too to create a Discord one or change its webhook or notifications.`,
-    parameters: Schema.Struct({ orgId: OrgId, edit: IntegrationsEdit }),
-    success: changed(Schema.NullOr(Gateway.Integration)),
-  }).annotate(Tool.OpenWorld, true),
-  tool("alloco_volumes_list", READS, {
-    description:
-      "List a project's volumes with their cap, owner, backup policy, the units mounting them, and `revision`.",
-    parameters: Schema.Struct({ projectId: ProjectId }),
-    success: Schema.Struct({ volumes: Runtime.VolumeList.fields.volumes }),
-  }),
-  tool("alloco_volume_edit", CHANGES, {
-    description: `Create, re-cap or delete one volume per call. Accept-files only previews an interrupted restore. Show the person the result and the command. Only they may accept. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
-    parameters: Schema.Struct({ edit: VolumeEdit }),
-    success: changed(Schema.NullOr(Runtime.Volume)),
-  }),
-] as const;
-
-const toolkit = Toolkit.make(...definitions);
-type Params<N extends keyof typeof toolkit.tools> = Tool.Parameters<(typeof toolkit.tools)[N]>;
-
-/**
- * What DNS or a provider said, short enough for a tool result and with nothing in it that would
- * steer the terminal a client shows the result on.
- */
 const clipped = (heard: string) => {
   const text = Printable.escape(heard);
   return text.length <= CHECK_BOUNDS.chars ? text : `${text.slice(0, CHECK_BOUNDS.chars)}…`;
 };
-
 const clippedOrNull = (heard: string | null) => (heard === null ? null : clipped(heard));
 
 const boundedCheck = (check: Gateway.DomainCheck): Gateway.DomainCheck => ({
   ...check,
   expected: Arr.map(Arr.take(check.expected, CHECK_BOUNDS.records), clipped),
-  found: Arr.map(Arr.take(check.found, CHECK_BOUNDS.records), (record) => ({
-    ...record,
-    value: clipped(record.value),
+  found: Arr.map(Arr.take(check.found, CHECK_BOUNDS.records), (r) => ({
+    ...r,
+    value: clipped(r.value),
   })),
   omitted: check.omitted + Math.max(0, check.found.length - CHECK_BOUNDS.records),
   resolver:
@@ -277,7 +163,6 @@ const boundedCheck = (check: Gateway.DomainCheck): Gateway.DomainCheck => ({
   error: clippedOrNull(check.error),
 });
 
-/** A domain whose DNS check holds few enough records, and short enough, for one tool result. */
 export const boundedDomain = (domain: Gateway.Domain): Gateway.Domain =>
   domain.kind === "direct" || domain.lastCheck === null
     ? domain
@@ -287,14 +172,13 @@ export const boundedDomain = (domain: Gateway.Domain): Gateway.Domain =>
           ...domain.lastCheck,
           summary: Printable.escape(domain.lastCheck.summary),
           checks: Arr.map(domain.lastCheck.checks, boundedCheck),
-          warnings: Arr.map(domain.lastCheck.warnings, (warning) => ({
-            ...warning,
-            detail: Printable.escape(warning.detail),
+          warnings: Arr.map(domain.lastCheck.warnings, (w) => ({
+            ...w,
+            detail: Printable.escape(w.detail),
           })),
         },
       };
 
-/** What an HTTP domain that is not verified yet waits for, and what to do about it. */
 const unverifiedAdvice = (domain: Gateway.Domain | null) => {
   if (domain === null || domain.kind === "direct" || domain.verification.verifiedAt !== null) {
     return undefined;
@@ -307,45 +191,29 @@ const unverifiedAdvice = (domain: Gateway.Domain | null) => {
   return `${domain.hostname} is not verified: ${domain.lastCheck?.summary ?? "no DNS check yet."} Publish TXT ${name} = ${value}${zone}, then retry; someone holding \`node.settings\` can also verify it.`;
 };
 
-/** Secrets never leave through a tool, whatever the node answers. */
 const withoutSecrets = (variables: ReadonlyArray<Catalog.Variable>) =>
-  Arr.map(variables, (variable) =>
-    variable.kind === "secret" ? { ...variable, value: null } : variable,
-  );
+  Arr.map(variables, (v) => (v.kind === "secret" ? { ...v, value: null } : v));
 
 const scopeOf = ({
   projectId,
   unitId,
-}: Params<"alloco_variables_list">): Effect.Effect<Scope, Refused> => {
+}: {
+  readonly projectId?: Ids.ProjectId;
+  readonly unitId?: Ids.UnitId;
+}): Effect.Effect<Scope, Refused> => {
   if (projectId !== undefined && unitId === undefined) return Effect.succeed({ projectId });
   if (unitId !== undefined && projectId === undefined) return Effect.succeed({ unitId });
   return Effect.fail(refused(400, "Pass exactly one of `projectId` or `unitId`.", {}));
 };
 
-const listVariables = (api: V1, params: Scope) =>
-  "projectId" in params
-    ? api.catalog.listProjectVariables({ params })
-    : api.catalog.listUnitVariables({ params });
-
-const editVariables = (api: V1, params: Scope, payload: Catalog.VariableEdits) =>
-  Effect.map(
-    "projectId" in params
-      ? api.catalog.editProjectVariables({ params, payload })
-      : api.catalog.editUnitVariables({ params, payload }),
-    withoutSecrets,
-  );
-
 const portsEdit = (
   api: V1,
   unitId: Ids.UnitId,
-  edit: Params<"alloco_ports_edit">["edit"],
+  edit: typeof PortsEdit.Type,
 ): Sent<Catalog.UnitPort | null, V1["catalog"]["addPort"]> => {
   switch (edit.op) {
     case "add":
-      return api.catalog.addPort({
-        params: { unitId },
-        payload: Struct.omit(edit, ["op"]),
-      });
+      return api.catalog.addPort({ params: { unitId }, payload: Struct.omit(edit, ["op"]) });
     case "update":
       return api.catalog.updatePort({
         params: { unitId, portId: edit.portId },
@@ -359,14 +227,11 @@ const portsEdit = (
 const domainsEdit = (
   api: V1,
   unitId: Ids.UnitId,
-  edit: Params<"alloco_domains_edit">["edit"],
+  edit: typeof DomainsEdit.Type,
 ): Sent<Gateway.Domain | null, V1["gateway"]["claimDomain"]> => {
   switch (edit.op) {
     case "claim":
-      return api.gateway.claimDomain({
-        params: { unitId },
-        payload: Struct.omit(edit, ["op"]),
-      });
+      return api.gateway.claimDomain({ params: { unitId }, payload: Struct.omit(edit, ["op"]) });
     case "update":
       return api.gateway.updateDomain({
         params: { unitId, domainId: edit.domainId },
@@ -381,34 +246,10 @@ const domainsEdit = (
   }
 };
 
-/** {@link change} of a domain: its answer bounded, and `next` saying what it still waits for. */
-const domainChange = (request: ReturnType<typeof domainsEdit>) =>
-  Effect.map(change(request), ({ result: answered }) => {
-    const result = answered === null ? null : boundedDomain(answered);
-    const next = unverifiedAdvice(result);
-    return { result, ...(next === undefined ? {} : { next }) };
-  });
-
-const domainVerificationEdit = (
-  api: V1,
-  orgId: Ids.OrgId,
-  edit: Params<"alloco_domain_verification_edit">["edit"],
-): Sent<Gateway.OrgDomainVerification | null, V1["gateway"]["setOrgDomainVerification"]> => {
-  switch (edit.op) {
-    case "set":
-      return api.gateway.setOrgDomainVerification({
-        params: { orgId },
-        payload: Struct.omit(edit, ["op"]),
-      });
-    case "revoke_zone":
-      return emptied(api.gateway.revokeProvenZone({ params: { orgId, zone: edit.zone } }));
-  }
-};
-
 const integrationsEdit = (
   api: V1,
   orgId: Ids.OrgId,
-  edit: Params<"alloco_integrations_edit">["edit"],
+  edit: typeof IntegrationsEdit.Type,
 ): Sent<Gateway.Integration | null, V1["gateway"]["updateIntegration"]> => {
   switch (edit.op) {
     case "create":
@@ -422,21 +263,17 @@ const integrationsEdit = (
         payload: Struct.omit(edit, ["op", "integrationId"]),
       });
     case "test":
-      return api.gateway.testIntegration({
-        params: { orgId, integrationId: edit.integrationId },
-      });
+      return api.gateway.testIntegration({ params: { orgId, integrationId: edit.integrationId } });
     case "delete":
       return emptied(
-        api.gateway.deleteIntegration({
-          params: { orgId, integrationId: edit.integrationId },
-        }),
+        api.gateway.deleteIntegration({ params: { orgId, integrationId: edit.integrationId } }),
       );
   }
 };
 
 const volumeEdit = (
   api: V1,
-  edit: Params<"alloco_volume_edit">["edit"],
+  edit: typeof VolumeEdit.Type,
 ): Sent<Runtime.Volume | null, V1["storage"]["deleteVolume"]> => {
   switch (edit.op) {
     case "create":
@@ -464,29 +301,33 @@ const volumeEdit = (
   }
 };
 
-const recipeOf = (api: V1, phase: RecipeFormat.Phase) => {
-  const endpoints = {
-    install: api.runtime.runInstall,
-    update: api.runtime.runUpdate,
-    reinstall: api.runtime.runReinstall,
-  } satisfies Readonly<Record<RecipeFormat.Phase, unknown>>;
-  return endpoints[phase];
-};
-
-/** A unit change answers with the server as it was; after the wait, as it is. */
 const unitAfter = (api: V1) => (answered: Catalog.UnitChange) =>
   Effect.map(api.catalog.getUnit({ params: { unitId: answered.unit.id } }), ({ unit }) => ({
     ...answered,
     unit,
   }));
 
-export const handlers = (api: V1) =>
-  toolkit.of({
-    alloco_unit_create: ({ projectId, waitMs, ...payload }) =>
+export const { definitions, handlers } = bundle([
+  defineTool("alloco_unit_create", CREATES, {
+    description: `Create a server in a project. For a recipe, pass \`orgId\` to alloco_recipes_list, then supply \`recipeRevisionId\`, the recipe's \`kind\` (default \`game\`) and any required \`values\`. Otherwise use \`kind: app\` with \`process.image\` or a successful build's \`process.buildId\` from this project. You can set limits, mounts (including new volumes), ports, variables and \`startsAfter\`. Returns the unit and an \`operationId\` for setup, or null if none. \`start: true\` requests a start after setup. If setup fails, check the operation and call alloco_unit_get. Early failures can undo creation. If the server remains, check \`unit.setup.error\`. Retry with alloco_unit_recipe (phase \`install\`) for a recipe or alloco_unit_power (action \`start\`) otherwise. ${READINESS} ${WAITS}`,
+    parameters: awaitable({ projectId: ProjectId, ...Catalog.UnitCreate.fields }),
+    success: started(Catalog.UnitChange),
+    handle: (api, { projectId, waitMs, ...payload }) =>
       awaited(api, waitMs, api.catalog.createUnit({ params: { projectId }, payload }), {
         reread: unitAfter(api),
       }),
-    alloco_unit_edit: ({ unitId, waitMs, restart, ...payload }) => {
+  }),
+  defineTool("alloco_unit_edit", CHANGES, {
+    description: `Edit a server using its \`revision\` from alloco_unit_get. A stale revision returns \`stale_revision\` without changes. Set the name, limits, \`startsAfter\` or complete mount list. In \`process\`, omitted fields keep their values, lists replace whole lists and \`null\` resets a field. To switch recipe revisions, send \`recipeRevisionId\` and any required \`values\` together. They replace the server's own values for those keys. Besides \`settings.write\`, changing limits needs \`servers.resize\` and switching revisions needs \`power.update\`. alloco tries to apply limits immediately. Check \`config.pendingRestart\` for changes that need a restart, including process, recipe and mount changes, or pass \`restart: true\` to restart once saved. ${READINESS} ${WAITS}`,
+    parameters: awaitable({
+      ...UnitParams,
+      ...Catalog.UnitUpdate.fields,
+      ...restartParams(
+        "the server if it waits for a restart for any reason (`config.pendingRestart`)",
+      ),
+    }),
+    success: restarting(started(Catalog.UnitChange)),
+    handle: (api, { unitId, waitMs, restart, ...payload }) => {
       const edited = awaited(api, waitMs, api.catalog.updateUnit({ params: { unitId }, payload }), {
         reread: unitAfter(api),
       });
@@ -496,35 +337,97 @@ export const handlers = (api: V1) =>
           )
         : edited;
     },
-    alloco_unit_delete: ({ unitId, waitMs }) =>
+  }),
+  defineTool("alloco_unit_delete", REMOVES, {
+    description: `Stop and delete a server. Remove it from other servers' \`startsAfter\` lists first. Volumes stay unless setup never finished. In that case alloco also deletes volumes created during setup if no other server or backup needs them. Returns \`operationId\`. ${WAITS}`,
+    parameters: awaitable(UnitParams),
+    success: started(Backups.OperationAccepted),
+    handle: (api, { unitId, waitMs }) =>
       awaited(api, waitMs, api.catalog.deleteUnit({ params: { unitId } })),
-    alloco_unit_recipe: ({ unitId, phase, waitMs }) =>
-      awaited(api, waitMs, recipeOf(api, phase)({ params: { unitId } })),
-    alloco_unit_source: ({ unitId }) =>
-      call(
-        Effect.map(api.runtime.getUnitSource({ params: { unitId } }), ({ source }) => ({ source })),
+  }),
+  defineTool("alloco_unit_recipe", CHANGES, {
+    description: `Run a recipe phase. Use \`install\` to retry setup. Both \`update\` and \`reinstall\` back up writable volumes first. Reinstall also deletes the paths in \`wipe\`. alloco stops and restarts other servers writing to these volumes. Repeating the request while it runs returns the same \`operationId\`. ${WAITS}`,
+    parameters: awaitable({ ...UnitParams, phase: RecipePhase }),
+    success: started(Backups.OperationAccepted),
+    handle: (api, { unitId, phase, waitMs }) =>
+      awaited(
+        api,
+        waitMs,
+        {
+          install: api.runtime.runInstall,
+          update: api.runtime.runUpdate,
+          reinstall: api.runtime.runReinstall,
+        }[phase]({ params: { unitId } }),
       ),
-    alloco_unit_deploy: ({ unitId, waitMs, ...payload }) =>
+  }),
+  proxyTool("alloco_unit_source", READS, {
+    description:
+      "Read where a server's image comes from (registry image, Git repository or recipe), the image and commit it runs, the image an undo goes back to, and its latest deploy with the state, `buildId` and error. `running` is the image it still runs when it waits for a restart. Read a build's output with alloco_build_log.",
+    parameters: Schema.Struct(UnitParams),
+    success: Schema.Struct({ source: Sources.UnitSourceView }),
+    request: (api, { unitId }) =>
+      Effect.map(api.runtime.getUnitSource({ params: { unitId } }), ({ source }) => ({ source })),
+  }),
+  defineTool("alloco_unit_deploy", CHANGES, {
+    description: `Deploy an existing server from its source. Without \`source\` or \`undo\`, build the latest commit of its Git ref, or check its image tag. The server keeps running during the build, then only its image changes and it restarts if it should be running. A failed build changes nothing. Pass \`undo: true\` to go back one step. Pass \`source\` to change the image, or any part of the Git source. What is left out stays as it is. Needs \`power.update\`. Changing \`source\` also needs \`settings.write\` and \`servers.custom\`. A newer deploy replaces one that waits for the build slot. If the image tag did not move, nothing restarts and \`upToDate\` in alloco_unit_source is true. Stop a deploy with alloco_operation_cancel. ${WAITS}`,
+    parameters: awaitable({ ...UnitParams, ...Sources.DeployRequest.fields }),
+    success: started(Sources.DeployResult),
+    handle: (api, { unitId, waitMs, ...payload }) =>
       awaited(api, waitMs, api.runtime.deployUnit({ params: { unitId }, payload })),
-    alloco_variables_list: (scope) =>
+  }),
+  defineTool("alloco_variables_list", READS, {
+    description: `List environment variables with their \`revision\`. ${SCOPE} Secret values are always null.`,
+    parameters: Schema.Struct(VariableScope),
+    success: Schema.Struct({ variables: SafeVariables }),
+    handle: (api, scope) =>
       Effect.flatMap(scopeOf(scope), (resolved) =>
         call(
-          Effect.map(listVariables(api, resolved), (list) => ({
-            variables: withoutSecrets(list.variables),
-          })),
+          Effect.map(
+            "projectId" in resolved
+              ? api.catalog.listProjectVariables({ params: resolved })
+              : api.catalog.listUnitVariables({ params: resolved }),
+            (list) => ({ variables: withoutSecrets(list.variables) }),
+          ),
         ),
       ),
-    alloco_variables_edit: ({ edits, restart, waitMs, ...scope }) =>
+  }),
+  defineTool("alloco_variables_edit", CHANGES, {
+    description: `Set, generate or remove environment variables, all or nothing. ${SCOPE} For a new secret, use \`op: "generate"\`: the node makes up the value and never returns it, so you do not handle it. To store a secret that already exists, have it set from a file or environment variable with \`alloco variable set KEY --secret --value-file FILE\` (or \`--value-env NAME\`), and do not put its value in \`set\`. \`generate\` with \`revision: null\` only creates. With the revision of an existing variable it replaces the value for good, so do that only when asked to. Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start, or at once with \`restart: true\`. Returns the variables, secret values null. Needs \`settings.write\` where they are set for plain variables, \`secrets.manage\` for secrets, and both to turn one into the other.`,
+    parameters: awaitable({
+      ...VariableScope,
+      ...Catalog.VariableEdits.fields,
+      ...restartParams(
+        "each server the variables apply to (the unit, or every unit of the project) that waits for a restart for its variables",
+      ),
+    }),
+    success: restarting(changed(SafeVariables)),
+    handle: (api, { edits, restart, waitMs, ...scope }) =>
       Effect.flatMap(scopeOf(scope), (resolved) =>
         savedThenRestarted(
           api,
           resolved,
           "variables",
           { restart, waitMs },
-          change(editVariables(api, resolved, { edits })),
+          change(
+            Effect.map(
+              "projectId" in resolved
+                ? api.catalog.editProjectVariables({ params: resolved, payload: { edits } })
+                : api.catalog.editUnitVariables({ params: resolved, payload: { edits } }),
+              withoutSecrets,
+            ),
+          ),
         ),
       ),
-    alloco_ports_edit: ({ unitId, edit, restart, waitMs }) =>
+  }),
+  defineTool("alloco_ports_edit", CHANGES, {
+    description: `Add, publish or remove one of a unit's ports per call. A running unit publishes a new port on its next start, or at once with \`restart: true\`; moving a published one is refused (\`port_live\`) until it stops. Returns the port (null on remove).`,
+    parameters: awaitable({
+      ...UnitParams,
+      edit: PortsEdit,
+      ...restartParams("the server if it waits for a restart for its ports"),
+    }),
+    success: restarting(changed(Schema.NullOr(Catalog.UnitPort))),
+    handle: (api, { unitId, edit, restart, waitMs }) =>
       savedThenRestarted(
         api,
         { unitId },
@@ -532,25 +435,71 @@ export const handlers = (api: V1) =>
         { restart, waitMs },
         change(portsEdit(api, unitId, edit)),
       ),
-    alloco_domains_edit: ({ unitId, edit }) => domainChange(domainsEdit(api, unitId, edit)),
-    alloco_domain_verification_get: ({ orgId }) =>
-      call(api.gateway.getOrgDomainVerification({ params: { orgId } })),
-    alloco_domain_verification_edit: ({ orgId, edit }) =>
-      change(domainVerificationEdit(api, orgId, edit)),
-    alloco_integrations_list: ({ orgId }) =>
-      call(
-        Effect.map(api.gateway.listIntegrations({ params: { orgId } }), (list) => ({
-          integrations: list.integrations,
-        })),
+  }),
+  defineTool("alloco_domains_edit", CHANGES, {
+    description: `Claim, update, retry, verify, or release one unit domain per call (\`http\` for HTTP ports, \`direct\` for published TCP/UDP ports). Returns the domain (null on release), with \`next\` saying what an unverified one waits for. ${DOMAIN_DIAGNOSTICS} Inspect domains via alloco_unit_get; find Cloudflare integration IDs via alloco_overview.`,
+    parameters: Schema.Struct({ ...UnitParams, edit: DomainsEdit }),
+    success: changed(Schema.NullOr(Gateway.Domain)),
+    handle: (api, { unitId, edit }) =>
+      Effect.map(change(domainsEdit(api, unitId, edit)), ({ result: answered }) => {
+        const result = answered === null ? null : boundedDomain(answered);
+        const next = unverifiedAdvice(result);
+        return { result, ...(next === undefined ? {} : { next }) };
+      }),
+  }),
+  proxyTool("alloco_domain_verification_get", READS, {
+    description:
+      "Get how an organisation's domain claims are verified: the domains a node admin approved (exact hostnames, and `*.` suffixes covering every name beneath but not the apex; claims they cover are verified at once without a TXT record), the `zones` it has proven, `zoneRecordValue` (the value of its TXT record at `_alloco-verify.` before a zone's apex, which proves that zone for all its claims), and the `revision` alloco_domain_verification_edit takes (0 until first set).",
+    parameters: Schema.Struct({ orgId: OrgId }),
+    success: Gateway.OrgDomainVerification,
+    request: (api, { orgId }) => api.gateway.getOrgDomainVerification({ params: { orgId } }),
+  }),
+  defineTool("alloco_domain_verification_edit", CHANGES, {
+    description: `Change an organisation's domain verification: set the domains approved for it, or revoke a zone it proved. Returns the settings (null on revoke). ${needsNode("node.settings")}`,
+    parameters: Schema.Struct({ orgId: OrgId, edit: DomainVerificationEdit }),
+    success: changed(Schema.NullOr(Gateway.OrgDomainVerification)),
+    handle: (api, { orgId, edit }) =>
+      change(
+        edit.op === "set"
+          ? api.gateway.setOrgDomainVerification({
+              params: { orgId },
+              payload: Struct.omit(edit, ["op"]),
+            })
+          : emptied(api.gateway.revokeProvenZone({ params: { orgId, zone: edit.zone } })),
       ),
-    alloco_integrations_edit: ({ orgId, edit }) => change(integrationsEdit(api, orgId, edit)),
-    alloco_volumes_list: ({ projectId }) =>
-      call(
-        Effect.map(api.storage.listVolumes({ params: { projectId } }), (list) => ({
-          volumes: list.volumes,
-        })),
-      ),
-    alloco_volume_edit: ({ edit }) =>
+  }),
+  proxyTool("alloco_integrations_list", READS, {
+    description:
+      "List integrations (cloudflare, git, s3, registry, discord) with their `revision`, without credentials. For Discord, check `discord.lastDelivery` for the last delivery attempt.",
+    parameters: Schema.Struct({ orgId: OrgId }),
+    success: Schema.Struct({ integrations: Gateway.IntegrationList.fields.integrations }),
+    request: (api, { orgId }) =>
+      Effect.map(api.gateway.listIntegrations({ params: { orgId } }), (list) => ({
+        integrations: list.integrations,
+      })),
+  }),
+  defineTool("alloco_integrations_edit", CHANGES, {
+    description: `Create, update, test or delete one of an organisation's integrations per call. Returns the integration (null on delete). Needs \`org.manage\` on the organisation, and \`settings.read\` there too to create a Discord one or change its webhook or notifications.`,
+    parameters: Schema.Struct({ orgId: OrgId, edit: IntegrationsEdit }),
+    success: changed(Schema.NullOr(Gateway.Integration)),
+    openWorld: true,
+    handle: (api, { orgId, edit }) => change(integrationsEdit(api, orgId, edit)),
+  }),
+  proxyTool("alloco_volumes_list", READS, {
+    description:
+      "List a project's volumes with their cap, owner, backup policy, the units mounting them, and `revision`.",
+    parameters: Schema.Struct({ projectId: ProjectId }),
+    success: Schema.Struct({ volumes: Runtime.VolumeList.fields.volumes }),
+    request: (api, { projectId }) =>
+      Effect.map(api.storage.listVolumes({ params: { projectId } }), (list) => ({
+        volumes: list.volumes,
+      })),
+  }),
+  defineTool("alloco_volume_edit", CHANGES, {
+    description: `Create, re-cap or delete one volume per call. Accept-files only previews an interrupted restore. Show the person the result and the command. Only they may accept. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
+    parameters: Schema.Struct({ edit: VolumeEdit }),
+    success: changed(Schema.NullOr(Runtime.Volume)),
+    handle: (api, { edit }) =>
       Effect.map(change(volumeEdit(api, edit)), ({ result }) =>
         edit.op === "accept-files" && result?.incomplete !== undefined
           ? {
@@ -559,4 +508,5 @@ export const handlers = (api: V1) =>
             }
           : { result },
       ),
-  });
+  }),
+]);

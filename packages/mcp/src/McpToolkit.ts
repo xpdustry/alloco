@@ -11,6 +11,7 @@ import * as History from "#tools/HistoryTools.ts";
 import * as Operations from "#tools/OperationTools.ts";
 import * as Runtime from "#tools/RuntimeTools.ts";
 import * as System from "#tools/SystemTools.ts";
+import { combineBundles } from "#tools/ToolHelpers.ts";
 
 export {
   BUILD_PAGE,
@@ -21,17 +22,20 @@ export {
 } from "#tools/ToolHelpers.ts";
 
 /** Every tool, in the order clients list them; `Toolkit.make` keeps one tool of a repeated name. */
-export const definitions = [
-  ...Places.definitions,
-  ...Runtime.definitions,
-  ...Files.definitions,
-  ...Config.definitions,
-  ...Operations.definitions,
-  ...Backups.definitions,
-  ...Builds.definitions,
-  ...History.definitions,
-  ...Access.definitions,
-  ...System.definitions,
-] as const;
+const registry = combineBundles([
+  Places,
+  Runtime,
+  Files,
+  Config,
+  Operations,
+  Backups,
+  Builds,
+  History,
+  Access,
+  System,
+]);
+
+export const { definitions } = registry;
+export const registryHandlers = registry.handlers;
 
 export const tools = Toolkit.make(...definitions);

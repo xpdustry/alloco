@@ -7,9 +7,11 @@
 | What                         | Where                                                                                                |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------- |
 | Entry and lazy screens       | `src/App.ts`. Load a screen with `Component.lazy`, and list it in `SCREENS` (`src/shell/screens.ts`) |
-| Server reads and writes      | `src/api/PanelApi.ts`, `src/api/follows.ts`                                                          |
+| Server reads and writes      | `src/api/PanelApi.ts`, `src/api/follows.ts`, `src/api/eventTopics.ts`                                |
+| Shared RBAC & access UI      | `src/access/` (roles, gates UI, budgets, shared org/node/account helpers)                            |
+| Server screen & sections     | `src/server/` (`ServerScreen.ts`, `network/`, `settings/`), shared `src/variables/`, `src/volumes/`  |
 | Settings pages               | `src/shell/settingsPages.ts`, for the desktop sidebar and the phone's `/settings`                    |
-| Dialogs opened from anywhere | `ask` in `src/shell/ShellDialogs.ts`. Never mount one inside a sidebar or a list                     |
+| Dialogs opened from anywhere | `ask` in `src/shell/ShellDialogs.ts` (`GlobalDialogs.ts`). Never mount one inside a sidebar or list  |
 | DOM code without a view      | `src/browser/`                                                                                       |
 | Styles                       | `src/styles.css`, `src/styles/`                                                                      |
 | Lint rules                   | `panel*` in `oxlint/`, and the allowed kit imports in `.oxlintrc.json`                               |
@@ -19,24 +21,24 @@
 
 Extend a wrapper in `src/ui/` before you write a new one. Screens may import only a few parts of the kit.
 
-| Need                                   | Component                                                                                            |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Screen frame, header, section tabs     | `Page`, `ScreenHeader` (`src/ui/Page.ts`), `SectionNav`                                              |
-| Card group, header & rows              | `Group` / `GroupHead` (`src/ui/Group.ts`), `Card` (`src/ui/Card.ts`)                                 |
-| Full-bleed tool (console, logs, files) | `Pane` + `PaneBar` (`src/ui/Card.ts`), `Page` with `pane`                                            |
-| Sections that each load by themselves  | `Together`, and `Awaited` for one that waits for a permission (`src/ui/Together.ts`)                 |
-| Edits of something already saved       | `settingsForm`, `makeUnitDialog`, or `formDraft` (`src/ui/formDraft.ts`) in your own                 |
-| Settings forms & rows                  | `TextRow`, `SwitchRow`, `SelectRow`, `ControlRow`, `WideRow` (`src/ui/FormRows.ts`), `holdUnsaved`   |
-| Typed multi-value inputs               | `ValueList` (`src/ui/ValueList.ts`)                                                                  |
-| Actions & menus                        | `Button`, `GatedButton`, `Menu`, `ToolbarToggle`, `RemoveButton`                                     |
-| Fields                                 | `TextField`, `SelectField`, `FilterField`, `ViewPicker`, `HiddenFileInput`                           |
-| Dialogs, sheets & disclosures          | `Dialog`, `FormDialog`, `ConfirmDialog`, `DialogCancel`, `Disclosure`, `Fold`, `FoldGlyph`           |
-| Fields, modes and rows that change     | `Glide` (`src/ui/Glide.ts`)                                                                          |
-| Copyable values                        | `CopyValue` (`src/ui/CopyValue.ts`)                                                                  |
-| Notices, empty & error states          | `Callout` (has a title), `InlineCallout` (one line), `EmptyState`, `ProblemBanner`, `Notices`        |
-| The ends of a list                     | `MoreRow` (brings more of it), `NoMatch` (a filter hid every row, with the way back)                 |
-| Code & log views                       | `FileCodeEditor` (`src/files/CodeEditor.ts`), `src/console/LogLines.ts`                              |
-| Projects, servers & permissions        | `UnitState` (`StateBadge` / `StatePill`), `PermissionOutline` (`src/account/shared/`), `FoldSection` |
+| Need                                   | Component                                                                                                                         |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Screen frame, header, section tabs     | `Page`, `ScreenHeader` (`src/ui/Page.ts`), `SectionNav`                                                                           |
+| Card group, header & rows              | `Group` / `GroupHead` (`src/ui/Group.ts`), `Card` (`src/ui/Card.ts`)                                                              |
+| Full-bleed tool (console, logs, files) | `Pane` + `PaneBar` (`src/ui/Card.ts`), `Page` with `pane`                                                                         |
+| Sections that each load by themselves  | `Together`, and `Awaited` for one that waits for a permission (`src/ui/Together.ts`)                                              |
+| Edits of something already saved       | `settingsForm`, `makeFormDialog`, or `formDraft` (`src/ui/formDraft.ts`) in your own                                              |
+| Settings forms & rows                  | `TextRow`, `SwitchRow`, `SelectRow`, `ControlRow`, `WideRow` (`src/ui/FormRows.ts`), `holdUnsaved`                                |
+| Typed multi-value inputs               | `ValueList` (`src/ui/ValueList.ts`)                                                                                               |
+| Actions & menus                        | `Button`, `GatedButton`, `Menu`, `ToolbarToggle`, `RemoveButton`                                                                  |
+| Fields                                 | `TextField`, `SelectField`, `FilterField`, `ViewPicker`, `HiddenFileInput`                                                        |
+| Dialogs, sheets & disclosures          | `Dialog`, `FormDialog`, `makeFormDialog`, `ConfirmDialog`, `makeConfirmAction`, `DialogCancel`, `Disclosure`, `Fold`, `FoldGlyph` |
+| Fields, modes and rows that change     | `Glide` (`src/ui/Glide.ts`)                                                                                                       |
+| Copyable values                        | `CopyValue` (`src/ui/CopyValue.ts`)                                                                                               |
+| Notices, empty & error states          | `Callout`, `InlineCallout`, `EmptyState`, `NotFound`, `ProblemBanner`, `ReadState`, `ListGroup`, `Notices`                        |
+| The ends of a list                     | `MoreRow` (brings more of it), `NoMatch` (a filter hid every row, with the way back)                                              |
+| Code & log views                       | `FileCodeEditor` (`src/files/CodeEditor.ts`), `src/console/LogLines.ts`                                                           |
+| Projects, servers & permissions        | `UnitState` (`StateBadge` / `StatePill`), `PermissionOutline` (`src/access/`), `FoldSection`                                      |
 
 ## Easy to get wrong
 
@@ -60,6 +62,14 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 - **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop. Height moves only through `Fold`, `Disclosure` and `Glide`.
 - **What a press brings:** put fields and rows that come and go in a `Glide`, each with a key, and never one `Glide` inside another that changes with it. Set `reveals` on a control that should scroll to what it opens; folds already do. Give the focus a new place when the pressed button goes away. Sorts, filters, logs and errors show at once.
 - **Imprimé:** keep the print off tables, logs and form fields. State and project colours do not follow the palette.
+
+## Naming & structure
+
+- Use `Server` in UI views, routes and folders (`src/server/`, `ServerScreen.ts`); keep `Unit` only at the API/wire boundary (`unitId`, `GetUnit`, `unit*Api.ts`).
+- Role suffixes: `*Screen` for route entries (`src/shell/screens.ts`, `src/App.ts`), `Page` for layout frames (`ui/Page.ts`, `ScopedPage.ts`), `*Panel` for independently loaded surfaces, `*Tab` for tabs, `*Section` for settings groups, `*Dialog` / `*Sheet` for overlays, `*Draft` for form state, `*Api` for queries/commands, and `*Wording` for user-facing copy.
+- Casing: `PascalCase.ts` for components, view functions, services and `Test*.ts` fixtures; `camelCase.ts` for helpers, drafts, copy, DOM utilities and `*Api` / `*Commands`.
+- Layering: `src/ui/` is the lint-exempt kit wrapper boundary. Keep single-screen feature components out of `src/ui/`, and never import feature folders from `src/ui/` or `src/browser/`.
+- Lazy chunks: preserve `Component.lazy(() => import(...))` boundaries when moving files, avoid feature barrel `index.ts` files, and update chunk filename matchers in `e2e/motion.spec.ts` when renaming lazy screens or panels.
 
 ## Tests
 

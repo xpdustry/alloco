@@ -5,15 +5,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
-import { layer as authorizer } from "#access/Authorizer.ts";
-import { Organisations } from "#access/OrganisationService.ts";
-import { Roles } from "#access/RoleService.ts";
+import { Authorizer, layer as authorizer } from "#access/Authorizer.ts";
+import { Organisations } from "#access/Organisations.ts";
+import * as Roles from "#access/Roles.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import { AlertQueries, layer as alertQueries } from "./AlertQueries.ts";
+import * as AlertQueries from "./AlertQueries.ts";
 import * as TestOps from "./TestOps.ts";
 
 /**
@@ -31,19 +31,33 @@ const racing = Effect.gen(function* () {
         commits.commit(body),
       ),
   });
-  const queries = yield* AlertQueries.pipe(
+  const auth = yield* Authorizer.pipe(
     Effect.provide(
-      alertQueries.pipe(
-        // The world's own authorizer commits on the world's coordinator.
-        Layer.provide(Layer.fresh(authorizer)),
-        Layer.provide(Layer.succeed(CommitCoordinator, coordinator)),
-      ),
+      Layer.fresh(authorizer).pipe(Layer.provide(Layer.succeed(CommitCoordinator, coordinator))),
     ),
   );
+  const queries = {
+    notifications: (
+      principal: Parameters<typeof AlertQueries.notifications>[0],
+      orgId: Parameters<typeof AlertQueries.notifications>[1],
+    ) => AlertQueries.notifications(principal, orgId).pipe(Effect.provideService(Authorizer, auth)),
+    list: (
+      principal: Parameters<typeof AlertQueries.list>[0],
+      filter: Parameters<typeof AlertQueries.list>[1],
+    ) => AlertQueries.list(principal, filter).pipe(Effect.provideService(Authorizer, auth)),
+    acknowledge: (
+      principal: Parameters<typeof AlertQueries.acknowledge>[0],
+      id: Parameters<typeof AlertQueries.acknowledge>[1],
+    ) => AlertQueries.acknowledge(principal, id).pipe(Effect.provideService(Authorizer, auth)),
+    resolve: (
+      principal: Parameters<typeof AlertQueries.resolve>[0],
+      id: Parameters<typeof AlertQueries.resolve>[1],
+    ) => AlertQueries.resolve(principal, id).pipe(Effect.provideService(Authorizer, auth)),
+  };
   return { queries, before: (between: Effect.Effect<void>) => Ref.set(next, between) };
 });
 
-const standing = AlertQueries.pipe(Effect.provide(alertQueries));
+const standing = Effect.succeed(AlertQueries);
 
 const leave = (commits: CommitCoordinator["Service"], membership: Ids.MembershipId) =>
   commits
@@ -113,7 +127,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
         const games = yield* TestAccess.project(org, "games");
         const inGames = Access.projectScope(games);
         // Power and no settings: it operates the project, and reads none of its alerts.
-        const blind = yield* (yield* Roles).create(admin, org, {
+        const blind = yield* Roles.create(admin, org, {
           name: "Switch",
           permissions: ["power.control", "power.update"],
         });

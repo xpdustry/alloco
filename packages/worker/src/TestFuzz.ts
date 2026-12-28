@@ -6,10 +6,8 @@ import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import { MAX_DEPTH } from "./ArchiveChecker.ts";
-import { decompressed, readFrom, sniff } from "./Codecs.ts";
-import { extract, MAX_TRAILING_BYTES, readZip } from "./Extract.ts";
+import { extract, readArchive } from "./Extract.ts";
 import { printable } from "./SafeDirectoryTree.ts";
-import { readTar } from "./Tar.ts";
 import { RESTORE_TOOLS, restore } from "./VolumeArchiveJobs.ts";
 import { verdictOf } from "./WorkerCli.ts";
 import { Stopped } from "./WorkerRefusals.ts";
@@ -702,16 +700,31 @@ interface Outcome {
 
 const STAGING = ".alloco-extract-op";
 
-export const runCase = async (work: string, data: Buffer, merge: boolean, shared: boolean) => {
+const setupSandbox = (work: string) => {
   removeTree(work);
   const outside = NodePath.join(work, "outside");
   const volume = NodePath.join(work, "v");
-  const out = NodePath.join(volume, "out");
   NodeFS.mkdirSync(NodePath.join(outside, "sd"), { recursive: true });
   NodeFS.writeFileSync(NodePath.join(outside, "s"), "secret");
   NodeFS.mkdirSync(NodePath.join(volume, "keep"), { recursive: true });
   NodeFS.writeFileSync(NodePath.join(volume, "keep/file"), "kept");
   NodeFS.symlinkSync("../outside", NodePath.join(volume, "link-out"));
+  return { outside, volume };
+};
+
+const checkModes = (entries: Snapshot, problems: Array<string>) => {
+  for (const [rel, value] of entries) {
+    const [kind = "", modeText = "0"] = value.split(":");
+    const mode = Number.parseInt(modeText, 8);
+    if (kind === "f" && (mode & 0o6000) !== 0) problems.push(`setuid or setgid file ${rel}`);
+    if (kind === "d" && (mode & 0o700) !== 0o700)
+      problems.push(`directory ${rel} locks its owner out`);
+  }
+};
+
+export const runCase = async (work: string, data: Buffer, merge: boolean, shared: boolean) => {
+  const { outside, volume } = setupSandbox(work);
+  const out = NodePath.join(volume, "out");
   NodeFS.writeFileSync(NodePath.join(volume, "in.archive"), data);
   NodeFS.mkdirSync(out);
   if (merge) {
@@ -760,13 +773,7 @@ export const runCase = async (work: string, data: Buffer, merge: boolean, shared
     for (const changed of changes(beforeOut, after)) problems.push(`refused, yet ${changed}`);
     return { status, ms, problems } satisfies Outcome;
   }
-  for (const [rel, value] of after) {
-    const [kind = "", modeText = "0"] = value.split(":");
-    const mode = Number.parseInt(modeText, 8);
-    if (kind === "f" && (mode & 0o6000) !== 0) problems.push(`setuid or setgid file ${rel}`);
-    if (kind === "d" && (mode & 0o700) !== 0o700)
-      problems.push(`directory ${rel} locks its owner out`);
-  }
+  checkModes(after, problems);
   const footprint = fields["footprint"];
   if (!merge && typeof footprint === "object" && footprint !== null && "inodes" in footprint) {
     const landed = inodesBelow(out);
@@ -791,15 +798,7 @@ const listing = async (path: string): Promise<ReadonlyArray<Listed>> => {
   };
   const fd = NodeFS.openSync(path, "r");
   try {
-    const head = Buffer.alloc(8);
-    const format = sniff(head.subarray(0, NodeFS.readSync(fd, head, 0, head.length, 0)));
-    const reading =
-      format === "zip"
-        ? readZip(fd, take)
-        : readTar(decompressed(readFrom(fd), format), take, {
-            maxTrailingBytes: MAX_TRAILING_BYTES,
-          });
-    await reading.catch(() => undefined);
+    await readArchive(fd, take).catch(() => undefined);
   } finally {
     NodeFS.closeSync(fd);
   }
@@ -858,15 +857,8 @@ const managedFor = (rng: Rng, entries: ReadonlyArray<Listed>) => {
  * managed path, no setuid or setgid file, and no directory its owner cannot enter.
  */
 export const runRestoreCase = async (work: string, seed: number, data: Buffer) => {
-  removeTree(work);
-  const outside = NodePath.join(work, "outside");
-  const volume = NodePath.join(work, "v");
+  const { outside, volume } = setupSandbox(work);
   const archive = NodePath.join(work, "in.archive");
-  NodeFS.mkdirSync(NodePath.join(outside, "sd"), { recursive: true });
-  NodeFS.writeFileSync(NodePath.join(outside, "s"), "secret");
-  NodeFS.mkdirSync(NodePath.join(volume, "keep"), { recursive: true });
-  NodeFS.writeFileSync(NodePath.join(volume, "keep/file"), "kept");
-  NodeFS.symlinkSync("../outside", NodePath.join(volume, "link-out"));
   NodeFS.mkdirSync(NodePath.join(volume, "config"));
   NodeFS.writeFileSync(NodePath.join(volume, "config/motd.txt"), "managed");
   NodeFS.writeFileSync(archive, data);
@@ -920,13 +912,7 @@ export const runRestoreCase = async (work: string, seed: number, data: Buffer) =
   for (const path of exclude) {
     if (NodeFS.existsSync(NodePath.join(volume, path))) problems.push(`landed managed ${path}`);
   }
-  for (const [rel, value] of snapshot(volume)) {
-    const [kind = "", modeText = "0"] = value.split(":");
-    const mode = Number.parseInt(modeText, 8);
-    if (kind === "f" && (mode & 0o6000) !== 0) problems.push(`setuid or setgid file ${rel}`);
-    if (kind === "d" && (mode & 0o700) !== 0o700)
-      problems.push(`directory ${rel} locks its owner out`);
-  }
+  checkModes(snapshot(volume), problems);
   return { status, ms, problems } satisfies Outcome;
 };
 

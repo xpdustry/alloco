@@ -1,30 +1,39 @@
 import { Ids, Runtime } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { Badge } from "../ui/Badge.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { PaneBar } from "../ui/Card.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { FoldGlyph } from "../ui/Disclosure.ts";
 import { Fold } from "../ui/Fold.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
-import { notice } from "../ui/notices.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { RemoveKeyPatch } from "./fileCommands.ts";
-import { FileProblem, fileProblemOf } from "./fileProblem.ts";
 import { KeyPatchDialog } from "./KeyPatchDialog.ts";
+
+const RemoveTarget = Schema.Struct({ unitId: Ids.UnitId, patch: Runtime.KeyPatch });
+
+const { definition: RemoveKeyPatchConfirm } = makeConfirmAction({
+  name: "RemoveKeyPatchConfirm",
+  target: RemoveTarget,
+  describe: ({ patch }) => ({
+    title: "Stop managing these keys?",
+    description: `Stops updating ${patch.entries.length === 1 ? "this key" : "these keys"} in ${patch.target}. Existing values are unchanged.`,
+    confirmLabel: "Stop managing",
+  }),
+  run: ({ unitId, patch }) =>
+    RemoveKeyPatch.make({ unitId, target: patch.target, revision: patch.revision }),
+  done: "Managed keys removed",
+});
 
 const KeysMessage = UiSchema.TaggedEnum({
   Asked: { asking: Schema.NullOr(Schema.Literals(["edit", "remove"])) },
   ToggledFold: { open: Schema.Boolean },
-  ConfirmedRemove: {},
-  SucceededRemove: {},
-  FailedRemove: { problem: FileProblem },
 });
 
 type H = Html.H<typeof KeysMessage.Type>;
@@ -50,35 +59,14 @@ export const ManagedKeysAside = Html.component({
   model: Schema.Struct({
     asking: Schema.NullOr(Schema.Literals(["edit", "remove"])),
     open: Schema.Boolean,
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(FileProblem),
   }),
   message: KeysMessage,
   reads: { viewport: Viewport },
 }).make({
-  init: () => ({ asking: null, open: false, pending: false, problem: null }),
+  init: () => ({ asking: null, open: false }),
   update: {
-    Asked: ($, { asking }) => $.evolve({ asking, problem: null }),
+    Asked: ($, { asking }) => $.evolve({ asking }),
     ToggledFold: ($, { open }) => $.evolve({ open }),
-    ConfirmedRemove: ($) => {
-      const { unitId, patch } = $.props;
-      return $.model.pending
-        ? $.model
-        : $.evolve({ pending: true, problem: null }).run(
-            RemoveKeyPatch.make({ unitId, target: patch.target, revision: patch.revision }).pipe(
-              Command.match({
-                onSuccess: () => KeysMessage.SucceededRemove(),
-                onFailure: (error) => KeysMessage.FailedRemove({ problem: fileProblemOf(error) }),
-              }),
-            ),
-          );
-    },
-    SucceededRemove: ($) =>
-      $.evolve({ pending: false, asking: null }).send(
-        ToastProvider,
-        notice("success", "Managed keys removed"),
-      ),
-    FailedRemove: ($, { problem }) => $.evolve({ pending: false, problem }),
   },
   view: (h, model) => {
     const { unitId, patch, write } = h.props;
@@ -162,27 +150,14 @@ export const ManagedKeysAside = Html.component({
           key: "edit-dialog",
           props: {
             open: model.asking === "edit",
-            unitId,
-            patch,
-            target: patch.target,
-            fixed: true,
+            subject: { unitId, patch, target: patch.target, fixed: true },
           },
           onEmit: { Closed: () => KeysMessage.Asked({ asking: null }) },
         }),
-        ConfirmDialog(h, {
+        RemoveKeyPatchConfirm(h, {
           key: "remove-dialog",
-          props: {
-            open: model.asking === "remove",
-            title: "Stop managing these keys?",
-            description: `Stops updating ${patch.entries.length === 1 ? "this key" : "these keys"} in ${patch.target}. Existing values are unchanged.`,
-            confirmLabel: "Stop managing",
-            pending: model.pending,
-            problem: model.problem,
-          },
-          onEmit: {
-            Confirmed: () => KeysMessage.ConfirmedRemove(),
-            Closed: () => KeysMessage.Asked({ asking: null }),
-          },
+          props: { target: model.asking === "remove" ? { unitId, patch } : null },
+          onEmit: { Closed: () => KeysMessage.Asked({ asking: null }) },
         }),
       );
   },

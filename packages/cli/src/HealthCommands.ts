@@ -5,21 +5,11 @@ import * as Effect from "effect/Effect";
 
 import * as Calls from "./ApiCalls.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 
 const showLiveness = Render.answer(Liveness, (health) => [
   `alloco ${health.version}: ${health.status}`,
 ]);
-
-const checkRows = (report: Catalog.NodeHealthReport) =>
-  Render.table(
-    ["CHECK", "STATUS", "TITLE", "RAN"],
-    Arr.map(report.checks, (check) => [
-      check.id,
-      check.status,
-      check.title,
-      Render.when(check.ranAt),
-    ]),
-  );
 
 const volumeRow = (volume: Catalog.HealthVolume, said: string | undefined) => [
   `  ${volume.name}`,
@@ -31,7 +21,6 @@ const volumeRow = (volume: Catalog.HealthVolume, said: string | undefined) => [
   Render.orDash(said),
 ];
 
-/** Only a command starts with `$`, as a volume may be named like one. */
 const linesOf = (step: Catalog.HealthStep): ReadonlyArray<string> => {
   if ("command" in step) return [`    $ ${step.command}`];
   if ("heading" in step) return [`    ${step.heading}:`];
@@ -63,31 +52,35 @@ const detailsOf = (check: Catalog.NodeHealthCheck): ReadonlyArray<string> => {
       ];
 };
 
-const showNodeHealth = Render.answer(Catalog.NodeHealthSnapshot, ({ report }) => [
-  ...checkRows(report),
-  ...Arr.flatMap(report.checks, detailsOf),
-]);
+const showNodeHealth = Render.tableAnswer(
+  Catalog.NodeHealthSnapshot,
+  ["CHECK", "STATUS", "TITLE", "RAN"],
+  ({ report }) => report.checks,
+  (check) => [check.id, check.status, check.title, Render.when(check.ranAt)],
+  { footer: ({ report }) => Arr.flatMap(report.checks, detailsOf) },
+);
 
-/** What whoever is refused the full report, or a new one, may read in its place. */
 const REPORT_HINTS: Calls.Hints = {
   403: "`alloco health status` shows what any member can read (engine, gateway, headroom)",
 };
 
-const healthNode = Command.make("node", {}, () =>
-  Calls.read((api) => api.catalog.getNodeHealth(), showNodeHealth, REPORT_HINTS),
-).pipe(
-  Command.withDescription(
-    "Show the full node health report with its fixes (node.read; others get health status instead)",
-  ),
+const healthNode = Res.readCmd(
+  "node",
+  "Show the full node health report with its fixes (node.read; others get health status instead)",
+  {},
+  (api) => api.catalog.getNodeHealth(),
+  showNodeHealth,
+  REPORT_HINTS,
 );
 
-const healthRecheck = Command.make("recheck", {}, () =>
-  Calls.read(
-    (api) => Effect.andThen(api.runtime.recheckNodeHealth(), api.catalog.getNodeHealth()),
-    showNodeHealth,
-    REPORT_HINTS,
-  ),
-).pipe(Command.withDescription("Re-run all node health checks now (node.settings)"));
+const healthRecheck = Res.readCmd(
+  "recheck",
+  "Re-run all node health checks now (node.settings)",
+  {},
+  (api) => Effect.andThen(api.runtime.recheckNodeHealth(), api.catalog.getNodeHealth()),
+  showNodeHealth,
+  REPORT_HINTS,
+);
 
 const showReady = Render.answer(Readiness, (ready: Readiness) => [
   `alloco ${ready.version}: ${ready.status}`,
@@ -97,32 +90,34 @@ const showReady = Render.answer(Readiness, (ready: Readiness) => [
   ),
 ]);
 
-const healthReady = Command.make("ready", {}, () =>
-  Calls.read((api) => api.health.ready(), showReady),
-).pipe(Command.withDescription("Check full node readiness: store, engine, and gateway"));
+const healthReady = Res.readCmd(
+  "ready",
+  "Check full node readiness: store, engine, and gateway",
+  {},
+  (api) => api.health.ready(),
+  showReady,
+);
 
 const headroom = (amount: number | null, unit: string) =>
   amount === null ? "unknown" : `at least ${amount} ${unit}`;
 
-const showNodeStatus = Render.answer(NodeStatusSnapshot, ({ status }) =>
-  Render.fields([
-    ["node", status.degraded ? "degraded" : "healthy"],
-    ["engine", status.engineUp ? "up" : "down"],
-    ["gateway", status.gatewayUp ? "up" : "down"],
-    ["cpu left", headroom(status.headroom.cpuMillis, "millicores")],
-    ["memory left", headroom(status.headroom.memoryMiB, "MiB")],
-    ["disk left", headroom(status.headroom.diskMiB, "MiB")],
-    ["checked", status.checkedAt === null ? "never" : Render.when(status.checkedAt)],
-    ["observed", Render.when(status.observedAt)],
-  ]),
-);
+const showNodeStatus = Render.fieldsAnswer(NodeStatusSnapshot, ({ status }) => [
+  ["node", status.degraded ? "degraded" : "healthy"],
+  ["engine", status.engineUp ? "up" : "down"],
+  ["gateway", status.gatewayUp ? "up" : "down"],
+  ["cpu left", headroom(status.headroom.cpuMillis, "millicores")],
+  ["memory left", headroom(status.headroom.memoryMiB, "MiB")],
+  ["disk left", headroom(status.headroom.diskMiB, "MiB")],
+  ["checked", status.checkedAt === null ? "never" : Render.when(status.checkedAt)],
+  ["observed", Render.when(status.observedAt)],
+]);
 
-const healthStatus = Command.make("status", {}, () =>
-  Calls.read((api) => api.health.nodeStatus(), showNodeStatus),
-).pipe(
-  Command.withDescription(
-    "Show whether the node is up and about how much room it has: engine, gateway, and CPU, memory and disk left in doubling steps (any member, or token holding a role; no findings)",
-  ),
+const healthStatus = Res.readCmd(
+  "status",
+  "Show whether the node is up and about how much room it has: engine, gateway, and CPU, memory and disk left in doubling steps (any member, or token holding a role; no findings)",
+  {},
+  (api) => api.health.nodeStatus(),
+  showNodeStatus,
 );
 
 export const health = Command.make("health", {}, () =>

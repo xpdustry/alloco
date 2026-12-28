@@ -1,11 +1,10 @@
-import { Access, Backups, History, Ids, Runtime } from "@alloco/contract";
+import { Access, History, Ids, Runtime } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { ADMIN, NOWHERE, PASSWORD } from "#access/TestAccess.ts";
-import { OperationRunner } from "#ops/OperationRunner.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -13,17 +12,18 @@ import { appendHistory } from "#units/reconciler/ReconcileRows.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
+  acceptedOperation,
   answers,
   answersProblem,
   asUnit,
   bodyAs,
-  Created,
+  createRole,
   elsewhere,
-  inviteBob,
+  joinAs,
   jsonText,
   makeVolume,
+  mintToken,
   seeded,
-  signIn,
   testWith,
 } from "./TestHttp.ts";
 
@@ -103,8 +103,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
     it.effect(
       "shows nobody an operation they cannot read, nor its output",
       withOperations(function* ({ send, cookie, org, second, stuck }) {
-        yield* inviteBob(send, cookie, Access.unitScope(second.id));
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.unitScope(second.id));
         const listed = yield* send
           .get(`/v1/operations?scope=${Access.orgScope(org)}`, bob)
           .pipe(bodyAs(Runtime.OperationList));
@@ -135,14 +134,8 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         yield* TestLifecycle.recordWorkerLog(stuck, "prepared the volume");
         assert.isTrue((yield* read(cookie)).operation.steps[0]?.hasLogs);
 
-        const role = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, {
-            name: "Watcher",
-            permissions: [],
-          })
-          .pipe(bodyAs(Access.Role));
-        yield* inviteBob(send, cookie, Access.unitScope(first.id), role.id);
-        const bob = yield* signIn(send, "bob");
+        const role = yield* createRole(send, cookie, org, "Watcher", []);
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.unitScope(first.id), role.id);
         const seen = (yield* read(bob)).operation;
         assert.isFalse(seen.steps[0]?.hasLogs);
         // A cursor into a log the route refuses would say how far it runs.
@@ -155,13 +148,12 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
     it.effect(
       "shows whoever started an operation how it went, and its logs only while they read them",
       withOperations(function* ({ send, cookie }) {
-        const membership = yield* inviteBob(
+        const { cookie: bob, membership } = yield* joinAs(
           send,
           cookie,
           Access.NODE_SCOPE,
           Access.NODE_ADMIN_ROLE_ID,
         );
-        const bob = yield* signIn(send, "bob");
         const authenticator = yield* Authenticator;
         const { principal } = yield* authenticator.login("bob", PASSWORD);
         const started = yield* TestLifecycle.stuckOnNode(principal);
@@ -203,26 +195,34 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
             })
             .pipe(bodyAs(Access.Membership));
         const owner = Access.OWNER_ROLE_ID;
-        const bobs = yield* inviteBob(send, cookie, Access.orgScope(other.org.id), owner);
+        const { cookie: bob, membership: bobs } = yield* joinAs(
+          send,
+          cookie,
+          Access.orgScope(other.org.id),
+          owner,
+        );
         yield* operatorOn(third.id, bobs.person.id);
-        const cids = yield* inviteBob(send, cookie, Access.orgScope(other.org.id), owner, "cid");
+        const { cookie: cid, membership: cids } = yield* joinAs(
+          send,
+          cookie,
+          Access.orgScope(other.org.id),
+          owner,
+          "cid",
+        );
         const membership = yield* operatorOn(second.id, cids.person.id);
-        const cid = yield* signIn(send, "cid");
         const { principal } = yield* Authenticator.use((auth) => auth.login("cid", PASSWORD));
-        const bob = yield* signIn(send, "bob");
         const elsewhereOnly = [
           { scope: Access.orgScope(other.org.id), roleId: Access.VIEWER_ROLE_ID },
         ];
-        const agent = yield* send
-          .post("/v1/me/tokens", bob, {
-            expiresAt: null,
-            name: "agent",
-            grants: [
-              ...elsewhereOnly,
-              { scope: Access.unitScope(third.id), roleId: Access.OPERATOR_ROLE_ID },
-            ],
-          })
-          .pipe(bodyAs(Created));
+        const agent = yield* mintToken(
+          send,
+          bob,
+          [
+            ...elsewhereOnly,
+            { scope: Access.unitScope(third.id), roleId: Access.OPERATOR_ROLE_ID },
+          ],
+          { name: "agent" },
+        );
         const byCid = yield* TestLifecycle.stuckOperation(principal, second.id);
         const byAgent = yield* TestLifecycle.stuckOperation(
           { kind: "token", id: agent.token.id },
@@ -270,22 +270,16 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         yield* TestLifecycle.prepare(admin, world.id);
         yield* TestLifecycle.mount(second.id, world.id, "/logs");
         // The volume's one server holds its work: a backup there is filed on it.
-        const backing = yield* send
-          .post(`/v1/volumes/${world.id}/backups`, cookie)
-          .pipe(bodyAs(Backups.OperationAccepted));
-        const operations = yield* OperationRunner;
-        yield* Effect.orDie(operations.awaitOperation(backing.operationId));
-        yield* TestLifecycle.recordWorkerLog(backing.operationId, "backed up the volume");
-        yield* inviteBob(send, cookie, Access.projectScope(project.id));
-        const bob = yield* signIn(send, "bob");
-        const path = `/v1/operations/${backing.operationId}`;
+        const backingId = yield* acceptedOperation(
+          send.post(`/v1/volumes/${world.id}/backups`, cookie),
+        );
+        yield* TestLifecycle.recordWorkerLog(backingId, "backed up the volume");
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.projectScope(project.id));
+        const path = `/v1/operations/${backingId}`;
         const read = (who: string) => send.get(path, who).pipe(bodyAs(Runtime.OperationSnapshot));
         assert.strictEqual((yield* read(bob)).operation.scope, Access.unitScope(second.id));
 
-        const gone = yield* send
-          .delete(`/v1/units/${second.id}`, cookie)
-          .pipe(bodyAs(Backups.OperationAccepted));
-        yield* Effect.orDie(operations.awaitOperation(gone.operationId));
+        yield* acceptedOperation(send.delete(`/v1/units/${second.id}`, cookie));
         for (const who of [cookie, bob]) {
           assert.isTrue((yield* read(who)).operation.steps[0]?.hasLogs);
           const log = yield* send.get(`${path}/log`, who).pipe(bodyAs(Runtime.OperationLog));
@@ -461,8 +455,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         assert.isEmpty((yield* page("&search=%25")).entries);
         yield* answersProblem(send.get(path + "&category=missing", cookie), 400);
         yield* answersProblem(send.get(path + "&search=" + "a".repeat(129), cookie), 400);
-        yield* inviteBob(send, cookie, Access.unitScope(second.id));
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.unitScope(second.id));
         assert.isEmpty((yield* page("&search=first", bob)).entries);
         assert.isEmpty((yield* page("&category=projects", bob)).entries);
       }),
@@ -519,8 +512,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         assert.isTrue(Arr.every(onUnit.entries, (entry) => entry.unitId === first.id));
         assert.isAbove(onUnit.entries.length, 0);
 
-        yield* inviteBob(send, cookie, Access.unitScope(second.id));
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.unitScope(second.id));
         // Bob reads the History of the server he was invited to, and nothing else's.
         const seenByBob = yield* history(`scope=${Access.orgScope(org)}`, bob);
         assert.isTrue(Arr.every(seenByBob.entries, (entry) => entry.unitId === second.id));
@@ -541,16 +533,16 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
           send("/v1/history?scope=node", who).pipe(bodyAs(History.HistoryPage));
         assert.isAbove((yield* nodeHistory({ cookie })).entries.length, 0);
 
-        yield* inviteBob(send, cookie, Access.orgScope(org), Access.OWNER_ROLE_ID);
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.orgScope(org),
+          Access.OWNER_ROLE_ID,
+        );
         const tokenOf = (owner: string) =>
-          send
-            .post("/v1/me/tokens", owner, {
-              expiresAt: null,
-              name: "agent",
-              grants: [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
-            })
-            .pipe(bodyAs(Created));
+          mintToken(send, owner, [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }], {
+            name: "agent",
+          });
         const others = [
           { cookie: bob },
           { bearer: (yield* tokenOf(bob)).secret },
@@ -571,13 +563,12 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
     it.effect(
       "names a token that acted with its owner",
       withOperations(function* ({ send, cookie, first, stuck }) {
-        const token = yield* send
-          .post("/v1/me/tokens", cookie, {
-            expiresAt: null,
-            name: "deploy-bot",
-            grants: [{ scope: Access.unitScope(first.id), roleId: Access.OWNER_ROLE_ID }],
-          })
-          .pipe(bodyAs(Created));
+        const token = yield* mintToken(
+          send,
+          cookie,
+          [{ scope: Access.unitScope(first.id), roleId: Access.OWNER_ROLE_ID }],
+          { name: "deploy-bot" },
+        );
         const recovered = yield* send(`/v1/operations/${stuck}/recover`, {
           method: "POST",
           bearer: token.secret,
@@ -600,20 +591,16 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
     it.effect(
       "names no account that left the node, nor a token it owned",
       withOperations(function* ({ send, cookie, admin, project, first, second, stuck }) {
-        const { person } = yield* inviteBob(
+        const {
+          cookie: bob,
+          membership: { person },
+        } = yield* joinAs(send, cookie, Access.projectScope(project.id), Access.OWNER_ROLE_ID);
+        const token = yield* mintToken(
           send,
-          cookie,
-          Access.projectScope(project.id),
-          Access.OWNER_ROLE_ID,
+          bob,
+          [{ scope: Access.projectScope(project.id), roleId: Access.OWNER_ROLE_ID }],
+          { name: "bob-bot" },
         );
-        const bob = yield* signIn(send, "bob");
-        const token = yield* send
-          .post("/v1/me/tokens", bob, {
-            expiresAt: null,
-            name: "bob-bot",
-            grants: [{ scope: Access.projectScope(project.id), roleId: Access.OWNER_ROLE_ID }],
-          })
-          .pipe(bodyAs(Created));
         const other = yield* TestLifecycle.stuckOperation(admin, second.id);
         const recover = (
           operation: Ids.OperationId,

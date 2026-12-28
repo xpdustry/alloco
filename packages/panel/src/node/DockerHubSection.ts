@@ -1,34 +1,39 @@
 import type { System } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { GetDockerHubCredential } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetDockerHubCredential } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
-import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
+import { ReadState } from "../ui/ReadState.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { Awaited } from "../ui/Together.ts";
 import { DOCKER_HUB_CHECK, DockerHubDialog } from "./DockerHubDialog.ts";
 import { UpdateDockerHubCredential } from "./nodeCommands.ts";
 
+const { definition: RemoveDockerHubDialog } = makeConfirmAction({
+  name: "RemoveDockerHubDialog",
+  target: Schema.Int,
+  describe: () => ({
+    title: "Remove Docker Hub account?",
+    description:
+      "The stored token will be permanently deleted. Pulls from Docker Hub that no organisation's registry integration covers go back to anonymous pull limits.",
+    confirmLabel: "Remove account",
+  }),
+  run: (revision) => UpdateDockerHubCredential.make({ payload: { revision, username: null } }),
+  done: "Docker Hub account removed",
+});
+
 const DockerHubMessage = UiSchema.TaggedEnum({
   ClickedEdit: {},
   ClickedRemove: { revision: Schema.Int },
-  ConfirmedRemove: {},
-  SucceededRemove: {},
-  FailedRemove: { problem: Problem },
   ClosedDialog: {},
-  ClickedRetry: {},
 });
 const Message = DockerHubMessage;
 type Message = typeof Message.Type;
@@ -68,8 +73,6 @@ export const DockerHubSection = Html.component({
   model: Schema.Struct({
     editing: Schema.Boolean,
     removing: Schema.NullOr(Schema.Int),
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
   }),
   message: Message,
   queries: {
@@ -80,35 +83,13 @@ export const DockerHubSection = Html.component({
     },
   },
 }).make({
-  init: () => ({ editing: false, removing: null, pending: false, problem: null }),
+  init: () => ({ editing: false, removing: null }),
   update: {
     ClickedEdit: ($) => $.evolve({ editing: true }),
-    ClickedRemove: ($, { revision }) => $.evolve({ removing: revision, problem: null }),
-    ConfirmedRemove: ($) => {
-      const { removing, pending } = $.model;
-      return removing === null || pending
-        ? $.model
-        : $.evolve({ pending: true, problem: null }).run(
-            UpdateDockerHubCredential.make({
-              payload: { revision: removing, username: null },
-            }).pipe(
-              Command.match({
-                onSuccess: () => Message.SucceededRemove(),
-                onFailure: (error) => Message.FailedRemove({ problem: problemOf(error) }),
-              }),
-            ),
-          );
-    },
-    SucceededRemove: ($) =>
-      $.evolve({ pending: false, removing: null }).send(
-        ToastProvider,
-        notice("success", "Docker Hub account removed"),
-      ),
-    FailedRemove: ($, { problem }) => $.evolve({ pending: false, problem }),
-    ClosedDialog: ($) => $.evolve({ editing: false, removing: null, problem: null }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+    ClickedRemove: ($, { revision }) => $.evolve({ removing: revision }),
+    ClosedDialog: ($) => $.evolve({ editing: false, removing: null }),
   },
-  view: (h, { editing, removing, pending, problem }) => {
+  view: (h, { editing, removing }) => {
     const { gates, credential } = h.queries;
     const gate = gateOf(gates, DOCKER_HUB_CHECK);
     const account = retainedQueryValue(credential);
@@ -147,7 +128,6 @@ export const DockerHubSection = Html.component({
           result: credential,
           what: "the Docker Hub account",
           className: "p-4",
-          onRetry: Message.ClickedRetry(),
           children: (read) => Rows(h, read),
         }),
       }),
@@ -155,24 +135,13 @@ export const DockerHubSection = Html.component({
         ? null
         : DockerHubDialog(h, {
             key: "edit-dialog",
-            props: { open: editing, credential: account },
+            props: { open: editing, subject: account, gate },
             onEmit: { Closed: () => Message.ClosedDialog() },
           }),
-      ConfirmDialog(h, {
+      RemoveDockerHubDialog(h, {
         key: "remove-dialog",
-        props: {
-          open: removing !== null,
-          title: "Remove Docker Hub account?",
-          description:
-            "The stored token will be permanently deleted. Pulls from Docker Hub that no organisation's registry integration covers go back to anonymous pull limits.",
-          confirmLabel: "Remove account",
-          pending,
-          problem,
-        },
-        onEmit: {
-          Confirmed: () => Message.ConfirmedRemove(),
-          Closed: () => Message.ClosedDialog(),
-        },
+        props: { target: removing },
+        onEmit: { Closed: () => Message.ClosedDialog() },
       }),
     );
   },

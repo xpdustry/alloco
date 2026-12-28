@@ -2,9 +2,9 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Backups from "../Backups.ts";
+import { Retention } from "../Backups.ts";
 import { PayloadTooLarge } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
-import * as Retention from "../Retention.ts";
 import { Authentication } from "./Authentication.ts";
 import {
   EngineRefusals,

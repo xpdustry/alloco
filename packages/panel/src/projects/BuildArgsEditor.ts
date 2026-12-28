@@ -5,11 +5,11 @@ import * as Str from "effect/String";
 import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 
-import { PasswordField } from "../account/shared/PasswordField.ts";
 import { Button } from "../ui/Button.ts";
 import { FormField } from "../ui/FormField.ts";
 import { LabelledCheckbox } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
+import { PasswordField } from "../ui/PasswordField.ts";
 import { addBuildArg, BuildArgDraft, buildArgProblems, isBlankArg } from "./buildSourceView.ts";
 
 export const BuildArgsMessage = UiSchema.TaggedEnum({

@@ -7,8 +7,8 @@ import { BuildSteps, type specs as buildSpecs } from "#builds/BuildSteps.ts";
 import * as OperationRunner from "#ops/OperationRunner.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { RecipeSteps, type specs as recipeSpecs } from "#recipes/RecipeSteps.ts";
-import * as FileSteps from "#storage/files/WorkerSteps.ts";
-import { VolumeProvisioner, type specs as volumeSpecs } from "#storage/VolumeProvisioner.ts";
+import * as FileSteps from "#storage/files/FileSteps.ts";
+import { VolumeSteps, type specs as volumeSpecs } from "#storage/VolumeSteps.ts";
 import { UnitSteps, type specs as unitSpecs } from "#units/UnitSteps.ts";
 
 type Values<A> = A[keyof A];
@@ -25,7 +25,7 @@ declare module "#ops/StepDefinitions.ts" {
 }
 
 export const registry = Effect.gen(function* () {
-  const provisioner = yield* VolumeProvisioner;
+  const provisioner = yield* VolumeSteps;
   const files = yield* FileSteps.steps;
   const backups = yield* BackupSteps;
   const recipes = yield* RecipeSteps;

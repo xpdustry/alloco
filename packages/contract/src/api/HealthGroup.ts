@@ -1,7 +1,7 @@
 import { HttpApiEndpoint, HttpApiError, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
-import { Cursor } from "../Events.ts";
+import { cursorSnapshot } from "../Events.ts";
 import { Authentication } from "./Authentication.ts";
 import { SharedRefusals } from "./Endpoints.ts";
 
@@ -79,10 +79,7 @@ const NodeStatus = Schema.Struct({
 });
 export type NodeStatus = typeof NodeStatus.Type;
 
-export const NodeStatusSnapshot = Schema.Struct({
-  cursor: Cursor,
-  status: NodeStatus,
-}).annotate({ identifier: "NodeStatusSnapshot" });
+export const NodeStatusSnapshot = cursorSnapshot("NodeStatusSnapshot", "status", NodeStatus);
 
 export class HealthGroup extends HttpApiGroup.make("health")
   .add(HttpApiEndpoint.get("live", "/live", { success: Liveness }))

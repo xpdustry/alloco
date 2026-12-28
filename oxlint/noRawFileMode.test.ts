@@ -4,7 +4,7 @@ import { noRawFileMode } from "./noRawFileMode.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
 const rule = ruleHarness(noRawFileMode, {
-  filename: "packages/server/src/storage/UnitFilesService.ts",
+  filename: "packages/server/src/storage/UnitFiles.ts",
 });
 
 describe("alloco/no-raw-file-mode", () => {

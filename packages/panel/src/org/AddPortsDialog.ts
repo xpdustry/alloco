@@ -4,12 +4,12 @@ import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { FormDialog } from "../account/shared/FormDialog.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { plural } from "../ui/format.ts";
 import { FIELD_LABEL } from "../ui/FormField.ts";
+import { FormDialog } from "../ui/makeFormDialog.ts";
 import { notice } from "../ui/notices.ts";
 import { NumberPicker } from "../ui/NumberPicker.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
@@ -120,10 +120,8 @@ export const AddPortsDialog = Html.component({
       saving,
       ready: span !== null && problem === null,
       problem: model.problem,
-      on: {
-        submit: Message.Submitted(),
-        close: Message.ClickedClose(),
-      },
+      onSubmit: Message.Submitted(),
+      onClose: Message.ClickedClose(),
       body: (dialog) => [
         h.div.class("grid gap-4 sm:grid-cols-[8rem_1fr]").children(
           h.div.class("flex min-w-0 flex-col gap-2").children(

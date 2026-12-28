@@ -18,14 +18,7 @@
  * A node admin's manual verification is theirs to give whatever an integration holds; only a
  * claim that holds the name or a proven zone of another organisation stops it.
  */
-import {
-  Access,
-  ApprovedDomains,
-  type Events,
-  type Gateway,
-  type HistoryVerbs,
-  Ids,
-} from "@alloco/contract";
+import { Access, ApprovedDomains, type Gateway, type HistoryVerbs, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -33,6 +26,7 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 
+import * as History from "#store/History.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Conflict, Invalid } from "#store/StoreErrors.ts";
@@ -420,17 +414,8 @@ export const writeApproval = Effect.fn("DomainProof.writeApproval")(function* (
 
 type Detail = Readonly<Record<string, string | number | boolean | null>>;
 
-const encodeDetail = Schema.encodeEffect(
-  Schema.fromJsonString(
-    Schema.Record(
-      Schema.String,
-      Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]),
-    ),
-  ),
-);
-
 /** Files a history entry under the node, an organisation, or a unit, and returns the event announcing it. */
-export const appendHistory = Effect.fn("DomainProof.appendHistory")(function* (entry: {
+export const appendHistory = (entry: {
   readonly actor: Access.Actor;
   readonly verb: HistoryVerbs.Verb;
   readonly detail: Detail;
@@ -439,38 +424,16 @@ export const appendHistory = Effect.fn("DomainProof.appendHistory")(function* (e
     | { readonly kind: "node" }
     | { readonly kind: "org"; readonly org: Ids.OrgId }
     | { readonly kind: "unit"; readonly unit: Ids.UnitId };
-}) {
-  const sql = yield* WriteSql;
-  const id = yield* Ids.make("aud");
-  const detail = yield* Effect.orDie(encodeDetail(entry.detail));
-  const { place } = entry;
-  if (place.kind === "unit") {
-    yield* sql`
-      INSERT INTO history_entry
-        (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json)
-      SELECT ${id}, ${entry.at}, p.organisation_id, u.project_id, u.id, ${entry.actor},
-        ${entry.verb}, ${detail}
-      FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${place.unit}
-    `;
-  } else {
-    yield* sql`
-      INSERT INTO history_entry (id, at, organisation_id, actor, verb, detail_json)
-      VALUES (${id}, ${entry.at}, ${place.kind === "org" ? place.org : null}, ${entry.actor},
-        ${entry.verb}, ${detail})
-    `;
-  }
-  const appended: Events.EventDraft = {
-    type: "history.appended",
-    at: DateTime.makeUnsafe(entry.at),
-    scope:
-      place.kind === "unit"
-        ? Access.unitScope(place.unit)
-        : place.kind === "org"
-          ? Access.orgScope(place.org)
-          : "node",
-    resourceId: id,
-    revision: null,
-    data: { entryId: id },
-  };
-  return appended;
-});
+}) =>
+  History.append({
+    target:
+      entry.place.kind === "unit"
+        ? { kind: "unit", id: entry.place.unit }
+        : entry.place.kind === "org"
+          ? { kind: "org", id: entry.place.org }
+          : { kind: "node" },
+    actor: entry.actor,
+    verb: entry.verb,
+    detail: entry.detail,
+    at: entry.at,
+  });

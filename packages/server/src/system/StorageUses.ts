@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 
 import { BuildDisks } from "#builds/BuildDisks.ts";
 import * as HealthVolumes from "#storage/HealthVolumes.ts";
-import { Volumes } from "#storage/VolumeService.ts";
+import { Volumes } from "#storage/Volumes.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";

@@ -17,21 +17,17 @@ import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import type { CommitFailure } from "#store/Commit.ts";
 import { installationId } from "#store/ReadDb.ts";
 
 import * as GatewayConfig from "./CaddyConfig.ts";
-import { type Tried, makeCaddyLoads } from "./CaddyLoads.ts";
-import { Cloudflare } from "./Cloudflare.ts";
-import type { CaddyFailure, CloudflareFetchError } from "./DomainErrors.ts";
+import { type Tried, makeGatewaySync } from "./CaddyLoads.ts";
+import { CloudflareIps } from "./CloudflareIps.ts";
+import type { CaddyFailure } from "./DomainErrors.ts";
 import * as Identity from "./DomainIdentity.ts";
-import { makeGatewayFences } from "./GatewayFences.ts";
 import type { GatewayPorts } from "./GatewayPorts.ts";
 import * as GatewaySettings from "./GatewaySettings.ts";
-import { makeGatewaySnapshots } from "./GatewaySnapshot.ts";
 import {
   type OverlayStatus,
-  type GatewayStatus,
   NOT_OURS,
   NO_OVERLAY,
   makeGatewayStatus,
@@ -56,31 +52,6 @@ export const overlayIn = <E extends { readonly message: string }>(
     Option.map((read) => read.content),
   );
 
-interface Shape {
-  readonly wake: Effect.Effect<void>;
-  /** Runs or joins a reconcile pass and returns the resulting status. */
-  readonly reconcileNow: Effect.Effect<GatewayStatus>;
-  /** Forces a reconcile pass that also retries a refused overlay (e.g., after gateway restart). */
-  readonly resync: Effect.Effect<GatewayStatus>;
-  readonly status: Effect.Effect<GatewayStatus>;
-  /**
-   * Voids what Caddy was last seen running, as the gateway it was read from is gone or restarted:
-   * no config counts as applied until a read of the one that took its place, and retries start over
-   * from the shortest wait. A read already in flight when this runs is made again.
-   */
-  readonly forget: Effect.Effect<void>;
-  /** Forgets the gateway only if its socket has stayed silent since the observation. */
-  readonly claimRestart: (since: number) => Effect.Effect<boolean>;
-  /** Hostnames served over HTTPS by the last rendered config (panel first). */
-  readonly served: Effect.Effect<ReadonlyArray<string>>;
-  /** Constant-time check that a loopback request's `X-Alloco-Proxy` header came from our Caddy. */
-  readonly verifyProxy: (presented: string | undefined) => boolean;
-  /** Fetches Cloudflare edge CIDRs and persists them if changed. */
-  readonly refreshCloudflare: Effect.Effect<void, CloudflareFetchError | CommitFailure>;
-}
-
-export class CaddySync extends Context.Service<CaddySync, Shape>()("alloco/domains/CaddySync") {}
-
 export interface CaddySyncOptions {
   readonly adminSocket: string;
   readonly panelPort: number;
@@ -89,7 +60,7 @@ export interface CaddySyncOptions {
   readonly proxyToken?: Redacted.Redacted<string>;
   readonly accessLog?: string;
   readonly tlsLog?: string;
-  /** Cloudflare refresh interval; `null` disables background refresh. */
+  /** CloudflareIps refresh interval; `null` disables background refresh. */
   readonly cloudflareEvery?: Duration.Duration | null;
   /**
    * How long a healthy gateway goes between passes nothing woke; `null` waits for a wake alone.
@@ -110,14 +81,12 @@ const RETRY_MAX = Duration.seconds(30);
 type Outcome = "applied" | "unchanged" | "rejected" | "transient" | "joined";
 
 const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
-  const cloudflare = yield* Cloudflare;
+  const cloudflare = yield* CloudflareIps;
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
+  const statusStore = yield* makeGatewayStatus;
   const {
     runPass,
-    takeRead,
-    stale,
-    trackLoad,
     lastRead,
     state,
     observe,
@@ -126,24 +95,26 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     recordSynced,
     forget,
     claimRestart,
-  } = yield* makeGatewayStatus;
-  const { liftFences } = yield* makeGatewayFences({ stale, takeRead, state });
+  } = statusStore;
   const installation = yield* installationId;
   const proxyToken = options.proxyToken ?? Redacted.make(Crypto.randomBase64Url(32));
-  const { readSnapshot, desiredOf } = yield* makeGatewaySnapshots({
+  const {
+    readSnapshot,
+    desiredOf,
+    liftFences,
+    describe,
+    settleReleased,
+    tryBare,
+    tryOverlay,
+    forgetRefusals,
+  } = yield* makeGatewaySync({
     options,
     installation,
     proxyToken,
-  });
-  const { describe, settleReleased, tryBare, tryOverlay, forgetRefusals } = yield* makeCaddyLoads({
-    installation,
-    proxyToken,
-    trackLoad,
-    lastRead,
-    observe,
+    statusStore,
   });
   const proxyDigest = proxyToken.pipe(Redacted.value, Crypto.sha256Bytes);
-  const verifyProxy: Shape["verifyProxy"] = (presented) =>
+  const verifyProxy = (presented: string | undefined) =>
     presented !== undefined && Crypto.equalDigest(proxyDigest, Crypto.sha256Bytes(presented));
   const lock = yield* Lease.mutex(LockOrder.Locks.gatewayDriver);
   const pending = yield* Ref.make(false);
@@ -350,7 +321,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     yield* reconcile.pipe(Effect.withSpan("CaddySync.loopPass", { root: true }));
   });
 
-  const refreshCloudflare: Shape["refreshCloudflare"] = Effect.gen(function* () {
+  const refreshCloudflare = Effect.gen(function* () {
     const fetched = yield* cloudflare.fetchRanges;
     const ranges = [...fetched.v4, ...fetched.v6];
     yield* authorizer.runSystem(
@@ -392,7 +363,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     current.failures > 0 ? routeSignal.wake : Effect.void,
   );
 
-  return CaddySync.of({
+  return {
     wake: routeSignal.wake,
     reconcileNow: reconcile.pipe(Effect.andThen(retriedOnFailure), Effect.andThen(status)),
     resync: reconcileWith(true).pipe(Effect.andThen(retriedOnFailure), Effect.andThen(status)),
@@ -402,7 +373,11 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     served: Ref.get(served),
     verifyProxy,
     refreshCloudflare,
-  });
+  };
 });
+
+type Shape = Effect.Success<ReturnType<typeof make>>;
+
+export class CaddySync extends Context.Service<CaddySync, Shape>()("alloco/domains/CaddySync") {}
 
 export const layer = (options: CaddySyncOptions) => Layer.effect(CaddySync, make(options));

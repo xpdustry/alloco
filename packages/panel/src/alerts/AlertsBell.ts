@@ -3,12 +3,11 @@ import * as Effect from "effect/Effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Command, Subscription, UiSchema } from "effect/ui";
+import { Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Popover } from "effect/ui/kit";
 
 import { GetFleet } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { Navigation } from "../navigation/Navigation.ts";
 import { placeQueries, placesOf } from "../operations/placeChoices.ts";
@@ -27,7 +26,6 @@ const AlertsBellMessage = UiSchema.TaggedEnum({
   RequestedOpen: { open: Schema.Boolean },
   Closed: {},
   ToggledFault: { key: Schema.String, open: Schema.Boolean },
-  ClickedRetry: {},
 });
 
 const Count = <M>(h: Html.H<M>, count: number, className?: string) =>
@@ -68,7 +66,6 @@ export const AlertsBell = Html.component({
       $.evolve({
         opened: (opened) => (open ? [...opened, key] : opened.filter((each) => each !== key)),
       }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   subscriptions: ({ model }) =>
     model.open
@@ -138,7 +135,7 @@ export const AlertsBell = Html.component({
                 raised: false,
                 title: "Could not load notifications",
                 error: read.cause,
-                retry: { onPress: AlertsBellMessage.ClickedRetry(), pending: false },
+                retry: { pending: false },
               }),
             )
         : null,

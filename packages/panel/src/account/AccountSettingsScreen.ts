@@ -1,19 +1,25 @@
 import { Access } from "@alloco/contract";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import { Component } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { AccountOrgNodeClient, ListSessions } from "../access/accountOrgNodeApi.ts";
+import { GoTo } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
+import { PickTheme } from "../ui/panelTheme.ts";
+import { IdRow, ScopedPage } from "../ui/ScopedPage.ts";
 import { Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
+import { RevokeSession, RevokeToken, TokenDialogCommandsLive } from "./accountCommands.ts";
 import { ActiveSessionsSection } from "./ActiveSessionsSection.ts";
 import { AgentTokensTab } from "./AgentTokensTab.ts";
 import { AppearanceSection } from "./AppearanceSection.ts";
+import { GrantDirectoryLive } from "./GrantDirectoryReader.ts";
 import { NodeAccess } from "./NodeAccess.ts";
-import { IdRow } from "./shared/IdRow.ts";
-import { ScopedPage } from "./shared/ScopedPage.ts";
 
-export const AccountSettingsScreen = Html.component({
+const AccountSettingsScreenNoDeps = Html.component({
   name: "AccountSettingsScreen",
   props: Schema.Struct({ me: Access.Me }),
   model: Schema.Struct({}),
@@ -56,3 +62,17 @@ export const AccountSettingsScreen = Html.component({
     });
   },
 });
+
+export const AccountSettingsScreen = AccountSettingsScreenNoDeps.pipe(
+  Component.provide([
+    Layer.mergeAll(
+      GrantDirectoryLive,
+      ListSessions.layer,
+      RevokeSession.layerLasting,
+      RevokeToken.layerLasting,
+      TokenDialogCommandsLive,
+    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
+    GoTo.layer,
+    PickTheme.layer,
+  ]),
+);

@@ -8,9 +8,15 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import * as Str from "effect/String";
 
 import * as Catalog from "./Catalog.ts";
-import * as Ownership from "./Ownership.ts";
 import * as RecipeVariables from "./RecipeVariables.ts";
 import * as Runtime from "./Runtime.ts";
+import { Ownership } from "./Scalars.ts";
+
+/** What the node reads as one recipe. The panel checks a form edit's YAML against the same limits. */
+export const RecipeLimits = {
+  MAX_BYTES: 262_144,
+  MAX_TOKENS: 20_000,
+} as const;
 
 const Slug = Schema.String.check(
   Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/u, {

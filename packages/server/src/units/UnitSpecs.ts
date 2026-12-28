@@ -14,7 +14,7 @@ import * as Struct from "effect/Struct";
 import { imageTag } from "#builds/BuildKit.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import * as Environment from "#catalog/Environment.ts";
-import type { StoredEdit } from "#catalog/VariableService.ts";
+import type { StoredEdit } from "#catalog/Variables.ts";
 import { madeUpSecret } from "#recipes/format/Generated.ts";
 import { readinessOfRecipe } from "#recipes/format/RecipeReadiness.ts";
 import { recipeAt } from "#recipes/RecipeRevisions.ts";

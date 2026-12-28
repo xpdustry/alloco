@@ -8,7 +8,6 @@
  */
 import { type Catalog, Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
 import type { ImageSummary } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -24,7 +23,6 @@ import * as Parser from "#recipes/format/Parser.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import type { StoreFailure } from "#store/StoreErrors.ts";
 
 /** Retention grace period after an image becomes unused so rollbacks stay fast. */
 export const GRACE_MS = 24 * 60 * 60 * 1000;
@@ -37,22 +35,6 @@ export interface ImageSpace {
   /** Timestamp of the last pass, or `null` before the first. */
   readonly observedAt: number | null;
 }
-
-interface Collected {
-  readonly removed: ReadonlyArray<string>;
-  readonly reclaimedBytes: number;
-  readonly reclaimableBytes: number;
-}
-
-interface Shape {
-  /** Removes images that have remained unused past `GRACE_MS`. */
-  readonly collect: Effect.Effect<Collected, EngineFailure | StoreFailure>;
-  readonly space: Effect.Effect<ImageSpace>;
-}
-
-export class ImageCollector extends Context.Service<ImageCollector, Shape>()(
-  "alloco/units/ImageCollector",
-) {}
 
 export interface Options {
   /** Alloco's own worker image; never collected. */
@@ -195,7 +177,8 @@ const make = Effect.fn("ImageCollector.make")(function* (options: Options) {
     }),
   );
 
-  const collect: Shape["collect"] = Effect.gen(function* () {
+  /** Removes images that have remained unused past `GRACE_MS`. */
+  const collect = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const images = yield* engine.listImages;
     const { named, wanted, texts, built } = yield* read;
@@ -259,7 +242,12 @@ const make = Effect.fn("ImageCollector.make")(function* (options: Options) {
     };
   }).pipe(Effect.withSpan("ImageCollector.collect"));
 
-  return ImageCollector.of({ collect, space: Ref.get(space) });
+  return { collect, space: Ref.get(space) };
 });
+
+export class ImageCollector extends Context.Service<
+  ImageCollector,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/units/ImageCollector") {}
 
 export const layer = (options: Options = {}) => Layer.effect(ImageCollector, make(options));

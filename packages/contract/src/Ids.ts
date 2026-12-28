@@ -4,11 +4,85 @@ import * as Effect from "effect/Effect";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
-import type * as IdPrefixes from "./IdPrefixes.ts";
-import { LONG_SUFFIX_PATTERN, SUFFIX_PATTERN } from "./IdSuffix.ts";
 import * as ShortIds from "./ShortIds.ts";
 
-export { SUFFIX_PATTERN };
+const SCOPE_PREFIXES_MAP = {
+  org: "org",
+  project: "prj",
+  unit: "unt",
+} as const satisfies Readonly<Record<string, IdPrefixes.Prefix>>;
+
+export namespace IdPrefixes {
+  export type Prefix =
+    | "alr"
+    | "aud"
+    | "bak"
+    | "bld"
+    | "bpl"
+    | "dnr"
+    | "dom"
+    | "ins"
+    | "int"
+    | "inv"
+    | "mem"
+    | "mfl"
+    | "op"
+    | "org"
+    | "per"
+    | "prj"
+    | "prt"
+    | "rcp"
+    | "rcv"
+    | "rng"
+    | "rol"
+    | "run"
+    | "sbk"
+    | "scv"
+    | "ses"
+    | "shr"
+    | "spc"
+    | "tok"
+    | "unt"
+    | "upl"
+    | "val"
+    | "var"
+    | "vol";
+
+  export type ScopeKind = keyof typeof SCOPE_PREFIXES_MAP;
+  export type ScopePrefix = (typeof SCOPE_PREFIXES_MAP)[ScopeKind];
+}
+
+/** Entity ID prefixes (`unt_…`) and scope kinds (`unit:…`), panel-safe. */
+export const IdPrefixes = {
+  SCOPE_PREFIXES: SCOPE_PREFIXES_MAP,
+  isScopeKind: (kind: string): kind is IdPrefixes.ScopeKind =>
+    Object.hasOwn(SCOPE_PREFIXES_MAP, kind),
+  prefixOf: (id: string) => id.slice(0, id.lastIndexOf("_")),
+};
+
+const LONG_SUFFIX_PATTERN = "[0-7][0-9a-hjkmnp-tv-z]{25}";
+const SHORT_SUFFIX_PATTERN = "[0-9a-hjkmnp-tv-z]{6,12}";
+export const SUFFIX_PATTERN = `(?:${LONG_SUFFIX_PATTERN}|${SHORT_SUFFIX_PATTERN})`;
+const LINK_LENGTH = 10;
+const LONG_ID = new RegExp(`_${LONG_SUFFIX_PATTERN}$`, "u");
+
+/** TypeID suffix patterns and panel link codes. */
+export const IdSuffix = {
+  LONG_SUFFIX_PATTERN,
+  SUFFIX_PATTERN,
+  LINK_PATTERN: SHORT_SUFFIX_PATTERN,
+  linkCodeOf: (id: string) =>
+    LONG_ID.test(id) ? id.slice(-LINK_LENGTH) : id.slice(id.lastIndexOf("_") + 1),
+};
+
+const DISCORD_ID_PATTERN = /^(?:[1-9]\d{16,17}|[1-8]\d{18})$/u;
+
+/** The user and role IDs a Discord integration pings, checked alike by the node and the panel. */
+export const DiscordIds = {
+  PATTERN: DISCORD_ID_PATTERN,
+  MAX: 10,
+  isId: (text: string) => DISCORD_ID_PATTERN.test(text),
+};
 
 // ES2025 lib omits Web Crypto's global typing.
 declare const crypto: { getRandomValues<T extends Uint8Array<ArrayBuffer>>(array: T): T };

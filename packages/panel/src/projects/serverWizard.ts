@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import type { Component, Query } from "effect/ui";
 
-import { bothOf, type Gate, gateOf } from "../account/shared/accessGates.ts";
+import { bothOf, type Gate, gateOf } from "../api/accessGates.ts";
 import type { ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import type {
@@ -19,8 +19,8 @@ import type {
   ListVolumes,
 } from "../api/sharedQueries.ts";
 import { type RecipeFacts, revisionFacts } from "../recipes/recipeFacts.ts";
+import { pickGroups, sharedServers } from "../server/settings/serverPicks.ts";
 import { type Problem, problemOf } from "../ui/problem.ts";
-import { pickGroups, sharedServers } from "../unit-sections/serverPicks.ts";
 import { buildLabel, sourceName } from "./buildSourceView.ts";
 import { isDeployableBuild } from "./buildStates.ts";
 import {

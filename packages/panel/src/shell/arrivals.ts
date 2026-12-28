@@ -3,7 +3,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as Stream from "effect/Stream";
 import type { Query } from "effect/ui";
 
-import { ListTokens } from "../account/shared/accountOrgNodeApi.ts";
+import { ListTokens } from "../access/accountOrgNodeApi.ts";
 import { GetUnit } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetProject, GetRecipe } from "../api/sharedQueries.ts";

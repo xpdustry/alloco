@@ -33,13 +33,13 @@ import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as S3Reach from "#backups/store/S3Reach.ts";
 import * as BuildKit from "#builds/BuildKit.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
-import * as ServerSecrets from "#catalog/ServerSecrets.ts";
+import * as ServerSecrets from "#catalog/UnitSecrets.ts";
 import * as Caddy from "#domains/Caddy.ts";
 import * as GatewayConfigRender from "#domains/CaddyConfig.ts";
 import * as CaddyContainer from "#domains/CaddyContainer.ts";
 import * as CaddySync from "#domains/CaddySync.ts";
-import * as Cloudflare from "#domains/Cloudflare.ts";
 import * as CloudflareDns from "#domains/CloudflareDns.ts";
+import * as CloudflareIps from "#domains/CloudflareIps.ts";
 import * as DnsCheck from "#domains/DnsCheck.ts";
 import * as Identity from "#domains/DomainIdentity.ts";
 import * as DomainsLayer from "#domains/DomainsLayer.ts";
@@ -53,7 +53,6 @@ import * as ReadDb from "#store/ReadDb.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as WriteDb from "#store/WriteDb.ts";
 import * as BootGuard from "#system/BootGuard.ts";
-import * as BootRefusals from "#system/BootRefusals.ts";
 import * as BootstrapCode from "#system/BootstrapCode.ts";
 import * as DiscordWebhook from "#system/discord/DiscordWebhook.ts";
 import * as IdGuard from "#system/IdGuard.ts";
@@ -64,6 +63,28 @@ import * as UpdateRecord from "#system/UpdateRecord.ts";
 import * as Assembly from "./Assembly.ts";
 import * as BuiltinRecipes from "./BuiltinRecipes.ts";
 import * as NodeSelfLive from "./NodeSelfLive.ts";
+
+/** Supplies operator fix hints for `boot.refused` errors whose own messages do not include one. */
+const refusalFixOf = (error: unknown): string | undefined => {
+  const tag =
+    typeof error === "object" && error !== null && "_tag" in error ? String(error._tag) : "";
+  const operation =
+    typeof error === "object" && error !== null && "operation" in error
+      ? String(error.operation)
+      : undefined;
+  switch (tag) {
+    case "StoreError":
+      return operation === "migrate"
+        ? "This build cannot migrate the database. Run the previous build or restore one of its backups with `alloco recover restore-db`. Updates roll back automatically."
+        : undefined;
+    case "StoreFull":
+      return "Free up space on the data directory's filesystem (`df -h`), then start alloco again.";
+    case "LockHeld":
+      return "Another alloco instance is using this data directory. Run `alloco node list` to find it. Run only one instance per data directory.";
+    default:
+      return undefined;
+  }
+};
 
 const listed = (name: string) =>
   Config.String(name).pipe(
@@ -263,7 +284,7 @@ const GatewayLive = Layer.unwrap(
       Layer.provideMerge(
         Caddy.layer({ socketPath: adminSocket, tlsLog, httpsPort: gateway.ports.httpsPort }),
       ),
-      Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(PublicHttp))),
+      Layer.provideMerge(CloudflareIps.layer().pipe(Layer.provide(PublicHttp))),
       Layer.provideMerge(DnsCheck.layer({ nodeAddresses: gateway.nodeAddresses })),
       Layer.provideMerge(
         NodeIdentity.layer({ name: settings.nodeName, addresses: gateway.nodeAddresses }),
@@ -436,7 +457,7 @@ const reportFailure = <A, E, R>(boot: Effect.Effect<A, E, R>) =>
       ? Effect.logError("boot.refused").pipe(
           Effect.annotateLogs({
             reason: messageOf(refusal.success),
-            ...Option.match(Option.fromNullishOr(BootRefusals.fixOf(refusal.success)), {
+            ...Option.match(Option.fromNullishOr(refusalFixOf(refusal.success)), {
               onNone: () => ({}),
               onSome: (fix) => ({ fix }),
             }),

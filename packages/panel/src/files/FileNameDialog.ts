@@ -2,9 +2,7 @@ import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { Button } from "../ui/Button.ts";
-import { ProblemBanner } from "../ui/Callout.ts";
-import { Dialog, DialogCancel } from "../ui/Dialog.ts";
+import { FormDialog } from "../ui/makeFormDialog.ts";
 import { TextField } from "../ui/TextField.ts";
 import { joinPath, newNameProblem } from "./filePaths.ts";
 import { FileProblem } from "./fileProblem.ts";
@@ -61,53 +59,40 @@ export const FileNameDialog = Html.component({
     const { props } = h;
     const problem = problemWith(name, props);
     const shown = name === "" ? null : problem;
-    return Dialog(h, {
+    return FormDialog(h, {
+      key: "file-name",
       open: props.open,
       title: props.title,
-      dismissible: !props.pending,
+      submitLabel: props.submitLabel,
+      saving: props.pending,
+      ready: problem === null && name.trim() !== props.current,
+      problem: props.problem,
+      onSubmit: FileNameMessage.SubmittedName(),
       onClose: FileNameMessage.ClickedClose(),
       body: (dialog) => [
-        h.form
-          .class("grid gap-4")
-          .id(h.id("form"))
-          .on("submit", FileNameMessage.SubmittedName(), { preventDefault: true })
-          .children(
-            TextField(h, {
-              key: "name",
-              label: "Name",
-              value: name,
-              disabled: props.pending,
-              onUpdate: (next) => FileNameMessage.UpdatedName({ name: next }),
-              decorate: (input) =>
-                dialog
-                  .initialFocus(input)
-                  .class("font-mono")
-                  .attr("placeholder", props.placeholder)
-                  .attr("aria-describedby", h.id("problem"))
-                  .attr("aria-invalid", shown === null ? undefined : "true")
-                  .attr("aria-errormessage", h.id("problem")),
-            }),
-            h.p
-              .class(
-                "-mt-2 text-xs wrap-anywhere",
-                shown === null ? "font-mono text-muted-foreground" : "text-destructive-foreground",
-              )
-              .id(h.id("problem"))
-              .attr("role", "status")
-              .children(shown ?? joinPath(props.folder, name.trim())),
-            props.problem === null ? null : ProblemBanner(h, { error: props.problem }),
-          ),
-      ],
-      footer: (dialog) => [
-        DialogCancel(h, dialog, { disabled: props.pending }),
-        Button(h, {
-          variant: "default",
-          type: "submit",
-          form: h.id("form"),
-          loading: props.pending,
-          disabled: problem !== null || name.trim() === props.current,
-          children: [props.submitLabel],
+        TextField(h, {
+          key: "name",
+          label: "Name",
+          value: name,
+          disabled: props.pending,
+          onUpdate: (next) => FileNameMessage.UpdatedName({ name: next }),
+          decorate: (input) =>
+            dialog
+              .initialFocus(input)
+              .class("font-mono")
+              .attr("placeholder", props.placeholder)
+              .attr("aria-describedby", h.id("problem"))
+              .attr("aria-invalid", shown === null ? undefined : "true")
+              .attr("aria-errormessage", h.id("problem")),
         }),
+        h.p
+          .class(
+            "-mt-2 text-xs wrap-anywhere",
+            shown === null ? "font-mono text-muted-foreground" : "text-destructive-foreground",
+          )
+          .id(h.id("problem"))
+          .attr("role", "status")
+          .children(shown ?? joinPath(props.folder, name.trim())),
       ],
     });
   },

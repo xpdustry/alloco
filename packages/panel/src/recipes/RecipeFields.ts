@@ -3,6 +3,8 @@ import type { Html } from "effect/ui/html";
 import { Field, Input } from "effect/ui/kit";
 
 import { FileTextEditor } from "../files/FileTextEditor.ts";
+import { TEMPLATE_HINT } from "../files/unitManagedFileDraft.ts";
+import type { Navigation } from "../navigation/Navigation.ts";
 import { EXPOSURE_LABELS, Exposure } from "../projects/serverPortDraft.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { Callout } from "../ui/Callout.ts";
@@ -18,17 +20,17 @@ import { RECIPE_GLYPHS, RECIPE_MARKS, RecipeTile } from "../ui/recipeIcons.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { FIELD_LABEL, INPUT } from "../ui/TextField.ts";
 import { ValueList } from "../ui/ValueList.ts";
-import { TEMPLATE_HINT } from "../unit-sections/unitManagedFileDraft.ts";
 import {
   type EditorView,
   RecipeEditorMessage as Message,
   type Sheet,
 } from "./recipeEditorModel.ts";
-import { portExposureOf } from "./recipeExposure.ts";
 import { recipeFieldId } from "./recipeFocus.ts";
+import { KIND_LABELS, kindOf, READINESS_LABELS, stepNameOf, TYPE_LABELS } from "./recipeLabels.ts";
 import {
   declaredPortsOf,
   isGenerated,
+  portExposureOf,
   READINESS,
   readinessOf,
   readinessTimeoutOf,
@@ -59,9 +61,9 @@ import {
   set,
   textAt,
 } from "./recipeText.ts";
-import { KIND_LABELS, kindOf, READINESS_LABELS, stepNameOf, TYPE_LABELS } from "./recipeWords.ts";
 
 type H = Html.H<Message>;
+type Node = View.Content<Message, Navigation> | null;
 
 const GRID = "grid gap-4 sm:grid-cols-2";
 const HINT = "text-xs text-pretty text-muted-foreground";
@@ -106,7 +108,7 @@ export const RefusedEdit = (h: H, refused: string | null) =>
 const fitsControl = (text: string, multiline = false) =>
   !text.includes("\r") && (multiline || !text.includes("\n"));
 
-const Slot = <const C extends View.Children<Message>>(
+const Slot = <const C extends View.Children<Message, Navigation>>(
   h: H,
   editor: EditorView,
   options: { readonly key: string; readonly path: Path; readonly className?: string | undefined },
@@ -126,10 +128,7 @@ const rangeHint = ({ min, max }: ReturnType<typeof boundsAt>) =>
     ? `From ${min.toLocaleString("en")} to ${max.toLocaleString("en")}.`
     : undefined;
 
-interface TextOptions {
-  readonly key: string;
-  readonly path: Path;
-  readonly label: string;
+interface TextExtra {
   readonly hint?: string | undefined;
   readonly placeholder?: string | undefined;
   readonly mono?: boolean;
@@ -148,35 +147,118 @@ interface TextOptions {
   readonly opsOf?: (value: Json | undefined) => ReadonlyArray<Op>;
 }
 
-const TextPart = (h: H, editor: EditorView, options: TextOptions) => {
-  const { path, number = false, multiline = false, mono = false } = options;
-  const error = options.error === undefined ? editor.problemAt(path) : options.error;
+interface TextSpec extends TextExtra {
+  readonly kind: "text";
+  readonly key: string;
+  readonly path: Path;
+  readonly label: string;
+}
+
+interface CheckSpec {
+  readonly kind: "check";
+  readonly key: string;
+  readonly path: Path;
+  readonly label: string;
+  readonly checked?: boolean;
+  readonly className?: string | undefined;
+  readonly opsOf?: (checked: boolean) => ReadonlyArray<Op>;
+}
+
+interface ChoiceSpec {
+  readonly kind: "choice";
+  readonly key: string;
+  readonly path: Path;
+  readonly label: string;
+  readonly hint?: string | undefined;
+  readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
+  readonly value: string;
+  readonly opsOf: (value: string) => ReadonlyArray<Op>;
+}
+
+interface CodeSpec {
+  readonly kind: "code";
+  readonly path: Path;
+  readonly label: string;
+  readonly name: string;
+  readonly hint: string;
+  readonly filename: string;
+  readonly templated?: boolean;
+  readonly className: string;
+}
+
+type FieldSpec =
+  | TextSpec
+  | CheckSpec
+  | ChoiceSpec
+  | CodeSpec
+  | { readonly kind: "pair"; readonly key: string; readonly items: ReadonlyArray<FieldSpec | null> }
+  | {
+      readonly kind: "stack";
+      readonly key: string;
+      readonly items: ReadonlyArray<FieldSpec | null>;
+    }
+  | { readonly kind: "remove"; readonly label: string }
+  | { readonly kind: "custom"; readonly render: () => Node };
+
+const textField = (key: string, path: Path, label: string, extra?: TextExtra): TextSpec => ({
+  kind: "text",
+  key,
+  path,
+  label,
+  ...extra,
+});
+
+const checkField = (
+  key: string,
+  path: Path,
+  label: string,
+  extra?: Omit<CheckSpec, "kind" | "key" | "path" | "label">,
+): CheckSpec => ({ kind: "check", key, path, label, ...extra });
+
+const choiceField = (
+  key: string,
+  path: Path,
+  label: string,
+  extra: Omit<ChoiceSpec, "kind" | "key" | "path" | "label">,
+): ChoiceSpec => ({ kind: "choice", key, path, label, ...extra });
+
+const pair = (key: string, ...items: ReadonlyArray<FieldSpec | null>): FieldSpec => ({
+  kind: "pair",
+  key,
+  items,
+});
+
+const custom = (render: () => Node): FieldSpec => ({ kind: "custom", render });
+
+const renderText = (h: H, editor: EditorView, spec: TextSpec) => {
+  const { path, number = false, multiline = false, mono = false } = spec;
+  const error = spec.error === undefined ? editor.problemAt(path) : spec.error;
   const range = number ? rangeHint(boundsAt(editor.root, path)) : undefined;
-  const hint = [options.hint, range].filter((part) => part !== undefined).join(" ");
-  const text = options.shown ?? textAt(editor.root, path);
-  const readOnly = editor.readOnly || options.fixed === true;
+  const hint = [spec.hint, range].filter((part) => part !== undefined).join(" ");
+  const text = spec.shown ?? textAt(editor.root, path);
+  const readOnly = editor.readOnly || spec.fixed === true;
   const typed = (value: string) => {
-    if (options.onType !== undefined) return options.onType(value);
+    if (spec.onType !== undefined) return spec.onType(value);
     const next =
-      value === "" && options.optional === true ? undefined : number ? numberOrText(value) : value;
-    return edit(path, options.opsOf === undefined ? [set(path, next)] : options.opsOf(next));
+      value === "" && spec.optional === true ? undefined : number ? numberOrText(value) : value;
+    return edit(path, spec.opsOf === undefined ? [set(path, next)] : spec.opsOf(next));
   };
   const attrs = {
     "data-slot": multiline ? "textarea" : "input",
-    placeholder: options.placeholder,
+    placeholder: spec.placeholder,
     readonly: readOnly ? "" : undefined,
     autocapitalize: "none",
     spellcheck: multiline && !mono ? undefined : "false",
   };
-  const input = options.focus === undefined ? h.input : options.focus.initialFocus(h.input);
-  const { onLeave } = options;
-  return Slot(h, editor, options, [
+  const input = spec.focus === undefined ? h.input : spec.focus.initialFocus(h.input);
+  const { onLeave } = spec;
+  return Slot(h, editor, spec, [
     Field(h, {
-      key: `field:${options.key}`,
+      key: `field:${spec.key}`,
       props: { invalid: error !== null, described: hint !== "" && error === null },
       view: (field) =>
         field.root(h.div.class("flex w-full min-w-0 flex-col gap-1.5")).children(
-          field.label(h.label.class(FIELD_LABEL)).children(options.label),
+          field.label(h.label.class(FIELD_LABEL)).children(spec.label),
           !readOnly && !fitsControl(text, multiline)
             ? AsYaml(h, SPANS_LINES)
             : multiline
@@ -222,101 +304,67 @@ const TextPart = (h: H, editor: EditorView, options: TextOptions) => {
   ]);
 };
 
-const CheckPart = (
-  h: H,
-  editor: EditorView,
-  options: {
-    readonly key: string;
-    readonly path: Path;
-    readonly label: string;
-    readonly checked?: boolean;
-    readonly opsOf?: (checked: boolean) => ReadonlyArray<Op>;
-  },
-) => {
-  const { path } = options;
+const renderCheck = (h: H, editor: EditorView, spec: CheckSpec) => {
+  const { path } = spec;
   const error = editor.problemAt(path);
-  return Slot(h, editor, { key: options.key, path, className: "gap-1" }, [
+  return Slot(h, editor, { key: spec.key, path, className: cn("gap-1", spec.className) }, [
     LabelledCheckbox(h, {
-      key: `box:${options.key}`,
-      label: options.label,
+      key: `box:${spec.key}`,
+      label: spec.label,
       className: "min-h-8",
       disabled: editor.readOnly,
-      checked: options.checked ?? getIn(editor.root, path) === true,
+      checked: spec.checked ?? getIn(editor.root, path) === true,
       onToggle: (checked) =>
-        edit(path, options.opsOf?.(checked) ?? [set(path, checked ? true : undefined)]),
+        edit(path, spec.opsOf?.(checked) ?? [set(path, checked ? true : undefined)]),
     }),
     error === null ? null : h.p.class(ERROR).children(error),
   ]);
 };
 
-const ChoicePart = (
-  h: H,
-  editor: EditorView,
-  options: {
-    readonly key: string;
-    readonly path: Path;
-    readonly label: string;
-    readonly hint?: string | undefined;
-    readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
-    readonly value: string;
-    readonly opsOf: (value: string) => ReadonlyArray<Op>;
-  },
-) => {
-  const error = editor.problemAt(options.path);
-  return Slot(h, editor, options, [
+const renderChoice = (h: H, editor: EditorView, spec: ChoiceSpec) => {
+  const error = editor.problemAt(spec.path);
+  return Slot(h, editor, spec, [
     SelectField(h, {
-      key: `select:${options.key}`,
+      key: `select:${spec.key}`,
       props: {
-        label: options.label,
+        label: spec.label,
         labelLook: "plain",
-        options: options.options,
-        value: options.value,
+        options: spec.options,
+        value: spec.value,
         disabled: editor.readOnly,
-        ...(options.hint === undefined || error !== null ? {} : { hint: options.hint }),
+        ...(spec.hint === undefined || error !== null ? {} : { hint: spec.hint }),
       },
-      onEmit: { Picked: ({ value }) => edit(options.path, options.opsOf(value)) },
+      onEmit: { Picked: ({ value }) => edit(spec.path, spec.opsOf(value)) },
     }),
     error === null ? null : h.p.class(ERROR).children(error),
   ]);
 };
 
-const CodePart = (
-  h: H,
-  editor: EditorView,
-  options: {
-    readonly path: Path;
-    readonly label: string;
-    readonly name: string;
-    readonly hint: string;
-    readonly filename: string;
-    readonly templated?: boolean;
-    readonly className: string;
-  },
-) => {
-  const { path } = options;
+const renderCode = (h: H, editor: EditorView, spec: CodeSpec) => {
+  const { path } = spec;
   const text = textAt(editor.root, path);
   const error = editor.problemAt(path);
   const note = `${recipeFieldId(path)}-note`;
   return Slot(h, editor, { key: "code", path }, [
-    h.span.class(FIELD_LABEL).attr("aria-hidden", "true").children(options.label),
+    h.span.class(FIELD_LABEL).attr("aria-hidden", "true").children(spec.label),
     !editor.readOnly && !fitsControl(text, true)
       ? AsYaml(h, SPANS_LINES)
       : h.div
           .class(
             "flex min-h-24 resize-y flex-col overflow-hidden rounded-lg border border-input editor-dense focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/35",
-            options.className,
+            spec.className,
           )
           .children(
             FileTextEditor(h, {
               key: "editor",
               props: {
                 text,
-                filename: options.filename,
-                label: options.name,
+                filename: spec.filename,
+                label: spec.name,
                 describedBy: note,
                 refusals: editor.refusals,
                 readOnly: editor.readOnly,
-                ...(options.templated === true ? { templated: true } : {}),
+                ...(spec.templated === true ? { templated: true } : {}),
               },
               onEmit: {
                 Edited: ({ text: typed }) => edit(path, [set(path, typed)]),
@@ -330,27 +378,58 @@ const CodePart = (
     h.p
       .id(note)
       .class(error === null ? HINT : ERROR)
-      .children(error ?? options.hint),
+      .children(error ?? spec.hint),
   ]);
 };
 
-const RemovePart = (h: H, editor: EditorView, label: string) =>
-  editor.readOnly
-    ? null
-    : h.div.key("remove").children(
-        Button(h, {
-          size: "sm",
-          variant: "destructive",
-          onPress: Message.RemovedItem(),
-          children: [Icon(h, "trash"), label],
-        }),
-      );
+const renderSpec = (h: H, editor: EditorView, spec: FieldSpec | null): Node => {
+  if (spec === null) return null;
+  switch (spec.kind) {
+    case "text":
+      return renderText(h, editor, spec);
+    case "check":
+      return renderCheck(h, editor, spec);
+    case "choice":
+      return renderChoice(h, editor, spec);
+    case "code":
+      return renderCode(h, editor, spec);
+    case "pair":
+      return h.div
+        .key(spec.key)
+        .class(GRID)
+        .children(spec.items.map((item) => renderSpec(h, editor, item)));
+    case "stack":
+      return h.div
+        .key(spec.key)
+        .class("flex flex-col")
+        .children(spec.items.map((item) => renderSpec(h, editor, item)));
+    case "remove":
+      return editor.readOnly
+        ? null
+        : h.div.key("remove").children(
+            Button(h, {
+              size: "sm",
+              variant: "destructive",
+              onPress: Message.RemovedItem(),
+              children: [Icon(h, "trash"), spec.label],
+            }),
+          );
+    case "custom":
+      return spec.render();
+  }
+};
 
-const Fields = <const C extends View.Children<Message>>(h: H, key: string, children: C) =>
-  Glide(h, { key, content: h.div.class("flex flex-col gap-4"), children });
-
-const Pair = <const C extends View.Children<Message>>(h: H, key: string, children: C) =>
-  h.div.key(key).class(GRID).children(children);
+const renderSection = (
+  h: H,
+  editor: EditorView,
+  key: string,
+  specs: ReadonlyArray<FieldSpec | null>,
+) =>
+  Glide(h, {
+    key,
+    content: h.div.class("flex flex-col gap-4"),
+    children: specs.map((spec) => renderSpec(h, editor, spec)),
+  });
 
 const slugFrom = (name: string) =>
   name
@@ -449,14 +528,12 @@ const IconPart = (h: H, editor: EditorView) => {
   ]);
 };
 
-const AboutFields = (h: H, editor: EditorView, dialog: DialogParts) => {
+const aboutSpecs = (h: H, editor: EditorView, dialog: DialogParts): ReadonlyArray<FieldSpec> => {
   const { root, slugFixed } = editor;
-  return Fields(h, "about", [
-    Pair(h, "names", [
-      TextPart(h, editor, {
-        key: "name",
-        path: ["name"],
-        label: "Name",
+  return [
+    pair(
+      "names",
+      textField("name", ["name"], "Name", {
         placeholder: "Paper",
         focus: editor.jump === null ? dialog : undefined,
         opsOf: (value) => {
@@ -466,10 +543,7 @@ const AboutFields = (h: H, editor: EditorView, dialog: DialogParts) => {
           return [set(["name"], name), ...(follows ? [set(["slug"], slugFrom(name))] : [])];
         },
       }),
-      TextPart(h, editor, {
-        key: "slug",
-        path: ["slug"],
-        label: "ID",
+      textField("slug", ["slug"], "ID", {
         mono: true,
         fixed: slugFixed,
         placeholder: "paper",
@@ -477,12 +551,9 @@ const AboutFields = (h: H, editor: EditorView, dialog: DialogParts) => {
           ? "Duplicate the recipe to give it another ID."
           : "Used in links and the CLI. It follows the name until you change it.",
       }),
-    ]),
-    IconPart(h, editor),
-    ChoicePart(h, editor, {
-      key: "kind",
-      path: ["kind"],
-      label: "Kind",
+    ),
+    custom(() => IconPart(h, editor)),
+    choiceField("kind", ["kind"], "Kind", {
       hint: helpAt(root, ["kind"]),
       value: kindOf(root),
       options: choicesAt(root, ["kind"]).map((value) => ({
@@ -491,118 +562,82 @@ const AboutFields = (h: H, editor: EditorView, dialog: DialogParts) => {
       })),
       opsOf: (next) => [set(["kind"], next)],
     }),
-    TextPart(h, editor, {
-      key: "description",
-      path: ["description"],
-      label: "Description",
+    textField("description", ["description"], "Description", {
       multiline: true,
       optional: true,
       placeholder: "What is it, and what is it for?",
     }),
-    TextPart(h, editor, {
-      key: "notes",
-      path: ["notes"],
-      label: "Notes",
+    textField("notes", ["notes"], "Notes", {
       multiline: true,
       optional: true,
       hint: "One per line. Shown to whoever creates a server from this recipe.",
       placeholder: "What should people know before and after it starts?",
     }),
-  ]);
+  ];
 };
 
-const CommandPart = (h: H, editor: EditorView) => {
-  const path = ["runtime", "cmd"];
-  const args = listAt(editor.root, path);
-  return isLineCommand(args) || editor.readOnly
-    ? TextPart(h, editor, {
-        key: "cmd",
-        path,
-        label: "Command",
-        mono: true,
-        hint: "Leave blank to use the image's command. Quote arguments that contain spaces.",
-        placeholder: "java -jar server.jar",
-        shown: editor.typed.command ?? lineOf(args),
-        onType: (line) => Message.TypedCommand({ line }),
-        onLeave: Message.LeftCommand(),
-      })
-    : Slot(h, editor, { key: "cmd", path }, [
-        h.span.class(FIELD_LABEL).children("Command"),
-        AsYaml(
-          h,
-          "An argument here spans lines or is not text, so one line cannot show it. Change it in the YAML.",
-        ),
-      ]);
-};
-
-const ContainerFields = (h: H, editor: EditorView) => {
+const containerSpecs = (h: H, editor: EditorView): ReadonlyArray<FieldSpec> => {
   const { root } = editor;
-  const console = ["runtime", "console"];
-  const signal = ["runtime", "stopSignal"];
-  return Fields(h, "container", [
-    TextPart(h, editor, {
-      key: "image",
-      path: ["runtime", "image"],
-      label: "Image",
+  const cmdPath = ["runtime", "cmd"];
+  const args = listAt(root, cmdPath);
+  const consolePath = ["runtime", "console"];
+  const signalPath = ["runtime", "stopSignal"];
+  return [
+    textField("image", ["runtime", "image"], "Image", {
       mono: true,
       placeholder: "eclipse-temurin:25-jre",
       hint: helpAt(root, ["runtime", "image"]),
     }),
-    CommandPart(h, editor),
-    TextPart(h, editor, {
-      key: "workingDir",
-      path: ["runtime", "workingDir"],
-      label: "Working folder",
+    isLineCommand(args) || editor.readOnly
+      ? textField("cmd", cmdPath, "Command", {
+          mono: true,
+          hint: "Leave blank to use the image's command. Quote arguments that contain spaces.",
+          placeholder: "java -jar server.jar",
+          shown: editor.typed.command ?? lineOf(args),
+          onType: (line) => Message.TypedCommand({ line }),
+          onLeave: Message.LeftCommand(),
+        })
+      : custom(() =>
+          Slot(h, editor, { key: "cmd", path: cmdPath }, [
+            h.span.class(FIELD_LABEL).children("Command"),
+            AsYaml(
+              h,
+              "An argument here spans lines or is not text, so one line cannot show it. Change it in the YAML.",
+            ),
+          ]),
+        ),
+    textField("workingDir", ["runtime", "workingDir"], "Working folder", {
       optional: true,
       mono: true,
       placeholder: "The image's own",
     }),
-    Pair(h, "user", [
-      TextPart(h, editor, {
-        key: "uid",
-        path: ["runtime", "user", "uid"],
-        label: "Runs as user ID",
-        number: true,
-        mono: true,
-      }),
-      TextPart(h, editor, {
-        key: "gid",
-        path: ["runtime", "user", "gid"],
-        label: "Group ID",
-        number: true,
-        mono: true,
-      }),
-    ]),
-    CheckPart(h, editor, {
-      key: "console",
-      path: console,
-      label: "People can type commands into its console",
-      checked: (getIn(root, console) ?? defaultAt(root, console)) === true,
+    pair(
+      "user",
+      textField("uid", ["runtime", "user", "uid"], "Runs as user ID", { number: true, mono: true }),
+      textField("gid", ["runtime", "user", "gid"], "Group ID", { number: true, mono: true }),
+    ),
+    checkField("console", consolePath, "People can type commands into its console", {
+      checked: (getIn(root, consolePath) ?? defaultAt(root, consolePath)) === true,
     }),
-    Pair(h, "stop", [
-      ChoicePart(h, editor, {
-        key: "signal",
-        path: signal,
-        label: "Stop signal",
-        hint: helpAt(root, signal),
-        value: textAt(root, signal) || "default",
+    pair(
+      "stop",
+      choiceField("signal", signalPath, "Stop signal", {
+        hint: helpAt(root, signalPath),
+        value: textAt(root, signalPath) || "default",
         options: [
           { value: "default", label: "The image's own" },
-          ...choicesAt(root, signal).map((value) => ({ value, label: value })),
+          ...choicesAt(root, signalPath).map((value) => ({ value, label: value })),
         ],
-        opsOf: (next) => [set(signal, next === "default" ? undefined : next)],
+        opsOf: (next) => [set(signalPath, next === "default" ? undefined : next)],
       }),
-      TextPart(h, editor, {
-        key: "grace",
-        path: ["runtime", "stopGraceSeconds"],
-        label: "Time to stop, in seconds",
+      textField("grace", ["runtime", "stopGraceSeconds"], "Time to stop, in seconds", {
         optional: true,
         number: true,
         placeholder: "10",
         hint: "After this time, Alloco forces the server to stop.",
       }),
-    ]),
-  ]);
+    ),
+  ];
 };
 
 const LIMITS = {
@@ -618,17 +653,14 @@ const LIMITS = {
   },
 } as const;
 
-const LimitPart = (h: H, editor: EditorView, field: keyof typeof LIMITS) => {
+const limitSpec = (editor: EditorView, field: keyof typeof LIMITS): ChoiceSpec => {
   const { label, steps, text } = LIMITS[field];
   const path = ["limits", field];
   const value = getIn(editor.root, path);
   const fallback = defaultAt(editor.root, path);
   const shown = [value, fallback].find((each) => typeof each === "number") ?? steps[0];
   const offered = [...new Set<number>([...steps, Number(shown)])].toSorted((a, b) => a - b);
-  return ChoicePart(h, editor, {
-    key: field,
-    path,
-    label,
+  return choiceField(field, path, label, {
     hint: value === undefined ? "The format's default." : undefined,
     value: `${shown}`,
     options: offered.map((each) => ({ value: `${each}`, label: text(each) })),
@@ -641,85 +673,76 @@ const ARCHITECTURES = {
   arm64: "ARM, such as a Raspberry Pi (arm64)",
 } as const;
 
-const ResourceFields = (h: H, editor: EditorView) => {
+const resourceSpecs = (h: H, editor: EditorView): ReadonlyArray<FieldSpec> => {
   const all = Object.keys(ARCHITECTURES);
   const listed = listAt(editor.root, ["architectures"]).map(String);
   const now = listed.length === 0 ? all : listed;
-  return Fields(h, "resources", [
-    Pair(h, "limits", [LimitPart(h, editor, "cpuMillis"), LimitPart(h, editor, "memoryMiB")]),
-    TextPart(h, editor, {
-      key: "pids",
-      path: ["limits", "pidsLimit"],
-      label: "Processes",
+  return [
+    pair("limits", limitSpec(editor, "cpuMillis"), limitSpec(editor, "memoryMiB")),
+    textField("pids", ["limits", "pidsLimit"], "Processes", {
       optional: true,
       number: true,
       placeholder: `${defaultAt(editor.root, ["limits", "pidsLimit"]) ?? ""}`,
       className: "sm:max-w-1/2",
     }),
-    Slot(h, editor, { key: "architectures", path: ["architectures"] }, [
-      h.div
-        .class("flex flex-col gap-1")
-        .attrs({ role: "group", "aria-label": "Runs on" })
-        .children(
-          h.span.class(FIELD_LABEL).attr("aria-hidden", "true").children("Runs on"),
-          Object.entries(ARCHITECTURES).map(([arch, label]) =>
-            LabelledCheckbox(h, {
-              key: arch,
-              label,
-              className: "min-h-8",
-              disabled: editor.readOnly,
-              checked: now.includes(arch),
-              onToggle: (checked) => {
-                const next = all.filter((each) => (each === arch ? checked : now.includes(each)));
-                return edit(
-                  ["architectures"],
-                  [
-                    next.length === all.length || next.length === 0
-                      ? remove(["architectures"])
-                      : set(["architectures"], next),
-                  ],
-                );
-              },
-            }),
+    custom(() =>
+      Slot(h, editor, { key: "architectures", path: ["architectures"] }, [
+        h.div
+          .class("flex flex-col gap-1")
+          .attrs({ role: "group", "aria-label": "Runs on" })
+          .children(
+            h.span.class(FIELD_LABEL).attr("aria-hidden", "true").children("Runs on"),
+            Object.entries(ARCHITECTURES).map(([arch, label]) =>
+              LabelledCheckbox(h, {
+                key: arch,
+                label,
+                className: "min-h-8",
+                disabled: editor.readOnly,
+                checked: now.includes(arch),
+                onToggle: (checked) => {
+                  const next = all.filter((each) => (each === arch ? checked : now.includes(each)));
+                  return edit(
+                    ["architectures"],
+                    [
+                      next.length === all.length || next.length === 0
+                        ? remove(["architectures"])
+                        : set(["architectures"], next),
+                    ],
+                  );
+                },
+              }),
+            ),
           ),
-        ),
-    ]),
-  ]);
+      ]),
+    ),
+  ];
 };
 
-const ReadyFields = (h: H, editor: EditorView) => {
+const readySpecs = (editor: EditorView): ReadonlyArray<FieldSpec | null> => {
   const { root } = editor;
   const { type } = readinessOf(root);
   const ports = declaredPortsOf(root, true);
   const portPath = ["readiness", "port"];
   const portText = textAt(root, portPath);
   const listed = ports.some(({ number }) => `${number}` === portText);
-  return Fields(h, "ready", [
-    ChoicePart(h, editor, {
-      key: "type",
-      path: ["readiness", "type"],
-      label: "Ready when",
+  return [
+    choiceField("type", ["readiness", "type"], "Ready when", {
       hint: "Dependent servers wait for this check to pass.",
       value: type,
       options: READINESS.map((value) => ({ value, label: READINESS_LABELS[value] })),
       opsOf: (next) => setReadinessType(root, READINESS.find((each) => each === next) ?? "running"),
     }),
     type === "console"
-      ? TextPart(h, editor, {
-          key: "line",
-          path: ["readiness", "doneLine"],
-          label: "Line",
+      ? textField("line", ["readiness", "doneLine"], "Line", {
           mono: true,
           placeholder: "Done (5.2s)! For help, type",
           hint: "Text in the console output that signals the server is ready.",
         })
       : null,
     type === "tcp" || type === "http"
-      ? Pair(h, "port", [
-          ChoicePart(h, editor, {
-            key: "number",
-            path: portPath,
-            label: "Port",
+      ? pair(
+          "port",
+          choiceField("number", portPath, "Port", {
             hint: ports.length === 0 ? "Add a TCP port to the recipe first." : undefined,
             value: portText,
             options: [
@@ -734,22 +757,13 @@ const ReadyFields = (h: H, editor: EditorView) => {
             opsOf: (next) => [set(portPath, Number(next))],
           }),
           type === "http"
-            ? TextPart(h, editor, {
-                key: "page",
-                path: ["readiness", "path"],
-                label: "Page",
-                mono: true,
-                placeholder: "/",
-              })
+            ? textField("page", ["readiness", "path"], "Page", { mono: true, placeholder: "/" })
             : null,
-        ])
+        )
       : null,
     type === "running"
       ? null
-      : TextPart(h, editor, {
-          key: "timeout",
-          path: readinessTimeoutPath(root),
-          label: "Give up after, in seconds",
+      : textField("timeout", readinessTimeoutPath(root), "Give up after, in seconds", {
           number: true,
           hint: "After this timeout, Alloco sends a notification and dependent servers start anyway.",
           placeholder: "300",
@@ -761,7 +775,7 @@ const ReadyFields = (h: H, editor: EditorView) => {
               typeof value === "number" || typeof value === "string" ? `${value}` : "",
             ),
         }),
-  ]);
+  ];
 };
 
 const NO_DEFAULT = "unset";
@@ -769,15 +783,22 @@ const NO_DEFAULT = "unset";
 const optionsFit = (variable: Json | undefined) =>
   listAt(variable, ["options"]).every((each) => typeof each === "string" && fitsControl(each));
 
-const DefaultPart = (h: H, editor: EditorView, path: Path, variable: Json | undefined) => {
+const defaultSpec = (
+  h: H,
+  editor: EditorView,
+  path: Path,
+  variable: Json | undefined,
+): FieldSpec | null => {
   const type = variableTypeOf(variable);
   const value = getIn(variable, ["default"]);
   if (isGenerated(variable) || getIn(variable, ["secret"]) === true) return null;
   if (type === "choice" && !editor.readOnly && !optionsFit(variable))
-    return Slot(h, editor, { key: "default", path }, [
-      h.span.class(FIELD_LABEL).children("Default"),
-      AsYaml(h, "The options are edited in the YAML, so the default is chosen there too."),
-    ]);
+    return custom(() =>
+      Slot(h, editor, { key: "default", path }, [
+        h.span.class(FIELD_LABEL).children("Default"),
+        AsYaml(h, "The options are edited in the YAML, so the default is chosen there too."),
+      ]),
+    );
   if (type === "boolean" || type === "choice") {
     const current = textAt(variable, ["default"]);
     const offered = [
@@ -787,10 +808,7 @@ const DefaultPart = (h: H, editor: EditorView, path: Path, variable: Json | unde
     ];
     const nameOf = (each: string) =>
       type === "boolean" ? (each === "true" ? "Yes" : "No") : exactLabel(each);
-    return ChoicePart(h, editor, {
-      key: "default",
-      path,
-      label: "Default",
+    return choiceField("default", path, "Default", {
       value: value === undefined ? NO_DEFAULT : `=${current}`,
       options: [
         { value: NO_DEFAULT, label: "No default" },
@@ -802,10 +820,7 @@ const DefaultPart = (h: H, editor: EditorView, path: Path, variable: Json | unde
       opsOf: (next) => [set(path, next === NO_DEFAULT ? undefined : next.slice(1))],
     });
   }
-  return TextPart(h, editor, {
-    key: "default",
-    path,
-    label: "Default",
+  return textField("default", path, "Default", {
     optional: true,
     multiline: editor.typed.long,
     mono: true,
@@ -849,19 +864,22 @@ const OptionsPart = (h: H, editor: EditorView, path: Path, variable: Json | unde
   ]);
 };
 
-const VariableFields = (h: H, editor: EditorView, dialog: DialogParts, name: string) => {
+const variableSpecs = (
+  h: H,
+  editor: EditorView,
+  dialog: DialogParts,
+  name: string,
+): ReadonlyArray<FieldSpec | null> => {
   const at = (...rest: ReadonlyArray<string>): Path => ["variables", name, ...rest];
   const variable = getIn(editor.root, at());
   const type = variableTypeOf(variable);
   const generated = isGenerated(variable);
   const typed = editor.typed.name ?? name;
   const taken = typed !== name && variableNamesOf(editor.root).includes(typed);
-  return Fields(h, "variable", [
-    Pair(h, "names", [
-      TextPart(h, editor, {
-        key: "name",
-        path: at(),
-        label: "Name",
+  return [
+    pair(
+      "names",
+      textField("name", at(), "Name", {
         mono: true,
         hint: "The environment variable the server reads.",
         shown: typed,
@@ -870,62 +888,42 @@ const VariableFields = (h: H, editor: EditorView, dialog: DialogParts, name: str
         onType: (next) => Message.TypedName({ name: next.replace(/[^A-Za-z0-9_]/gu, "_") }),
         onLeave: Message.LeftName(),
       }),
-      ChoicePart(h, editor, {
-        key: "type",
-        path: at("type"),
-        label: "Type",
+      choiceField("type", at("type"), "Type", {
         value: type,
         options: VARIABLE_TYPES.map((value) => ({ value, label: TYPE_LABELS[value] })),
         opsOf: (next) =>
           setVariableType(at(), VARIABLE_TYPES.find((each) => each === next) ?? "string"),
       }),
-    ]),
-    TextPart(h, editor, {
-      key: "help",
-      path: at("description"),
-      label: "Help",
+    ),
+    textField("help", at("description"), "Help", {
       multiline: true,
       optional: true,
       placeholder: "Shown when someone makes a server.",
     }),
-    type === "choice" ? OptionsPart(h, editor, at("options"), variable) : null,
+    type === "choice" ? custom(() => OptionsPart(h, editor, at("options"), variable)) : null,
     type === "integer"
-      ? Pair(h, "bounds", [
-          TextPart(h, editor, {
-            key: "min",
-            path: at("min"),
-            label: "Lowest",
+      ? pair(
+          "bounds",
+          textField("min", at("min"), "Lowest", {
             optional: true,
             number: true,
             placeholder: "No limit",
           }),
-          TextPart(h, editor, {
-            key: "max",
-            path: at("max"),
-            label: "Highest",
+          textField("max", at("max"), "Highest", {
             optional: true,
             number: true,
             placeholder: "No limit",
           }),
-        ])
+        )
       : null,
-    DefaultPart(h, editor, at("default"), variable),
-    h.div
-      .key("checks")
-      .class("flex flex-col")
-      .children(
-        generated
-          ? null
-          : CheckPart(h, editor, {
-              key: "required",
-              path: at("required"),
-              label: "Needed to make a server",
-            }),
+    defaultSpec(h, editor, at("default"), variable),
+    {
+      kind: "stack",
+      key: "checks",
+      items: [
+        generated ? null : checkField("required", at("required"), "Needed to make a server"),
         type === "string"
-          ? CheckPart(h, editor, {
-              key: "secret",
-              path: at("secret"),
-              label: "Secret: stored encrypted and hidden",
+          ? checkField("secret", at("secret"), "Secret: stored encrypted and hidden", {
               opsOf: (checked) => [
                 set(at("secret"), checked ? true : undefined),
                 remove(at(checked ? "default" : "generate")),
@@ -933,30 +931,25 @@ const VariableFields = (h: H, editor: EditorView, dialog: DialogParts, name: str
             })
           : null,
         type === "string"
-          ? CheckPart(h, editor, {
-              key: "generate",
-              path: at("generate"),
-              label: "Generate a random value for each new server",
+          ? checkField("generate", at("generate"), "Generate a random value for each new server", {
               checked: generated,
               opsOf: (checked) => setGenerated(at(), checked),
             })
           : null,
-      ),
+      ],
+    },
     generated
-      ? TextPart(h, editor, {
-          key: "length",
-          path: at("generate", "length"),
-          label: "Length",
+      ? textField("length", at("generate", "length"), "Length", {
           number: true,
           hint: "Letters and digits.",
           className: "sm:max-w-1/2",
         })
       : null,
-    RemovePart(h, editor, `Remove ${name}`),
-  ]);
+    { kind: "remove", label: `Remove ${name}` },
+  ];
 };
 
-const PortFields = (h: H, editor: EditorView, index: number) => {
+const portSpecs = (h: H, editor: EditorView, index: number): ReadonlyArray<FieldSpec> => {
   const { root } = editor;
   const at = (...rest: ReadonlyArray<string>): Path => ["ports", index, ...rest];
   const port = getIn(root, at());
@@ -967,29 +960,18 @@ const PortFields = (h: H, editor: EditorView, index: number) => {
     ...(getIn(port, ["http"]) === undefined ? [] : [remove(at("http"))]),
     set(at("exposure"), value),
   ];
-  return Fields(h, "port", [
-    Pair(h, "names", [
-      TextPart(h, editor, {
-        key: "name",
-        path: at("name"),
-        label: "Name",
-        mono: true,
-        placeholder: "game",
-      }),
-      TextPart(h, editor, {
-        key: "number",
-        path: at("containerPort"),
-        label: "Number",
+  return [
+    pair(
+      "names",
+      textField("name", at("name"), "Name", { mono: true, placeholder: "game" }),
+      textField("number", at("containerPort"), "Number", {
         number: true,
         mono: true,
         placeholder: "25565",
         opsOf: (value) => setPortNumber(root, index, value ?? ""),
       }),
-    ]),
-    ChoicePart(h, editor, {
-      key: "protocol",
-      path: at("protocol"),
-      label: "Protocol",
+    ),
+    choiceField("protocol", at("protocol"), "Protocol", {
       value: protocol,
       options: choicesAt(root, at("protocol")).map((value) => ({
         value,
@@ -1005,76 +987,64 @@ const PortFields = (h: H, editor: EditorView, index: number) => {
         ...(next === "udp" && exposure === "http" ? expose("private") : []),
       ],
     }),
-    Slot(h, editor, { key: "exposure", path: at("exposure") }, [
-      h.span.class(FIELD_LABEL).attr("aria-hidden", "true").children("Default exposure"),
-      Pills(h, {
-        key: "pills",
-        label: "Default exposure",
-        value: exposure,
-        disabled: editor.readOnly,
-        items: Exposure.literals.map((value) => ({
-          value,
-          label: EXPOSURE_LABELS[value],
-          disabled: value === "http" && protocol === "udp",
-        })),
-        onPick: (value) => edit(at("exposure"), expose(value)),
-      }),
-      problem === null
-        ? exposure === "public"
-          ? h.p.class(HINT).children("New Server suggests a free public port if one is available.")
-          : null
-        : h.p.class(ERROR).children(problem),
-    ]),
-    RemovePart(h, editor, "Remove this port"),
-  ]);
+    custom(() =>
+      Slot(h, editor, { key: "exposure", path: at("exposure") }, [
+        h.span.class(FIELD_LABEL).attr("aria-hidden", "true").children("Default exposure"),
+        Pills(h, {
+          key: "pills",
+          label: "Default exposure",
+          value: exposure,
+          disabled: editor.readOnly,
+          items: Exposure.literals.map((value) => ({
+            value,
+            label: EXPOSURE_LABELS[value],
+            disabled: value === "http" && protocol === "udp",
+          })),
+          onPick: (value) => edit(at("exposure"), expose(value)),
+        }),
+        problem === null
+          ? exposure === "public"
+            ? h.p
+                .class(HINT)
+                .children("New Server suggests a free public port if one is available.")
+            : null
+          : h.p.class(ERROR).children(problem),
+      ]),
+    ),
+    { kind: "remove", label: "Remove this port" },
+  ];
 };
 
-const VolumeFields = (h: H, editor: EditorView, index: number) => {
+const volumeSpecs = (editor: EditorView, index: number): ReadonlyArray<FieldSpec> => {
   const at = (field: string): Path => ["volumes", index, field];
-  return Fields(h, "volume", [
-    Pair(h, "names", [
-      TextPart(h, editor, {
-        key: "name",
-        path: at("name"),
-        label: "Name",
-        mono: true,
-        placeholder: "data",
-      }),
-      TextPart(h, editor, {
-        key: "target",
-        path: at("target"),
-        label: "Mounted at",
-        mono: true,
-        placeholder: "/data",
-      }),
-    ]),
-    TextPart(h, editor, {
-      key: "size",
-      path: at("sizeGiB"),
-      label: "Size, in GiB",
+  return [
+    pair(
+      "names",
+      textField("name", at("name"), "Name", { mono: true, placeholder: "data" }),
+      textField("target", at("target"), "Mounted at", { mono: true, placeholder: "/data" }),
+    ),
+    textField("size", at("sizeGiB"), "Size, in GiB", {
       optional: true,
       number: true,
       placeholder: "10",
       hint: helpAt(editor.root, at("sizeGiB")),
       className: "sm:max-w-1/2",
     }),
-    RemovePart(h, editor, "Remove this volume"),
-  ]);
+    { kind: "remove", label: "Remove this volume" },
+  ];
 };
 
-const FileFields = (h: H, editor: EditorView, index: number) => {
+const fileSpecs = (editor: EditorView, index: number): ReadonlyArray<FieldSpec> => {
   const at = (field: string): Path => ["managedFiles", index, field];
   const filename = textAt(editor.root, at("target")).split("/").at(-1) || "file.txt";
-  return Fields(h, "file", [
-    TextPart(h, editor, {
-      key: "target",
-      path: at("target"),
-      label: "Path",
+  return [
+    textField("target", at("target"), "Path", {
       mono: true,
       placeholder: "/data/server.properties",
       hint: "Alloco overwrites the whole file before each start.",
     }),
-    CodePart(h, editor, {
+    {
+      kind: "code",
       path: at("content"),
       label: "Content",
       name: `Content of ${filename}`,
@@ -1082,13 +1052,13 @@ const FileFields = (h: H, editor: EditorView, index: number) => {
       filename,
       templated: true,
       className: "h-56",
-    }),
-    CheckPart(h, editor, { key: "executable", path: at("executable"), label: "Executable" }),
-    RemovePart(h, editor, "Remove this file"),
-  ]);
+    },
+    checkField("executable", at("executable"), "Executable"),
+    { kind: "remove", label: "Remove this file" },
+  ];
 };
 
-interface StepPart extends Pick<TextOptions, "placeholder" | "hint" | "optional" | "number"> {
+interface StepPart extends Pick<TextExtra, "placeholder" | "hint" | "optional" | "number"> {
   readonly key: string;
   readonly label: string;
   readonly check?: boolean;
@@ -1117,7 +1087,7 @@ const STEP_PARTS: Readonly<Record<"github_release" | "steamcmd", ReadonlyArray<S
   ],
 };
 
-const StepFields = (h: H, editor: EditorView, index: number) => {
+const stepSpecs = (h: H, editor: EditorView, index: number): ReadonlyArray<FieldSpec | null> => {
   const at = (...rest: ReadonlyArray<string>): Path => ["install", index, ...rest];
   const steps = listAt(editor.root, ["install"]);
   const step = steps[index];
@@ -1132,37 +1102,30 @@ const StepFields = (h: H, editor: EditorView, index: number) => {
       onPress: Message.MovedStep({ to }),
       children: [Icon(h, icon), label],
     });
-  return Fields(h, "step", [
+  return [
     steps.length <= 1
       ? null
-      : h.div
-          .key("moves")
-          .class("flex items-center justify-between gap-2")
-          .children(
-            h.span
-              .class("text-xs text-muted-foreground")
-              .children(`Step ${index + 1} of ${steps.length}`),
-            editor.readOnly
-              ? null
-              : h.span
-                  .class("flex gap-1")
-                  .children(
-                    mover("Move up", "arrowUp", index - 1),
-                    mover("Move down", "arrowDown", index + 1),
-                  ),
-          ),
-    TextPart(h, editor, {
-      key: "name",
-      path: at("name"),
-      label: "Name",
-      optional: true,
-      placeholder: `Step ${index + 1}`,
-    }),
+      : custom(() =>
+          h.div
+            .key("moves")
+            .class("flex items-center justify-between gap-2")
+            .children(
+              h.span
+                .class("text-xs text-muted-foreground")
+                .children(`Step ${index + 1} of ${steps.length}`),
+              editor.readOnly
+                ? null
+                : h.span
+                    .class("flex gap-1")
+                    .children(
+                      mover("Move up", "arrowUp", index - 1),
+                      mover("Move down", "arrowDown", index + 1),
+                    ),
+            ),
+        ),
+    textField("name", at("name"), "Name", { optional: true, placeholder: `Step ${index + 1}` }),
     kind === "shell"
-      ? ChoicePart(h, editor, {
-          key: "image",
-          path: at("shell", "image"),
-          label: "Runs in",
+      ? choiceField("image", at("shell", "image"), "Runs in", {
           hint: runtime ? undefined : "Alloco's installer has curl, jq, unzip and SteamCMD.",
           value: runtime ? "runtime" : "installer",
           options: [
@@ -1173,62 +1136,58 @@ const StepFields = (h: H, editor: EditorView, index: number) => {
         })
       : null,
     kind === "shell"
-      ? CodePart(h, editor, {
+      ? {
+          kind: "code",
           path: at("shell", "script"),
           label: "Script",
           name: `Script of ${name}`,
           hint: "Runs in the first volume with sh. Read recipe variables from the environment, e.g. $MC_VERSION.",
           filename: "install.sh",
           className: "h-64 desk:h-96",
-        })
+        }
       : null,
     kind === "github_release" || kind === "steamcmd"
-      ? Pair(
-          h,
+      ? pair(
           kind,
-          STEP_PARTS[kind].map(({ check, wide, ...part }) =>
+          ...STEP_PARTS[kind].map(({ check, wide, ...part }) =>
             check === true
-              ? h.div
-                  .key(part.key)
-                  .class("sm:col-span-2")
-                  .children(CheckPart(h, editor, { ...part, path: at(kind, part.key) }))
-              : TextPart(h, editor, {
+              ? checkField(part.key, at(kind, part.key), part.label, { className: "sm:col-span-2" })
+              : textField(part.key, at(kind, part.key), part.label, {
                   ...part,
                   mono: true,
-                  path: at(kind, part.key),
                   className: wide === true ? "sm:col-span-2" : undefined,
                 }),
           ),
         )
       : null,
     kind === null
-      ? AsYaml(h, "The form does not know this kind of step. Change it in the YAML.")
+      ? custom(() => AsYaml(h, "The form does not know this kind of step. Change it in the YAML."))
       : null,
-    RemovePart(h, editor, `Remove ${name}`),
-  ]);
+    { kind: "remove", label: `Remove ${name}` },
+  ];
 };
 
 export const SheetFields = (h: H, editor: EditorView, dialog: DialogParts, { kind, at }: Sheet) => {
   const index = Number(at);
   switch (kind) {
     case "about":
-      return AboutFields(h, editor, dialog);
+      return renderSection(h, editor, "about", aboutSpecs(h, editor, dialog));
     case "container":
-      return ContainerFields(h, editor);
+      return renderSection(h, editor, "container", containerSpecs(h, editor));
     case "resources":
-      return ResourceFields(h, editor);
+      return renderSection(h, editor, "resources", resourceSpecs(h, editor));
     case "ready":
-      return ReadyFields(h, editor);
+      return renderSection(h, editor, "ready", readySpecs(editor));
     case "variable":
-      return VariableFields(h, editor, dialog, `${at}`);
+      return renderSection(h, editor, "variable", variableSpecs(h, editor, dialog, `${at}`));
     case "port":
-      return PortFields(h, editor, index);
+      return renderSection(h, editor, "port", portSpecs(h, editor, index));
     case "volume":
-      return VolumeFields(h, editor, index);
+      return renderSection(h, editor, "volume", volumeSpecs(editor, index));
     case "file":
-      return FileFields(h, editor, index);
+      return renderSection(h, editor, "file", fileSpecs(editor, index));
     case "step":
-      return StepFields(h, editor, index);
+      return renderSection(h, editor, "step", stepSpecs(h, editor, index));
     case "add-step":
       return null;
   }

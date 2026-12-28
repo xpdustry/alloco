@@ -6,7 +6,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
 import { NodeArchitecture } from "../../host/Architecture.ts";
 import { EngineConflict, EngineError, EngineNotFound } from "../EngineErrors.ts";
@@ -27,7 +26,19 @@ import {
   TaskStatus,
 } from "./ContainerdMessages.ts";
 import * as Restarts from "./ContainerdRestarts.ts";
-import { exitOf, processOf, startTask, untilTaskIsFree } from "./ContainerdWaits.ts";
+import {
+  askOf,
+  deleteTask as deleteContainerTask,
+  exitOf,
+  killAndWait,
+  listContainers,
+  processOf,
+  readVersion,
+  relabel as relabelContainer,
+  requireSupportedVersion,
+  startTask,
+  untilTaskIsFree,
+} from "./ContainerdWaits.ts";
 import * as Records from "./ContainerExtensionCodecs.ts";
 import * as Grpc from "./Grpc.ts";
 import * as Images from "./Images.ts";
@@ -37,13 +48,11 @@ import * as Registry from "./Registry.ts";
 import * as Spec from "./SelfSpec.ts";
 import * as Signals from "./Signals.ts";
 import * as Snapshots from "./Snapshots.ts";
-import * as Versions from "./Versions.ts";
 
 /** Has the container's name, so that `ctr containers ls 'labels."alloco.self"==alloco'` finds it. */
 const NAME_LABEL = "alloco.self";
 const PREFIX = "alloco-";
 const RESTART_MONITOR = "io.containerd.monitor.container.v1";
-const KILL_TIMEOUT = "30 seconds";
 const LOG_LIMIT_BYTES = 10 * 1024 * 1024;
 
 const isImageId = Schema.is(ImageId);
@@ -60,18 +69,8 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
   const images = Images.make({ connection, architecture, resolveImage });
   const snapshots = Snapshots.unlimited(connection);
 
-  const askOf = (operation: string, id: string): Grpc.Ask => ({
-    operation,
-    target: { kind: "container", id },
-  });
-
   const having = (operation: string, filter: string) =>
-    connection.stream(Containers.ListStream, { filters: [filter] }, { operation }).pipe(
-      Stream.runCollect,
-      Effect.map((answers) =>
-        Arr.flatMap(answers, ({ container }) => (container === undefined ? [] : [container])),
-      ),
-    );
+    listContainers(connection, operation, [filter]);
 
   const all = (operation: string) => having(operation, `labels."${NAME_LABEL}"`);
 
@@ -108,9 +107,7 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
     );
 
   const relabel = (operation: string, id: string, labels: Readonly<Record<string, string>>) =>
-    Effect.asVoid(
-      connection.call(Containers.Update, Restarts.relabelled(id, labels), askOf(operation, id)),
-    );
+    relabelContainer(connection, operation, id, labels);
 
   const viewOf = Effect.fnUntraced(function* (operation: string, container: Container) {
     const { id, image, labels } = container;
@@ -232,9 +229,7 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
   });
 
   const deleteTask = (operation: string, id: string) =>
-    connection
-      .call(Tasks.Delete, { container_id: id }, askOf(operation, id))
-      .pipe(Effect.asVoid, Effect.catchTags({ EngineNotFound: () => Effect.void }));
+    deleteContainerTask(connection, operation, id);
 
   const start: SelfContainersShape["start"] = Effect.fn("SelfContainers.start")(function* (id) {
     const operation = "start alloco's container";
@@ -270,18 +265,13 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
 
   const end = Effect.fnUntraced(function* (operation: string, id: string, within: Duration.Input) {
     const ended = exitOf(connection, { container_id: id }, askOf(operation, id));
-    const killed = signal(operation, id, Signals.SIGKILL).pipe(
-      Effect.andThen(ended),
-      Effect.timeoutOrElse({
-        duration: KILL_TIMEOUT,
-        orElse: () =>
-          EngineError.make({ operation, detail: `Container ${id} did not end after SIGKILL.` }),
-      }),
-    );
     yield* relabel(operation, id, Restarts.UNWATCHED);
     if (!(yield* isLive(operation, id))) return;
     yield* signal(operation, id, Signals.SIGTERM);
-    yield* Effect.timeoutOrElse(ended, { duration: within, orElse: () => killed });
+    yield* Effect.timeoutOrElse(ended, {
+      duration: within,
+      orElse: () => killAndWait(connection, operation, id),
+    });
   });
 
   const stop: SelfContainersShape["stop"] = Effect.fn("SelfContainers.stop")(function* (
@@ -341,7 +331,7 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
   });
 
   return {
-    version: Effect.tap(Versions.read(connection), Versions.requireSupported),
+    version: Effect.tap(readVersion(connection), requireSupportedVersion),
     storageDir: Effect.gen(function* () {
       const operation = "find containerd's storage";
       const found = yield* plugin(operation, "io.containerd.snapshotter.v1", Snapshots.SNAPSHOTTER);

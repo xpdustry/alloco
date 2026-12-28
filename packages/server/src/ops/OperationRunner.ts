@@ -14,21 +14,16 @@ import type { Tx } from "#store/WriteSql.ts";
 
 import * as Journal from "./Journal.ts";
 import type { RestoreLocks } from "./Locks.ts";
-import { makeOperationDriver } from "./OperationDriver.ts";
-import { type OperationBusy, OperationNotRecoverable } from "./OperationErrors.ts";
 import {
-  type RecoveryDecision,
-  type RecoverFailure,
-  makeOperationRecovery,
-} from "./OperationRecovery.ts";
-import {
-  type Submission,
+  makeOperationControl,
   type RecordedOperation,
-  makeOperationSubmission,
-} from "./OperationSubmission.ts";
-import { makeOperationTransitions } from "./OperationTransitions.ts";
+  type RecoverFailure,
+  type RecoveryDecision,
+  type Submission,
+} from "./OperationControl.ts";
+import { type OperationBusy, OperationNotRecoverable } from "./OperationErrors.ts";
+import { makeOperationExecution } from "./OperationExecution.ts";
 import * as StepDefinitions from "./StepDefinitions.ts";
-import { makeStepExecution } from "./StepExecution.ts";
 
 type SubmissionFor<A, E, S extends StepDefinitions.Spec> = Submission<E, S> &
   ("volume.restore" extends A ? { readonly locks: RestoreLocks } : unknown);
@@ -81,50 +76,12 @@ export class OperationRunner extends Context.Service<OperationRunner, Shape>()(
 ) {}
 
 const make = Effect.fn("OperationRunner.make")(function* (registry: StepDefinitions.StepRegistry) {
-  const { readOrDie, commitFor, transition, announced, announceHolds, holdChanged } =
-    yield* makeOperationTransitions;
-  const { stopStepWorker, cleanup, leftByFailure, reverify, runStep } = yield* makeStepExecution({
-    registry,
-    readOrDie,
-    commitFor,
-    transition,
-  });
-  const { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive } =
-    yield* makeOperationDriver({
-      transition,
-      stopStepWorker,
-      cleanup,
-      leftByFailure,
-      reverify,
-      runStep,
-      readOrDie,
-    });
-  const { submit, submitSystem } = yield* makeOperationSubmission({
-    announced,
-    announceHolds,
-    fork,
-  });
-  const { resumeAll, recover, abandonBuildIn, awaitOperation } = yield* makeOperationRecovery({
-    transition,
-    fibers,
-    readOrDie,
-    fork,
-    claimDrive,
-    cleanup,
-    settleDrive,
-    driveLoop,
-    clearDrive,
-    announced,
-  });
+  const exec = yield* makeOperationExecution(registry);
+  const control = yield* makeOperationControl(exec);
 
   return {
-    submit,
-    submitSystem,
-    resumeAll,
-    recover,
-    abandonBuildIn,
-    awaitOperation,
-    holdChanges: Stream.fromPubSub(holdChanged),
+    ...control,
+    holdChanges: Stream.fromPubSub(exec.holdChanged),
   } satisfies Shape<StepDefinitions.Spec>;
 });
 

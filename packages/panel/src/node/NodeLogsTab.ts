@@ -8,8 +8,7 @@ import * as Str from "effect/String";
 import { Command, Mount, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlMount } from "effect/ui/html";
 
-import { ReadSystemLogs } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
+import { ReadSystemLogs } from "../access/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { Button } from "../ui/Button.ts";
 import { Pane, PaneBar } from "../ui/Card.ts";
@@ -18,6 +17,7 @@ import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { Icon, type IconName, Spinner } from "../ui/Icons.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { ToolbarToggle } from "../ui/ToolbarToggle.ts";
 import { LogWrapping, SaveLogWrapping } from "./logWrapping.ts";
 import { NodeLogLine } from "./NodeLogLine.ts";

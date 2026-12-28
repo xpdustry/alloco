@@ -1,5 +1,5 @@
 import { Catalog, type Console, Ids, type Runtime } from "@alloco/contract";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,19 +8,20 @@ import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Command, Component, type Query, Subscription, UiSchema } from "effect/ui";
+import { Command, Component, type Query, Subscription, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { AskConsole } from "../api/ConsoleAsks.ts";
 import {
   type Closed,
   type ConsoleBuffer,
   EMPTY,
   type Hole,
   holesOf,
+  type Older,
 } from "../api/consoleBuffer.ts";
 import { ConsoleFeed } from "../api/ConsoleFeed.ts";
+import { AskConsole } from "../api/ConsoleRequests.ts";
 import { ListRecipes } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ServerClient } from "../api/ServerApi.ts";
@@ -31,7 +32,8 @@ import { followChoice, KeepChoice } from "../browser/localChoices.ts";
 import { ReplaceView } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { consoleOf } from "../server/consoleLink.ts";
-import { linkedRunOf } from "../server/runs.ts";
+import { describeRun, linkedRunOf } from "../server/runs.ts";
+import { onUnit, type Right, rightsOf } from "../server/settings/serverRights.ts";
 import { isActive } from "../server/unitView.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, buttonLook } from "../ui/Button.ts";
@@ -40,16 +42,16 @@ import { ticks } from "../ui/clock.ts";
 import { copiedNotice, CopyText } from "../ui/CopyValue.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
-import { Menu } from "../ui/Menu.ts";
+import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import { undoNotice } from "../ui/notices.ts";
-import { RelativeTime } from "../ui/RelativeTime.ts";
+import { formatDayHeading, RelativeTime } from "../ui/RelativeTime.ts";
 import { ToolbarToggle } from "../ui/ToolbarToggle.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { onUnit, type Right, rightsOf } from "../unit-sections/unitRights.ts";
+import { stripAnsi } from "./ansi.ts";
 import { CommandBar } from "./CommandBar.ts";
 import { chipsForRecipe } from "./composer.ts";
 import { LogBar } from "./LogBar.ts";
-import { keyOf, LogLines, PlainLine } from "./LogLines.ts";
+import { keyOf, LogLines, type LogRow, PlainLine } from "./LogLines.ts";
 import { logsText } from "./logSearch.ts";
 import {
   applyLog,
@@ -61,10 +63,64 @@ import {
   LogState,
   searchOf,
 } from "./logState.ts";
-import { describedOf, type PastRun, pastOf, pastRunEntries } from "./pastRuns.ts";
-import { repliesTo } from "./replies.ts";
 import { rowsOf, withRunMarks } from "./runMarks.ts";
 import { SavedLogs } from "./SavedLogs.ts";
+
+const PAST_RUNS = 10;
+const REPLY_WINDOW_MS = 5000;
+const REPLY_LINES = 10;
+
+interface PastRun {
+  readonly run: Runtime.UnitRun;
+  readonly view: ReturnType<typeof describeRun>;
+}
+
+const describedOf = (runs: ReadonlyArray<Runtime.UnitRun>): ReadonlyArray<PastRun> =>
+  runs.map((run, index) => ({ run, view: describeRun(run, index > 0) }));
+
+const pastOf = (runs: ReadonlyArray<Runtime.UnitRun>): ReadonlyArray<PastRun> =>
+  describedOf(runs)
+    .filter(({ run }) => run.exitedAt !== null)
+    .slice(0, PAST_RUNS);
+
+const clock = (at: DateTime.Utc) =>
+  DateTime.formatLocal(at, { locale: "en-GB", timeStyle: "medium" });
+
+const pastRunEntries = (
+  runs: ReadonlyArray<PastRun>,
+  opened: Ids.RunId | null,
+  now: DateTime.Utc | null,
+): ReadonlyArray<MenuEntry> =>
+  runs.map(({ run, view }) => ({
+    value: run.id,
+    label: view.label,
+    mark: { dot: view.tone === "destructive" ? "danger" : "idle" },
+    note: [
+      now === null ? null : formatDayHeading(run.startedAt, now),
+      clock(run.startedAt),
+      run.hasLogs ? null : "No saved logs",
+    ]
+      .filter((part) => part !== null)
+      .join(" "),
+    current: run.id === opened,
+    disabled: !run.hasLogs,
+  }));
+
+/** The output answering the first command echoed after `after`: the lines up to the next command, within a few seconds of the echo on the node's clock. */
+const repliesTo = (lines: ReadonlyArray<Console.ConsoleLine>, after: number | null) => {
+  if (after === null) return [];
+  const echo = lines.findIndex((line) => line.seq > after && line.stream === "stdin");
+  const asked = lines[echo];
+  if (asked === undefined) return [];
+  const until = DateTime.toEpochMillis(asked.at) + REPLY_WINDOW_MS;
+  const rest = lines.slice(echo + 1);
+  const end = rest.findIndex(
+    (line) => line.stream === "stdin" || DateTime.toEpochMillis(line.at) > until,
+  );
+  return (end === -1 ? rest : rest.slice(0, end))
+    .slice(0, REPLY_LINES)
+    .map((line) => ({ seq: line.seq, text: stripAnsi(line.text) }));
+};
 
 type Line = Console.ConsoleLine;
 type FeedRead = Query.Result<typeof ConsoleFeed>;
@@ -150,6 +206,45 @@ const Connecting = <M>(h: Html.H<M>) =>
     .class("animate-grace-in font-sans text-muted-foreground opacity-0 motion-reduce:opacity-100")
     .attr("role", "status")
     .children("Connecting…");
+
+/** Shared live-log body (`Connection`, `LogLines`, and screen-reader `Replies`) for both the full console and overview preview. */
+const LiveLogBody = <M, const E extends View.Children<M>>(
+  h: Html.H<M>,
+  options: {
+    readonly output: ConsoleBuffer;
+    readonly rows: ReadonlyArray<LogRow>;
+    readonly state: LogState;
+    readonly asked: number | null;
+    readonly on: (action: LogAction) => M;
+    readonly notice?: string | null;
+    readonly search?: ReturnType<typeof searchOf>;
+    readonly older?: { readonly state: Older; readonly onLoad: M };
+    readonly settles?: "start" | "end";
+    readonly compact?: boolean;
+    readonly className?: string;
+    readonly inset?: string;
+    readonly empty: E;
+  },
+) => [
+  Connection(h, options.output, options.notice ?? null),
+  LogLines(h, {
+    label: "Console output",
+    rows: options.rows,
+    keys: options.rows.map(keyOf),
+    state: options.state,
+    dataset: `${options.output.stream}`,
+    on: options.on,
+    ...(options.search === undefined ? {} : { search: options.search }),
+    ...(options.older === undefined ? {} : { older: options.older }),
+    ...(options.settles === undefined ? {} : { settles: options.settles }),
+    ...(options.compact === undefined ? {} : { compact: options.compact }),
+    ...(options.className === undefined ? {} : { className: options.className }),
+    ...(options.inset === undefined ? {} : { inset: options.inset }),
+    empty:
+      options.output.closed !== null ? [] : options.output.ready ? options.empty : [Connecting(h)],
+  }),
+  Replies(h, options.output.lines, options.asked),
+];
 
 const linkOf = (search: string) => {
   const query = new URLSearchParams(search);
@@ -465,7 +560,7 @@ const ConsolePanelNoDeps = Html.component({
     const opened = openedOf(runs, address);
     const offered = running ? undefined : past.find(({ run }) => run.hasLogs);
     const output = outputOf(feed);
-    const { lines, ready, older, stream } = output;
+    const { lines, older } = output;
     const cleared = clearedIn(output, clear);
     const shown = linesAfter(lines, cleared);
     const search = searchOf(shown, log);
@@ -495,14 +590,13 @@ const ConsolePanelNoDeps = Html.component({
         },
         slots: { start: [picker] },
       }),
-      Connection(h, output, missing ? "No saved logs found for that crash." : null),
-      LogLines(h, {
-        label: "Console output",
+      ...LiveLogBody(h, {
+        output,
         rows,
-        keys: rows.map(keyOf),
         state: log,
+        asked,
+        notice: missing ? "No saved logs found for that crash." : null,
         search,
-        dataset: `${stream}`,
         ...(cleared === null && shown.length > 0
           ? { older: { state: older, onLoad: ConsoleMessage.ClickedOlder() } }
           : {}),
@@ -510,14 +604,8 @@ const ConsolePanelNoDeps = Html.component({
         on: (action) => ConsoleMessage.Acted({ action }),
         className: "flex-1 bg-background",
         ...(phone && !canType ? { inset: "phone:pb-(--foot,0px)" } : {}),
-        empty:
-          output.closed !== null
-            ? []
-            : ready
-              ? [NoOutput(h, offered, offered === past[0])]
-              : [Connecting(h)],
+        empty: [NoOutput(h, offered, offered === past[0])],
       }),
-      Replies(h, lines, asked),
     ];
     const content = [
       ...(opened === null ? live() : [PastRun(h, unit.id, opened, running, picker)]),
@@ -613,7 +701,7 @@ export const ConsolePreview = Html.component({
       const { feed, access } = h.queries;
       const { label, canType, expand } = consoleOf(unit);
       const output = outputOf(feed);
-      const { lines, ready, stream } = output;
+      const { lines } = output;
       const write = rightsOf(access, RIGHTS)("console.write");
       const refusal = refusalOf(access, write);
       const recent = lines.slice(-PREVIEW_LINES);
@@ -680,22 +768,15 @@ export const ConsolePreview = Html.component({
             }),
           ),
         ),
-        Connection(h, output),
-        LogLines(h, {
-          label: "Console output",
+        ...LiveLogBody(h, {
+          output,
           rows,
-          keys: rows.map(keyOf),
           state: log,
+          asked,
           on: (action) => PreviewMessage.Acted({ action }),
-          dataset: `${stream}`,
           compact: true,
           className: "h-44 bg-background/50 sm:h-96",
-          empty:
-            output.closed !== null
-              ? []
-              : ready
-                ? [h.p.class("text-muted-foreground").children("No output yet")]
-                : [Connecting(h)],
+          empty: [h.p.class("text-muted-foreground").children("No output yet")],
         }),
         canType
           ? CommandBar(h, {
@@ -712,7 +793,6 @@ export const ConsolePreview = Html.component({
               onEmit: { Sent: () => PreviewMessage.SentCommand() },
             })
           : null,
-        Replies(h, lines, asked),
       );
     },
   })

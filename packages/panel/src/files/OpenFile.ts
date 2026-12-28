@@ -26,7 +26,7 @@ import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { CompareFileDialog } from "./CompareFileDialog.ts";
 import { EditorFindBar, NO_FIND } from "./EditorFindBar.ts";
-import { DeskFoot, PhoneFoot } from "./editorFoot.ts";
+import { DeskFoot, PhoneFoot } from "./EditorFooter.ts";
 import { RestartServer } from "./fileCommands.ts";
 import { DownloadFiles } from "./fileDownloads.ts";
 import { FileHeader, PinToggleButton, WrapToggleButton } from "./fileHeader.ts";
@@ -266,10 +266,7 @@ const SizeNote = (h: H, size: number, large: boolean) =>
   h.span
     .key("size")
     .class("mr-2 hidden items-center gap-2 text-xs text-muted-foreground @sm:inline-flex")
-    .children(
-      DataSize(h, { key: "bytes", props: { bytes: size } }),
-      large ? ReadOnlyBadge(h) : null,
-    );
+    .children(DataSize(h, { key: "bytes", bytes: size }), large ? ReadOnlyBadge(h) : null);
 
 /** The keyboard is null on a desktop, whose foot does not make room for one. */
 const TextPane = (

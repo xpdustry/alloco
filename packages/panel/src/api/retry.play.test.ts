@@ -5,9 +5,9 @@ import { Component, type View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 
+import { at, bodyOf, orgId } from "../access/TestAccount.ts";
+import { stageOf } from "../access/TestStage.ts";
 import { AcceptInviteScreen } from "../account/AcceptInviteScreen.ts";
-import { at, bodyOf, orgId } from "../account/shared/TestAccount.ts";
-import { stageOf } from "../account/shared/TestStage.ts";
 import { SavedLogs as SavedLogsNoDeps } from "../console/SavedLogs.ts";
 import { ExpandAddress } from "../navigation/Navigation.ts";
 import { BuildOutput as BuildOutputNoDeps } from "../projects/BuildOutput.ts";

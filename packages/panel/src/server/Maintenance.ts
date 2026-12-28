@@ -1,11 +1,11 @@
 import type { Catalog } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
-import type { Gate } from "../account/shared/accessGates.ts";
+import type { Gate } from "../api/accessGates.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Group } from "../ui/Group.ts";
-import { deleteSummary } from "./consequences.ts";
+import { deleteSummary } from "./serverActionWording.ts";
 
 /** Runs a recipe's steps again, and deletes the server. */
 export const Maintenance = <M>(

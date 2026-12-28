@@ -3,11 +3,84 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
-import * as DiscordIds from "./DiscordIds.ts";
-import * as DnsResolvers from "./DnsResolvers.ts";
-import { Cursor } from "./Events.ts";
+import { Cursor, cursorList } from "./Events.ts";
 import * as Ids from "./Ids.ts";
+import { DiscordIds } from "./Ids.ts";
 import { Name, Revision, listingChoices } from "./Scalars.ts";
+
+/** What a served `http` claim's warning says when its DNS does not point at the node. */
+export const DnsWarnings = {
+  MOVED: "DNS no longer points at this node.",
+  NOT_POINTING: "DNS does not point at this node yet.",
+} as const;
+
+const DNS_IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/u;
+const DNS_ZONE = /%[0-9A-Za-z.:-]+$/u;
+const DNS_MAPPED = /^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/u;
+
+const canonicalIpv6 = (address: string) => {
+  const bare = address.replace(DNS_ZONE, "");
+  if (!/^[\d:.a-f]+$/iu.test(bare) || !URL.canParse(`http://[${bare}]/`)) return undefined;
+  return new URL(`http://[${bare}]/`).hostname.slice(1, -1);
+};
+
+const unmappedIpv4 = (address: string) => {
+  const [, high, low] = DNS_MAPPED.exec(address) ?? [];
+  if (high === undefined || low === undefined) return address;
+  return [high, low]
+    .map((part) => Number.parseInt(part, 16))
+    .flatMap((part) => [part >> 8, part & 255])
+    .join(".");
+};
+
+/** The addresses a domain check may send its DNS questions to, checked alike by the node and the panel. */
+export const DnsResolvers = {
+  MAX: 4,
+  MAX_LENGTH: 45,
+  problem: (address: string): string | undefined => {
+    const compressed = DNS_IPV4.test(address) ? address : canonicalIpv6(address);
+    if (compressed === undefined) return "is not an IP address";
+    const read = unmappedIpv4(compressed);
+    if (read === "0.0.0.0" || read === "::") return "is the unspecified address";
+    if (read === "255.255.255.255") return "is the broadcast address";
+    const multicast = read.includes(":")
+      ? /^ff[\da-f]{2}:/u.test(read)
+      : /^2(?:2[4-9]|3\d)\./u.test(read);
+    return multicast ? "is a multicast address" : undefined;
+  },
+};
+
+const normalizeApprovedDomain = (input: string) => {
+  const trimmed = input.trim().toLowerCase();
+  return trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
+};
+
+const isWildcardDomain = (entry: string) => entry.startsWith("*.");
+
+const approvesDomain = (entry: string, hostname: string) => {
+  const name = normalizeApprovedDomain(hostname);
+  const approved = normalizeApprovedDomain(entry);
+  if (!isWildcardDomain(approved)) return name === approved;
+  const suffix = approved.slice(1);
+  return name.length > suffix.length && name.endsWith(suffix);
+};
+
+/** Domains a node admin approved for an organisation: its claims of them are verified without proof. */
+export const ApprovedDomains = {
+  MAX_ENTRIES: 64,
+  normalize: normalizeApprovedDomain,
+  isWildcard: isWildcardDomain,
+  approves: approvesDomain,
+  approving: (entries: ReadonlyArray<string>, hostname: string) => {
+    let found: string | undefined;
+    for (const entry of entries.map(normalizeApprovedDomain)) {
+      if (!approvesDomain(entry, hostname)) continue;
+      if (!isWildcardDomain(entry)) return entry;
+      if (found === undefined || entry.length > found.length) found = entry;
+    }
+    return found;
+  },
+};
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const MAX_HOSTNAME_LENGTH = 253;
@@ -151,10 +224,7 @@ export const IntegrationUpdate = Schema.Struct({
 });
 export type IntegrationUpdate = typeof IntegrationUpdate.Type;
 
-export const IntegrationList = Schema.Struct({
-  cursor: Cursor,
-  integrations: Schema.Array(Integration),
-}).annotate({ identifier: "IntegrationList" });
+export const IntegrationList = cursorList("IntegrationList", "integrations", Integration);
 
 export const AcmeState = Schema.Literals(["waiting_for_dns", "active"]).annotate({
   identifier: "AcmeState",

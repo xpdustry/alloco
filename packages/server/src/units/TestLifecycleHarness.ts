@@ -11,6 +11,7 @@ import {
 import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -31,18 +32,19 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import { Projects } from "#catalog/ProjectService.ts";
+import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Units } from "#catalog/Units.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
-import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
-import * as Volumes from "#storage/VolumeService.ts";
+import * as Volumes from "#storage/Volumes.ts";
+import * as VolumeSteps from "#storage/VolumeSteps.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import { EngineWatcher } from "./EngineWatcher.ts";
 import type { Activity, UnitView } from "./reconciler/UnitViews.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import type * as UnitProbes from "./UnitProbes.ts";
@@ -188,7 +190,7 @@ export const zone = (
   }).pipe(
     Layer.provideMerge(
       TestOps.operationRunner(
-        Effect.map(VolumeProvisioner.VolumeProvisioner, (provisioner) => ({
+        Effect.map(VolumeSteps.VolumeSteps, (provisioner) => ({
           steps: provisioner.steps,
         })),
       ),
@@ -218,6 +220,11 @@ interface Scene {
   readonly project: Catalog.Project;
   readonly hooks: Hooks;
   readonly logged: Effect.Effect<ReadonlyArray<string>>;
+  readonly engine: Engine["Service"];
+  readonly control: FakeEngineControl["Service"];
+  readonly host: FakeHostControl["Service"];
+  readonly supervisor: UnitReconciler["Service"];
+  readonly watcher: EngineWatcher["Service"];
 }
 
 /** The engine and host a node runs on, kept across its reboots. */
@@ -245,12 +252,27 @@ const arrived = Effect.fn("arrived")(function* (
   const { admin, org } = yield* TestAccess.bootstrapped;
   const projects = yield* Projects;
   const project = yield* projects.create(admin, org, { name: "games" });
+  const engine = yield* Engine;
   const control = yield* FakeEngineControl;
+  const host = yield* FakeHostControl;
   yield* control.addImage(IMAGE);
   yield* TestLifecycle.recovered;
   const supervisor = yield* UnitReconciler;
+  const watcher = yield* EngineWatcher;
   yield* supervisor.boot;
-  const scene: Scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
+  const scene: Scene = {
+    directory,
+    admin,
+    org,
+    project,
+    hooks,
+    logged: Ref.get(logged),
+    engine,
+    control,
+    host,
+    supervisor,
+    watcher,
+  };
   return scene;
 });
 

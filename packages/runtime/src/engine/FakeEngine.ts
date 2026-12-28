@@ -53,7 +53,6 @@ import {
   type VolumeInspect,
 } from "./EngineTypes.ts";
 import * as Hardening from "./Hardening.ts";
-import { repositoryOf } from "./ImageRef.ts";
 import * as KnownSecrets from "./KnownSecrets.ts";
 import { Label, type Labels, type ResourceType, carries, isOwned, isOwnedEvent } from "./Labels.ts";
 import type * as Masking from "./Masking.ts";
@@ -154,8 +153,6 @@ interface Shape {
   >;
   /** Moves the registry's `ref` to a new image, leaving what the engine holds; answers its digest. */
   readonly publish: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<string>;
-  /** Publishes `ref` anew right after the registry next answers for it, as a push racing a lookup. */
-  readonly publishAfterNextResolve: (ref: string) => Effect.Effect<void>;
   /** Marks `ref` absent until pulled (as `image` says), causing `createContainer` to fail with `EngineNotFound`. */
   readonly missingImage: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<void>;
   readonly setImageSize: (ref: string, bytes: number) => Effect.Effect<void>;
@@ -228,6 +225,13 @@ export class FakeEngineControl extends Context.Service<FakeEngineControl, Shape>
 export interface FakeEngineOptions {
   readonly installation?: string;
 }
+
+/** The repository of a reference, without its tag, digest or Docker Hub host. */
+const repositoryOf = (ref: string): string =>
+  ref
+    .replace(/@.*$/u, "")
+    .replace(/:[^/:]*$/u, "")
+    .replace(/^(?:index\.)?docker\.io\/(?:library\/)?/u, "");
 
 const hexId = (prefix: string, n: number) => `${prefix}${Str.padStart(63, "0")(n.toString(16))}`;
 
@@ -384,7 +388,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
   const images = new Map<string, ImageInspect>();
   /** What the registry holds: each tag's digest, and what pulling `repository@digest` gives. */
   const published = new Map<string, string>();
-  const publishAfterResolve = new Set<string>();
   const paused = new Map<
     string,
     { readonly reached: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
@@ -802,7 +805,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       yield* signIn("resolve image", ref, auth);
       const digest = resolved(ref);
       if (digest === undefined) return yield* notFound("resolve image", "image", ref);
-      if (publishAfterResolve.delete(ref)) publishAs(ref, {});
       return digest;
     }),
     pullImage: (ref, auth) =>
@@ -1194,10 +1196,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       paused.set(operation, pause);
       return pause;
     }),
-    publishAfterNextResolve: (ref) =>
-      Effect.sync(() => {
-        publishAfterResolve.add(ref);
-      }),
     requireAuth: (prefix, username) =>
       Effect.sync(() => {
         privateRepositories.set(prefix, username);

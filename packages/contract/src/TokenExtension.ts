@@ -7,8 +7,12 @@
  * organisation, project or server the permission is asked on; left out, it is asked on the whole
  * node.
  */
-import { prefixOf, SCOPE_PREFIXES, type ScopeKind, type ScopePrefix } from "./IdPrefixes.ts";
-import { SUFFIX_PATTERN } from "./IdSuffix.ts";
+import { IdPrefixes, IdSuffix } from "./Ids.ts";
+
+const { prefixOf, SCOPE_PREFIXES } = IdPrefixes;
+type ScopeKind = IdPrefixes.ScopeKind;
+type ScopePrefix = IdPrefixes.ScopePrefix;
+const { SUFFIX_PATTERN } = IdSuffix;
 import { isPermissionId, permissionOf, type PermissionId, type Reach } from "./Permissions.ts";
 import { kindOfScope, reaches } from "./PermissionScopes.ts";
 

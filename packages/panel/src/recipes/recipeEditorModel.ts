@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 
 import { jsonText } from "../browser/jsonText.ts";
+import { plainProblem } from "./recipeLabels.ts";
 import { newVariableName, NEW_STEPS, type StepKind, STEP_KINDS } from "./recipeParts.ts";
 import { hintAt, type RecipeProblemAt } from "./recipeSchema.ts";
 import {
@@ -20,7 +21,6 @@ import {
   push,
   set,
 } from "./recipeText.ts";
-import { plainProblem } from "./recipeWords.ts";
 
 const Added = Schema.Struct({ before: Schema.String, after: Schema.String, item: Schema.Json });
 

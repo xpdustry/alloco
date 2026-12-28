@@ -10,12 +10,11 @@ import { overlapping, fencedOverlap } from "./ClaimRules.ts";
 import { type AddressAnswer } from "./DnsCheck.ts";
 import * as DomainProof from "./DomainProof.ts";
 import { type HttpRow, selectHttpRows, waitingClaimsGone } from "./DomainRows.ts";
-import * as DomainSettings from "./DomainSettings.ts";
 import * as GatewaySettings from "./GatewaySettings.ts";
 
 /** What the node's own records say of the claim's ownership at `now`, and the proof they give it, if any. */
 const standingOf = Effect.fn("Domains.standingOf")(function* (row: HttpRow, now: number) {
-  const settings = yield* DomainSettings.read;
+  const settings = yield* GatewaySettings.readDomains;
   const facts = yield* DomainProof.factsOf(
     row.organisation_id,
     row.hostname,

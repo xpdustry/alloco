@@ -6,7 +6,7 @@ import { Command, type Query, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import type { Gate } from "../account/shared/accessGates.ts";
+import type { Gate } from "../api/accessGates.ts";
 import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { PaneBar } from "../ui/Card.ts";
@@ -22,7 +22,6 @@ import { Viewport } from "../ui/Viewport.ts";
 import {
   CompressFiles,
   CreateItem,
-  DeleteFiles,
   ExtractArchive,
   isCancelled,
   MoveFiles,
@@ -34,7 +33,7 @@ import { nextSort, sortEntries, toggleSelected } from "./fileListing.ts";
 import { crumbsOf, joinPath, mountAt, nameOf } from "./filePaths.ts";
 import type { FileProblem } from "./fileProblem.ts";
 import { ListFiles } from "./filesApi.ts";
-import { FolderDialogs, itemOf } from "./folderDialogs.ts";
+import { FolderDialogs } from "./folderDialogs.ts";
 import {
   FolderAsking,
   FolderEvents,
@@ -484,20 +483,8 @@ export const FolderBrowser = Html.component({
     },
     Created: ($, { path }) =>
       $.evolve({ open: false, pending: false }).emit(FolderEvents.OpenedFile({ path })),
-    ConfirmedDelete: ($) => {
-      const { asking, pending, asked } = $.model;
-      if (pending || asking?._tag !== "Delete") return $.model;
-      const { entries } = asking;
-      return $.evolve({ pending: true, problem: null }).run(
-        DeleteFiles.make({ unitId: $.props.unitId, folder: asked, entries }).pipe(
-          change(
-            `Could not delete ${itemOf(entries)}`,
-            { closes: true, inline: true },
-            entries.length === 1 ? null : `Deleted ${itemOf(entries)}`,
-          ),
-        ),
-      );
-    },
+    ClosedDelete: ($, { confirmed }) =>
+      $.evolve(confirmed ? { open: false, selected: [], anchor: null } : { open: false }),
     ConfirmedReplace: ($) => {
       const { asking, asked } = $.model;
       if (asking?._tag !== "Replace") return $.model;

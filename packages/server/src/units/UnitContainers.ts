@@ -12,10 +12,9 @@ import * as ByHand from "@alloco/runtime/engine/ByHand.ts";
 import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { EngineConflict, type EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
-import type { ImageInspect, RegistryAuth } from "@alloco/runtime/engine/EngineTypes.ts";
+import type { RegistryAuth } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { holdingOf } from "@alloco/runtime/engine/UnitContainer.ts";
-import type { HostFsError, SymlinkRefused } from "@alloco/runtime/host/HostErrors.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -30,14 +29,12 @@ import * as BuildRows from "#builds/BuildRows.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Registries } from "#catalog/Registries.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
-import type { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { unitChanged } from "#storage/UnitConfigAccess.ts";
-import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
-import type { StoreFailure } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
@@ -88,47 +85,6 @@ export const writeDesired = Effect.fn("UnitContainers.writeDesired")(function* (
   });
 });
 
-interface Shape {
-  /**
-   * Resolves `image` to an immutable digest for `project`. A tag or a digest is asked of its
-   * registry with the project's organisation's credentials, whatever copy the engine holds, so a
-   * private image another organisation pulled is never borrowed; then it is pulled if the engine
-   * lacks it. An image id names a local copy no registry vouches for, and is refused.
-   */
-  readonly pin: (
-    project: Ids.ProjectId,
-    image: string,
-  ) => Effect.Effect<string, EngineFailure | ImageUnresolved | StoreFailure>;
-  /** Pulls the image `pin` answered if this node no longer has it. A built image cannot be pulled. */
-  readonly ensure: (
-    project: Ids.ProjectId,
-    imageDigest: string,
-  ) => Effect.Effect<ImageInspect, EngineFailure | ImageUnresolved | StoreFailure>;
-  /** Resolves the pinned image's non-root `USER`, using a contained worker for named users/groups. */
-  readonly userOf: (
-    context: StepDefinitions.StepContext,
-    project: Ids.ProjectId,
-    image: string,
-    workerImage: string,
-  ) => Effect.Effect<
-    ImageUser.AppUser,
-    EngineFailure | StoreFailure | StepDefinitions.RunWorkerFailure | StepFailed | StepRefused
-  >;
-  /**
-   * Applies the unit's saved resource limits to its running container in place and records them as
-   * applied, one caller at a time: each reads the limits saved by then, so none puts older ones back.
-   */
-  readonly applyLimits: (unitId: Ids.UnitId) => Effect.Effect<void, EngineFailure | CommitFailure>;
-  /** Removes all containers labeled for the unit (once stopped) and then its managed-file bind sources; safe to retry. */
-  readonly discard: (
-    unitId: Ids.UnitId,
-  ) => Effect.Effect<void, EngineFailure | StoreFailure | HostFsError | SymlinkRefused>;
-}
-
-export class UnitContainers extends Context.Service<UnitContainers, Shape>()(
-  "alloco/units/UnitContainers",
-) {}
-
 const make = Effect.gen(function* () {
   const engine = yield* Engine;
   const readDb = yield* ReadDb;
@@ -157,7 +113,7 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const pin: Shape["pin"] = Effect.fn("UnitContainers.pin")(function* (project, image) {
+  const pin = Effect.fn("UnitContainers.pin")(function* (project: Ids.ProjectId, image: string) {
     if (IMAGE_ID.test(image)) {
       return yield* ImageUnresolved.make({
         image,
@@ -180,14 +136,17 @@ const make = Effect.gen(function* () {
     return pinned;
   });
 
-  const ensure: Shape["ensure"] = Effect.fn("UnitContainers.ensure")(function* (project, digest) {
+  const ensure = Effect.fn("UnitContainers.ensure")(function* (
+    project: Ids.ProjectId,
+    digest: string,
+  ) {
     if (BuildRows.isBuiltDigest(digest)) return yield* engine.inspectImage(digest);
     const auth = yield* registries.authFor(project, digest);
     return yield* atRegistry(digest, present(digest, auth));
   });
 
-  const applyLimits: Shape["applyLimits"] = Effect.fn("UnitContainers.applyLimits")(
-    function* (unitId) {
+  const applyLimits = Effect.fn("UnitContainers.applyLimits")(
+    function* (unitId: Ids.UnitId) {
       const row = yield* readDb.read(ReconcileRows.readUnit(unitId));
       if (Option.isNone(row)) return;
       const { facts, limits } = row.value;
@@ -216,7 +175,7 @@ const make = Effect.gen(function* () {
     (effect, unitId) => applying.withKey(unitId, effect),
   );
 
-  const discard: Shape["discard"] = Effect.fn("UnitContainers.discard")(function* (unitId) {
+  const discard = Effect.fn("UnitContainers.discard")(function* (unitId: Ids.UnitId) {
     const labelled = yield* engine.listContainers({ [Label.unit]: unitId, [Label.kind]: "server" });
     const recorded = yield* readDb.read(AppliedContainers.of(unitId));
     const holding = holdingOf(
@@ -242,12 +201,21 @@ const make = Effect.gen(function* () {
     yield* managed.removeSources(unitId);
   });
 
-  const userOf: Shape["userOf"] = (context, project, image, workerImage) =>
+  const userOf = (
+    context: StepDefinitions.StepContext,
+    project: Ids.ProjectId,
+    image: string,
+    workerImage: string,
+  ) =>
     Effect.flatMap(registries.authFor(project, image), (auth) =>
       ImageUser.resolveImageUser(context, engine, image, workerImage, auth),
     );
 
-  return UnitContainers.of({ pin, ensure, userOf, applyLimits, discard });
+  return { pin, ensure, userOf, applyLimits, discard };
 });
+
+export class UnitContainers extends Context.Service<UnitContainers, Effect.Success<typeof make>>()(
+  "alloco/units/UnitContainers",
+) {}
 
 export const layer = Layer.effect(UnitContainers, make);

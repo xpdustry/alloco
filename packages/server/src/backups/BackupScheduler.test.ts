@@ -19,8 +19,8 @@ import * as NodeHealth from "#system/NodeHealth.ts";
 import { stepsOf } from "#system/TestHealth.ts";
 
 import * as BackupHealth from "./BackupHealth.ts";
+import { Backups } from "./Backups.ts";
 import * as BackupScheduler from "./BackupScheduler.ts";
-import { Backups } from "./BackupService.ts";
 
 const HOUR = 60 * 60 * 1000;
 

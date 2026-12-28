@@ -1,8 +1,7 @@
 import { Gateway, Ids } from "@alloco/contract";
 import { describe, expect, it } from "@effect/vitest";
 
-import { at, orgId } from "../account/shared/TestAccount.ts";
-import { approvedDomainProblem } from "./approvedDomainEntry.ts";
+import { at, orgId } from "../access/TestAccount.ts";
 import { type Holder, isOver, shortfallOf, suggestedStops } from "./budgetStops.ts";
 import {
   blankIntegration,
@@ -10,6 +9,7 @@ import {
   integrationUpdateOf,
   isIntegrationReady,
 } from "./integrationDraft.ts";
+import { approvedDomainProblem } from "./OrgDomainsSection.ts";
 import {
   addDraft,
   draftChanged,

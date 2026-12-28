@@ -4,8 +4,19 @@ import * as Str from "effect/String";
 import { Command, Component, Head, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
+import {
+  confirmError,
+  MIN_PASSWORD,
+  passwordError,
+  USERNAME_HINT,
+  usernameError,
+} from "../access/accountRules.ts";
+import { BudgetDraft, budgetOf, STARTING_AMOUNTS, UNLIMITED_DRAFT } from "../access/budgetDraft.ts";
+import { BudgetFields } from "../access/BudgetFields.ts";
 import { SignIn } from "../api/session.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
+import { DropHash, PageQuery, queryStream } from "../navigation/pageAddress.ts";
 import { paths } from "../navigation/routes.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
@@ -16,26 +27,57 @@ import { Pills } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
 import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { Link } from "../ui/Link.ts";
+import { PasswordField } from "../ui/PasswordField.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { TEXT_LINK } from "../ui/ScopedPage.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { BootstrapNode } from "./accountCommands.ts";
-import {
-  chosenBudget,
-  codeFromHash,
-  isStepReady,
-  SETUP_STEPS,
-  SetupDraft,
-  setupErrors,
-  SetupStep,
-} from "./nodeSetupSteps.ts";
-import { AccountOrgNodeClient } from "./shared/accountOrgNodeApi.ts";
-import { MIN_PASSWORD, USERNAME_HINT } from "./shared/accountRules.ts";
-import { BudgetDraft, STARTING_AMOUNTS } from "./shared/budgetDraft.ts";
-import { BudgetFields } from "./shared/BudgetFields.ts";
-import { TEXT_LINK } from "./shared/linkLooks.ts";
-import { DropHash, PageQuery, queryStream } from "./shared/pageAddress.ts";
-import { PasswordField } from "./shared/PasswordField.ts";
-import { SignedOutFrame } from "./shared/SignedOutFrame.ts";
+import { SignedOutFrame } from "./SignedOutFrame.ts";
+
+const SetupStep = Schema.Literals(["code", "account", "organisation"]);
+type SetupStep = typeof SetupStep.Type;
+
+const SETUP_STEPS: ReadonlyArray<{ readonly step: SetupStep; readonly title: string }> = [
+  { step: "code", title: "Setup code" },
+  { step: "account", title: "Account" },
+  { step: "organisation", title: "Organisation" },
+];
+
+const SetupDraft = Schema.Struct({
+  code: Schema.String,
+  username: Schema.String,
+  password: Schema.String,
+  confirm: Schema.String,
+  organisation: Schema.String,
+});
+type SetupDraft = typeof SetupDraft.Type;
+
+const codeFromHash = (hash: string) =>
+  (new URLSearchParams(hash.replace(/^#/u, "")).get("code") ?? "").trim();
+
+const setupErrors = (step: SetupStep, draft: SetupDraft) => {
+  const errors: Partial<Record<keyof SetupDraft, string | null>> =
+    step === "code"
+      ? { code: Str.isEmpty(draft.code.trim()) ? "Enter the setup code." : null }
+      : step === "account"
+        ? {
+            username: usernameError(draft.username),
+            password: passwordError(draft.password),
+            confirm: confirmError(draft.password, draft.confirm),
+          }
+        : {
+            organisation: Str.isEmpty(draft.organisation.trim())
+              ? "Enter an organisation name."
+              : null,
+          };
+  return errors;
+};
+
+const isStepReady = (step: SetupStep, draft: SetupDraft) =>
+  Object.values(setupErrors(step, draft)).every((error) => error === null);
+
+const chosenBudget = (unlimited: boolean, budget: BudgetDraft) =>
+  budgetOf(unlimited ? UNLIMITED_DRAFT : budget);
 
 const DraftField = Schema.Literals(["code", "username", "password", "confirm", "organisation"]);
 

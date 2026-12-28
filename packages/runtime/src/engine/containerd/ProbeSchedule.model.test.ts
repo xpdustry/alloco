@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
-import { inspect, tick } from "./ProbeSchedule.ts";
+import { inspect, tick } from "./Probes.ts";
 
 it.each([
   { task: "ended", free: "ended", pending: "ended" },

@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
-import { bodyOf, testMe } from "../account/shared/TestAccount.ts";
+import { bodyOf, testMe } from "../access/TestAccount.ts";
 import { LiveEvents } from "../api/LiveEvents.ts";
 import { SessionLive } from "../api/SessionLive.ts";
 import { TestNode } from "../api/TestNode.ts";

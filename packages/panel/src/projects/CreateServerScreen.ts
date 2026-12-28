@@ -6,11 +6,10 @@ import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
+import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
 import { expecting, withReceipts } from "../api/Receipts.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import {
   CheckAccess,
@@ -57,9 +56,9 @@ import { ServerBasicsStep } from "./serverBasicsStep.ts";
 import { type PortAccess, ServerNetworkStep } from "./serverNetworkStep.ts";
 import { ServerResourcesStep } from "./serverResourcesStep.ts";
 import { ServerReviewStep } from "./serverReviewStep.ts";
-import { focusAfterRemoval } from "./serverRows.ts";
 import { ServerSetupDialog } from "./ServerSetupDialog.ts";
 import { ServerSourceStep } from "./serverSourceStep.ts";
+import { focusAfterRemoval } from "./serverStepSection.ts";
 import {
   isGone,
   orgChecks,
@@ -79,6 +78,7 @@ const withoutRow = <R extends { readonly id: number }>(rows: ReadonlyArray<R>, i
   rows.filter((row) => row.id !== id);
 
 const RowListName = Schema.Literals(["mounts", "ports", "variables"]);
+const ToggleFlag = Schema.Literals(["expanded", "advanced", "waitFor", "addingRange", "resetting"]);
 
 export const CreateServerMessage = UiSchema.TaggedEnum({
   Restored: { draft: Schema.NullOr(ServerDraft) },
@@ -90,15 +90,11 @@ export const CreateServerMessage = UiSchema.TaggedEnum({
   ClickedGit: {},
   StartedBuild: { buildId: Schema.NullOr(Ids.BuildId) },
   ClickedOlder: {},
-  ClickedExpand: {},
-  ClickedRetry: {},
   Edited: { patch: ServerDraftPatch },
   RemovedRow: { list: RowListName, id: Schema.Finite },
   ClickedGenerate: { id: Schema.Finite },
   GeneratedValue: { id: Schema.Finite, value: Schema.Redacted(Schema.String) },
-  ToggledAdvanced: { open: Schema.Boolean },
-  ToggledWaitFor: { open: Schema.Boolean },
-  ToggledAddRange: { open: Schema.Boolean },
+  Toggled: { flag: ToggleFlag, open: Schema.Boolean },
   ClickedCustomize: {},
   ClickedStage: { stage: WizardStage },
   ClickedNext: {},
@@ -108,7 +104,6 @@ export const CreateServerMessage = UiSchema.TaggedEnum({
   Failed: { problem: Problem },
   OpenedServer: {},
   ReturnedToForm: {},
-  ToggledReset: { open: Schema.Boolean },
   ConfirmedReset: {},
   ClickedOtherSource: {},
 });
@@ -218,7 +213,7 @@ const MissingSource = (h: H, origin: Origin, problem: Problem | null) => {
             ProblemBanner(h, {
               title: recipe ? "Could not load recipes" : "Could not check the selected build",
               error: problem,
-              retry: { onPress: Message.ClickedRetry(), pending: false },
+              retry: { pending: false },
             }),
           )
         : h.p
@@ -247,7 +242,7 @@ const Waiting = (h: H, project: WizardReads["project"], origin: Origin, linked: 
       : ProblemBanner(h, {
           title: "Could not load this project",
           error: problem,
-          retry: { onPress: Message.ClickedRetry(), pending: project.waiting },
+          retry: { pending: project.waiting },
         });
   }
   if (linked.missing) return MissingSource(h, origin, linked.problem);
@@ -269,7 +264,7 @@ interface Stage {
 const portAccess = ({ wizard, reads, orgId }: Stage): PortAccess<typeof Message.Type> => ({
   room: wizard.context.room,
   addRange: gateOf(reads.orgAccess, orgChecks(orgId).addRange),
-  onAddRange: Message.ToggledAddRange({ open: true }),
+  onAddRange: Message.Toggled({ flag: "addingRange", open: true }),
 });
 
 const usageIn = (reads: WizardReads) => retainedQueryValue(reads.usage)?.usage ?? null;
@@ -312,8 +307,7 @@ const SourceStage = (h: H, { model, wizard, reads, orgId }: Stage) =>
       image: Message.PickedImage(),
       git: Message.ClickedGit(),
       older: Message.ClickedOlder(),
-      expand: Message.ClickedExpand(),
-      retry: Message.ClickedRetry(),
+      expand: Message.Toggled({ flag: "expanded", open: true }),
     },
   });
 
@@ -333,7 +327,7 @@ const StageBody = (h: H, stage: Stage) => {
         advanced: model.advanced,
         maySetSecrets: wizard.secrets.allowed,
         onEdit,
-        onAdvanced: (open) => Message.ToggledAdvanced({ open }),
+        onAdvanced: (open) => Message.Toggled({ flag: "advanced", open }),
         onCustomize: Message.ClickedCustomize(),
       });
     case "resources":
@@ -350,7 +344,6 @@ const StageBody = (h: H, stage: Stage) => {
         disabled: pending,
         onEdit,
         onRemove: (id) => Message.RemovedRow({ list: "mounts", id }),
-        onRetry: Message.ClickedRetry(),
       });
     case "network":
       return ServerNetworkStep(h, {
@@ -364,7 +357,7 @@ const StageBody = (h: H, stage: Stage) => {
           groups: serverGroups(draft, reads),
           loading: reads.projects._tag === "Initial",
           failed: reads.units.some(({ result }) => AsyncResult.isFailure(result)),
-          onToggle: (open) => Message.ToggledWaitFor({ open }),
+          onToggle: (open) => Message.Toggled({ flag: "waitFor", open }),
         },
         onEdit,
         onRemove: (list, id) => Message.RemovedRow({ list, id }),
@@ -452,7 +445,7 @@ const ResetForm = (h: H, phone: boolean) =>
     variant: "ghost",
     className: phone ? ROUND : "text-muted-foreground",
     label: "Reset form",
-    onPress: Message.ToggledReset({ open: true }),
+    onPress: Message.Toggled({ flag: "resetting", open: true }),
     children: [Icon(h, "restart"), phone ? null : "Reset"],
   }).key("reset");
 
@@ -461,7 +454,7 @@ const Dialogs = (h: H, { setup, addingRange, resetting }: Model, orgId: Ids.OrgI
     ? AddPortsDialog(h, {
         key: "add-range",
         props: { orgId },
-        onEmit: { Closed: () => Message.ToggledAddRange({ open: false }) },
+        onEmit: { Closed: () => Message.Toggled({ flag: "addingRange", open: false }) },
       })
     : null,
   setup === null
@@ -487,7 +480,7 @@ const Dialogs = (h: H, { setup, addingRange, resetting }: Model, orgId: Ids.OrgI
     },
     onEmit: {
       Confirmed: () => Message.ConfirmedReset(),
-      Closed: () => Message.ToggledReset({ open: false }),
+      Closed: () => Message.Toggled({ flag: "resetting", open: false }),
     },
   }),
 ];
@@ -747,8 +740,6 @@ export const CreateServerScreenNoDeps = Html.component({
       ClickedGit: () => open("git"),
       StartedBuild: ({ buildId }) => $.evolve({ started: buildId }),
       ClickedOlder: () => $.loadMore("usable"),
-      ClickedExpand: () => $.evolve({ expanded: true }),
-      ClickedRetry: () => $.run(RetryReads.make().pipe(Command.asNoop)),
       Edited: ({ patch }) => (pending ? $.model : edit(patch)),
       RemovedRow: ({ list, id }) => {
         if (pending) return $.model;
@@ -773,9 +764,7 @@ export const CreateServerScreenNoDeps = Html.component({
         edit({
           variables: draft.variables.map((row) => (row.id === id ? { ...row, value } : row)),
         }),
-      ToggledAdvanced: ({ open: advanced }) => $.evolve({ advanced }),
-      ToggledWaitFor: ({ open: waitFor }) => $.evolve({ waitFor }),
-      ToggledAddRange: ({ open: addingRange }) => $.evolve({ addingRange }),
+      Toggled: ({ flag, open }) => $.evolve({ [flag]: open }),
       ClickedCustomize: () => edit({ customize: true }).evolve({ step: "resources" }),
       ClickedStage: ({ stage }) => (pending ? $.model : open(stage)),
       ClickedNext: () => {
@@ -811,7 +800,6 @@ export const CreateServerScreenNoDeps = Html.component({
       OpenedServer: () =>
         $.model.setup === null ? $.model : $.run(toServer($.model.setup.unitId)),
       ReturnedToForm: () => $.evolve({ setup: null }).run(keep(draft)),
-      ToggledReset: ({ open: resetting }) => $.evolve({ resetting }),
       ConfirmedReset: () =>
         $.evolve({
           draft: EMPTY_SERVER,

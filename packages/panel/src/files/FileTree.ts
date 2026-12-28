@@ -1,10 +1,12 @@
-import { Files, Ids } from "@alloco/contract";
+import { Files, Ids, type Runtime } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetVolumeUsage } from "../api/sharedQueries.ts";
 import { jsonText } from "../browser/jsonText.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
@@ -13,8 +15,8 @@ import { plural } from "../ui/format.ts";
 import { Icon } from "../ui/Icons.ts";
 import { sentenceOf } from "../ui/problem.ts";
 import { RefreshFolder } from "./fileCommands.ts";
+import { FileFilter, Notable, pathsOf } from "./fileFilters.ts";
 import { FileGlyph, FolderGlyph } from "./FileGlyph.ts";
-import { FileFilter, Notable, pathsOf } from "./fileNotables.ts";
 import { fileProblemOf } from "./fileProblem.ts";
 import { ListFiles } from "./filesApi.ts";
 import {
@@ -223,7 +225,12 @@ const TreeRow = (
   h: Html.H<FileTreeMessage>,
   row: Row,
   props: FileTreeProps,
-  state: { readonly open: boolean; readonly busy: boolean; readonly focusable: boolean },
+  state: {
+    readonly open: boolean;
+    readonly busy: boolean;
+    readonly focusable: boolean;
+    readonly usage: Runtime.VolumeUsage | undefined;
+  },
 ) => {
   const mount = row.root === null ? undefined : props.mounts[row.root];
   const notable = props.notables.find(({ path }) => path === row.path);
@@ -267,13 +274,10 @@ const TreeRow = (
       mount !== undefined
         ? VolumeLabel(h, {
             key: `volume-${mount.volumeId}`,
-            props: {
-              volumeId: mount.volumeId,
-              name: mount.volumeName,
-              readOnly: mount.readOnly,
-              readsUsage: props.readsUsage,
-            },
-            onEmit: { Pressed: () => FileTreeMessage.ClickedRow({ row: refOf(row) }) },
+            name: mount.volumeName,
+            readOnly: mount.readOnly,
+            usage: state.usage,
+            onPress: FileTreeMessage.ClickedRow({ row: refOf(row) }),
           })
         : notable === undefined
           ? null
@@ -349,6 +353,11 @@ export const FileTree = Html.component({
           .map((path) => ({ params: { unitId: props.unitId }, query: { path } }));
       },
     },
+    usages: {
+      queryMany: GetVolumeUsage,
+      args: ({ props }) =>
+        props.readsUsage ? props.mounts.map(({ volumeId }) => ({ params: { volumeId } })) : [],
+    },
   },
 }).make({
   init: () => ({ focused: null }),
@@ -405,6 +414,12 @@ export const FileTree = Html.component({
   view: (h, { focused }) => {
     const { rows, open, loading, waiting } = treeOf(h.props, h.queries.listings);
     const stop = stopOf(rows, focused, h.props.selected);
+    const usageByVolume = new Map(
+      h.queries.usages.flatMap(({ args, result }) => {
+        const usage = retainedQueryValue(result)?.usage;
+        return usage === undefined ? [] : [[args.params.volumeId, usage] as const];
+      }),
+    );
     return h.div.class("min-h-0 flex-1 overflow-y-auto overscroll-contain").children(
       h.div
         .class("flex flex-col py-1")
@@ -418,18 +433,20 @@ export const FileTree = Html.component({
           { preventDefault: true },
         )
         .children(
-          rows.map((row) =>
-            row.status === "failed"
-              ? FailedRow(h, row, {
-                  retrying: row.parent !== null && waiting.has(row.parent),
-                  focusable: stop === row.path,
-                })
-              : TreeRow(h, row, h.props, {
-                  open: open.has(row.path),
-                  busy: open.has(row.path) && loading.has(row.path),
-                  focusable: stop === row.path,
-                }),
-          ),
+          rows.map((row) => {
+            if (row.status === "failed")
+              return FailedRow(h, row, {
+                retrying: row.parent !== null && waiting.has(row.parent),
+                focusable: stop === row.path,
+              });
+            const mount = row.root === null ? undefined : h.props.mounts[row.root];
+            return TreeRow(h, row, h.props, {
+              open: open.has(row.path),
+              busy: open.has(row.path) && loading.has(row.path),
+              focusable: stop === row.path,
+              usage: mount === undefined ? undefined : usageByVolume.get(mount.volumeId),
+            });
+          }),
           rows.length > 0
             ? null
             : h.p

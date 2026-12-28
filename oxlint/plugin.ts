@@ -56,7 +56,6 @@ import { panelViewport } from "./panelViewport.ts";
 import { preferCatchTags } from "./preferCatchTags.ts";
 import { preferEffectFn } from "./preferEffectFn.ts";
 import { requireSuppressionReason } from "./requireSuppressionReason.ts";
-import { serviceModuleShape } from "./serviceModuleShape.ts";
 import { wireSchemaIdentifier } from "./wireSchemaIdentifier.ts";
 
 export default definePlugin({
@@ -120,7 +119,6 @@ export default definePlugin({
     "prefer-catch-tags": preferCatchTags,
     "prefer-effect-fn": preferEffectFn,
     "require-suppression-reason": requireSuppressionReason,
-    "service-module-shape": serviceModuleShape,
     "wire-schema-identifier": wireSchemaIdentifier,
   },
 });

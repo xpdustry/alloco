@@ -4,12 +4,13 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import * as BuiltInRoles from "./BuiltInRoles.ts";
-import { MAX_MIB, MiB } from "./Bytes.ts";
-import { Cursor } from "./Events.ts";
-import type * as IdPrefixes from "./IdPrefixes.ts";
+import { Cursor, cursorList, cursorSnapshot } from "./Events.ts";
+import type { IdPrefixes } from "./Ids.ts";
 import * as Ids from "./Ids.ts";
 import * as Permissions from "./Permissions.ts";
-import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
+import { Bytes, FilePath, Name, Port, Revision, listingChoices } from "./Scalars.ts";
+
+const { MAX_MIB, MiB } = Bytes;
 
 export const Permission = Schema.Literals(Permissions.PERMISSION_IDS)
   .annotate({
@@ -531,13 +532,12 @@ export const CheckRequest = Schema.Struct({
 }).annotate({ identifier: "CheckRequest" });
 export type CheckRequest = typeof CheckRequest.Type;
 
-export const CheckResult = Schema.Struct({
-  cursor: Cursor,
-  decisions: Schema.Array(CapabilityDecision),
-}).annotate({
-  identifier: "CheckResult",
-  description: "Authorization decisions in request order as of `cursor`. No actions are executed.",
-});
+export const CheckResult = cursorList(
+  "CheckResult",
+  "decisions",
+  CapabilityDecision,
+  "Authorization decisions in request order as of `cursor`. No actions are executed.",
+);
 export type CheckResult = typeof CheckResult.Type;
 
 const Secret = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024));
@@ -644,15 +644,13 @@ export const PortRangesSet = Schema.Struct({
 });
 export type PortRangesSet = typeof PortRangesSet.Type;
 
-export const OrganisationList = Schema.Struct({
-  cursor: Cursor,
-  organisations: Schema.Array(Organisation),
-}).annotate({ identifier: "OrganisationList" });
+export const OrganisationList = cursorList("OrganisationList", "organisations", Organisation);
 
-export const OrganisationSnapshot = Schema.Struct({
-  cursor: Cursor,
-  organisation: Organisation,
-}).annotate({ identifier: "OrganisationSnapshot" });
+export const OrganisationSnapshot = cursorSnapshot(
+  "OrganisationSnapshot",
+  "organisation",
+  Organisation,
+);
 
 const RolePermissions = Schema.Array(Permission).annotate({
   description:
@@ -673,9 +671,7 @@ export const RoleUpdate = Schema.Struct({
   revision: Revision,
 }).annotate({ identifier: "RoleUpdate" });
 
-export const RoleList = Schema.Struct({ cursor: Cursor, roles: Schema.Array(Role) }).annotate({
-  identifier: "RoleList",
-});
+export const RoleList = cursorList("RoleList", "roles", Role);
 
 export const MembershipGrant = Schema.Struct({
   personId: Ids.PersonId,
@@ -749,10 +745,7 @@ export const InviteCreate = Schema.Struct({
       "Creates an invite for a role on one or more scopes. On `node`, the role must be a built-in role or a custom node role. The creator must have every permission granted by the role on every listed scope at both creation and redemption time. `additionalScopes` only accepts distinct project and unit scopes within the same organisation as `scope`. Redeeming the invite grants all listed scopes atomically.",
   });
 
-export const InviteList = Schema.Struct({
-  cursor: Cursor,
-  invites: Schema.Array(Invite),
-}).annotate({ identifier: "InviteList" });
+export const InviteList = cursorList("InviteList", "invites", Invite);
 
 export const InvitesCleared = Schema.Struct({
   removed: Schema.Int.annotate({ description: "Number of finished invites removed." }),
@@ -840,15 +833,14 @@ export const Session = Schema.Struct({
 });
 export type Session = typeof Session.Type;
 
-export const SessionList = Schema.Struct({
-  cursor: Cursor,
-  sessions: Schema.Array(Session),
-}).annotate({ identifier: "SessionList", description: "Active sessions, newest first." });
+export const SessionList = cursorList(
+  "SessionList",
+  "sessions",
+  Session,
+  "Active sessions, newest first.",
+);
 
-export const TokenList = Schema.Struct({
-  cursor: Cursor,
-  tokens: Schema.Array(AgentToken),
-}).annotate({ identifier: "TokenList" });
+export const TokenList = cursorList("TokenList", "tokens", AgentToken);
 
 export const SharesOverview = Schema.Struct({
   cursor: Cursor,
@@ -867,3 +859,32 @@ export const ShareCreate = Schema.Struct({
   description: "Requires `shares.manage` on both the shared server and the receiving organisation.",
 });
 export type ShareCreate = typeof ShareCreate.Type;
+
+const PinnedFile = Schema.Struct({ unitId: Ids.UnitId, path: FilePath }).annotate({
+  identifier: "PinnedFile",
+});
+
+const Pinned = Schema.Struct({
+  projects: Schema.Array(Ids.ProjectId),
+  files: Schema.Array(PinnedFile),
+}).annotate({ identifier: "Pinned" });
+
+const PinList = Schema.Struct({
+  cursor: Cursor,
+  ...Pinned.fields,
+}).annotate({
+  identifier: "PinList",
+  description: "Caller's pinned projects and server files, in pinned order.",
+});
+
+const PinUpdate = Schema.Struct({
+  pin: Schema.Union([Schema.Struct({ projectId: Ids.ProjectId }), PinnedFile]),
+  pinned: Schema.Boolean.annotate({ description: "Set to `true` to pin or `false` to unpin." }),
+}).annotate({ identifier: "PinUpdate" });
+
+export namespace Pins {
+  export type PinList = typeof PinList.Type;
+  export type PinUpdate = typeof PinUpdate.Type;
+}
+
+export const Pins = { PinnedFile, Pinned, PinList, PinUpdate };

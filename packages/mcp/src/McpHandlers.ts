@@ -4,35 +4,14 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 
-import * as Access from "#tools/AccessTools.ts";
-import * as Backups from "#tools/BackupTools.ts";
-import * as Builds from "#tools/BuildTools.ts";
-import * as Places from "#tools/CatalogTools.ts";
-import * as Config from "#tools/ConfigTools.ts";
-import * as Files from "#tools/FileTools.ts";
-import * as History from "#tools/HistoryTools.ts";
-import * as Operations from "#tools/OperationTools.ts";
-import * as Runtime from "#tools/RuntimeTools.ts";
-import * as System from "#tools/SystemTools.ts";
 import { Caller, NodeOrigin, type V1 } from "#tools/ToolHelpers.ts";
 
-import { tools } from "./McpToolkit.ts";
+import { registryHandlers, tools } from "./McpToolkit.ts";
 
 export type { V1 } from "#tools/ToolHelpers.ts";
 
 const handlers = (api: V1, origin: Effect.Effect<string>) =>
-  tools.toLayer({
-    ...Places.handlers(api),
-    ...Runtime.handlers(api),
-    ...Files.handlers(api),
-    ...Config.handlers(api),
-    ...Operations.handlers(api),
-    ...Backups.handlers(api),
-    ...Builds.handlers(api),
-    ...History.handlers(api),
-    ...Access.handlers(api, origin),
-    ...System.handlers(api),
-  });
+  tools.toLayer(registryHandlers(api, origin));
 
 /** The tools over `api`, a client of the node at `origin`, or the one each request reached. */
 export const layer = (

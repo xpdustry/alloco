@@ -3,6 +3,7 @@
  * a cursor `id`; `unit.metrics` and `reset` are stream-only and omit `id` so they never advance
  * a client's `Last-Event-ID`.
  */
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
 import * as Ids from "./Ids.ts";
@@ -16,6 +17,39 @@ export const Cursor = Schema.String.check(Schema.isPattern(CURSOR)).annotate({
     "Opaque `<bootEpoch>:<event_seq>` stream position returned by GET snapshots and committed SSE events.",
 });
 export type Cursor = typeof Cursor.Type;
+
+export const cursorSnapshot = <const Key extends string, S extends Schema.Top>(
+  identifier: string,
+  key: Key,
+  item: S,
+  description?: string,
+) =>
+  Schema.Struct({ cursor: Cursor, ...Record.singleton(key, item) }).annotate(
+    description === undefined ? { identifier } : { identifier, description },
+  );
+
+export const cursorList = <const Key extends string, S extends Schema.Top>(
+  identifier: string,
+  key: Key,
+  item: S,
+  description?: string,
+) =>
+  Schema.Struct({ cursor: Cursor, ...Record.singleton(key, Schema.Array(item)) }).annotate(
+    description === undefined ? { identifier } : { identifier, description },
+  );
+
+export const cursorPage = <const Key extends string, S extends Schema.Top, Id extends Schema.Top>(
+  identifier: string,
+  key: Key,
+  item: S,
+  nextBefore: Id,
+  description?: string,
+) =>
+  Schema.Struct({
+    cursor: Cursor,
+    ...Record.singleton(key, Schema.Array(item)),
+    nextBefore: Schema.NullOr(nextBefore),
+  }).annotate(description === undefined ? { identifier } : { identifier, description });
 
 export const formatCursor = (bootEpoch: string, eventSeq: number): Cursor =>
   `${bootEpoch}:${eventSeq}`;

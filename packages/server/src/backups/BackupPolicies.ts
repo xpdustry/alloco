@@ -6,10 +6,7 @@ import { Access, Backups, type Events, Ids } from "@alloco/contract";
 import { resourceChanged, resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
@@ -30,20 +27,14 @@ import {
 } from "./BackupTargets.ts";
 import * as Prune from "./store/BackupRetentionPruner.ts";
 
-type Shape = Effect.Success<typeof make>;
-
-export class BackupPolicies extends Context.Service<BackupPolicies, Shape>()(
-  "alloco/backups/BackupPolicies",
-) {}
-
 const PolicyRow = Schema.Struct({
   id: Ids.BackupPolicyId,
   organisation_id: Ids.OrgId,
   name: Schema.String,
-  tiers_json: Schema.fromJsonString(Prune.Tiers),
-  destination_json: Schema.fromJsonString(StoredDestination),
+  tiers_json: Rows.json(Prune.Tiers),
+  destination_json: Rows.json(StoredDestination),
   revision: Schema.Int,
-  created_at: Schema.Int,
+  created_at: Rows.epochDate,
 });
 const encodeTiers = Schema.encodeEffect(Schema.fromJsonString(Prune.Tiers));
 const encodeDestination = Schema.encodeEffect(Schema.fromJsonString(StoredDestination));
@@ -59,7 +50,7 @@ const policyOf = (row: typeof PolicyRow.Type): Backups.BackupPolicy => ({
   tiers: row.tiers_json,
   destination: row.destination_json,
   revision: row.revision,
-  createdAt: DateTime.makeUnsafe(row.created_at),
+  createdAt: row.created_at,
 });
 
 const selectPolicies = (where: ReturnType<Query["and"]>) =>
@@ -141,24 +132,23 @@ const volumeChanged = (
     now,
   });
 
-const make = Effect.gen(function* () {
-  const authorizer = yield* Authorizer;
-  const readDb = yield* ReadDb;
-
-  /** Maps a prefix overlap error, naming the clashing policy only if the caller can read it. */
-  const explainOverlap = (principal: Principal) => (clash: PrefixOverlap) =>
+/** Maps a prefix overlap error, naming the clashing policy only if the caller can read it. */
+const explainOverlap = (principal: Principal) => (clash: PrefixOverlap) =>
+  Authorizer.use((authorizer) =>
     Effect.flatMap(
       authorizer.evaluate(principal, [
         { action: "org.read", targets: { org: clash.organisationId } },
       ]),
       (seen) => overlapRefused(clash, seen.decisions[0]?.status === "allow"),
-    );
+    ),
+  );
 
-  /**
-   * Looks up a policy's organization even if deleted so idempotent delete replays still reach the
-   * authorizer (while the transaction body still rejects a missing policy).
-   */
-  const orgOf = (policy: Ids.BackupPolicyId) =>
+/**
+ * Looks up a policy's organization even if deleted so idempotent delete replays still reach the
+ * authorizer (while the transaction body still rejects a missing policy).
+ */
+const orgOf = (policy: Ids.BackupPolicyId) =>
+  ReadDb.use((readDb) =>
     readDb.read(
       ReadSql.use((sql) =>
         sql`SELECT organisation_id FROM backup_policy WHERE id = ${policy}`.pipe(
@@ -166,18 +156,20 @@ const make = Effect.gen(function* () {
           Effect.map((row) => row.organisation_id),
         ),
       ),
-    );
+    ),
+  );
 
-  const ownPolicy = Effect.fn("BackupPolicies.ownPolicy")(function* (
-    org: Ids.OrgId,
-    policy: Ids.BackupPolicyId,
-  ) {
-    const found = yield* fetchPolicy(policy);
-    if (found.organisationId !== org) return yield* NotFound.make({ resource: policy });
-    return found;
-  });
+const ownPolicy = Effect.fn("BackupPolicies.ownPolicy")(function* (
+  org: Ids.OrgId,
+  policy: Ids.BackupPolicyId,
+) {
+  const found = yield* fetchPolicy(policy);
+  if (found.organisationId !== org) return yield* NotFound.make({ resource: policy });
+  return found;
+});
 
-  const list = (principal: Principal, org: Ids.OrgId) =>
+export const list = (principal: Principal, org: Ids.OrgId) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(principal, (viewer) =>
       ReadSql.use((sql) =>
         Effect.andThen(
@@ -185,16 +177,11 @@ const make = Effect.gen(function* () {
           selectPolicies(sql.and([sql`organisation_id = ${org}`])),
         ),
       ),
-    );
+    ),
+  );
 
-  const get = (principal: Principal, policy: Ids.BackupPolicyId) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.tap(fetchPolicy(policy), (found) =>
-        viewer.require("org.read", { org: found.organisationId }),
-      ),
-    );
-
-  const create = (principal: Principal, org: Ids.OrgId, input: Backups.BackupPolicyCreate) =>
+export const create = (principal: Principal, org: Ids.OrgId, input: Backups.BackupPolicyCreate) =>
+  Authorizer.use((authorizer) =>
     authorizer
       .run(
         principal,
@@ -222,98 +209,97 @@ const make = Effect.gen(function* () {
           };
         }),
       )
-      .pipe(Effect.catchTags({ PrefixOverlap: explainOverlap(principal) }));
+      .pipe(Effect.catchTags({ PrefixOverlap: explainOverlap(principal) })),
+  );
 
-  const update = Effect.fn("BackupPolicies.update")(function* (
-    principal: Principal,
-    policy: Ids.BackupPolicyId,
-    input: Backups.BackupPolicyUpdate,
-  ) {
-    const org = yield* orgOf(policy);
-    return yield* authorizer
-      .run(
-        principal,
-        "backupPolicy.update",
-        { org },
-        Effect.fn("BackupPolicies.updateBody")(function* (proof) {
-          const sql = yield* WriteSql;
-          yield* checkInput(input);
-          const current = yield* ownPolicy(proof.targets.org, policy);
-          if (input.revision !== current.revision) {
-            return yield* Conflict.make({
-              code: "stale_revision",
-              detail: `This backup policy is at revision ${current.revision}. You edited revision ${input.revision}. Reload before saving.`,
-            });
-          }
-          const next = { ...current, ...input };
-          yield* refuseTakenName(current.organisationId, next.name, policy);
-          const destination = yield* Effect.orDie(encodeDestination(next.destination));
-          const moved =
-            destination !== (yield* Effect.orDie(encodeDestination(current.destination)));
-          yield* moved
-            ? refuseOverlap(current.organisationId, next.destination, policy)
-            : checkStored(current.organisationId, next.destination);
-          const now = yield* Clock.currentTimeMillis;
-          const tiers = yield* Effect.orDie(encodeTiers(next.tiers));
-          yield* sql`
+export const update = Effect.fn("BackupPolicies.update")(function* (
+  principal: Principal,
+  policy: Ids.BackupPolicyId,
+  input: Backups.BackupPolicyUpdate,
+) {
+  const authorizer = yield* Authorizer;
+  const org = yield* orgOf(policy);
+  return yield* authorizer
+    .run(
+      principal,
+      "backupPolicy.update",
+      { org },
+      Effect.fn("BackupPolicies.updateBody")(function* (proof) {
+        const sql = yield* WriteSql;
+        yield* checkInput(input);
+        const current = yield* ownPolicy(proof.targets.org, policy);
+        if (input.revision !== current.revision) {
+          return yield* Conflict.make({
+            code: "stale_revision",
+            detail: `This backup policy is at revision ${current.revision}. You edited revision ${input.revision}. Reload before saving.`,
+          });
+        }
+        const next = { ...current, ...input };
+        yield* refuseTakenName(current.organisationId, next.name, policy);
+        const destination = yield* Effect.orDie(encodeDestination(next.destination));
+        const moved = destination !== (yield* Effect.orDie(encodeDestination(current.destination)));
+        yield* moved
+          ? refuseOverlap(current.organisationId, next.destination, policy)
+          : checkStored(current.organisationId, next.destination);
+        const now = yield* Clock.currentTimeMillis;
+        const tiers = yield* Effect.orDie(encodeTiers(next.tiers));
+        yield* sql`
             UPDATE backup_policy
             SET name = ${next.name}, tiers_json = ${tiers}, destination_json = ${destination},
               revision = revision + 1, updated_at = ${now}
             WHERE id = ${policy}
           `;
-          const updated = yield* fetchPolicy(policy);
-          return {
-            result: updated,
-            events: [policyChanged(updated, now)],
-          };
-        }),
-      )
-      .pipe(Effect.catchTags({ PrefixOverlap: explainOverlap(principal) }));
-  });
+        const updated = yield* fetchPolicy(policy);
+        return {
+          result: updated,
+          events: [policyChanged(updated, now)],
+        };
+      }),
+    )
+    .pipe(Effect.catchTags({ PrefixOverlap: explainOverlap(principal) }));
+});
 
-  const remove = Effect.fn("BackupPolicies.delete")(function* (
-    principal: Principal,
-    policy: Ids.BackupPolicyId,
-    replacement: Ids.BackupPolicyId | null,
-  ) {
-    const org = yield* orgOf(policy);
-    return yield* authorizer.run(
-      principal,
-      "backupPolicy.delete",
-      { org },
-      Effect.fn("BackupPolicies.deleteBody")(function* (proof) {
-        const sql = yield* WriteSql;
-        const current = yield* ownPolicy(proof.targets.org, policy);
-        if (replacement === policy) {
-          return yield* invalid("A policy cannot replace itself.");
-        }
-        if (replacement !== null) yield* ownPolicy(current.organisationId, replacement);
-        const now = yield* Clock.currentTimeMillis;
-        const moved = yield* sql`
+const remove = Effect.fn("BackupPolicies.delete")(function* (
+  principal: Principal,
+  policy: Ids.BackupPolicyId,
+  replacement: Ids.BackupPolicyId | null,
+) {
+  const authorizer = yield* Authorizer;
+  const org = yield* orgOf(policy);
+  return yield* authorizer.run(
+    principal,
+    "backupPolicy.delete",
+    { org },
+    Effect.fn("BackupPolicies.deleteBody")(function* (proof) {
+      const sql = yield* WriteSql;
+      const current = yield* ownPolicy(proof.targets.org, policy);
+      if (replacement === policy) {
+        return yield* invalid("A policy cannot replace itself.");
+      }
+      if (replacement !== null) yield* ownPolicy(current.organisationId, replacement);
+      const now = yield* Clock.currentTimeMillis;
+      const moved = yield* sql`
             UPDATE volume SET backup_policy_id = ${replacement}, revision = revision + 1,
               updated_at = ${now}
             WHERE backup_policy_id = ${policy} AND deleted_at IS NULL
             RETURNING id, project_id
           `.pipe(Rows.all(VolumeRow));
-        yield* sql`
+      yield* sql`
             UPDATE backup_policy
             SET deleted_at = ${now}, updated_at = ${now}
             WHERE id = ${policy}
           `;
-        const deleted = resourceDeleted({
-          scope: Access.orgScope(current.organisationId),
-          resourceId: policy,
-          now,
-        });
-        return {
-          result: { reassigned: Arr.map(moved, (volume) => volume.id) },
-          events: [deleted, ...Arr.map(moved, (volume) => volumeChanged(volume, now))],
-        };
-      }),
-    );
-  });
-
-  return { list, get, create, update, delete: remove } as const;
+      const deleted = resourceDeleted({
+        scope: Access.orgScope(current.organisationId),
+        resourceId: policy,
+        now,
+      });
+      return {
+        result: { reassigned: Arr.map(moved, (volume) => volume.id) },
+        events: [deleted, ...Arr.map(moved, (volume) => volumeChanged(volume, now))],
+      };
+    }),
+  );
 });
 
-export const layer = Layer.effect(BackupPolicies, make);
+export { remove as delete };

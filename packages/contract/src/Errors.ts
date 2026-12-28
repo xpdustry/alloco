@@ -2,11 +2,16 @@
  * RFC 9457 wire errors returned by `/v1` endpoints.
  * Clients discriminate on `type`, so `type` and extension fields stay required in generated types.
  */
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 import { HttpApiError } from "effect/http-api";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import { MissingRight } from "./Access.ts";
 import * as Ids from "./Ids.ts";
+import * as Refusals from "./Refusals.ts";
 
 const TYPE_BASE = "https://alloco.dev/problems";
 
@@ -273,3 +278,40 @@ export class Unavailable extends HttpApiError.Problem<Unavailable>()(
     }),
   },
 ) {}
+
+const decodeMissing = Schema.decodeUnknownOption(Schema.Array(MissingRight));
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+const isTransientProblem = (error: unknown) =>
+  Effect.map(
+    Refusals.read(error),
+    (refused) =>
+      refused._tag === "unreachable" ||
+      ((refused._tag === "status" || refused._tag === "problem") &&
+        TRANSIENT_STATUSES.has(refused.status)),
+  );
+
+const problemBackoff = (interval: Duration.Input, patience: Duration.Input) =>
+  Schedule.exponential(interval).pipe(
+    Schedule.modifyDelay(({ duration }) =>
+      Effect.succeed(Duration.min(duration, Duration.seconds(5))),
+    ),
+    Schedule.upTo({ duration: patience }),
+  );
+
+export const ClientProblems = {
+  missingOf: (problem: Readonly<Record<string, unknown>>) =>
+    Option.getOrElse(decodeMissing(problem["missing"]), (): ReadonlyArray<MissingRight> => []),
+  absoluteLink: (link: string, origin: string | undefined) =>
+    origin === undefined || origin === "" || !link.startsWith("/")
+      ? link
+      : new URL(link, origin).href,
+  transient: isTransientProblem,
+  backoff: problemBackoff,
+  patiently: <A, E, R>(
+    read: Effect.Effect<A, E, R>,
+    interval: Duration.Input,
+    patience: Duration.Input,
+  ) =>
+    Effect.retry(read, { while: isTransientProblem, schedule: problemBackoff(interval, patience) }),
+};

@@ -7,8 +7,7 @@ import { Command, Component, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { ALLOWED, deniedBecause } from "../account/shared/accessGates.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { ALLOWED, deniedBecause } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, ListVolumes } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
@@ -17,13 +16,13 @@ import { buttonLook, PlainButton } from "../ui/Button.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { ticks } from "../ui/clock.ts";
 import { cn } from "../ui/cn.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Group } from "../ui/Group.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { Menu } from "../ui/Menu.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
@@ -45,10 +44,6 @@ const VolumeBackupsMessage = UiSchema.TaggedEnum({
   FailedBackUp: { problem: Problem },
   PickedAction: { action: Schema.String, backup: Backups.Backup },
   ClosedDialog: {},
-  ConfirmedDelete: {},
-  SucceededDelete: { noun: Schema.String },
-  FailedDelete: { problem: Problem },
-  ClickedRetry: {},
 });
 type VolumeBackupsMessage = typeof VolumeBackupsMessage.Type;
 
@@ -140,8 +135,6 @@ const VolumeBackupsModel = Schema.Struct({
   backup: Schema.NullOr(Backups.Backup),
   into: Schema.NullOr(Ids.VolumeId),
   open: Schema.Literals(["none", "restore", "delete"]),
-  deleting: Schema.Boolean,
-  problem: Schema.NullOr(Problem),
 });
 type VolumeBackupsModel = typeof VolumeBackupsModel.Type;
 
@@ -169,7 +162,7 @@ const ReadState = (h: H, read: BackupsRead) => {
       ProblemBanner(h, {
         title: "Could not load the backups",
         error: read.cause,
-        retry: { onPress: VolumeBackupsMessage.ClickedRetry(), pending: read.waiting },
+        retry: { pending: read.waiting },
       }),
     );
   return AsyncResult.isInitial(read)
@@ -182,40 +175,43 @@ const ReadState = (h: H, read: BackupsRead) => {
 
 const countOf = (shown: number, total: number) => (shown === total ? `${total}` : { shown, total });
 
+const { definition: DeleteBackupDialog } = makeConfirmAction({
+  name: "DeleteBackupDialog",
+  target: Backups.Backup,
+  describe: (backup) => ({
+    title: `Delete this ${nounOf(backup)}?`,
+    description: deletionOf(backup),
+    confirmLabel: `Delete ${nounOf(backup)}`,
+  }),
+  run: (backup) => DeleteBackup.make({ params: { backupId: backup.id } }),
+  done: (backup) => {
+    const noun = nounOf(backup);
+    return `${noun.charAt(0).toUpperCase()}${noun.slice(1)} deleted`;
+  },
+});
+
 const Dialogs = (
   h: H,
-  { backup, into, open, deleting, problem }: VolumeBackupsModel,
+  { backup, into, open }: VolumeBackupsModel,
   volumes: ReadonlyArray<Runtime.Volume> | null,
-) => {
-  if (backup === null) return [];
-  const noun = nounOf(backup);
-  return [
-    RestoreBackupDialog(h, {
-      key: "restore",
-      props: {
-        open: open === "restore",
-        backup,
-        volume: volumes?.find(({ id }) => id === into) ?? null,
-      },
-      onEmit: { Closed: () => VolumeBackupsMessage.ClosedDialog() },
-    }),
-    ConfirmDialog(h, {
-      key: "delete",
-      props: {
-        open: open === "delete",
-        title: `Delete this ${noun}?`,
-        description: deletionOf(backup),
-        confirmLabel: `Delete ${noun}`,
-        pending: deleting,
-        problem,
-      },
-      onEmit: {
-        Confirmed: () => VolumeBackupsMessage.ConfirmedDelete(),
-        Closed: () => VolumeBackupsMessage.ClosedDialog(),
-      },
-    }),
-  ];
-};
+) => [
+  backup === null
+    ? null
+    : RestoreBackupDialog(h, {
+        key: "restore",
+        props: {
+          open: open === "restore",
+          backup,
+          volume: volumes?.find(({ id }) => id === into) ?? null,
+        },
+        onEmit: { Closed: () => VolumeBackupsMessage.ClosedDialog() },
+      }),
+  DeleteBackupDialog(h, {
+    key: "delete",
+    props: { target: open === "delete" ? backup : null },
+    onEmit: { Closed: () => VolumeBackupsMessage.ClosedDialog() },
+  }),
+];
 
 const ChooseBackup = (
   h: H,
@@ -352,8 +348,6 @@ export const VolumeBackupsPanel = Html.component({
     backup: null,
     into: null,
     open: "none" as const,
-    deleting: false,
-    problem: null,
   }),
   update: {
     Ticked: ($, { now }) => $.evolve({ now }),
@@ -380,7 +374,7 @@ export const VolumeBackupsPanel = Html.component({
       ),
     PickedAction: ($, { action, backup }) => {
       if (action === "download") return $.run(DownloadArchive.make({ backupId: backup.id }));
-      if (action === "delete") return $.evolve({ backup, open: "delete", problem: null });
+      if (action === "delete") return $.evolve({ backup, open: "delete" });
       const volumes = retainedQueryValue($.queries.volumes)?.volumes ?? null;
       const repair = repairOf($.props.into, volumes);
       return repair?.ready === false
@@ -389,31 +383,9 @@ export const VolumeBackupsPanel = Html.component({
             backup,
             into: repair?.into ?? backup.volume.id,
             open: "restore",
-            problem: null,
           });
     },
     ClosedDialog: ($) => $.evolve({ open: "none" }),
-    ConfirmedDelete: ($) => {
-      const { backup, deleting } = $.model;
-      return backup === null || deleting
-        ? $.model
-        : $.evolve({ deleting: true, problem: null }).run(
-            DeleteBackup.make({ params: { backupId: backup.id } }).pipe(
-              Command.match({
-                onSuccess: () => VolumeBackupsMessage.SucceededDelete({ noun: nounOf(backup) }),
-                onFailure: (error) =>
-                  VolumeBackupsMessage.FailedDelete({ problem: problemOf(error) }),
-              }),
-            ),
-          );
-    },
-    SucceededDelete: ($, { noun }) =>
-      $.evolve({ open: "none", deleting: false }).send(
-        ToastProvider,
-        notice("success", `${noun.charAt(0).toUpperCase()}${noun.slice(1)} deleted`),
-      ),
-    FailedDelete: ($, { problem }) => $.evolve({ deleting: false, problem }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   subscriptions: () => [
     Subscription.make(
@@ -472,7 +444,7 @@ export const VolumeBackupsPanel = Html.component({
         ? ProblemBanner(h, {
             title: "Could not load this server's volumes",
             error: volumesRead.cause,
-            retry: { onPress: VolumeBackupsMessage.ClickedRetry(), pending: volumesRead.waiting },
+            retry: { pending: volumesRead.waiting },
           })
         : null,
       repair === null ? null : ChooseBackup(h, repair, h.props),
@@ -486,9 +458,7 @@ export const VolumeBackupsPanel = Html.component({
           ? {}
           : {
               note: [
-                total.bytes === null
-                  ? null
-                  : DataSize(h, { key: "stored", props: { bytes: total.bytes } }),
+                total.bytes === null ? null : DataSize(h, { key: "stored", bytes: total.bytes }),
                 total.rest,
               ],
             }),

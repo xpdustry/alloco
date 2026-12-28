@@ -13,7 +13,7 @@ import { ADMIN } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import * as GatewayConfig from "#domains/CaddyConfig.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Domains } from "#domains/Domains.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { DEFAULTS } from "#system/LoginThrottle.ts";
 import { ensureBackupAlert } from "#system/MasterKey.ts";
@@ -27,10 +27,13 @@ import {
   answersProblem,
   as,
   bodyAs,
-  Created,
+  createPerson,
+  createRole,
   elsewhere,
   encodeJson,
+  grantNode,
   harnessOf,
+  mintToken,
   PASSWORD,
   refused,
   routes,
@@ -102,21 +105,7 @@ const PanelProxyConfig = Schema.Struct({
 });
 const decodePanelProxyConfig = Schema.decodeUnknownEffect(PanelProxyConfig);
 
-/** Someone made by the node admin with the test password, holding nothing yet. */
-const createPerson = (send: Send, cookie: string, username: string) =>
-  send.post("/v1/people", cookie, { username, password: PASSWORD }).pipe(
-    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
-    bodyAs(System.Person),
-  );
-
 const createBob = (send: Send, cookie: string) => createPerson(send, cookie, "bob");
-
-/** Grants `personId` the role `roleId` on the node. */
-const grantNode = (send: Send, cookie: string, personId: string, roleId: Ids.RoleId) =>
-  send.post("/v1/memberships", cookie, { personId, scope: Access.NODE_SCOPE, roleId }).pipe(
-    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
-    bodyAs(Access.Membership),
-  );
 
 const peopleOf = (send: Send, cookie: string) =>
   send.get("/v1/people", cookie).pipe(bodyAs(System.PersonList));
@@ -336,13 +325,12 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       assert.isNull(seenStill.masterKeyBackedUpAt, "showing it is not saving it");
 
       // A token of the same admin, holding all they hold, gets the status alone.
-      const minted = yield* send
-        .post("/v1/me/tokens", cookie, {
-          expiresAt: null,
-          name: "agent",
-          grants: [{ scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID }],
-        })
-        .pipe(bodyAs(Created));
+      const minted = yield* mintToken(
+        send,
+        cookie,
+        [{ scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID }],
+        { name: "agent" },
+      );
       const asToken = { bearer: minted.secret, method: "POST" } as const;
       const readable = yield* send("/v1/system/master-key", { bearer: minted.secret });
       const readableText = yield* encodeJson(readable.json);
@@ -622,9 +610,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       withAdmin(function* ({ send, cookie }) {
         const bob = yield* createBob(send, cookie);
         const bobCookie = yield* signIn(send, "bob");
-        const minted = yield* send
-          .post("/v1/me/tokens", bobCookie, { expiresAt: null, name: "agent", grants: [] })
-          .pipe(bodyAs(Created));
+        const minted = yield* mintToken(send, bobCookie, [], { name: "agent" });
         yield* answers(meAs(send, { bearer: minted.secret }), 200);
 
         const disabled = yield* patch(send, cookie, bob.id, { disabled: true }).pipe(
@@ -680,20 +666,15 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       withAdmin(function* ({ send, cookie }) {
         const admin = (yield* peopleOf(send, cookie)).people[0];
         if (admin === undefined) return assert.fail("bootstrapped admin");
-        const role = yield* send
-          .post("/v1/node/roles", cookie, {
-            name: "People",
-            permissions: [
-              "members.read",
-              "members.manage",
-              "roles.manage",
-              "shares.manage",
-              "people.manage",
-              "people.impersonate",
-              "node.access",
-            ],
-          })
-          .pipe(bodyAs(Access.Role));
+        const role = yield* createRole(send, cookie, Access.NODE_SCOPE, "People", [
+          "members.read",
+          "members.manage",
+          "roles.manage",
+          "shares.manage",
+          "people.manage",
+          "people.impersonate",
+          "node.access",
+        ]);
         const carol = yield* createPerson(send, cookie, "carol");
         yield* grantNode(send, cookie, carol.id, role.id);
         const bob = yield* createBob(send, cookie);

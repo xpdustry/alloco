@@ -5,6 +5,7 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
+import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { Button } from "../ui/Button.ts";
@@ -12,7 +13,6 @@ import { Icon } from "../ui/Icons.ts";
 import { failureNotice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { StopViewing } from "./accountCommands.ts";
-import { AccountOrgNodeClient } from "./shared/accountOrgNodeApi.ts";
 
 const ViewAsMessage = UiSchema.TaggedEnum({
   ClickedExit: {},

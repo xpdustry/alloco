@@ -1,11 +1,10 @@
-import { Ids } from "@alloco/contract";
+import { type Access, Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema, type View } from "effect/ui";
+import { UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { ListProjects } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
@@ -17,6 +16,7 @@ import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
+import type { MenuEntry } from "../ui/Menu.ts";
 import { OrganisationMark } from "../ui/OrganisationMark.ts";
 import { ScrollFade } from "../ui/ScrollFade.ts";
 import { Asked, ask, ShellDialogs, ShellDialogsMessage } from "./ShellDialogs.ts";
@@ -25,7 +25,6 @@ const WorkspaceSheetMessage = UiSchema.TaggedEnum({
   Opened: {},
   Closed: {},
   ClickedNewOrganisation: {},
-  ClickedRetry: {},
 });
 type H = Html.H<typeof WorkspaceSheetMessage.Type>;
 
@@ -69,10 +68,7 @@ const PlaceSection = <const Rows extends View.Children<typeof WorkspaceSheetMess
           ProblemBanner(h, {
             title: `Could not load the ${options.label.toLowerCase()}`,
             error: options.read.cause,
-            retry: {
-              onPress: WorkspaceSheetMessage.ClickedRetry(),
-              pending: options.read.waiting,
-            },
+            retry: { pending: options.read.waiting },
           }),
         )
       : options.empty === null
@@ -117,7 +113,6 @@ export const WorkspaceSheet = Html.component({
     Opened: () => ({ asked: true }),
     Closed: ($) => $.send(ShellDialogs, ShellDialogsMessage.Closed()),
     ClickedNewOrganisation: ($) => $.send(ShellDialogs, ask(Asked.NewOrganisation())),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h) => {
     const { orgId, projectId } = h.props;
@@ -215,6 +210,32 @@ export const WorkspaceSwitch = Html.component({
       );
   },
 });
+
+const NEW = "new";
+
+export const organisationEntries = (
+  organisations: ReadonlyArray<Access.Organisation>,
+  current: Ids.OrgId | null,
+  canCreate: boolean,
+): ReadonlyArray<MenuEntry> => [
+  ...organisations.map(({ id, name }, at) => ({
+    value: paths.home(id),
+    label: name,
+    mark: { organisation: { id, name } },
+    checked: id === current,
+    ...(at === 0 ? { heading: "Organisations" } : {}),
+  })),
+  {
+    value: paths.organisations,
+    label: "All organisations",
+    icon: "building",
+    separated: organisations.length > 0,
+  },
+  ...(canCreate ? [{ value: NEW, label: "New organisation", icon: "plus" } as const] : []),
+];
+
+/** Where a picked entry leads, or null for the dialog that makes an organisation. */
+export const pickedOrganisation = (value: string) => (value === NEW ? null : value);
 
 export const PinnedMark = <M>(h: Html.H<M>, className?: string) =>
   Icon(h, "pin", cn("inline size-3.5 shrink-0 align-baseline", className)).attrs({

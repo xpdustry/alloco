@@ -16,19 +16,19 @@ const FilesPanel = Component.lazy("FilesPanel", () =>
   import("../files/FilesPanel.ts").then((module) => module.FilesPanel),
 );
 const UnitDomainsPanel = Component.lazy("UnitDomainsPanel", () =>
-  import("../unit-sections/UnitDomainsPanel.ts").then((module) => module.UnitDomainsPanel),
+  import("./network/DomainsPanel.ts").then((module) => module.UnitDomainsPanel),
 );
 const UnitPortsPanel = Component.lazy("UnitPortsPanel", () =>
-  import("../unit-sections/UnitPortsPanel.ts").then((module) => module.UnitPortsPanel),
+  import("./network/PortsPanel.ts").then((module) => module.UnitPortsPanel),
 );
 const UnitRequestsPanel = Component.lazy("UnitRequestsPanel", () =>
-  import("../unit-sections/UnitRequestsPanel.ts").then((module) => module.UnitRequestsPanel),
+  import("./network/RequestsPanel.ts").then((module) => module.UnitRequestsPanel),
 );
 const UnitSettingsPanel = Component.lazy("UnitSettingsPanel", () =>
-  import("../unit-sections/UnitSettingsPanel.ts").then((module) => module.UnitSettingsPanel),
+  import("./settings/SettingsPanel.ts").then((module) => module.UnitSettingsPanel),
 );
 const UnitVariablesPanel = Component.lazy("UnitVariablesPanel", () =>
-  import("../unit-sections/UnitVariablesPanel.ts").then((module) => module.UnitVariablesPanel),
+  import("../variables/VariablesPanel.ts").then((module) => module.UnitVariablesPanel),
 );
 const VolumesPanel = Component.lazy("VolumesPanel", () =>
   import("../volumes/VolumesPanel.ts").then((module) => module.VolumesPanel),

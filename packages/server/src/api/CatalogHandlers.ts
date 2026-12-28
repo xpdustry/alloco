@@ -1,4 +1,4 @@
-import { Api, type Backups, Catalog, Ids } from "@alloco/contract";
+import { Api, Catalog, Ids } from "@alloco/contract";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -6,25 +6,27 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { Projects } from "#catalog/ProjectService.ts";
+import { Projects } from "#catalog/Projects.ts";
 import { parentOf } from "#catalog/ResourceParentResolver.ts";
 import { resolveLink } from "#catalog/ShortLinkResolver.ts";
-import { Units } from "#catalog/UnitService.ts";
-import { type Owner, type StoredEdit, Variables } from "#catalog/VariableService.ts";
+import { Units } from "#catalog/Units.ts";
+import { type Owner, type StoredEdit, Variables } from "#catalog/Variables.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import { NodeIdentity } from "#domains/NodeIdentity.ts";
 import { madeUpSecret } from "#recipes/format/Generated.ts";
 import * as RecipeDrafts from "#recipes/RecipeDrafts.ts";
-import { checked, Recipes } from "#recipes/RecipeService.ts";
+import * as Recipes from "#recipes/Recipes.ts";
 import { gatewayOverlay } from "#system/GatewayChecks.ts";
-import { NodeHealth, printable } from "#system/NodeHealth.ts";
+import * as NodeHealth from "#system/NodeHealth.ts";
+import { printable } from "#system/NodeHealth.ts";
 import { SelfUpdate } from "#system/SelfUpdate.ts";
 import { UnitChanges } from "#units/UnitChanges.ts";
 import * as Readiness from "#units/UnitReadinessTracker.ts";
 import { checkProjectEdits, checkRecipeEdits, generatedLength } from "#units/UnitSpecs.ts";
 
 import * as EngineGate from "./EngineGate.ts";
-import { asCaller, call, snapshot } from "./HandlerContext.ts";
+import * as HandlerContext from "./HandlerContext.ts";
+import { accepted, asCaller } from "./HandlerContext.ts";
 import { DEFAULT_PAGE_LIMIT } from "./OperationsHandlers.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 import { extractResourceReferences } from "./RequestResourceReferences.ts";
@@ -32,17 +34,16 @@ import { extractResourceReferences } from "./RequestResourceReferences.ts";
 const projectOwner = (id: Ids.ProjectId): Owner => ({ kind: "project", id });
 const unitOwner = (id: Ids.UnitId): Owner => ({ kind: "unit", id });
 
-const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
-
 export const layer = HttpApiBuilder.group(
   Api,
   "catalog",
   Effect.fn("Catalog.handlers")(function* (handlers) {
     const projects = yield* Projects;
     const units = yield* Units;
-    const recipes = yield* Recipes;
     const variables = yield* Variables;
-    const health = yield* NodeHealth;
+    const healthServices =
+      yield* Spans.services<Effect.Services<ReturnType<typeof NodeHealth.read>>>();
+    const { call, snapshot, spread, value } = yield* HandlerContext.make;
     const readiness = yield* Spans.services<Effect.Services<typeof Readiness.check>>();
     const caddySync = yield* CaddySync;
     /** Checks evaluated on every read: what an operator changed shows at once, not at the next probe. */
@@ -94,12 +95,7 @@ export const layer = HttpApiBuilder.group(
     const revealSecret = (owner: Owner, key: string) => call(variables.reveal, owner, key);
 
     return handlers
-      .handle("getFleet", ({ params }) =>
-        Effect.map(call(projects.fleet, params.orgId), ({ cursor, value }) => ({
-          cursor,
-          ...value,
-        })),
-      )
+      .handle("getFleet", ({ params }) => spread(projects.fleet, params.orgId))
       .handle("listProjects", ({ params }) => snapshot("projects", projects.list, params.orgId))
       .handle("createProject", ({ params, payload }) =>
         call(projects.create, params.orgId, payload),
@@ -154,11 +150,8 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("draftUnitRecipe", ({ params }) =>
-        Effect.map(
-          call((principal) =>
-            authorizer.read(principal, (viewer) => RecipeDrafts.draftOf(viewer, params.unitId)),
-          ),
-          (seen) => seen.value,
+        value((principal) =>
+          authorizer.read(principal, (viewer) => RecipeDrafts.draftOf(viewer, params.unitId)),
         ),
       )
       .handle("listPorts", ({ params }) => snapshot("ports", units.ports, params.unitId))
@@ -176,58 +169,55 @@ export const layer = HttpApiBuilder.group(
       .handle("revealProjectSecret", ({ params }) =>
         revealSecret(projectOwner(params.projectId), params.key),
       )
-      .handle("listUnitVariables", ({ params }) =>
-        Effect.map(call(variables.listUnit, params.unitId), ({ cursor, value }) => ({
-          cursor,
-          ...value,
-        })),
-      )
+      .handle("listUnitVariables", ({ params }) => spread(variables.listUnit, params.unitId))
       .handle("editUnitVariables", ({ params, payload }) =>
         editVariables(unitOwner(params.unitId), payload.edits),
       )
       .handle("revealUnitSecret", ({ params }) =>
         revealSecret(unitOwner(params.unitId), params.key),
       )
-      .handle("listRecipes", ({ query }) => snapshot("recipes", recipes.list, query.organisationId))
-      .handle("createRecipe", ({ payload }) => call(recipes.create, payload))
+      .handle("listRecipes", ({ query }) => snapshot("recipes", Recipes.list, query.organisationId))
+      .handle("createRecipe", ({ payload }) => call(Recipes.create, payload))
       .handle("checkRecipe", ({ payload }) =>
-        call((principal) =>
+        value((principal) =>
           authorizer.read(principal, (viewer) =>
             // Only those who may save a recipe check one: nobody else can use the answer.
             Effect.andThen(
               viewer.require("recipe.write", {}),
-              Effect.sync(() => checked(payload.yaml)),
+              Effect.sync(() => Recipes.checked(payload.yaml)),
             ),
           ),
-        ).pipe(Effect.map(({ value }) => value)),
+        ),
       )
-      .handle("getRecipe", ({ params }) => snapshot("recipe", recipes.get, params.recipeId))
+      .handle("getRecipe", ({ params }) => snapshot("recipe", Recipes.get, params.recipeId))
       .handle("listRecipeRevisions", ({ params, query }) =>
-        call(recipes.revisions, params.recipeId, {
+        spread(Recipes.revisions, params.recipeId, {
           before: query.before,
           limit: query.limit ?? DEFAULT_PAGE_LIMIT,
-        }).pipe(Effect.map(({ cursor, value }) => ({ cursor, ...value }))),
+        }),
       )
       .handle("getRecipeRevision", ({ params }) =>
-        snapshot("revision", recipes.revision, params.recipeId, params.revisionId),
+        snapshot("revision", Recipes.revision, params.recipeId, params.revisionId),
       )
       .handle("updateRecipe", ({ params, payload }) =>
-        call(recipes.update, params.recipeId, payload),
+        call(Recipes.update, params.recipeId, payload),
       )
-      .handle("deleteRecipe", ({ params }) => call(recipes.delete, params.recipeId))
+      .handle("deleteRecipe", ({ params }) => call(Recipes.delete, params.recipeId))
       .handle("resolveLink", ({ params }) =>
-        call((principal) =>
+        value((principal) =>
           authorizer.read(principal, (viewer) => resolveLink(viewer, params.kind, params.code)),
-        ).pipe(Effect.map(({ value }) => value)),
+        ),
       )
       .handle("getResourceParent", ({ params }) =>
-        call((principal) =>
+        value((principal) =>
           authorizer.read(principal, (viewer) => parentOf(viewer, params.resourceId)),
-        ).pipe(Effect.map(({ value }) => value)),
+        ),
       )
       .handle("getNode", () => snapshot("node", node.read, updates.availableVersion))
       .handle("getNodeHealth", () =>
-        call(health.read).pipe(
+        call((principal) =>
+          NodeHealth.read(principal).pipe(Effect.provideContext(healthServices)),
+        ).pipe(
           Effect.zipWith(live, ({ cursor, value }, fresh) => ({
             cursor,
             report: {

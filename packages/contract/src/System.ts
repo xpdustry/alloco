@@ -2,12 +2,32 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { Password, PersonSummary, Username } from "./Access.ts";
-import { GiB } from "./Bytes.ts";
-import { Cursor } from "./Events.ts";
+import { cursorList } from "./Events.ts";
 import { GatewayStatus } from "./Gateway.ts";
 import * as Ids from "./Ids.ts";
-import { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS } from "./NodeSettings.ts";
-import { Revision, listingChoices } from "./Scalars.ts";
+import { Bytes, Revision, listingChoices } from "./Scalars.ts";
+
+const { GiB } = Bytes;
+
+/** Bounds and defaults of the node settings, shared by the server, the CLI and the panel. */
+export const NodeSettingsDefaults = {
+  NODE_SETTINGS_BOUNDS: {
+    keepSystemBackups: { minimum: 1, maximum: 100_000 },
+    nodeName: { maxLength: 63 },
+    otlpEndpoint: { maxLength: 2048 },
+    otlpHeaders: { maxLength: 8192 },
+    gatewayCpuMillis: { minimum: 100, maximum: 64_000 },
+    gatewayMemoryMib: { minimum: 128, maximum: 65_536 },
+  },
+  DEFAULT_NODE_SETTINGS: {
+    logLevel: "info",
+    keepSystemBackups: 7,
+    gatewayCpuMillis: 2000,
+    gatewayMemoryMib: 1024,
+  },
+} as const;
+
+const { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS } = NodeSettingsDefaults;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -29,10 +49,12 @@ export const Person = Schema.Struct({
 });
 export type Person = typeof Person.Type;
 
-export const PersonList = Schema.Struct({
-  cursor: Cursor,
-  people: Schema.Array(Person),
-}).annotate({ identifier: "PersonList", description: "All user accounts, ordered oldest first." });
+export const PersonList = cursorList(
+  "PersonList",
+  "people",
+  Person,
+  "All user accounts, ordered oldest first.",
+);
 
 export const PersonCreate = Schema.Struct({
   username: Username,

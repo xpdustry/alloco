@@ -5,11 +5,9 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { type Gate, gateOf } from "../account/shared/accessGates.ts";
-import { BudgetDraft, budgetOf, draftOf } from "../account/shared/budgetDraft.ts";
-import { BudgetFields } from "../account/shared/BudgetFields.ts";
-import { FormDialog } from "../account/shared/FormDialog.ts";
-import { thenRefetched } from "../account/shared/settingsForm.ts";
+import { BudgetDraft, budgetOf, draftOf } from "../access/budgetDraft.ts";
+import { BudgetFields } from "../access/BudgetFields.ts";
+import { type Gate, gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
@@ -17,8 +15,10 @@ import { FoldPanel } from "../ui/Fold.ts";
 import { formDraft, heldOf, openProblem } from "../ui/formDraft.ts";
 import { CheckboxControl } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
+import { FormDialog } from "../ui/makeFormDialog.ts";
 import { notice } from "../ui/notices.ts";
 import { isStale } from "../ui/problem.ts";
+import { thenRefetched } from "../ui/settingsForm.ts";
 import {
   headroomWords,
   Holder,
@@ -245,10 +245,8 @@ export const BudgetDialog = Html.component({
       ready: budget !== null,
       problem,
       notice: said,
-      on: {
-        submit: Message.Submitted({ stop: stopping.map(({ id }) => id) }),
-        close: Message.ClickedClose(),
-      },
+      onSubmit: Message.Submitted({ stop: stopping.map(({ id }) => id) }),
+      onClose: Message.ClickedClose(),
       body: () => [
         BudgetFields(h, {
           key: "fields",

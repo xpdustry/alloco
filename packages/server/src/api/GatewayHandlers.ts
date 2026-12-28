@@ -5,16 +5,16 @@ import { HttpApiBuilder } from "effect/http-api";
 import * as Redacted from "effect/Redacted";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { Integrations } from "#catalog/IntegrationService.ts";
+import { Integrations } from "#catalog/Integrations.ts";
 import { AccessLog, statusFilterOf } from "#domains/AccessLog.ts";
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Domains } from "#domains/Domains.ts";
 import * as GatewaySettings from "#domains/GatewaySettings.ts";
 import { stateOf } from "#domains/GatewayStatus.ts";
 import { DiscordDelivery } from "#system/discord/DiscordDelivery.ts";
 
-import { call, snapshot } from "./HandlerContext.ts";
+import { call, snapshot, value } from "./HandlerContext.ts";
 import { type Known, concealed } from "./ProblemMap.ts";
 import { extractResourceReferences } from "./RequestResourceReferences.ts";
 
@@ -195,7 +195,7 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("getOrgDomainVerification", ({ params }) =>
-        call(domains.orgVerification, params.orgId).pipe(Effect.map(({ value }) => value)),
+        value(domains.orgVerification, params.orgId),
       )
       .handle("setOrgDomainVerification", ({ params, payload }) =>
         call(domains.setOrgVerification, params.orgId, payload),
@@ -203,9 +203,7 @@ export const layer = HttpApiBuilder.group(
       .handle("revokeProvenZone", ({ params }) =>
         call(domains.revokeZone, params.orgId, params.zone),
       )
-      .handle("getDomainSettings", () =>
-        call(domains.settings).pipe(Effect.map(({ value }) => value)),
-      )
+      .handle("getDomainSettings", () => value(domains.settings))
       .handle("updateDomainSettings", ({ payload }) => call(domains.updateSettings, payload))
       .handle("getGateway", () => call(statusFor))
       .handle("setPanelHostname", ({ payload }) =>

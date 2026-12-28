@@ -1,17 +1,15 @@
 import { type Access, DnsResolvers, Gateway } from "@alloco/contract";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { GetDomainSettings } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { settingsForm, thenRefetched } from "../account/shared/settingsForm.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetDomainSettings } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ControlRow, ValueRow } from "../ui/FormRows.ts";
+import { ReadState } from "../ui/ReadState.ts";
+import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { ValueList } from "../ui/ValueList.ts";
 import { filled, firstOf, rowProblems } from "../ui/valueRows.ts";
 import { UpdateDomainSettings } from "./nodeCommands.ts";
@@ -73,21 +71,19 @@ const DnsResolversForm = settingsForm({
   ],
 });
 
-const Message = UiSchema.TaggedEnum({ ClickedRetry: {} });
-
 const SAVE: Access.Check = { action: "node.settings.update", targets: {} };
 
 export const DnsResolversSection = Html.component({
   name: "DnsResolversSection",
   model: Schema.Struct({}),
-  message: Message,
+  message: Schema.Never,
   queries: {
     settings: { query: GetDomainSettings, args: () => ({}) },
     gates: { query: CheckAccess, args: () => ({ checks: [SAVE] }) },
   },
 }).make({
   init: () => ({}),
-  update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+  update: ($) => $.model,
   view: (h) => {
     const gate = gateOf(h.queries.gates, SAVE);
     return TitledGroup(h, {
@@ -99,7 +95,6 @@ export const DnsResolversSection = Html.component({
         result: h.queries.settings,
         what: "the DNS resolvers",
         className: "p-4",
-        onRetry: Message.ClickedRetry(),
         children: (settings) => [
           gate.state === "denied"
             ? ValueRow(h, {

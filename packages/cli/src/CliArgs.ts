@@ -57,6 +57,31 @@ export const flag = <T>(name: string, schema: Schema.Codec<T, unknown>, descript
     Flag.mapEffect(parse(schema, `--${name}`, refusal(`--${name}`, schema))),
   );
 
+export const optFlag = <T>(name: string, schema: Schema.Codec<T, unknown>, description: string) =>
+  flag(name, schema, description).pipe(Flag.optional);
+
+export const boolFlag = (name: string, description: string, defaultValue = false) =>
+  Flag.Boolean(name).pipe(Flag.withDescription(description), Flag.withDefault(defaultValue));
+
+export const intRange = (
+  name: string,
+  bounds: { readonly minimum: number; readonly maximum: number },
+  description: string,
+) =>
+  Flag.Int(name).pipe(
+    Flag.withDescription(description),
+    Flag.mapEffect(parse(Schema.Int.check(Schema.isBetween(bounds)), `--${name}`)),
+    Flag.optional,
+  );
+
+export const timeFlag = (name: string, description: string) =>
+  Flag.String(name).pipe(
+    Flag.withMetavar("ISO"),
+    Flag.withDescription(description),
+    Flag.mapEffect(parse(Schema.DateTimeUtcFromString, `--${name}`)),
+    Flag.optional,
+  );
+
 export const org = argument("org", Ids.OrgId, "Organisation ID (org_...)");
 export const project = argument("project", Ids.ProjectId, "Project ID (prj_...)");
 export const unit = argument("unit", Ids.UnitId, "Unit ID (unt_...)");
@@ -356,3 +381,14 @@ export const some = <const K extends string, A>(key: K, value: Option.Option<A>)
     onNone: () => ({}),
     onSome: (given) => Record.singleton(key, given),
   });
+
+/** Builds a partial object containing only the keys whose `Option` values are `Some`. */
+export const pickSome = <const T extends Readonly<Record<string, Option.Option<unknown>>>>(
+  fields: T,
+): { [K in keyof T]?: T[K] extends Option.Option<infer A> ? A : never } => {
+  const out: { [K in keyof T]?: T[K] extends Option.Option<infer A> ? A : never } = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (Option.isSome(value)) Reflect.set(out, key, value.value);
+  }
+  return out;
+};

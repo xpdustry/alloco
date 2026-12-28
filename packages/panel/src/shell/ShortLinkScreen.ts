@@ -9,8 +9,8 @@ import { ResolveLink } from "../api/sharedQueries.ts";
 import { ExpandAddress } from "../navigation/Navigation.ts";
 import { expandLink, LinkKind, paths } from "../navigation/routes.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
-import { Gone } from "../ui/Gone.ts";
 import { Spinner } from "../ui/Icons.ts";
+import { Gone } from "../ui/NotFound.ts";
 import { problemOf } from "../ui/problem.ts";
 
 const ShortLinkMessage = UiSchema.TaggedEnum({

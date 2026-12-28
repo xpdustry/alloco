@@ -9,11 +9,11 @@ import type { Ids } from "@alloco/contract";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
-import { Backups } from "@alloco/server/backups/BackupService.ts";
+import { Backups } from "@alloco/server/backups/Backups.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
-import { Files } from "@alloco/server/storage/UnitFilesService.ts";
+import { UnitFiles } from "@alloco/server/storage/UnitFiles.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";
-import { Volumes } from "@alloco/server/storage/VolumeService.ts";
+import { Volumes } from "@alloco/server/storage/Volumes.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { assert, layer } from "@effect/vitest";
@@ -144,7 +144,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: managed files", (it) =>
           assert.strictEqual(Str.trim(greeted), "greets as 1000");
 
           // Default backup excludes managed files: a restore brings no old copy back, a start rewrites it.
-          const files = yield* Files;
+          const files = yield* UnitFiles;
           yield* files.writeFile(signed.admin, unit.id, "/data/eula.txt", encode("eula=false"));
           yield* files.writeFile(signed.admin, unit.id, "/data/save.txt", encode("saved"));
 

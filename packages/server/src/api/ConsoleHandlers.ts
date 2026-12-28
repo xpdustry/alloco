@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { ConsoleSends } from "#units/ConsoleSends.ts";
+import { ConsoleHistory } from "#units/ConsoleHistory.ts";
 import { UnitExec } from "#units/UnitExec.ts";
 
 import * as EngineGate from "./EngineGate.ts";
@@ -69,7 +69,7 @@ export const layer = HttpApiBuilder.group(
     const broker = yield* ConsoleBroker;
     const gate = yield* EngineGate.make;
     const exec = yield* UnitExec;
-    const sends = yield* ConsoleSends;
+    const sends = yield* ConsoleHistory;
 
     return handlers
       .handle("sendConsoleCommand", ({ params, payload }) =>

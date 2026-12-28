@@ -15,7 +15,7 @@ import { SessionLive } from "../api/SessionLive.ts";
 import { TestNode } from "../api/TestNode.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { unitWith } from "../api/TestUnits.ts";
-import { button, stageOf, textbox, unitPath } from "../unit-sections/TestUnitSections.ts";
+import { button, stageOf, textbox, unitPath } from "../server/settings/TestUnitSections.ts";
 import { CommandBar as CommandBarNoDeps } from "./CommandBar.ts";
 
 const unitId = unitWith().id;

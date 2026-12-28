@@ -1,7 +1,9 @@
 import * as FastCheck from "fast-check";
 import { describe, expect, it } from "vitest";
 
-import { escape, isReserved, unescape } from "./VariableValues.ts";
+import { VariableValues } from "./Scalars.ts";
+
+const { escape, isReserved, unescape } = VariableValues;
 
 /** Strings dense in what the syntax is made of: dollars, braces, dots and names. */
 const value = FastCheck.array(

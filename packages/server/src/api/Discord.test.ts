@@ -8,7 +8,7 @@ import * as Schedule from "effect/Schedule";
 import * as TestClock from "effect/testing/TestClock";
 
 import { select } from "#access/TestAccess.ts";
-import * as Alerts from "#ops/AlertService.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";

@@ -30,7 +30,7 @@ import { FilesNotFound, FilesOverDiskLimit, FilesPathRefused } from "../StorageE
 import { ownershipIn } from "../VolumeOwnership.ts";
 import { isBelow, isNormalizedTarget, relativeTo } from "../VolumePaths.ts";
 import { fetchVolume, type VolumeOwner, type VolumeRecord } from "../VolumeRows.ts";
-import { Volumes } from "../VolumeService.ts";
+import { Volumes } from "../Volumes.ts";
 import type { SerialLease } from "../VolumeWrites.ts";
 
 const isHostFsError = Schema.is(HostFsError);
@@ -66,8 +66,6 @@ export interface Located {
   readonly relPath: string;
   readonly readOnly: boolean;
 }
-
-export type Measure = Effect.Error<ReturnType<Volumes["Service"]["measureUsage"]>>;
 
 const MountRow = Schema.Struct({
   volume_id: Ids.VolumeId,

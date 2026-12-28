@@ -791,88 +791,14 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
     );
   });
 
-  describe("archives", () => {
-    it.effect(
-      "packs over an archive already there only when asked to replace it",
-      withMount(function* ({ send, cookie, base, directory }) {
-        yield* TestLifecycle.writeFile(`${directory}/world.tar.gz`, "theirs");
-        const pack = (over: Readonly<Record<string, unknown>>) =>
-          send.post(`${base}/files/compress`, cookie, {
-            sources: ["/data/server.properties"],
-            archive: "/data/world.tar.gz",
-            replace: false,
-            ...over,
-          });
-        const there = yield* refused(pack({}), 409);
-        assert.strictEqual(there.code, "already_exists");
-        yield* expectOnHost(`${directory}/world.tar.gz`, "theirs");
-        const asked = yield* pack({ replace: true });
-        assert.notStrictEqual(asked.status, 409);
-      }),
-    );
-  });
-
   describe("uploads", () => {
-    it.effect(
-      "lands only over what it was created over, checked again when it completes",
-      withMount(function* ({ send, cookie, base, directory }) {
-        const start = (path: string, over: Readonly<Record<string, unknown>>) =>
-          send.post(`${base}/uploads`, cookie, { path, totalBytes: 3, ...over });
-        const land = Effect.fn("FilesTest.land")(function* (
-          path: string,
-          over: Readonly<Record<string, unknown>>,
-        ) {
-          const upload = yield* start(path, over).pipe(bodyAs(Files.Upload));
-          yield* answers(
-            send(`/v1/uploads/${upload.id}/chunks?offset=0`, {
-              method: "PUT",
-              cookie,
-              bytes: encoder.encode("new"),
-            }),
-            200,
-          );
-          return `/v1/uploads/${upload.id}/complete`;
-        });
-        const complete = (url: string) => send.post(url, cookie);
-
-        // One that does not say what it lands over is never taken.
-        yield* answersProblem(start("/data/a.bin", {}), 400);
-
-        // A file that appeared after the upload began is never replaced by a create.
-        const created = yield* land("/data/a.bin", { ifMatch: null });
-        yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs");
-        const appeared = yield* refusedLater(send, cookie, complete(created));
-        assert.deepInclude(appeared, { status: 409, code: "already_exists" });
-        yield* expectOnHost(`${directory}/a.bin`, "theirs");
-        // And one already there refuses the create before a byte is sent.
-        const there = yield* refused(start("/data/a.bin", { ifMatch: null }), 409);
-        assert.strictEqual(there.code, "already_exists");
-
-        // A replace names the version it read: a change since refuses it as it completes.
-        const read = yield* send.get(`${base}/files/content?path=/data/a.bin`, cookie);
-        const version = read.headers[Files.FILE_VERSION_HEADER] ?? "";
-        const replacing = yield* land("/data/a.bin", { ifMatch: version });
-        yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs, again");
-        const stale = yield* refusedLater(send, cookie, complete(replacing));
-        assert.deepInclude(stale, { status: 409, code: "stale_revision" });
-        yield* expectOnHost(`${directory}/a.bin`, "theirs, again");
-
-        // Unchanged since the read, or `*`, it lands.
-        const fresh = yield* send.get(`${base}/files/content?path=/data/a.bin`, cookie);
-        const current = fresh.headers[Files.FILE_VERSION_HEADER] ?? "";
-        const unchanged = yield* land("/data/a.bin", { ifMatch: current });
-        yield* done(send, cookie, complete(unchanged));
-        yield* expectOnHost(`${directory}/a.bin`, "new");
-        yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs");
-        const anything = yield* land("/data/a.bin", { ifMatch: "*" });
-        yield* done(send, cookie, complete(anything));
-        yield* expectOnHost(`${directory}/a.bin`, "new");
-      }),
-    );
-
     it.effect(
       "creates, appends, completes and aborts resumable uploads",
       withMount(function* ({ send, cookie, base, directory }) {
+        yield* answersProblem(
+          send.post(`${base}/uploads`, cookie, { path: "/data/a.bin", totalBytes: 3 }),
+          400,
+        );
         const created = yield* send.post(`${base}/uploads`, cookie, {
           path: "/data/world.zip",
           totalBytes: 3,

@@ -1,5 +1,7 @@
-import { Authentication, SharedEndpoints, Undeclared } from "@alloco/contract";
-import { HttpApi, HttpApiGroup, HttpApiMiddleware } from "effect/http-api";
+import { Authentication, SharedEndpoints } from "@alloco/contract";
+import { HttpApi, HttpApiGroup } from "effect/http-api";
+
+import { panelApi } from "./apiBundle.ts";
 
 const CatalogGroup = HttpApiGroup.make("catalog")
   .add(
@@ -11,10 +13,4 @@ const CatalogGroup = HttpApiGroup.make("catalog")
   )
   .middleware(Authentication);
 
-export class PanelApi extends HttpApi.make("alloco")
-  .add(CatalogGroup)
-  .prefix("/v1")
-  .middleware(HttpApiMiddleware.ProblemDetails)
-  .middleware(Undeclared)
-  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-  .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" }) {}
+export class PanelApi extends panelApi(HttpApi.make("alloco").add(CatalogGroup)) {}

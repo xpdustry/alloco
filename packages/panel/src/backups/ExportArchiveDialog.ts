@@ -12,13 +12,12 @@ import { OperationDetail } from "../operations/OperationDetail.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
-import { Spinner } from "../ui/Icons.ts";
+import { Icon, Spinner } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { BackUpVolume, ListProjectBackups } from "./backupsApi.ts";
-import { PAUSES } from "./backupWording.ts";
-import { DownloadArchiveLink } from "./DownloadArchiveLink.ts";
+import { archiveHref, PAUSES } from "./backupWording.ts";
 
 const ExportArchiveMessage = UiSchema.TaggedEnum({
   Opened: {},
@@ -186,10 +185,16 @@ export const ExportArchiveDialog = Html.component({
               }),
               ready === null
                 ? null
-                : DownloadArchiveLink(h, {
-                    backupId: ready.id,
-                    label: `Download the export of ${volume.name}`,
-                  }),
+                : h.a
+                    .class(
+                      "touch-target relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-primary px-2.5 text-sm font-medium text-primary-foreground focus-ring hover:bg-primary/80 pointer-coarse:h-11",
+                    )
+                    .attrs({
+                      href: archiveHref(ready.id),
+                      download: "",
+                      "aria-label": `Download the export of ${volume.name}`,
+                    })
+                    .children(Icon(h, "download"), "Download archive"),
             ],
     });
   },

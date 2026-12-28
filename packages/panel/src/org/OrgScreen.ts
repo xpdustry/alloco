@@ -5,11 +5,9 @@ import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ALLOWED, gateOf } from "../account/shared/accessGates.ts";
-import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
-import { LINK_BUTTON } from "../account/shared/linkLooks.ts";
-import { ScopedPage } from "../account/shared/ScopedPage.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { AccessLive } from "../access/accessCommands.ts";
+import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
+import { ALLOWED, gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import {
   CheckAccess,
@@ -30,6 +28,7 @@ import { Spinner } from "../ui/Icons.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { Link } from "../ui/Link.ts";
 import { problemOf } from "../ui/problem.ts";
+import { LINK_BUTTON, ScopedPage } from "../ui/ScopedPage.ts";
 import { Awaited, Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { BudgetCard } from "./BudgetCard.ts";
@@ -47,7 +46,7 @@ const BackupPoliciesTab = Component.lazy("BackupPoliciesTab", () =>
   import("../backups/BackupPoliciesTab.ts").then((module) => module.BackupPoliciesTab),
 );
 
-const OrgScreenMessage = UiSchema.TaggedEnum({ LeftRole: {}, ClickedRetry: {} });
+const OrgScreenMessage = UiSchema.TaggedEnum({ LeftRole: {} });
 const Message = OrgScreenMessage;
 
 const OrgScreenNoDeps = Html.component({
@@ -89,7 +88,6 @@ const OrgScreenNoDeps = Html.component({
           replace: true,
         }).pipe(Command.asNoop),
       ),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h) => {
     const { orgId, tab, roleId } = h.props;
@@ -117,7 +115,7 @@ const OrgScreenNoDeps = Html.component({
           ? ProblemBanner(h, {
               title: "Could not load this organisation",
               error: read.cause,
-              retry: { onPress: Message.ClickedRetry(), pending: read.waiting },
+              retry: { pending: read.waiting },
             })
           : h.div
               .class("grid place-items-center py-10")
@@ -138,7 +136,7 @@ const OrgScreenNoDeps = Html.component({
                 title: "Could not refresh this organisation",
                 raised: false,
                 error: read.cause,
-                retry: { onPress: Message.ClickedRetry(), pending: read.waiting },
+                retry: { pending: read.waiting },
               })
             : null,
           tab === "settings"
@@ -153,10 +151,7 @@ const OrgScreenNoDeps = Html.component({
                           title: "Could not load the other settings",
                           raised: false,
                           error: h.queries.sections.cause,
-                          retry: {
-                            onPress: Message.ClickedRetry(),
-                            pending: h.queries.sections.waiting,
-                          },
+                          retry: { pending: h.queries.sections.waiting },
                         }),
                       ]
                     : [
@@ -212,6 +207,7 @@ const OrgScreenNoDeps = Html.component({
 export const OrgScreen = OrgScreenNoDeps.pipe(
   Component.provide([
     Layer.mergeAll(
+      AccessLive,
       GetOrgDomainVerification.layerLive,
       GetOrganisationUsage.layerLive,
       GetVolumeUsage.layerLive,

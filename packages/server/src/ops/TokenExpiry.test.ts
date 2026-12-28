@@ -10,16 +10,16 @@ import * as TestClock from "effect/testing/TestClock";
 import { Authenticator } from "#access/Authenticator.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Tokens } from "#access/TokenService.ts";
+import * as Tokens from "#access/Tokens.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { AlertQueries, layer as alertQueries } from "./AlertQueries.ts";
+import * as AlertQueries from "./AlertQueries.ts";
 import * as TokenExpiry from "./TokenExpiry.ts";
 
 const DAY = Duration.toMillis(Duration.days(1));
 
 /** What a reader finds open: each alert's kind and the token it names, oldest token first. */
-const openFor = (queries: AlertQueries["Service"], principal: Principal) =>
+const openFor = (queries: typeof AlertQueries, principal: Principal) =>
   Effect.map(queries.list(principal, { state: "open", limit: 50 }), ({ value }) =>
     Arr.map(
       Arr.filter(value.items, (alert: Wire.Alert) => alert.kind.startsWith("token_")),
@@ -31,7 +31,6 @@ layer(TestStore.platform, { buildPerTest: true })("ops/TokenExpiry", (it) => {
   it.effect("warns a token's owner before it expires and once it has, and nobody else", () =>
     TestAccess.world(({ admin, org, published }) =>
       Effect.gen(function* () {
-        const tokens = yield* Tokens;
         const authenticator = yield* Authenticator;
         // Sessions lapse over the weeks the clock moves: each reader signs in again.
         const signIn = (username: string) =>
@@ -39,8 +38,8 @@ layer(TestStore.platform, { buildPerTest: true })("ops/TokenExpiry", (it) => {
             authenticator.login(username, TestAccess.PASSWORD),
             (session) => session.principal,
           );
-        const queries = yield* AlertQueries.pipe(Effect.provide(alertQueries));
-        const watch = yield* TokenExpiry.TokenExpiry.pipe(Effect.provide(TokenExpiry.layer));
+        const queries = AlertQueries;
+        const watch = TokenExpiry;
         const ada = yield* TestAccess.join(
           admin,
           "ada",
@@ -56,7 +55,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/TokenExpiry", (it) => {
         const minted = yield* Clock.currentTimeMillis;
         const mint = (name: string, days: number) =>
           Effect.map(
-            tokens.mint(ada.principal, {
+            Tokens.mint(ada.principal, {
               name,
               grants: [],
               followsOwner: true,
@@ -129,11 +128,11 @@ layer(TestStore.platform, { buildPerTest: true })("ops/TokenExpiry", (it) => {
         yield* Effect.forEach(backupWarned, (a) => queries.acknowledge(asAda, a.id), {
           concurrency: 1,
         });
-        const { value: owned } = yield* tokens.list(asAda);
+        const { value: owned } = yield* Tokens.list(asAda);
         const backupId = Arr.findFirst(owned, (token) => token.name === "backup");
         assert.isTrue(backupId._tag === "Some");
         if (backupId._tag !== "Some") return;
-        yield* tokens.update(asAda, backupId.value.id, {
+        yield* Tokens.update(asAda, backupId.value.id, {
           expiresAt: DateTime.makeUnsafe(minted + 29 * DAY),
         });
         yield* watch.settleToken(backupId.value.id);
@@ -148,11 +147,11 @@ layer(TestStore.platform, { buildPerTest: true })("ops/TokenExpiry", (it) => {
         // Extended, revoked, or resolved by hand: each ends its warning for good.
         const before = yield* published;
         // As the API does once the new expiry is saved.
-        yield* tokens.update(asAda, deploy.id, {
+        yield* Tokens.update(asAda, deploy.id, {
           expiresAt: DateTime.makeUnsafe(minted + 90 * DAY),
         });
         yield* watch.settleToken(deploy.id);
-        yield* tokens.revoke(asAda, ci.id);
+        yield* Tokens.revoke(asAda, ci.id);
         const after = yield* published;
         const { value: open } = yield* queries.list(asAda, { state: "open", limit: 50 });
         const backupWarning = Arr.findFirst(

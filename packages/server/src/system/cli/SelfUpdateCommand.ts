@@ -13,8 +13,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Releases from "../Releases.ts";
 import * as CliRelease from "./CliRelease.ts";
-import { OfflineFailed } from "./Failure.ts";
-import { fields, type JsonSetting, print } from "./Output.ts";
+import { fields, type JsonSetting, OfflineFailed, print } from "./Output.ts";
 import * as Progress from "./Progress.ts";
 
 const DOWNLOAD_TIMEOUT = Duration.minutes(15);

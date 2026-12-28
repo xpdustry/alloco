@@ -1,7 +1,7 @@
 import { type Access, Ids, Permissions } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 
-import { testRole } from "../account/shared/TestStage.ts";
+import { testRole } from "../access/TestStage.ts";
 import { roleEditOf } from "./roleDraft.ts";
 
 const closed = (...ids: ReadonlyArray<Permissions.PermissionId>) => [...Permissions.closed(ids)];

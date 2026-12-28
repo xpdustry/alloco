@@ -585,6 +585,9 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
   const managed = <A, E, R>(test: Effect.Effect<A, E, R>, image?: string) =>
     Effect.flatMap(TestStore.dataDir, (dir) => managedIn(dir)(test, image));
 
+  const ensureGateway = Effect.flatMap(CaddyContainer, (c) => c.ensureRunning);
+  const gatewayStatus = Effect.flatMap(CaddyContainer, (c) => c.status);
+
   const appliedCount = Effect.flatMap(FakeCaddyControl, (caddy) =>
     Effect.map(caddy.applied, (applied) => applied.length),
   );
@@ -658,21 +661,14 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         const engine = yield* Engine;
         const dir = yield* TestStore.dataDir;
         const managed = managedIn(dir);
-        yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
-        );
+        yield* managed(ensureGateway);
         yield* engine.stopContainer((yield* gatewayContainer).id);
-        const restarted = yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
-        );
+        const restarted = yield* managed(ensureGateway);
         assert.strictEqual(restarted.state, "running");
         const once = yield* gatewayBodies;
         assert.lengthOf(once, 1);
 
-        const upgraded = yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
-          NEXT_IMAGE,
-        );
+        const upgraded = yield* managed(ensureGateway, NEXT_IMAGE);
         assert.strictEqual(upgraded.image, NEXT_IMAGE);
         const containers = yield* engine.listContainers({ [Label.kind]: "gateway" });
         assert.lengthOf(containers, 1);
@@ -692,15 +688,11 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         const dir = yield* TestStore.dataDir;
         const managed = managedIn(dir);
         const socketDir = `${dir}/gateway`;
-        yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
-        );
+        yield* managed(ensureGateway);
         yield* engine.stopContainer((yield* gatewayContainer).id);
         // `/run` is a tmpfs: the directory the engine binds is gone after a reboot.
         yield* fs.remove(socketDir, { recursive: true });
-        const restarted = yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
-        );
+        const restarted = yield* managed(ensureGateway);
         assert.strictEqual(restarted.state, "running");
         const remade = yield* fs.stat(socketDir);
         assert.strictEqual(remade.mode & 0o777, 0o700);
@@ -708,9 +700,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         // One made by someone else, readable by all, is made private again.
         yield* engine.stopContainer((yield* gatewayContainer).id);
         yield* fs.chmod(socketDir, 0o755);
-        yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
-        );
+        yield* managed(ensureGateway);
         const narrowed = yield* fs.stat(socketDir);
         assert.strictEqual(narrowed.mode & 0o777, 0o700);
         const bodies = yield* gatewayBodies;
@@ -725,9 +715,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         const engine = yield* Engine;
         const dir = yield* TestStore.dataDir;
         const managed = managedIn(dir);
-        yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
-        );
+        yield* managed(ensureGateway);
         const [kept] = yield* engine.listContainers({ [Label.kind]: "gateway" });
         assert.isDefined(kept);
         const options = {
@@ -743,9 +731,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         const before = yield* engine.listContainers({ [Label.kind]: "gateway" });
         assert.lengthOf(before, 3);
 
-        const running = yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
-        );
+        const running = yield* managed(ensureGateway);
         assert.strictEqual(running.state, "running");
         const after = yield* engine.listContainers({ [Label.kind]: "gateway" });
         assert.deepStrictEqual(
@@ -930,19 +916,12 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
       Effect.gen(function* () {
         const control = yield* FakeEngineControl;
         yield* control.disconnect;
-        const offline = yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.status),
-        );
+        const offline = yield* managed(gatewayStatus);
         assert.strictEqual(offline.state, "engine_offline");
         yield* control.reconnect;
-        const missing = yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.status),
-        );
+        const missing = yield* managed(gatewayStatus);
         assert.strictEqual(missing.state, "missing");
-        const unmanaged = yield* Effect.flatMap(
-          CaddyContainer,
-          (caddyContainer) => caddyContainer.ensureRunning,
-        ).pipe(Effect.provide(TestSystem.layer()));
+        const unmanaged = yield* ensureGateway.pipe(Effect.provide(TestSystem.layer()));
         assert.strictEqual(unmanaged.state, "unmanaged");
       }),
     ),

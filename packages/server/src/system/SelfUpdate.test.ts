@@ -11,7 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { Users } from "#access/PeopleService.ts";
+import { People } from "#access/People.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { NodeIdentity } from "#domains/NodeIdentity.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -689,7 +689,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
     updating(({ admin }) =>
       Effect.gen(function* () {
         const updates = yield* SelfUpdate;
-        const users = yield* Users;
+        const users = yield* People;
         const authenticator = yield* Authenticator;
         yield* updates.check(admin);
         yield* users.create(admin, { username: "eve", password: TestAccess.PASSWORD });
@@ -824,7 +824,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         Effect.gen(function* () {
           yield* runningImage;
           const updates = yield* SelfUpdate;
-          const users = yield* Users;
+          const users = yield* People;
           const authenticator = yield* Authenticator;
           yield* record("running");
           yield* refusedAs(updates.restart(admin), "update_in_progress");

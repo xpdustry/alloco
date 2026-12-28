@@ -5,8 +5,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
-import { AccountOrgNodeClient, contract } from "../account/shared/accountOrgNodeApi.ts";
-import { lasting } from "../api/Mutations.ts";
+import { AccountOrgNodeClient, contract } from "../access/accountOrgNodeApi.ts";
+import { lastingLayer } from "../api/apiBundle.ts";
 import { ListUnits } from "../api/queries.ts";
 import { GetMe } from "../api/session.ts";
 import {
@@ -28,10 +28,10 @@ export class CreateOrganisation extends UiHttpApi.CommandService<CreateOrganisat
     invalidates: () => [GetMe],
   },
 ) {
-  static readonly layerLasting = lasting(CreateOrganisation, () => ({
+  static readonly layerLasting = lastingLayer(CreateOrganisation, CreateOrganisation.layer, () => ({
     done: "Organisation created",
     refused: "Could not create the organisation",
-  })).pipe(Layer.provide(CreateOrganisation.layer));
+  }));
 }
 
 export class RenameOrganisation extends UiHttpApi.CommandService<RenameOrganisation>()(
@@ -43,10 +43,10 @@ export class RenameOrganisation extends UiHttpApi.CommandService<RenameOrganisat
     invalidates: ({ params }) => [GetOrganisation.entry({ params }), GetMe],
   },
 ) {
-  static readonly layerLasting = lasting(RenameOrganisation, () => ({
+  static readonly layerLasting = lastingLayer(RenameOrganisation, RenameOrganisation.layer, () => ({
     done: "Organisation renamed",
     refused: "Could not rename the organisation",
-  })).pipe(Layer.provide(RenameOrganisation.layer));
+  }));
 }
 
 export class DeleteOrganisation extends UiHttpApi.CommandService<DeleteOrganisation>()(
@@ -58,10 +58,10 @@ export class DeleteOrganisation extends UiHttpApi.CommandService<DeleteOrganisat
     invalidates: () => [GetMe],
   },
 ) {
-  static readonly layerLasting = lasting(DeleteOrganisation, () => ({
+  static readonly layerLasting = lastingLayer(DeleteOrganisation, DeleteOrganisation.layer, () => ({
     done: "Organisation deleted",
     refused: "Could not delete the organisation",
-  })).pipe(Layer.provide(DeleteOrganisation.layer));
+  }));
 }
 
 const FailedStop = Schema.Struct({ unitId: Ids.UnitId, reason: Schema.String });
@@ -126,10 +126,10 @@ export class FitBudget extends Command.Service<FitBudget>()("panel/FitBudget", {
       }),
     ),
   );
-  static readonly layerLasting = lasting(FitBudget, () => ({
+  static readonly layerLasting = lastingLayer(FitBudget, FitBudget.layer, () => ({
     done: "Budget saved",
     refused: "Could not save the budget",
-  })).pipe(Layer.provide(FitBudget.layer));
+  }));
 }
 
 export class AddPortRange extends UiHttpApi.CommandService<AddPortRange>()("panel/AddPortRange", {
@@ -138,10 +138,10 @@ export class AddPortRange extends UiHttpApi.CommandService<AddPortRange>()("pane
   endpoint: "addPortRange",
   invalidates: ({ params }) => [GetOrganisation.entry({ params }), GetMe],
 }) {
-  static readonly layerLasting = lasting(AddPortRange, () => ({
+  static readonly layerLasting = lastingLayer(AddPortRange, AddPortRange.layer, () => ({
     done: "Ports added",
     refused: "Could not add the ports",
-  })).pipe(Layer.provide(AddPortRange.layer));
+  }));
 }
 
 export class ReleasePortRange extends UiHttpApi.CommandService<ReleasePortRange>()(
@@ -153,10 +153,10 @@ export class ReleasePortRange extends UiHttpApi.CommandService<ReleasePortRange>
     invalidates: ({ params: { orgId } }) => [GetOrganisation.entry({ params: { orgId } }), GetMe],
   },
 ) {
-  static readonly layerLasting = lasting(ReleasePortRange, () => ({
+  static readonly layerLasting = lastingLayer(ReleasePortRange, ReleasePortRange.layer, () => ({
     done: "Ports released",
     refused: "Could not release the ports",
-  })).pipe(Layer.provide(ReleasePortRange.layer));
+  }));
 }
 
 export class SetPortRanges extends UiHttpApi.CommandService<SetPortRanges>()(
@@ -168,10 +168,10 @@ export class SetPortRanges extends UiHttpApi.CommandService<SetPortRanges>()(
     invalidates: ({ params }) => [GetOrganisation.entry({ params }), GetMe],
   },
 ) {
-  static readonly layerLasting = lasting(SetPortRanges, () => ({
+  static readonly layerLasting = lastingLayer(SetPortRanges, SetPortRanges.layer, () => ({
     done: "Port ranges saved",
     refused: "Could not save the port ranges",
-  })).pipe(Layer.provide(SetPortRanges.layer));
+  }));
 }
 
 export class CreateShare extends UiHttpApi.CommandService<CreateShare>()("panel/CreateShare", {
@@ -180,10 +180,10 @@ export class CreateShare extends UiHttpApi.CommandService<CreateShare>()("panel/
   endpoint: "createShare",
   invalidates: () => [ListShares],
 }) {
-  static readonly layerLasting = lasting(CreateShare, () => ({
+  static readonly layerLasting = lastingLayer(CreateShare, CreateShare.layer, () => ({
     done: "Server shared",
     refused: "Could not share the server",
-  })).pipe(Layer.provide(CreateShare.layer));
+  }));
 }
 
 export class RevokeShare extends UiHttpApi.CommandService<RevokeShare>()("panel/RevokeShare", {
@@ -192,10 +192,10 @@ export class RevokeShare extends UiHttpApi.CommandService<RevokeShare>()("panel/
   endpoint: "revokeShare",
   invalidates: () => [ListShares],
 }) {
-  static readonly layerLasting = lasting(RevokeShare, () => ({
+  static readonly layerLasting = lastingLayer(RevokeShare, RevokeShare.layer, () => ({
     done: "Share revoked",
     refused: "Could not revoke the share",
-  })).pipe(Layer.provide(RevokeShare.layer));
+  }));
 }
 
 export class CreateIntegration extends UiHttpApi.CommandService<CreateIntegration>()(
@@ -207,10 +207,10 @@ export class CreateIntegration extends UiHttpApi.CommandService<CreateIntegratio
     invalidates: ({ params: { orgId } }) => [ListIntegrations.entry({ params: { orgId } })],
   },
 ) {
-  static readonly layerLasting = lasting(CreateIntegration, () => ({
+  static readonly layerLasting = lastingLayer(CreateIntegration, CreateIntegration.layer, () => ({
     done: "Integration added",
     refused: "Could not add the integration",
-  })).pipe(Layer.provide(CreateIntegration.layer));
+  }));
 }
 
 export class UpdateIntegration extends UiHttpApi.CommandService<UpdateIntegration>()(
@@ -222,10 +222,10 @@ export class UpdateIntegration extends UiHttpApi.CommandService<UpdateIntegratio
     invalidates: ({ params: { orgId } }) => [ListIntegrations.entry({ params: { orgId } })],
   },
 ) {
-  static readonly layerLasting = lasting(UpdateIntegration, () => ({
+  static readonly layerLasting = lastingLayer(UpdateIntegration, UpdateIntegration.layer, () => ({
     done: "Integration saved",
     refused: "Could not save the integration",
-  })).pipe(Layer.provide(UpdateIntegration.layer));
+  }));
 }
 
 export class TestIntegration extends UiHttpApi.CommandService<TestIntegration>()(
@@ -237,9 +237,9 @@ export class TestIntegration extends UiHttpApi.CommandService<TestIntegration>()
     invalidates: ({ params: { orgId } }) => [ListIntegrations.entry({ params: { orgId } })],
   },
 ) {
-  static readonly layerLasting = lasting(TestIntegration, () => ({
+  static readonly layerLasting = lastingLayer(TestIntegration, TestIntegration.layer, () => ({
     refused: "The integration test failed",
-  })).pipe(Layer.provide(TestIntegration.layer));
+  }));
 }
 
 export class DeleteIntegration extends UiHttpApi.CommandService<DeleteIntegration>()(
@@ -251,10 +251,10 @@ export class DeleteIntegration extends UiHttpApi.CommandService<DeleteIntegratio
     invalidates: ({ params: { orgId } }) => [ListIntegrations.entry({ params: { orgId } })],
   },
 ) {
-  static readonly layerLasting = lasting(DeleteIntegration, () => ({
+  static readonly layerLasting = lastingLayer(DeleteIntegration, DeleteIntegration.layer, () => ({
     done: "Integration deleted",
     refused: "Could not delete the integration",
-  })).pipe(Layer.provide(DeleteIntegration.layer));
+  }));
 }
 
 export class SetOrgDomainVerification extends UiHttpApi.CommandService<SetOrgDomainVerification>()(
@@ -266,10 +266,14 @@ export class SetOrgDomainVerification extends UiHttpApi.CommandService<SetOrgDom
     invalidates: ({ params: { orgId } }) => [GetOrgDomainVerification.entry({ params: { orgId } })],
   },
 ) {
-  static readonly layerLasting = lasting(SetOrgDomainVerification, () => ({
-    done: "Approved domains saved",
-    refused: "Could not save the approved domains",
-  })).pipe(Layer.provide(SetOrgDomainVerification.layer));
+  static readonly layerLasting = lastingLayer(
+    SetOrgDomainVerification,
+    SetOrgDomainVerification.layer,
+    () => ({
+      done: "Approved domains saved",
+      refused: "Could not save the approved domains",
+    }),
+  );
 }
 
 export class RevokeProvenZone extends UiHttpApi.CommandService<RevokeProvenZone>()(
@@ -281,10 +285,10 @@ export class RevokeProvenZone extends UiHttpApi.CommandService<RevokeProvenZone>
     invalidates: ({ params: { orgId } }) => [GetOrgDomainVerification.entry({ params: { orgId } })],
   },
 ) {
-  static readonly layerLasting = lasting(RevokeProvenZone, () => ({
+  static readonly layerLasting = lastingLayer(RevokeProvenZone, RevokeProvenZone.layer, () => ({
     done: "Zone revoked",
     refused: "Could not revoke the zone",
-  })).pipe(Layer.provide(RevokeProvenZone.layer));
+  }));
 }
 
 export const OrgCommandsLive = Layer.mergeAll(

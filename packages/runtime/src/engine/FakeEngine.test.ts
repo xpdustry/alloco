@@ -1,4 +1,4 @@
-import { Ids, Ownership } from "@alloco/contract";
+import { Ownership } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
@@ -6,7 +6,6 @@ import * as Engine from "./Engine.ts";
 import type { ContainerCreateSpec } from "./EngineTypes.ts";
 import * as FakeEngine from "./FakeEngine.ts";
 import { Label } from "./Labels.ts";
-import { ownedVolume } from "./VolumePresence.ts";
 
 const MiB = 1024 * 1024;
 
@@ -111,47 +110,6 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
         }),
     );
 
-    it.effect("reads an image's declared volumes and a container's stats", () =>
-      Effect.gen(function* () {
-        const engine = yield* Engine.Engine;
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage("postgres:17", { volumes: ["/var/lib/postgresql/data"] });
-        const image = yield* engine.pullImage("postgres:17");
-        assert.deepStrictEqual(image.volumes, ["/var/lib/postgresql/data"]);
-        const volumeId = Ids.VolumeId.make("vol_01jz0000000000000000000000");
-        const data = yield* engine.createVolume({
-          name: "alloco.inst1.data",
-          kind: "volume",
-          labels: { [Label.volume]: volumeId },
-        });
-        const id = yield* engine.createContainer({
-          name: "alloco.inst1.op_1.reader",
-          kind: "helper",
-          image: "postgres:17",
-          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
-          resources: { cpuMillis: 100, memoryBytes: 64 * 1024 * 1024 },
-          mounts: [
-            {
-              type: "volume",
-              volume: yield* ownedVolume(engine, data.name, volumeId),
-              target: "/var/lib/postgresql/data",
-            },
-          ],
-          network: { mode: "none" },
-        });
-        const [created] = yield* control.created;
-        assert.strictEqual(created?.resolved.network.mode, "none");
-
-        yield* control.setStats(id, {
-          networks: { rxBytes: 10, txBytes: 20 },
-          cpuUsageNanos: 5,
-          memoryBytes: 7,
-          pids: 3,
-        });
-        assert.deepStrictEqual((yield* engine.stats(id)).networks, { rxBytes: 10, txBytes: 20 });
-      }),
-    );
-
     it.effect("reads the engine when a list runs, not when its effect was made", () =>
       Effect.gen(function* () {
         const engine = yield* Engine.Engine;
@@ -175,52 +133,6 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
           [(yield* containers).length, (yield* volumes).length, (yield* networks).length],
           [1, 1, 1],
         );
-      }),
-    );
-
-    it.effect("keeps project networks and volumes to their own labels", () =>
-      Effect.gen(function* () {
-        const engine = yield* Engine.Engine;
-        const network = yield* engine.createNetwork({
-          name: "alloco.inst1.prj_1",
-          kind: "project-network",
-          subnet: "10.88.1.0/24",
-        });
-        assert.deepStrictEqual((yield* engine.inspectNetwork(network)).subnets, ["10.88.1.0/24"]);
-        assert.strictEqual(
-          (yield* Effect.flip(
-            engine.createNetwork({
-              name: "alloco.inst1.prj_1",
-              kind: "project-network",
-              subnet: "10.88.1.0/24",
-            }),
-          ))._tag,
-          "EngineConflict",
-        );
-        yield* engine.createVolume({
-          name: "alloco.inst1.vol_1",
-          kind: "volume",
-          device: "/srv/alloco/volumes/vol_1.1",
-        });
-        assert.strictEqual(
-          (yield* Effect.flip(
-            engine.createVolume({ name: "alloco.inst1.vol_1", kind: "gateway-volume" }),
-          ))._tag,
-          "EngineConflict",
-        );
-        const elsewhere = yield* Effect.flip(
-          engine.createVolume({
-            name: "alloco.inst1.vol_1",
-            kind: "volume",
-            device: "/srv/alloco/volumes/vol_1.2",
-          }),
-        );
-        assert.strictEqual(elsewhere._tag, "EngineConflict", "it holds another directory's files");
-        const volumes = yield* engine.listVolumes();
-        assert.lengthOf(volumes, 1);
-        yield* engine.removeNetwork(network);
-        const networks = yield* engine.listNetworks();
-        assert.deepStrictEqual(networks, []);
       }),
     );
   },

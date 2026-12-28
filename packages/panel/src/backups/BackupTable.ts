@@ -251,7 +251,7 @@ const BackupRow = <M>(h: Html.H<M>, backup: Backup, options: TableOptions<M>) =>
         .children(
           backup.sizeBytes === null
             ? "–"
-            : DataSize(h, { key: `size-${backup.id}`, props: { bytes: backup.sizeBytes } }),
+            : DataSize(h, { key: `size-${backup.id}`, bytes: backup.sizeBytes }),
         ),
       h.td
         .class(

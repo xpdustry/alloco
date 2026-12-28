@@ -5,7 +5,7 @@ import { Command, type Component, Mount, Subscription, UiSchema, type View } fro
 import { Html } from "effect/ui/html";
 import { Drawer } from "effect/ui/kit";
 
-import { holdTop } from "../browser/holdTop.ts";
+import { holdTop } from "../browser/anchorDialogTop.ts";
 import { Navigation } from "../navigation/Navigation.ts";
 import { ButtonShape } from "./Button.ts";
 import { cn } from "./cn.ts";
@@ -106,25 +106,7 @@ const Surface = Html.component({
     }),
 });
 
-type PartsOf<C> =
-  C extends Component.Headless<
-    infer _P,
-    infer _E,
-    infer Parts,
-    infer _R,
-    infer _Rcv,
-    infer _Sh,
-    infer _SV,
-    infer _Rp,
-    infer _K,
-    infer _Model,
-    infer _Msg,
-    infer _L
-  >
-    ? Parts
-    : never;
-
-export type DialogParts = PartsOf<typeof Surface>;
+export type DialogParts = Component.Headless.Parts<typeof Surface>;
 
 const CloseButton = <M>(h: Html.H<M>, dialog: DialogParts, className: string, label = "Close") =>
   dialog

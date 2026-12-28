@@ -6,7 +6,7 @@ import * as Ref from "effect/Ref";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { stageOf } from "../account/shared/TestStage.ts";
+import { stageOf } from "../access/TestStage.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
 import { outlastRetries, PanelTest, pass } from "../api/TestPanel.ts";
 import { jsonText } from "../browser/jsonText.ts";
@@ -16,7 +16,7 @@ import {
   replyWith,
   serveUnit,
   unitPath,
-} from "../unit-sections/TestUnitSections.ts";
+} from "../server/settings/TestUnitSections.ts";
 import { ConsolePanel } from "./ConsolePanel.ts";
 
 const OUTPUT = `GET ${unitPath("/console/output")}`;

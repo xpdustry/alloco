@@ -1,24 +1,19 @@
 import { Access, Ids, Permissions, PermissionScopes } from "@alloco/contract";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { RemoveMembership } from "../account/shared/accessCommands.ts";
-import { gateOf } from "../account/shared/accessGates.ts";
-import { NODE_HOME, rolePath } from "../account/shared/accessRoles.ts";
-import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
-import { PermissionOutline } from "../account/shared/PermissionOutline.ts";
-import { RowMenu } from "../account/shared/RowMenu.ts";
+import { RemoveMembership } from "../access/accessCommands.ts";
+import { NODE_HOME, rolePath } from "../access/accessRoles.ts";
+import { PermissionOutline } from "../access/PermissionOutline.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Button } from "../ui/Button.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
-import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { RoleGlyph } from "../ui/RoleGlyph.ts";
+import { RowMenu } from "../ui/RowMenu.ts";
 import {
   AccessPlace,
   grantLabel,
@@ -42,12 +37,28 @@ import { MembershipDialog, MembershipRequest } from "./MembershipDialog.ts";
 
 type Permission = Permissions.PermissionId;
 
+const { definition: RemoveAccessDialog } = makeConfirmAction({
+  name: "RemoveAccessDialog",
+  target: Schema.Struct({
+    membershipId: Ids.MembershipId,
+    username: Schema.String,
+    place: Schema.String,
+    self: Schema.Boolean,
+  }),
+  describe: ({ self, username, place }) => ({
+    title: self ? "Remove your access?" : `Remove ${username}?`,
+    description: self
+      ? `You will lose your role on ${place}.`
+      : `They will lose their role on ${place}. Their account will remain active, and you can invite them again later.`,
+    confirmLabel: self ? "Leave" : "Remove",
+  }),
+  run: ({ membershipId }) => RemoveMembership.make({ params: { membershipId } }),
+  done: ({ username }) => `Access removed for ${username}`,
+});
+
 const PersonAccessMessage = UiSchema.TaggedEnum({
   ToggledWhole: { scope: Access.Scope },
   PickedAction: { membership: Access.Membership, action: Schema.String },
-  ConfirmedRemove: {},
-  SucceededRemove: { title: Schema.String },
-  FailedRemove: { problem: Problem },
   ClosedDialog: {},
 });
 const Message = PersonAccessMessage;
@@ -221,15 +232,13 @@ const Props = Schema.Struct({
 const personIn = ({ list, personId, target }: typeof Props.Type) =>
   peopleAt(list, target).find(({ person }) => person.id === personId);
 
-const PersonAccessNoDeps = Html.component({
+export const PersonAccess = Html.component({
   name: "PersonAccess",
   props: Props,
   model: Schema.Struct({
     whole: Schema.Array(Access.Scope),
     editing: Schema.NullOr(MembershipRequest),
     removing: Schema.NullOr(Access.Membership),
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
   }),
   message: Message,
   queries: {
@@ -251,7 +260,7 @@ const PersonAccessNoDeps = Html.component({
     },
   },
 }).make({
-  init: () => ({ whole: [], editing: null, removing: null, pending: false, problem: null }),
+  init: () => ({ whole: [], editing: null, removing: null }),
   update: {
     ToggledWhole: ($, { scope }) =>
       $.evolve({
@@ -261,27 +270,10 @@ const PersonAccessNoDeps = Html.component({
     PickedAction: ($, { membership, action }) =>
       action === "edit"
         ? $.evolve({ editing: MembershipRequest.Edit({ membership }) })
-        : $.evolve({ removing: membership, problem: null }),
-    ConfirmedRemove: ($) => {
-      const { removing, pending } = $.model;
-      if (removing === null || pending) return $.model;
-      const { id, person } = removing;
-      return $.evolve({ pending: true, problem: null }).run(
-        RemoveMembership.make({ params: { membershipId: id } }).pipe(
-          Command.match({
-            onSuccess: () =>
-              Message.SucceededRemove({ title: `Access removed for ${person.username}` }),
-            onFailure: (error) => Message.FailedRemove({ problem: problemOf(error) }),
-          }),
-        ),
-      );
-    },
-    SucceededRemove: ($, { title }) =>
-      $.evolve({ pending: false, removing: null }).send(ToastProvider, notice("success", title)),
-    FailedRemove: ($, { problem }) => $.evolve({ pending: false, problem }),
-    ClosedDialog: ($) => $.evolve({ editing: null, removing: null, problem: null }),
+        : $.evolve({ removing: membership }),
+    ClosedDialog: ($) => $.evolve({ editing: null, removing: null }),
   },
-  view: (h, { whole, editing, removing, pending, problem }) => {
+  view: (h, { whole, editing, removing }) => {
     const { list, target, meId, can, recipesOnly } = h.props;
     const { gates } = h.queries;
     const person = personIn(h.props);
@@ -382,31 +374,21 @@ const PersonAccessNoDeps = Html.component({
             props: { request: editing, orgId, named: list.roles },
             onEmit: { Closed: () => Message.ClosedDialog() },
           }),
-      ConfirmDialog(h, {
+      RemoveAccessDialog(h, {
         key: "remove",
         props: {
-          open: removing !== null,
-          title: self ? "Remove your access?" : `Remove ${username}?`,
-          description: self
-            ? `You will lose your role on ${removing === null ? "" : names(removing.scope)}.`
-            : `They will lose their role on ${removing === null ? "" : names(removing.scope)}. Their account will remain active, and you can invite them again later.`,
-          confirmLabel: self ? "Leave" : "Remove",
-          pending,
-          problem,
+          target:
+            removing === null
+              ? null
+              : {
+                  membershipId: removing.id,
+                  username,
+                  place: names(removing.scope),
+                  self,
+                },
         },
-        onEmit: {
-          Confirmed: () => Message.ConfirmedRemove(),
-          Closed: () => Message.ClosedDialog(),
-        },
+        onEmit: { Closed: () => Message.ClosedDialog() },
       }),
     );
   },
 });
-
-export const PersonAccess = PersonAccessNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(CheckAccess.layerLive, RemoveMembership.layerLasting).pipe(
-      Layer.provide(AccountOrgNodeClient.layer),
-    ),
-  ),
-);

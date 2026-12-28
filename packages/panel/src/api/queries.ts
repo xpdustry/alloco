@@ -2,7 +2,7 @@ import * as Layer from "effect/Layer";
 import { UiHttpApi } from "effect/ui";
 
 import { AllocoClient } from "./AllocoClient.ts";
-import type { Topic } from "./changes.ts";
+import type { Topic } from "./eventTopics.ts";
 import { follows, followsUnit } from "./follows.ts";
 import { PanelApi } from "./PanelApi.ts";
 

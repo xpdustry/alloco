@@ -12,7 +12,6 @@ import * as Str from "effect/String";
 
 import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
-import type { CaddySync } from "./CaddySync.ts";
 import { CaddyError, type CaddyFailure } from "./DomainErrors.ts";
 import * as Pass from "./GatewayPass.ts";
 
@@ -93,8 +92,6 @@ export const scrub = (detail: string, secrets: ReadonlyArray<string>) =>
 
 export const NO_OVERLAY: OverlayStatus = { state: "none", detail: null };
 
-type Shape = CaddySync["Service"];
-
 export const makeGatewayStatus = Effect.gen(function* () {
   const caddy = yield* Caddy;
 
@@ -169,8 +166,8 @@ export const makeGatewayStatus = Effect.gen(function* () {
     }));
   };
 
-  const forget: Shape["forget"] = Effect.sync(invalidate);
-  const claimRestart: Shape["claimRestart"] = (since) =>
+  const forget = Effect.sync(invalidate);
+  const claimRestart = (since: number) =>
     Effect.sync(() => {
       if (Ref.getUnsafe(state).unreachableSince !== since) return false;
       invalidate();

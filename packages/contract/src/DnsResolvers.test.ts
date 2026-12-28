@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import * as DnsResolvers from "./DnsResolvers.ts";
+import { DnsResolvers } from "./Gateway.ts";
 
 describe("DNS resolvers", () => {
   it("takes any resolver a node admin could mean, and names what is wrong with the rest", () => {

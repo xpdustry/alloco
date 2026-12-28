@@ -1,12 +1,11 @@
 import { Access, type Events, type HistoryVerbs, Ids } from "@alloco/contract";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import * as History from "#store/History.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { WriteSql } from "#store/WriteSql.ts";
 
 const isAccessScope = Schema.is(Access.Scope);
 
@@ -52,22 +51,13 @@ export const fileHistory = Effect.fn("OperationRunner.fileHistory")(function* (
   detailJson: string,
   now: number,
 ) {
-  const sql = yield* WriteSql;
-  const entryId = yield* Ids.make("aud");
   const place = yield* ancestryOf(operation.scope);
-  yield* sql`
-    INSERT INTO history_entry
-      (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json, operation_id)
-    VALUES (${entryId}, ${now}, ${place.org}, ${place.project}, ${place.unit},
-      ${PrincipalLoader.actorKey(actor)}, ${verb}, ${detailJson}, ${operation.id})
-  `;
-  const appended: Events.EventDraft = {
-    type: "history.appended",
-    at: DateTime.makeUnsafe(now),
-    scope: operation.scope,
-    resourceId: entryId,
-    revision: null,
-    data: { entryId },
-  };
-  return appended;
+  return yield* History.append({
+    target: { kind: "scope", scope: operation.scope, ...place },
+    actor: PrincipalLoader.actorKey(actor),
+    verb,
+    detail: detailJson,
+    at: now,
+    operationId: operation.id,
+  });
 });

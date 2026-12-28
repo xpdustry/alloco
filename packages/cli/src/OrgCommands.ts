@@ -7,10 +7,11 @@ import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 
 import * as Calls from "./ApiCalls.ts";
-import * as Client from "./ApiClient.ts";
+import type * as Client from "./ApiClient.ts";
 import * as Args from "./CliArgs.ts";
 import { usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 import { orgApprovedDomains, orgDomainVerification } from "./DomainCommands.ts";
 import * as Parents from "./ResourceParentClient.ts";
 
@@ -20,17 +21,8 @@ const mibText = (mib: number | null) =>
 const budgetText = (budget: Access.Budget) =>
   `${budget.cpuMillis === null ? "unlimited CPU" : `${budget.cpuMillis} mCPU`}, ${mibText(budget.memoryMiB)} memory, ${mibText(budget.diskMiB)} disk`;
 
-const showOrgs = Render.answer(Access.OrganisationList, (list) =>
-  Render.table(
-    ["ORG", "NAME", "BUDGET"],
-    Arr.map(list.organisations, (org) => [org.id, org.name, budgetText(org.budget)]),
-  ),
-);
-
-const allowedText = (ids: ReadonlyArray<Ids.RecipeId> | null) => {
-  if (ids === null) return "all";
-  return ids.length === 0 ? "none" : Arr.join(ids, ", ");
-};
+const allowedText = (ids: ReadonlyArray<Ids.RecipeId> | null) =>
+  ids === null ? "all" : ids.length === 0 ? "none" : Arr.join(ids, ", ");
 
 const policyFields = (policy: Access.RecipePolicy) =>
   [
@@ -38,29 +30,30 @@ const policyFields = (policy: Access.RecipePolicy) =>
     ["allowed recipes", allowedText(policy.allowedRecipeIds)],
   ] as const;
 
-const orgLines = (org: Access.Organisation) =>
-  Render.fields([
-    ["id", org.id],
-    ["name", org.name],
-    ["budget", budgetText(org.budget)],
-    ...policyFields(org.recipePolicy),
+const orgs = Render.presenter({
+  item: Access.Organisation,
+  list: Access.OrganisationList,
+  snapshot: { schema: Access.OrganisationSnapshot, get: (s) => s.organisation },
+  items: (l) => l.organisations,
+  headers: ["ORG", "NAME", "BUDGET"],
+  row: (o) => [o.id, o.name, budgetText(o.budget)],
+  fields: (o) => [
+    ["id", o.id],
+    ["name", o.name],
+    ["budget", budgetText(o.budget)],
+    ...policyFields(o.recipePolicy),
     [
       "ports",
       Arr.join(
-        Arr.map(org.portRanges, (range) => `${range.fromPort}-${range.toPort} (${range.id})`),
+        Arr.map(o.portRanges, (r) => `${r.fromPort}-${r.toPort} (${r.id})`),
         ", ",
       ) || "-",
     ],
-    ["revision", String(org.revision)],
-  ]);
+    ["revision", String(o.revision)],
+  ],
+});
 
-const showOrg = Render.answer(Access.OrganisationSnapshot, (snapshot) =>
-  orgLines(snapshot.organisation),
-);
-const showOrgChanged = Render.answer(Access.Organisation, orgLines);
-const showPolicy = Render.answer(Access.RecipePolicy, (policy) =>
-  Render.fields(policyFields(policy)),
-);
+const showPolicy = Render.fieldsAnswer(Access.RecipePolicy, policyFields);
 
 const budgetFlags = {
   cpuMillis: Args.budgetAxis(
@@ -80,72 +73,68 @@ const budgetFlags = {
   ),
 };
 
-const orgList = Command.make("list", {}, () =>
-  Calls.read((api) => api.access.listOrganisations(), showOrgs),
-).pipe(Command.withDescription("List visible organisations"));
-
-const orgGet = Command.make("get", { org: Args.org }, ({ org }) =>
-  Calls.read((api) => api.access.getOrganisation({ params: { orgId: org } }), showOrg),
-).pipe(Command.withDescription("Show organisation budget, recipe policy, and port ranges"));
-
-const orgCreate = Command.make(
-  "create",
-  { name: Args.name("Organisation name"), ...budgetFlags },
-  ({ name, cpuMillis, memoryMiB, diskMiB }) =>
-    Calls.send((api) =>
-      api.access.createOrganisation({
-        payload: { name, budget: { cpuMillis, memoryMiB, diskMiB } },
-      }),
-    ).pipe(Effect.flatMap(showOrgChanged)),
-).pipe(Command.withDescription("Create an organisation with a resource budget (node.orgs)"));
-
-const orgRevision = (api: Client.V1, org: Ids.OrgId) =>
+const orgRevision = (api: Client.V1, { org }: { readonly org: Ids.OrgId }) =>
   Effect.map(
     api.access.getOrganisation({ params: { orgId: org } }),
-    (read) => read.organisation.revision,
+    (r) => r.organisation.revision,
   );
 
-const orgBudget = Command.make(
-  "budget",
-  { org: Args.org, ...budgetFlags, revision: Args.revision },
-  ({ org, cpuMillis, memoryMiB, diskMiB, revision }) =>
-    Calls.revise(
-      revision,
-      (api) => orgRevision(api, org),
-      (api, based) =>
-        api.access.setBudget({
-          params: { orgId: org },
-          payload: { cpuMillis, memoryMiB, diskMiB, revision: based },
-        }),
-    ).pipe(Effect.flatMap(showOrgChanged)),
-).pipe(Command.withDescription("Update an organisation's resource budget (node.orgs)"));
-
-const orgRename = Command.make(
-  "rename",
-  { org: Args.org, name: Args.newName, revision: Args.revision },
-  ({ org, name, revision }) =>
-    Calls.revise(
-      revision,
-      (api) => orgRevision(api, org),
-      (api, based) =>
-        api.access.updateOrganisation({
-          params: { orgId: org },
-          payload: { name, revision: based },
-        }),
-    ).pipe(Effect.flatMap(showOrgChanged)),
-).pipe(Command.withDescription("Rename an organisation"));
-
-const orgDelete = Command.make("delete", { org: Args.org }, ({ org }) =>
-  Calls.send((api) => api.access.deleteOrganisation({ params: { orgId: org } })).pipe(
-    Effect.andThen(Render.done(`deleted ${org}`, { orgId: org })),
-  ),
-).pipe(
-  Command.withDescription(
-    "Delete an organisation without projects, backup policies, or integrations (node.orgs.delete)",
-  ),
+const orgList = Res.readCmd(
+  "list",
+  "List visible organisations",
+  {},
+  (api) => api.access.listOrganisations(),
+  orgs.list,
 );
 
-/** `--allow` as given: `null` for `all`, no recipes for `none`, else recipe IDs or slugs. */
+const orgGet = Res.readCmd(
+  "get",
+  "Show organisation budget, recipe policy, and port ranges",
+  { org: Args.org },
+  (api, { org }) => api.access.getOrganisation({ params: { orgId: org } }),
+  orgs.snapshot,
+);
+
+const orgCreate = Res.sendCmd(
+  "create",
+  "Create an organisation with a resource budget (node.orgs)",
+  { name: Args.name("Organisation name"), ...budgetFlags },
+  (api, { name, cpuMillis, memoryMiB, diskMiB }) =>
+    api.access.createOrganisation({ payload: { name, budget: { cpuMillis, memoryMiB, diskMiB } } }),
+  orgs.one,
+);
+
+const orgBudget = Res.revisedCmd(
+  "budget",
+  "Update an organisation's resource budget (node.orgs)",
+  { org: Args.org, ...budgetFlags },
+  orgRevision,
+  (api, { org, cpuMillis, memoryMiB, diskMiB }, revision) =>
+    api.access.setBudget({
+      params: { orgId: org },
+      payload: { cpuMillis, memoryMiB, diskMiB, revision },
+    }),
+  orgs.one,
+);
+
+const orgRename = Res.revisedCmd(
+  "rename",
+  "Rename an organisation",
+  { org: Args.org, name: Args.newName },
+  orgRevision,
+  (api, { org, name }, revision) =>
+    api.access.updateOrganisation({ params: { orgId: org }, payload: { name, revision } }),
+  orgs.one,
+);
+
+const orgDelete = Res.deleteCmd(
+  "delete",
+  "Delete an organisation without projects, backup policies, or integrations (node.orgs.delete)",
+  { org: Args.org },
+  (api, { org }) => api.access.deleteOrganisation({ params: { orgId: org } }),
+  ({ org }) => [`deleted ${org}`, { orgId: org }],
+);
+
 const allow = Flag.String("allow").pipe(
   Flag.withMetavar("RECIPE"),
   Flag.withDescription(
@@ -179,10 +168,7 @@ const recipeIdsOf = Effect.fn("Orgs.recipeIdsOf")(function* (
   const bySlug = Arr.every(given, isRecipeId)
     ? new Map<string, Ids.RecipeId>()
     : new Map(
-        Arr.map((yield* api.catalog.listRecipes({ query: {} })).recipes, (recipe) => [
-          recipe.slug,
-          recipe.id,
-        ]),
+        Arr.map((yield* api.catalog.listRecipes({ query: {} })).recipes, (r) => [r.slug, r.id]),
       );
   const ids: Array<Ids.RecipeId> = [];
   for (const one of given) {
@@ -212,7 +198,7 @@ const orgRecipePolicy = Command.make(
           (api) =>
             Effect.map(
               api.access.getOrganisation({ params: { orgId: org } }),
-              (read) => read.organisation.recipePolicy,
+              (r) => r.organisation.recipePolicy,
             ),
           showPolicy,
         )
@@ -233,7 +219,7 @@ const orgRecipePolicy = Command.make(
               },
             });
           }),
-        ).pipe(Effect.flatMap(showOrgChanged)),
+        ).pipe(Effect.flatMap(orgs.one)),
 ).pipe(
   Command.withDescription(
     "Show an organisation's recipe policy, or change what its servers may run (node.orgs)",
@@ -262,8 +248,8 @@ const showUsage = Render.answer(Runtime.OrganisationUsageSnapshot, ({ usage }) =
       `${hold.cpuMillis} mCPU`,
       mibText(hold.memoryMiB),
       Arr.join(
-        Arr.map(hold.users, (user) =>
-          user.kind === "runtime" ? "runtime" : `${user.operationId} step ${user.step}`,
+        Arr.map(hold.users, (u) =>
+          u.kind === "runtime" ? "runtime" : `${u.operationId} step ${u.step}`,
         ),
         ", ",
       ) || Render.orDash(hold.ownerOperationId),
@@ -272,10 +258,12 @@ const showUsage = Render.answer(Runtime.OrganisationUsageSnapshot, ({ usage }) =
   ),
 ]);
 
-const orgUsage = Command.make("usage", { org: Args.org }, ({ org }) =>
-  Calls.read((api) => api.runtime.getOrganisationUsage({ params: { orgId: org } }), showUsage),
-).pipe(
-  Command.withDescription("Show what an organisation holds against its budget, and what is free"),
+const orgUsage = Res.readCmd(
+  "usage",
+  "Show what an organisation holds against its budget, and what is free",
+  { org: Args.org },
+  (api, { org }) => api.runtime.getOrganisationUsage({ params: { orgId: org } }),
+  showUsage,
 );
 
 const PortRangeText = Schema.String.check(Schema.isPattern(/^\d+(?:-\d+)?$/u)).pipe(
@@ -294,65 +282,52 @@ const portRange = (description: string) =>
     Argument.mapEffect(Args.parse(PortRangeText, "<range>")),
   );
 
-const showRange = Render.answer(Access.PortRange, (range) => [
-  `added ${range.fromPort}-${range.toPort} (${range.id})`,
-]);
-
-const rangeAdd = Command.make(
-  "add",
-  { range: portRange("Public ports to add"), org: Args.orgFlag },
-  ({ org, range }) =>
-    Calls.send((api) => api.access.addPortRange({ params: { orgId: org }, payload: range })).pipe(
-      Effect.flatMap(showRange),
+const portRanges = Res.group(
+  "port-range",
+  "Manage the public port ranges an organisation may publish on",
+  [
+    Res.sendCmd(
+      "add",
+      "Let an organisation publish another range of public ports (node.orgs)",
+      { range: portRange("Public ports to add"), org: Args.orgFlag },
+      (api, { org, range }) => api.access.addPortRange({ params: { orgId: org }, payload: range }),
+      Render.answer(Access.PortRange, (r) => [`added ${r.fromPort}-${r.toPort} (${r.id})`]),
     ),
-).pipe(
-  Command.withDescription("Let an organisation publish another range of public ports (node.orgs)"),
+    Res.revisedCmd(
+      "set",
+      "Replace all of an organisation's port ranges; published ports must stay inside them (node.orgs)",
+      {
+        ranges: portRange("Every range the organisation keeps").pipe(Argument.atLeast(0)),
+        org: Args.orgFlag,
+      },
+      orgRevision,
+      (api, { org, ranges }, revision) =>
+        api.access.setPortRanges({ params: { orgId: org }, payload: { ranges, revision } }),
+      orgs.one,
+    ),
+    Res.deleteCmd(
+      "release",
+      "Take a port range back from an organisation (node.orgs)",
+      {
+        range: Args.argument(
+          "range",
+          Ids.PortRangeId,
+          "Port range ID (rng_...), as org get lists it",
+        ),
+      },
+      (api, { range }) =>
+        Effect.flatMap(Parents.orgOf(api, range), (orgId) =>
+          api.access.releasePortRange({ params: { orgId, rangeId: range } }),
+        ),
+      ({ range }) => [`released ${range}`, { rangeId: range }],
+    ),
+  ],
 );
 
-const rangeSet = Command.make(
-  "set",
-  {
-    ranges: portRange("Every range the organisation keeps").pipe(Argument.atLeast(0)),
-    org: Args.orgFlag,
-    revision: Args.revision,
-  },
-  ({ org, ranges, revision }) =>
-    Calls.revise(
-      revision,
-      (api) => orgRevision(api, org),
-      (api, based) =>
-        api.access.setPortRanges({
-          params: { orgId: org },
-          payload: { ranges, revision: based },
-        }),
-    ).pipe(Effect.flatMap(showOrgChanged)),
-).pipe(
-  Command.withDescription(
-    "Replace all of an organisation's port ranges; published ports must stay inside them (node.orgs)",
-  ),
-);
-
-const rangeRelease = Command.make(
-  "release",
-  {
-    range: Args.argument("range", Ids.PortRangeId, "Port range ID (rng_...), as org get lists it"),
-  },
-  ({ range }) =>
-    Calls.send((api) =>
-      Effect.flatMap(Parents.orgOf(api, range), (orgId) =>
-        api.access.releasePortRange({ params: { orgId, rangeId: range } }),
-      ),
-    ).pipe(Effect.andThen(Render.done(`released ${range}`, { rangeId: range }))),
-).pipe(Command.withDescription("Take a port range back from an organisation (node.orgs)"));
-
-const portRanges = Command.make("port-range").pipe(
-  Command.withDescription("Manage the public port ranges an organisation may publish on"),
-  Command.withSubcommands([rangeAdd, rangeSet, rangeRelease]),
-);
-
-export const org = Command.make("org").pipe(
-  Command.withDescription("Manage organisations, budgets, recipe policies, port ranges, and usage"),
-  Command.withSubcommands([
+export const org = Res.group(
+  "org",
+  "Manage organisations, budgets, recipe policies, port ranges, and usage",
+  [
     orgList,
     orgGet,
     orgCreate,
@@ -364,100 +339,80 @@ export const org = Command.make("org").pipe(
     orgDomainVerification,
     orgApprovedDomains,
     orgDelete,
-  ]),
+  ],
 );
 
-const projectRows = (projects: ReadonlyArray<Catalog.Project>) =>
-  Render.table(
-    ["PROJECT", "NAME", "ORG", "SUBNET"],
-    Arr.map(projects, (project) => [
-      project.id,
-      project.name,
-      project.organisationId,
-      project.subnet,
-    ]),
-  );
-
-const showProjects = Render.answer(Catalog.ProjectList, (list) => projectRows(list.projects));
-
-const projectLines = (project: Catalog.Project) =>
-  Render.fields([
-    ["id", project.id],
-    ["name", project.name],
-    ["org", project.organisationId],
-    ["subnet", project.subnet],
-    ["revision", String(project.revision)],
-  ]);
-
-const showProject = Render.answer(Catalog.ProjectSnapshot, (snapshot) =>
-  projectLines(snapshot.project),
-);
-const showProjectChanged = Render.answer(Catalog.Project, projectLines);
+const projects = Render.presenter({
+  item: Catalog.Project,
+  list: Catalog.ProjectList,
+  snapshot: { schema: Catalog.ProjectSnapshot, get: (s) => s.project },
+  items: (l) => l.projects,
+  headers: ["PROJECT", "NAME", "ORG", "SUBNET"],
+  row: (p) => [p.id, p.name, p.organisationId, p.subnet],
+  fields: (p) => [
+    ["id", p.id],
+    ["name", p.name],
+    ["org", p.organisationId],
+    ["subnet", p.subnet],
+    ["revision", String(p.revision)],
+  ],
+});
 
 const allProjects = Effect.fn("Orgs.allProjects")(function* (api: Client.V1) {
-  const orgs = yield* api.access.listOrganisations();
+  const listed = yield* api.access.listOrganisations();
   const lists = yield* Effect.forEach(
-    orgs.organisations,
+    listed.organisations,
     (one) => api.catalog.listProjects({ params: { orgId: one.id } }),
     { concurrency: 4 },
   );
-  const list: typeof Catalog.ProjectList.Type = {
-    cursor: orgs.cursor,
-    projects: Arr.flatMap(lists, (listed) => listed.projects),
-  };
-  return list;
+  return { cursor: listed.cursor, projects: Arr.flatMap(lists, (l) => l.projects) };
 });
 
-const projectList = Command.make("list", { org: Args.orgFlag.pipe(Flag.optional) }, ({ org }) =>
-  Calls.read(
-    (api) =>
+export const project = Res.group("project", "Manage projects and their private networks", [
+  Res.readCmd(
+    "list",
+    "List projects in an organisation or across all visible ones",
+    { org: Args.orgFlag.pipe(Flag.optional) },
+    (api, { org }) =>
       Option.match(org, {
         onNone: () => allProjects(api),
         onSome: (orgId) => api.catalog.listProjects({ params: { orgId } }),
       }),
-    showProjects,
+    projects.list,
   ),
-).pipe(Command.withDescription("List projects in an organisation or across all visible ones"));
-
-const projectGet = Command.make("get", { project: Args.project }, ({ project }) =>
-  Calls.read((api) => api.catalog.getProject({ params: { projectId: project } }), showProject),
-).pipe(Command.withDescription("Show project details"));
-
-const projectCreate = Command.make(
-  "create",
-  { org: Args.orgFlag, name: Args.name("Project name") },
-  ({ org, name }) =>
-    Calls.send((api) =>
+  Res.readCmd(
+    "get",
+    "Show project details",
+    { project: Args.project },
+    (api, { project }) => api.catalog.getProject({ params: { projectId: project } }),
+    projects.snapshot,
+  ),
+  Res.sendCmd(
+    "create",
+    "Create a project with its own private network",
+    { org: Args.orgFlag, name: Args.name("Project name") },
+    (api, { org, name }) =>
       api.catalog.createProject({ params: { orgId: org }, payload: { name } }),
-    ).pipe(Effect.flatMap(showProjectChanged)),
-).pipe(Command.withDescription("Create a project with its own private network"));
-
-const projectRename = Command.make(
-  "rename",
-  { project: Args.project, name: Args.newName, revision: Args.revision },
-  ({ project, name, revision }) =>
-    Calls.revise(
-      revision,
-      (api) =>
-        Effect.map(
-          api.catalog.getProject({ params: { projectId: project } }),
-          (read) => read.project.revision,
-        ),
-      (api, based) =>
-        api.catalog.updateProject({
-          params: { projectId: project },
-          payload: { name, revision: based },
-        }),
-    ).pipe(Effect.flatMap(showProjectChanged)),
-).pipe(Command.withDescription("Rename a project"));
-
-const projectDelete = Command.make("delete", { project: Args.project }, ({ project }) =>
-  Calls.send((api) => api.catalog.deleteProject({ params: { projectId: project } })).pipe(
-    Effect.andThen(Render.done(`deleted ${project}`, { projectId: project })),
+    projects.one,
   ),
-).pipe(Command.withDescription("Delete an empty project"));
-
-export const project = Command.make("project").pipe(
-  Command.withDescription("Manage projects and their private networks"),
-  Command.withSubcommands([projectList, projectGet, projectCreate, projectRename, projectDelete]),
-);
+  Res.revisedCmd(
+    "rename",
+    "Rename a project",
+    { project: Args.project, name: Args.newName },
+    (api, { project }) =>
+      Effect.map(
+        api.catalog.getProject({ params: { projectId: project } }),
+        (r) => r.project.revision,
+      ),
+    (api, { project, name }, revision) =>
+      api.catalog.updateProject({ params: { projectId: project }, payload: { name, revision } }),
+    projects.one,
+  ),
+  Res.deleteCmd(
+    "delete",
+    "Delete an empty project",
+    { project: Args.project },
+    (api, { project }) => api.catalog.deleteProject({ params: { projectId: project } }),
+    ({ project }) => [`deleted ${project}`, { projectId: project }],
+  ),
+]);

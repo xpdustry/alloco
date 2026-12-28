@@ -3,7 +3,7 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-import { rebased } from "../account/shared/accessRoles.ts";
+import { rebased } from "../access/accessRoles.ts";
 
 type Permission = Permissions.PermissionId;
 

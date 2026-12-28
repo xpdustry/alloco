@@ -1,14 +1,18 @@
 import { System } from "@alloco/contract";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-import { UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { ToastProvider } from "effect/ui/kit";
 
-import { PlainButton } from "../ui/Button.ts";
+import { Button, PlainButton } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
+import { CopyText } from "../ui/CopyValue.ts";
 import { Folding } from "../ui/Fold.ts";
+import { Icon } from "../ui/Icons.ts";
+import { notice } from "../ui/notices.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
-import { CopyLogLine } from "./CopyLogLine.ts";
 import {
   annotationsOf,
   clockTime,
@@ -25,6 +29,41 @@ import {
 } from "./nodeLogLines.ts";
 
 type Entry = System.SystemLogEntry;
+
+const CopyLogLineMessage = UiSchema.TaggedEnum({
+  ClickedCopy: {},
+  SettledCopy: { copied: Schema.Boolean },
+});
+
+const CopyLogLine = Html.component({
+  name: "CopyLogLine",
+  props: Schema.Struct({ text: Schema.String }),
+  model: Schema.Struct({}),
+  message: CopyLogLineMessage,
+}).make({
+  init: () => ({}),
+  update: {
+    ClickedCopy: ($) =>
+      $.run(
+        CopyText.make({ text: Redacted.make($.props.text) }).pipe(
+          Command.map((copied) => CopyLogLineMessage.SettledCopy({ copied })),
+        ),
+      ),
+    SettledCopy: ($, { copied }) =>
+      $.send(
+        ToastProvider,
+        copied ? notice("success", "JSON copied") : notice("danger", "Could not copy to clipboard"),
+      ),
+  },
+  view: (h) =>
+    Button(h, {
+      variant: "ghost",
+      size: "sm",
+      className: "text-xs",
+      onPress: CopyLogLineMessage.ClickedCopy(),
+      children: [Icon(h, "copy"), "Copy JSON"],
+    }),
+});
 
 const NodeLogLineMessage = UiSchema.TaggedEnum({ Toggled: { open: Schema.Boolean } });
 const Message = NodeLogLineMessage;

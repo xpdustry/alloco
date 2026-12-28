@@ -1,20 +1,19 @@
-import { Api, Backups as Wire, type Ids } from "@alloco/contract";
+import { Api, Backups as Wire } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import * as Stream from "effect/Stream";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { BackupPolicies } from "#backups/BackupPolicies.ts";
-import { Backups } from "#backups/BackupService.ts";
+import * as BackupPolicies from "#backups/BackupPolicies.ts";
+import { Backups } from "#backups/Backups.ts";
 import { Conflict, Invalid } from "#store/StoreErrors.ts";
 
 import * as EngineGate from "./EngineGate.ts";
-import { asCaller, call, snapshot } from "./HandlerContext.ts";
+import * as HandlerContext from "./HandlerContext.ts";
+import { accepted, asCaller } from "./HandlerContext.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 import { extractResourceReferences } from "./RequestResourceReferences.ts";
-
-const accepted = (operationId: Ids.OperationId): Wire.OperationAccepted => ({ operationId });
 
 const declaredOf = (content: number | undefined, upload: number | undefined) =>
   content !== undefined && upload !== undefined && content !== upload
@@ -40,14 +39,14 @@ export const layer = HttpApiBuilder.group(
   Api,
   "backups",
   Effect.fn("Backups.handlers")(function* (handlers) {
-    const policies = yield* BackupPolicies;
     const backups = yield* Backups;
     const engine = yield* EngineGate.make;
+    const { call, snapshot } = yield* HandlerContext.make;
     const authorizer = yield* Authorizer;
 
     return handlers
       .handle("listBackupPolicies", ({ params }) =>
-        snapshot("policies", policies.list, params.orgId),
+        snapshot("policies", BackupPolicies.list, params.orgId),
       )
       .handle("createBackupPolicy", ({ params, payload }) =>
         call((principal) =>
@@ -56,7 +55,7 @@ export const layer = HttpApiBuilder.group(
               { id: params.orgId },
               ...extractResourceReferences("backups.createBackupPolicy", { body: payload }),
             ]),
-            policies.create(principal, params.orgId, payload),
+            BackupPolicies.create(principal, params.orgId, payload),
           ),
         ),
       )
@@ -67,7 +66,7 @@ export const layer = HttpApiBuilder.group(
               { id: params.policyId },
               ...extractResourceReferences("backups.updateBackupPolicy", { body: payload }),
             ]),
-            policies.update(principal, params.policyId, payload),
+            BackupPolicies.update(principal, params.policyId, payload),
           ),
         ).pipe(concealed(params.policyId)),
       )
@@ -78,7 +77,7 @@ export const layer = HttpApiBuilder.group(
               { id: params.policyId },
               ...extractResourceReferences("backups.deleteBackupPolicy", { query }),
             ]),
-            policies.delete(principal, params.policyId, query.replacement ?? null),
+            BackupPolicies.delete(principal, params.policyId, query.replacement ?? null),
           ).pipe(Effect.asVoid),
         ).pipe(concealed(params.policyId)),
       )
@@ -87,9 +86,7 @@ export const layer = HttpApiBuilder.group(
         snapshot("backup", backups.get, params.backupId).pipe(concealed(params.backupId)),
       )
       .handle("deleteBackup", ({ params }) =>
-        asCaller((principal) =>
-          problems(backups.delete(principal, params.backupId)).pipe(concealed(params.backupId)),
-        ),
+        call(backups.delete, params.backupId).pipe(concealed(params.backupId)),
       )
       .handle("backUpVolume", ({ params, query }) =>
         asCaller((principal) =>

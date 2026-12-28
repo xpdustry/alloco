@@ -1,19 +1,19 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Command, Component, Subscription, UiSchema } from "effect/ui";
+import { Command, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { Pills, ValueRow } from "../ui/FormRows.ts";
 import { PANEL_THEMES, PanelTheme, PanelThemes, PickTheme } from "../ui/panelTheme.ts";
-import { TitledGroup } from "./shared/TitledGroup.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 
 const AppearanceMessage = UiSchema.TaggedEnum({
   LearnedTheme: { theme: PanelTheme },
   PickedTheme: { value: Schema.String },
 });
 
-const AppearanceSectionNoDeps = Html.component({
+export const AppearanceSection = Html.component({
   name: "AppearanceSection",
   model: Schema.Struct({ theme: PanelTheme }),
   message: AppearanceMessage,
@@ -62,5 +62,3 @@ const AppearanceSectionNoDeps = Html.component({
       ],
     }),
 });
-
-export const AppearanceSection = AppearanceSectionNoDeps.pipe(Component.provide(PickTheme.layer));

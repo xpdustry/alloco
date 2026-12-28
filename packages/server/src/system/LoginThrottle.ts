@@ -15,28 +15,6 @@ import * as Str from "effect/String";
 
 import { LoginThrottled } from "./SystemErrors.ts";
 
-interface Shape {
-  /** Fails with `LoginThrottled` while any window covering `ip` and `username` is full. */
-  readonly check: (ip: string, username: string) => Effect.Effect<void, LoginThrottled>;
-  readonly failed: (ip: string, username: string) => Effect.Effect<void>;
-  /** Clears only the `(ip, username)` pair window after a successful sign-in. */
-  readonly succeeded: (ip: string, username: string) => Effect.Effect<void>;
-  /**
-   * Reserves capacity across all three windows before `attempt` runs so concurrent callers cannot
-   * bypass limits while hashing, then releases atomically with success or failure updates.
-   */
-  readonly guard: <A, E, R>(
-    ip: string,
-    username: string,
-    attempt: Effect.Effect<A, E, R>,
-    isCredentialFailure: (error: E) => boolean,
-  ) => Effect.Effect<A, E | LoginThrottled, R>;
-}
-
-export class LoginThrottle extends Context.Service<LoginThrottle, Shape>()(
-  "alloco/system/LoginThrottle",
-) {}
-
 export interface Limit {
   readonly attempts: number;
   readonly windowMs: number;
@@ -127,7 +105,7 @@ const make = (options: Options = {}) => {
       username.retryAfterMs(key.username, now),
     );
 
-  const check: Shape["check"] = (address, name) =>
+  const check = (address: string, name: string) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) => {
       const waitMs = waitFor(keysOf(address, name), now);
       return waitMs <= 0
@@ -135,7 +113,7 @@ const make = (options: Options = {}) => {
         : Effect.fail(LoginThrottled.make({ retryAfterSeconds: Math.ceil(waitMs / 1000) }));
     });
 
-  const failed: Shape["failed"] = (address, name) =>
+  const failed = (address: string, name: string) =>
     Effect.map(Clock.currentTimeMillis, (now) => {
       const key = keysOf(address, name);
       pair.fail(key.pair, now);
@@ -143,10 +121,15 @@ const make = (options: Options = {}) => {
       username.fail(key.username, now);
     });
 
-  const succeeded: Shape["succeeded"] = (address, name) =>
+  const succeeded = (address: string, name: string) =>
     Effect.sync(() => pair.clear(keysOf(address, name).pair));
 
-  const guard: Shape["guard"] = (address, name, attempt, isCredentialFailure) =>
+  const guard = <A, E, R>(
+    address: string,
+    name: string,
+    attempt: Effect.Effect<A, E, R>,
+    isCredentialFailure: (error: E) => boolean,
+  ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -180,8 +163,12 @@ const make = (options: Options = {}) => {
       }),
     );
 
-  return LoginThrottle.of({ check, failed, succeeded, guard });
+  return { check, failed, succeeded, guard };
 };
+
+export class LoginThrottle extends Context.Service<LoginThrottle, ReturnType<typeof make>>()(
+  "alloco/system/LoginThrottle",
+) {}
 
 export const layer = (options?: Options) =>
   Layer.effect(

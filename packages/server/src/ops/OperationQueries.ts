@@ -1,16 +1,13 @@
 import { Access, Events, Ids, OperationSteps, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { type SqlError, type Statement } from "effect/sql";
 
-import type { Forbidden } from "#access/AccessErrors.ts";
-import { Authorizer, type ReadFailure, type Seen, type Viewer } from "#access/Authorizer.ts";
+import { Authorizer, type Viewer } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -19,7 +16,7 @@ import { NotFound } from "#store/StoreErrors.ts";
 import * as Journal from "./Journal.ts";
 import * as Lifecycle from "./OperationLifecycle.ts";
 
-interface ListFilter {
+export interface ListFilter {
   readonly scope?: Runtime.Place | undefined;
   readonly state?: Events.OperationState | undefined;
   readonly before?: Ids.OperationId | undefined;
@@ -30,34 +27,6 @@ export interface Page<A, Id> {
   readonly items: ReadonlyArray<A>;
   readonly nextBefore: Id | null;
 }
-
-type OneFailure = ReadFailure<Forbidden | NotFound>;
-
-interface Shape {
-  /** Lists operations visible to the caller under `filter.scope` (or across the node if omitted), newest first. */
-  readonly list: (
-    principal: PrincipalLoader.Principal,
-    filter: ListFilter,
-  ) => Effect.Effect<Seen<Page<Runtime.Operation, Ids.OperationId>>, ReadFailure>;
-  /** Returns one operation if the caller started it or can read its scope; otherwise fails with `NotFound`. */
-  readonly get: (
-    principal: PrincipalLoader.Principal,
-    operation: Ids.OperationId,
-  ) => Effect.Effect<Seen<Runtime.Operation>, OneFailure>;
-  /**
-   * Returns worker step output after cursor `after` (`<step>:<attempt>`) to whoever reads the logs
-   * of the operation's scope: having started it is not enough.
-   */
-  readonly log: (
-    principal: PrincipalLoader.Principal,
-    operation: Ids.OperationId,
-    after: Runtime.OperationOutputCursor | undefined,
-  ) => Effect.Effect<Seen<Omit<Runtime.OperationLog, "cursor">>, OneFailure>;
-}
-
-export class OperationQueries extends Context.Service<OperationQueries, Shape>()(
-  "alloco/ops/OperationQueries",
-) {}
 
 const isTenantScope = Schema.is(Access.TenantScope);
 
@@ -452,28 +421,27 @@ const deletedItsServer = (operation: Journal.OperationRecord) => {
     : Effect.succeed(false);
 };
 
-const make = Effect.gen(function* () {
-  const authorizer = yield* Authorizer;
+const visibleOperation = Effect.fn("OperationQueries.visibleOperation")(function* (
+  viewer: Viewer,
+  id: Ids.OperationId,
+) {
+  const operation = yield* readOperation(id);
+  // Whoever started an operation follows how it goes, and no more: deleting a server, or the
+  // work on a volume several servers share, is filed on the project, which someone holding only
+  // those servers cannot read. Only while they still hold something there: a member removed, or
+  // a token narrowed away, has nothing left to follow.
+  const own =
+    operation.actor === PrincipalLoader.actorKey(viewer.actor) &&
+    ((yield* stillHolds(viewer, operation.scope)) || (yield* deletedItsServer(operation)));
+  if (!own && !(yield* readsOperationsOn(viewer, operation.scope))) {
+    return yield* NotFound.make({ resource: id });
+  }
+  return operation;
+});
 
-  const visibleOperation = Effect.fn("OperationQueries.visibleOperation")(function* (
-    viewer: Viewer,
-    id: Ids.OperationId,
-  ) {
-    const operation = yield* readOperation(id);
-    // Whoever started an operation follows how it goes, and no more: deleting a server, or the
-    // work on a volume several servers share, is filed on the project, which someone holding only
-    // those servers cannot read. Only while they still hold something there: a member removed, or
-    // a token narrowed away, has nothing left to follow.
-    const own =
-      operation.actor === PrincipalLoader.actorKey(viewer.actor) &&
-      ((yield* stillHolds(viewer, operation.scope)) || (yield* deletedItsServer(operation)));
-    if (!own && !(yield* readsOperationsOn(viewer, operation.scope))) {
-      return yield* NotFound.make({ resource: id });
-    }
-    return operation;
-  });
-
-  const list: Shape["list"] = (principal, filter) =>
+/** Lists operations visible to the caller under `filter.scope` (or across the node if omitted), newest first. */
+export const list = (principal: PrincipalLoader.Principal, filter: ListFilter) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const page = yield* scopedPage(viewer, filter.scope, listPage(filter), filter.limit);
@@ -485,17 +453,30 @@ const make = Effect.gen(function* () {
         );
         return { items, nextBefore: page.nextBefore };
       }).pipe(Effect.catchTags({ NotFound: Effect.die })),
-    );
+    ),
+  );
 
-  const get: Shape["get"] = (principal, id) =>
+/** Returns one operation if the caller started it or can read its scope; otherwise fails with `NotFound`. */
+export const get = (principal: PrincipalLoader.Principal, id: Ids.OperationId) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const operation = yield* visibleOperation(viewer, id);
         return { ...(yield* describe(viewer, operation)), machine: yield* machineOf(operation) };
       }),
-    );
+    ),
+  );
 
-  const log: Shape["log"] = (principal, id, after) =>
+/**
+ * Returns worker step output after cursor `after` (`<step>:<attempt>`) to whoever reads the logs
+ * of the operation's scope: having started it is not enough.
+ */
+export const log = (
+  principal: PrincipalLoader.Principal,
+  id: Ids.OperationId,
+  after: Runtime.OperationOutputCursor | undefined,
+) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const operation = yield* visibleOperation(viewer, id);
@@ -513,9 +494,5 @@ const make = Effect.gen(function* () {
           outputCursor: outputCursorOf(outputs),
         };
       }),
-    );
-
-  return OperationQueries.of({ list, get, log });
-});
-
-export const layer = Layer.effect(OperationQueries, make);
+    ),
+  );

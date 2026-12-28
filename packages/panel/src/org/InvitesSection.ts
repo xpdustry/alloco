@@ -1,50 +1,50 @@
 import { Access, Ids, PermissionScopes } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { ClearInvites, RemoveInvite, WithdrawInvite } from "../account/shared/accessCommands.ts";
-import { type Gate, gateOf } from "../account/shared/accessGates.ts";
-import { homeScope, homeTargets, NODE_HOME, roleNameOf } from "../account/shared/accessRoles.ts";
-import {
-  AccessHome,
-  AccountOrgNodeClient,
-  ListInvites,
-  ListPeople,
-  ListRoles,
-} from "../account/shared/accountOrgNodeApi.ts";
-import { inviteScopesOf } from "../account/shared/inviteDetails.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
+import { ClearInvites, RemoveInvite, WithdrawInvite } from "../access/accessCommands.ts";
+import { homeScope, homeTargets, NODE_HOME, roleNameOf } from "../access/accessRoles.ts";
+import { AccessHome, ListInvites, ListPeople, ListRoles } from "../access/accountOrgNodeApi.ts";
+import { inviteScopesOf } from "../access/inviteDetails.ts";
+import { type Gate, gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { Disclosure } from "../ui/Disclosure.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { isPast, nowStream, RelativeTime } from "../ui/RelativeTime.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { roleListCheck } from "./assignableRoles.ts";
 import { InviteHeadline, InviteScopeList } from "./InviteScopes.ts";
 import { type ScopeChoices, scopeChoicesOf, scopePhrase, unitArgsIn } from "./scopeChoices.ts";
 
+const { definition: WithdrawInviteDialog } = makeConfirmAction({
+  name: "WithdrawInviteDialog",
+  target: Schema.Struct({ inviteId: Ids.InviteId, description: Schema.String }),
+  describe: ({ description }) => ({
+    title: "Revoke invite?",
+    description,
+    confirmLabel: "Revoke link",
+  }),
+  run: ({ inviteId }) => WithdrawInvite.make({ params: { inviteId } }),
+  done: "Invite revoked",
+});
+
 const InvitesMessage = UiSchema.TaggedEnum({
   Ticked: { now: Schema.DateTimeUtc },
   ClickedWithdraw: { invite: Access.Invite },
-  ConfirmedWithdraw: {},
-  SucceededWithdraw: {},
-  FailedWithdraw: { problem: Problem },
   ClosedDialog: {},
-  ClickedRetry: {},
   ToggledFinished: { open: Schema.Boolean },
   ClickedRemove: { inviteId: Ids.InviteId },
   SettledRemove: { inviteId: Ids.InviteId, problem: Schema.NullOr(Problem) },
@@ -195,14 +195,12 @@ const InviteRow = (h: Html.H<Message>, options: RowOptions) => {
     );
 };
 
-const InvitesSectionNoDeps = Html.component({
+export const InvitesSection = Html.component({
   name: "InvitesSection",
   props: Schema.Struct({ home: AccessHome, scope: Schema.NullOr(Access.Scope) }),
   model: Schema.Struct({
     now: Schema.NullOr(Schema.DateTimeUtc),
     withdrawing: Schema.NullOr(Access.Invite),
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
     finishedOpen: Schema.Boolean,
     removing: Schema.Array(Ids.InviteId),
     clearing: Schema.Boolean,
@@ -263,36 +261,14 @@ const InvitesSectionNoDeps = Html.component({
   init: () => ({
     now: null,
     withdrawing: null,
-    pending: false,
-    problem: null,
     finishedOpen: false,
     removing: [],
     clearing: false,
   }),
   update: {
     Ticked: ($, { now }) => $.evolve({ now }),
-    ClickedWithdraw: ($, { invite }) => $.evolve({ withdrawing: invite, problem: null }),
-    ConfirmedWithdraw: ($) => {
-      const { withdrawing, pending } = $.model;
-      return withdrawing === null || pending
-        ? $.model
-        : $.evolve({ pending: true, problem: null }).run(
-            WithdrawInvite.make({ params: { inviteId: withdrawing.id } }).pipe(
-              Command.match({
-                onSuccess: () => Message.SucceededWithdraw(),
-                onFailure: (error) => Message.FailedWithdraw({ problem: problemOf(error) }),
-              }),
-            ),
-          );
-    },
-    SucceededWithdraw: ($) =>
-      $.evolve({ pending: false, withdrawing: null }).send(
-        ToastProvider,
-        notice("success", "Invite revoked", "Its link no longer works."),
-      ),
-    FailedWithdraw: ($, { problem }) => $.evolve({ pending: false, problem }),
-    ClosedDialog: ($) => $.evolve({ withdrawing: null, problem: null }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+    ClickedWithdraw: ($, { invite }) => $.evolve({ withdrawing: invite }),
+    ClosedDialog: ($) => $.evolve({ withdrawing: null }),
     ToggledFinished: ($, { open }) => $.evolve({ finishedOpen: open }),
     ClickedRemove: ($, { inviteId }) =>
       $.model.clearing || $.model.removing.includes(inviteId)
@@ -343,7 +319,7 @@ const InvitesSectionNoDeps = Html.component({
       ),
   },
   subscriptions: () => [nowStream((now) => Message.Ticked({ now }))],
-  view: (h, { now, withdrawing, pending, problem, finishedOpen, removing, clearing }) => {
+  view: (h, { now, withdrawing, finishedOpen, removing, clearing }) => {
     const { queries, props } = h;
     const { home, scope } = props;
     const listed = retainedQueryValue(queries.invites);
@@ -414,7 +390,6 @@ const InvitesSectionNoDeps = Html.component({
               result: queries.invites,
               what: "invite links",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: () => [
                 open.length === 0
                   ? null
@@ -454,43 +429,23 @@ const InvitesSectionNoDeps = Html.component({
               ],
             }),
           }),
-      ConfirmDialog(h, {
+      WithdrawInviteDialog(h, {
         key: "withdraw",
         props: {
-          open: withdrawing !== null,
-          title: "Revoke invite?",
-          description:
+          target:
             withdrawing === null
-              ? ""
-              : `Its link gives ${roleNameOf(roles, withdrawing.roleId)} access to ${inviteScopesOf(
-                  withdrawing,
-                )
-                  .map((each) => scopePhrase(each, choices))
-                  .join(", ")}. Nobody can use it after this.`,
-          confirmLabel: "Revoke link",
-          pending,
-          problem,
+              ? null
+              : {
+                  inviteId: withdrawing.id,
+                  description: `Its link gives ${roleNameOf(roles, withdrawing.roleId)} access to ${inviteScopesOf(
+                    withdrawing,
+                  )
+                    .map((each) => scopePhrase(each, choices))
+                    .join(", ")}. Nobody can use it after this.`,
+                },
         },
-        onEmit: {
-          Confirmed: () => Message.ConfirmedWithdraw(),
-          Closed: () => Message.ClosedDialog(),
-        },
+        onEmit: { Closed: () => Message.ClosedDialog() },
       }),
     );
   },
 });
-
-export const InvitesSection = InvitesSectionNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(
-      ListInvites.layer,
-      ListRoles.layer,
-      ListMemberships.layerLive,
-      ListPeople.layer,
-      CheckAccess.layerLive,
-      WithdrawInvite.layerLasting,
-      RemoveInvite.layerLasting,
-      ClearInvites.layerLasting,
-    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
-  ),
-);

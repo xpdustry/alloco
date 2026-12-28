@@ -1,12 +1,11 @@
 import { Access } from "@alloco/contract";
 import * as Equal from "effect/Equal";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { RetryReads } from "../api/refetch.ts";
+import { ListSessions } from "../access/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { SignOut } from "../api/session.ts";
 import { StatusDot } from "../ui/Badge.ts";
@@ -15,18 +14,16 @@ import { CopyValue } from "../ui/CopyValue.ts";
 import { Icon } from "../ui/Icons.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { RevokeSession } from "./accountCommands.ts";
-import { AccountOrgNodeClient, ListSessions } from "./shared/accountOrgNodeApi.ts";
-import { ReadState } from "./shared/ReadState.ts";
-import { type Device, parseUserAgent } from "./shared/sessionDevice.ts";
-import { TitledGroup } from "./shared/TitledGroup.ts";
+import { type Device, parseUserAgent } from "./sessionDevice.ts";
 
 const ActiveSessionsMessage = UiSchema.TaggedEnum({
   ClickedSignOut: { session: Access.Session },
   SucceededSignOut: { session: Access.Session },
   FailedSignOut: { session: Access.Session, problem: Problem },
-  ClickedRetry: {},
 });
 const Message = ActiveSessionsMessage;
 type Message = typeof Message.Type;
@@ -102,7 +99,7 @@ const SessionRow = (h: Html.H<Message>, session: Access.Session, leaving: boolea
     );
 };
 
-export const ActiveSessionsSectionNoDeps = Html.component({
+export const ActiveSessionsSection = Html.component({
   name: "ActiveSessionsSection",
   model: Schema.Struct({ leaving: Schema.Array(Access.Session.fields.id) }),
   message: Message,
@@ -137,7 +134,6 @@ export const ActiveSessionsSectionNoDeps = Html.component({
         ToastProvider,
         failureNotice("Could not sign out the session", problem),
       ),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, { leaving }) => {
     const count = retainedQueryValue(h.queries.sessions)?.sessions.length;
@@ -150,7 +146,6 @@ export const ActiveSessionsSectionNoDeps = Html.component({
         result: h.queries.sessions,
         what: "your sessions",
         className: "p-4",
-        onRetry: Message.ClickedRetry(),
         children: ({ sessions }) => [
           h.ul
             .class("divide-y")
@@ -164,11 +159,3 @@ export const ActiveSessionsSectionNoDeps = Html.component({
     });
   },
 });
-
-export const ActiveSessionsSection = ActiveSessionsSectionNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(ListSessions.layer, RevokeSession.layerLasting).pipe(
-      Layer.provide(AccountOrgNodeClient.layer),
-    ),
-  ),
-);

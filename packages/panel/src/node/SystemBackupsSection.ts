@@ -5,19 +5,17 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { ListSystemBackups } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { ListSystemBackups } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { formatExact, RelativeTime } from "../ui/RelativeTime.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
 import {
@@ -28,9 +26,22 @@ import {
   SortedTable,
   sortedRows,
 } from "../ui/SortedTable.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { CreateSystemBackup, DeleteSystemBackup } from "./nodeCommands.ts";
 
 type Backup = System.SystemBackup;
+
+const { definition: DeleteSystemBackupDialog } = makeConfirmAction({
+  name: "DeleteSystemBackupDialog",
+  target: System.SystemBackup,
+  describe: (deleting) => ({
+    title: "Delete database backup?",
+    description: `The alloco.db backup from ${formatExact(deleting.createdAt)} (${Bytes.format(deleting.sizeBytes)}) will be permanently deleted from this node. Off-site copies stay in the bucket.`,
+    confirmLabel: "Delete backup",
+  }),
+  run: ({ id }) => DeleteSystemBackup.make({ params: { backupId: id } }),
+  done: "Backup deleted",
+});
 
 const SystemBackupsMessage = UiSchema.TaggedEnum({
   ClickedCreate: {},
@@ -38,11 +49,7 @@ const SystemBackupsMessage = UiSchema.TaggedEnum({
   FailedCreate: { problem: Problem },
   ClickedSort: { by: Schema.String },
   ClickedDelete: { backup: System.SystemBackup },
-  ConfirmedDelete: {},
-  SucceededDelete: {},
-  FailedDelete: { problem: Problem },
   ClosedDialog: {},
-  ClickedRetry: {},
 });
 const Message = SystemBackupsMessage;
 type Message = typeof Message.Type;
@@ -82,9 +89,6 @@ export const SystemBackupsSection = Html.component({
     sort: Sort,
     creating: Schema.Boolean,
     deleting: Schema.NullOr(System.SystemBackup),
-    confirming: Schema.Boolean,
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
   }),
   message: Message,
   queries: {
@@ -96,9 +100,6 @@ export const SystemBackupsSection = Html.component({
     sort: null,
     creating: false,
     deleting: null,
-    confirming: false,
-    pending: false,
-    problem: null,
   }),
   update: {
     ClickedCreate: ($) =>
@@ -120,31 +121,10 @@ export const SystemBackupsSection = Html.component({
         failureNotice("Could not create the backup", problem),
       ),
     ClickedSort: ($, { by }) => $.evolve({ sort: (sort) => nextSort(sort, by) }),
-    ClickedDelete: ($, { backup }) =>
-      $.evolve({ deleting: backup, confirming: true, problem: null }),
-    ConfirmedDelete: ($) => {
-      const { deleting, pending } = $.model;
-      return deleting === null || pending
-        ? $.model
-        : $.evolve({ pending: true, problem: null }).run(
-            DeleteSystemBackup.make({ params: { backupId: deleting.id } }).pipe(
-              Command.match({
-                onSuccess: () => Message.SucceededDelete(),
-                onFailure: (error) => Message.FailedDelete({ problem: problemOf(error) }),
-              }),
-            ),
-          );
-    },
-    SucceededDelete: ($) =>
-      $.evolve({ pending: false, confirming: false }).send(
-        ToastProvider,
-        notice("success", "Backup deleted"),
-      ),
-    FailedDelete: ($, { problem }) => $.evolve({ pending: false, problem }),
-    ClosedDialog: ($) => $.evolve({ confirming: false, problem: null }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+    ClickedDelete: ($, { backup }) => $.evolve({ deleting: backup }),
+    ClosedDialog: ($) => $.evolve({ deleting: null }),
   },
-  view: (h, { sort, creating, deleting, confirming, pending, problem }) => {
+  view: (h, { sort, creating, deleting }) => {
     const { backups, gates } = h.queries;
     const remove = gateOf(gates, DELETE);
     return h.div.class("contents").children(
@@ -169,7 +149,6 @@ export const SystemBackupsSection = Html.component({
           result: backups,
           what: "the database backups",
           className: "p-4",
-          onRetry: Message.ClickedRetry(),
           children: ({ backups: list }) => [
             list.length === 0
               ? EmptyState(h, { icon: "database", title: "No database backups yet" })
@@ -224,23 +203,10 @@ export const SystemBackupsSection = Html.component({
           ],
         }),
       }),
-      ConfirmDialog(h, {
+      DeleteSystemBackupDialog(h, {
         key: "delete",
-        props: {
-          open: confirming,
-          title: "Delete database backup?",
-          description:
-            deleting === null
-              ? ""
-              : `The alloco.db backup from ${formatExact(deleting.createdAt)} (${Bytes.format(deleting.sizeBytes)}) will be permanently deleted from this node. Off-site copies stay in the bucket.`,
-          confirmLabel: "Delete backup",
-          pending,
-          problem,
-        },
-        onEmit: {
-          Confirmed: () => Message.ConfirmedDelete(),
-          Closed: () => Message.ClosedDialog(),
-        },
+        props: { target: deleting },
+        onEmit: { Closed: () => Message.ClosedDialog() },
       }),
     );
   },

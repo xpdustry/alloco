@@ -1,6 +1,6 @@
 import { Bytes, type Ids, Media } from "@alloco/contract";
 
-import type { Gate } from "../account/shared/accessGates.ts";
+import type { Gate } from "../api/accessGates.ts";
 import type { MenuEntry } from "../ui/Menu.ts";
 import type { FileProblem } from "./fileProblem.ts";
 import { type FileRead, WriteFile } from "./filesApi.ts";

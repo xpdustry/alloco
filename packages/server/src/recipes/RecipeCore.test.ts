@@ -577,6 +577,17 @@ describe("recipe-format typed variables", () => {
   });
 });
 
+const runtimeSpecOf = (recipe: Recipe, extraValues: Readonly<Record<string, EnvValue>> = {}) => {
+  const input = inputsFor(paper, { RCON_PASSWORD: "pw" });
+  return StepCompiler.runtimeSpec(recipe, {
+    name: "alloco.test.unit",
+    image: RUNTIME,
+    volumes: input.volumes,
+    values: { ...input.values, ...extraValues },
+    network: input.network,
+  });
+};
+
 describe("recipes/StepCompiler", () => {
   it("resolves values: defaults, required, unknown, and secrets redacted", () => {
     const inherited = StepCompiler.resolveValues(paper, { toString: "x" }, "v1");
@@ -707,13 +718,7 @@ describe("recipes/StepCompiler", () => {
   });
 
   it("builds the runtime container from the recipe, and refuses unmapped volumes", () => {
-    const spec = StepCompiler.runtimeSpec(paper, {
-      name: "alloco.test.unit",
-      image: RUNTIME,
-      volumes: inputsFor(paper, { RCON_PASSWORD: "pw" }).volumes,
-      values: values(paper, { RCON_PASSWORD: "pw" }),
-      network: { mode: "bridge", network: "bridge" },
-    });
+    const spec = runtimeSpecOf(paper);
     assert.isTrue(Result.isSuccess(spec));
     if (Result.isSuccess(spec)) {
       assert.deepStrictEqual(spec.success.cmd, ["java", "-Xmx1G", "-jar", "server.jar", "nogui"]);
@@ -728,18 +733,13 @@ describe("recipes/StepCompiler", () => {
   });
 
   it("stops the runtime container with the recipe's signal, and leaves the image's otherwise", () => {
-    const asked = (recipe: Recipe) =>
-      StepCompiler.runtimeSpec(recipe, {
-        name: "alloco.test.unit",
-        image: RUNTIME,
-        volumes: inputsFor(paper, { RCON_PASSWORD: "pw" }).volumes,
-        values: values(paper, { RCON_PASSWORD: "pw" }),
-        network: { mode: "bridge", network: "bridge" },
-      });
-    const signalled = asked({ ...paper, runtime: { ...paper.runtime, stopSignal: "SIGINT" } });
+    const signalled = runtimeSpecOf({
+      ...paper,
+      runtime: { ...paper.runtime, stopSignal: "SIGINT" },
+    });
     if (Result.isFailure(signalled)) return assert.fail("a spec");
     assert.strictEqual(signalled.success.stopSignal, "SIGINT");
-    const plain = asked(paper);
+    const plain = runtimeSpecOf(paper);
     if (Result.isFailure(plain)) return assert.fail("a spec");
     assert.isUndefined(plain.success.stopSignal);
   });
@@ -806,13 +806,7 @@ describe("recipes/StepCompiler", () => {
   it("runs the container with the recipe's fixed values over its variables", () => {
     // A server's own HOME, which the recipe does not declare, loses to its fixed one.
     const fixed = { ...paper, runtime: { ...paper.runtime, env: { HOME: "/data" } } };
-    const spec = StepCompiler.runtimeSpec(fixed, {
-      name: "alloco.test.unit",
-      image: RUNTIME,
-      volumes: inputsFor(paper, { RCON_PASSWORD: "pw" }).volumes,
-      values: { ...values(paper, { RCON_PASSWORD: "pw" }), HOME: "/root", LANG: "C" },
-      network: { mode: "bridge", network: "bridge" },
-    });
+    const spec = runtimeSpecOf(fixed, { HOME: "/root", LANG: "C" });
     if (Result.isFailure(spec)) return assert.fail("a spec");
     assert.strictEqual(spec.success.env?.["HOME"], "/data");
     assert.strictEqual(spec.success.env?.["LANG"], "C");
@@ -824,16 +818,7 @@ describe("recipes/StepCompiler", () => {
     // off does not exist: the server would not start. Nothing is published, so nothing needs it.
     // The server listens on IPv4, which the bridge always has.
     const cmd = ["server", "-ip", "{{ALLOCO_BIND_ADDRESS}}", "{{ALLOCO_SERVER}}"];
-    const spec = StepCompiler.runtimeSpec(
-      { ...paper, runtime: { ...paper.runtime, ipv4Only: true, cmd } },
-      {
-        name: "alloco.test.unit",
-        image: RUNTIME,
-        volumes: inputsFor(paper, { RCON_PASSWORD: "pw" }).volumes,
-        values: values(paper, { RCON_PASSWORD: "pw" }),
-        network: { mode: "bridge", network: "bridge" },
-      },
-    );
+    const spec = runtimeSpecOf({ ...paper, runtime: { ...paper.runtime, ipv4Only: true, cmd } });
     if (Result.isFailure(spec)) return assert.fail("a spec");
     assert.notProperty(spec.success, "ipv4Only");
     assert.deepStrictEqual(
@@ -861,81 +846,81 @@ const exitWorkers = (starts: Queue.Queue<ContainerId>, codes: ReadonlyArray<numb
     ),
   );
 
-const workerEnv = Effect.fn("workerEnv")(function* () {
+const withWorkerEnv = Effect.fn("withWorkerEnv")(function* <A, E, R>(
+  codes: ReadonlyArray<number>,
+  test: Effect.Effect<A, E, R>,
+) {
   const starts = yield* Queue.unbounded<ContainerId>();
   const context = yield* Layer.build(TestWorker.layer(starts));
-  yield* Effect.provideContext(TestWorker.engineVolume("alloco.test.data", OPERATION), context);
-  return { starts, context };
+  return yield* Effect.provideContext(
+    Effect.gen(function* () {
+      yield* TestWorker.engineVolume("alloco.test.data", OPERATION);
+      const control = yield* FakeEngine.FakeEngineControl;
+      yield* control.addImage(INSTALLER);
+      yield* control.addImage(RUNTIME);
+      yield* exitWorkers(starts, codes);
+      return yield* test;
+    }),
+    context,
+  );
 });
 
 describe("recipes/RecipeRunner steps", () => {
   it.effect("runs every step in order as one worker each, removing each container", () =>
-    Effect.gen(function* () {
-      const { starts, context } = yield* workerEnv();
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const control = yield* FakeEngine.FakeEngineControl;
-          yield* control.addImage(INSTALLER);
-          yield* control.addImage(RUNTIME);
-          yield* exitWorkers(starts, [0, 0]);
-          const runner = yield* WorkerRunner;
-          const port = RecipeRunner.workerPort(runner, OPERATION, {
-            lender: StepCompiler.limitsOf(paper),
-          });
-          const seen: Array<string> = [];
-          const reports = yield* RecipeRunner.runSteps(
-            port,
-            compiled(paper, "install", { RCON_PASSWORD: "pw" }),
-            (report) => Effect.sync(() => seen.push(report.label)),
-          );
-          assert.deepStrictEqual(seen, [
-            '"Download Paper" (install step 1)',
-            '"Accept EULA" (install step 2)',
-          ]);
-          assert.deepStrictEqual(
-            Arr.map(reports, (report) => report.exitCode),
-            [0, 0],
-          );
-          const created = yield* control.created;
-          assert.deepStrictEqual(
-            Arr.map(created, (resolved) => [resolved.name, resolved.resolved.image]),
-            [
-              [`alloco.test.${OPERATION}.0`, INSTALLER],
-              [`alloco.test.${OPERATION}.1`, RUNTIME],
-            ],
-          );
-          const engine = yield* Engine;
-          const left = yield* engine.listContainers();
-          assert.deepStrictEqual(left, []);
-        }),
-        context,
-      );
-    }),
+    withWorkerEnv(
+      [0, 0],
+      Effect.gen(function* () {
+        const control = yield* FakeEngine.FakeEngineControl;
+        const runner = yield* WorkerRunner;
+        const port = RecipeRunner.workerPort(runner, OPERATION, {
+          lender: StepCompiler.limitsOf(paper),
+        });
+        const seen: Array<string> = [];
+        const reports = yield* RecipeRunner.runSteps(
+          port,
+          compiled(paper, "install", { RCON_PASSWORD: "pw" }),
+          (report) => Effect.sync(() => seen.push(report.label)),
+        );
+        assert.deepStrictEqual(seen, [
+          '"Download Paper" (install step 1)',
+          '"Accept EULA" (install step 2)',
+        ]);
+        assert.deepStrictEqual(
+          Arr.map(reports, (report) => report.exitCode),
+          [0, 0],
+        );
+        const created = yield* control.created;
+        assert.deepStrictEqual(
+          Arr.map(created, (resolved) => [resolved.name, resolved.resolved.image]),
+          [
+            [`alloco.test.${OPERATION}.0`, INSTALLER],
+            [`alloco.test.${OPERATION}.1`, RUNTIME],
+          ],
+        );
+        const engine = yield* Engine;
+        const left = yield* engine.listContainers();
+        assert.deepStrictEqual(left, []);
+      }),
+    ),
   );
 
   it.effect("stops at the first failing step and names it", () =>
-    Effect.gen(function* () {
-      const { starts, context } = yield* workerEnv();
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const control = yield* FakeEngine.FakeEngineControl;
-          yield* control.addImage(INSTALLER);
-          yield* control.addImage(RUNTIME);
-          yield* exitWorkers(starts, [7]);
-          const runner = yield* WorkerRunner;
-          const failure = yield* Effect.flip(
-            RecipeRunner.runSteps(
-              RecipeRunner.workerPort(runner, OPERATION),
-              compiled(paper, "install", { RCON_PASSWORD: "pw" }),
-            ),
-          );
-          assert.strictEqual(failure.step, '"Download Paper" (install step 1)');
-          assert.strictEqual(failure.reason, "exit code 7");
-          assert.strictEqual((yield* control.created).length, 1);
-        }),
-        context,
-      );
-    }),
+    withWorkerEnv(
+      [7],
+      Effect.gen(function* () {
+        const control = yield* FakeEngine.FakeEngineControl;
+        const runner = yield* WorkerRunner;
+        const failure = yield* Effect.flip(
+          RecipeRunner.runSteps(
+            RecipeRunner.workerPort(runner, OPERATION),
+            compiled(paper, "install", { RCON_PASSWORD: "pw" }),
+          ),
+        );
+        assert.strictEqual(failure.step, '"Download Paper" (install step 1)');
+        assert.strictEqual(failure.reason, "exit code 7");
+        assert.strictEqual((yield* control.created).length, 1);
+      }),
+    ),
   );
 });
 

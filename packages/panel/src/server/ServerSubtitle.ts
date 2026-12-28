@@ -2,30 +2,28 @@ import { Catalog } from "@alloco/contract";
 import * as Layer from "effect/Layer";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Component } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { ListRecipes } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetNodeIdentity, ListPorts } from "../api/sharedQueries.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
-import { AddressLine } from "../unit-sections/AddressLine.ts";
+import { AddressLine } from "./network/AddressLine.ts";
 import {
   type Address,
   addressesOf,
   addressStatus,
   primaryAddress,
-} from "../unit-sections/unitAddresses.ts";
-import { ListDomains, UnitNetworkClient } from "../unit-sections/unitNetworkApi.ts";
+} from "./network/unitAddresses.ts";
+import { ListDomains, UnitNetworkClient } from "./network/unitNetworkApi.ts";
 import { RunsWhat } from "./ServerCard.ts";
 
-const SubtitleMessage = UiSchema.TaggedEnum({ ClickedRetry: {} });
-type H = Html.H<typeof SubtitleMessage.Type>;
+type H = Html.H<never>;
 
 const AddressesMenu = (
   h: H,
@@ -57,7 +55,7 @@ const AddressesMenu = (
                     ProblemBanner(h, {
                       title: "Some addresses could not be loaded",
                       error: failure.cause,
-                      retry: { onPress: SubtitleMessage.ClickedRetry(), pending: failure.waiting },
+                      retry: { pending: failure.waiting },
                     }),
                   ),
               h.ul.class("divide-y overflow-y-auto").children(
@@ -109,7 +107,7 @@ export const ServerSubtitle = Html.component({
   name: "ServerSubtitle",
   props: Schema.Struct({ unit: Catalog.Unit, network: Gate.fields.state }),
   model: Schema.Struct({}),
-  message: SubtitleMessage,
+  message: Schema.Never,
   queries: {
     ports: {
       query: ListPorts,
@@ -130,7 +128,7 @@ export const ServerSubtitle = Html.component({
 })
   .make({
     init: () => ({}),
-    update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
+    update: ($) => $.model,
     view: (h) => {
       const { unit, network } = h.props;
       const readsNetwork = network === "allowed";

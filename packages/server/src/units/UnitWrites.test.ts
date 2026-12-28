@@ -2,7 +2,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { expectTypeOf } from "vitest";
 
-import { mutateInTx, placesOf } from "#storage/ManagedPlaces.ts";
+import { mutateInTx, placesOf } from "#storage/ManagedFilePlacement.ts";
 import * as TestFiles from "#storage/TestFiles.ts";
 import { type CommitBody, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";

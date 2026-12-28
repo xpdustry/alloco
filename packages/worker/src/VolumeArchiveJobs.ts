@@ -15,8 +15,8 @@ import * as NodeProcess from "node:process";
 import * as TarStream from "tar-stream";
 
 import { Checker, type Entry, type Policy } from "./ArchiveChecker.ts";
-import { bytesOf, compressed, decompressed, readDigesting, sniff } from "./Codecs.ts";
-import { MAX_TRAILING_BYTES, readZip } from "./Extract.ts";
+import { bytesOf, compressed } from "./Codecs.ts";
+import { formatOf, readArchive } from "./Extract.ts";
 import { EXECUTE_ANY, O_PATH, OWNER_ALL, STAGED_FILE, STICKY } from "./FileModeBits.ts";
 import { libc } from "./Libc.ts";
 import {
@@ -32,7 +32,7 @@ import {
   Writer,
 } from "./SafeDirectoryTree.ts";
 import { replay, snapshot } from "./Snapshot.ts";
-import { headerOf, readTar, unreadable, writeEntry } from "./Tar.ts";
+import { headerOf, unreadable, writeEntry } from "./Tar.ts";
 import type { BackupJob, CheckJob, PackJob, RestoreJob } from "./WorkerJobs.ts";
 import {
   DiskFull,
@@ -174,17 +174,6 @@ export const pack = async (job: PackJob) => {
 
 type Land = (entry: Entry, contents: Contents) => Promise<void>;
 
-const formatOf = (fd: number) => {
-  const head = Buffer.alloc(8);
-  return sniff(head.subarray(0, NodeFS.readSync(fd, head, 0, head.length, 0)));
-};
-
-const drain = async (source: AsyncIterable<unknown>) => {
-  for await (const _ of source) {
-    // Read through for the digest only.
-  }
-};
-
 /**
  * One read of the archive: checks every entry, hands `land` each as the checker says it lands
  * (managed ones and hard links to their data never do), and digests the file.
@@ -203,16 +192,9 @@ const pass = async (fd: number, policy: Policy, source: CheckJob["source"], land
     if (source === "backup" && format !== "zstd" && format !== "tar") {
       throw new Refused(`a backup is a zstd-compressed or plain tar, not ${format}`);
     }
-    if (format === "zip") {
-      // A zip is read out of order, so it is digested in a read of its own.
-      await drain(readDigesting(fd, digest));
-      await readZip(fd, take).catch((error: unknown) => {
-        throw unreadable(error);
-      });
-    } else {
-      const tar = decompressed(readDigesting(fd, digest), format);
-      await readTar(tar, take, { maxTrailingBytes: MAX_TRAILING_BYTES });
-    }
+    await readArchive(fd, take, { format, digest }).catch((error: unknown) => {
+      throw format === "zip" ? unreadable(error) : error;
+    });
     const footprint = checker.finish();
     if (entries === 0) throw new Refused("the archive is empty");
     return { footprint, sha256: digest.digest("hex") };

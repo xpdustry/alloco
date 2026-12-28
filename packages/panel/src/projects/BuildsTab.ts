@@ -1,12 +1,10 @@
 import { type Builds, Bytes, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { cn } from "../ui/cn.ts";
@@ -19,6 +17,7 @@ import { Hint } from "../ui/Hint.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
 import { MoreRow } from "../ui/MoreRow.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { Moment } from "../ui/RelativeTime.ts";
 import { BuildLogSheet } from "./BuildLogSheet.ts";
 import {
@@ -29,7 +28,7 @@ import {
   shortCommit,
   sourceName,
 } from "./buildSourceView.ts";
-import { BuildDuration, BuildWord } from "./BuildWord.ts";
+import { BuildDuration, BuildWord } from "./BuildStatus.ts";
 import { NewBuildDialog } from "./NewBuildDialog.ts";
 import { ListBuilds } from "./projectsRecipesApi.ts";
 
@@ -42,7 +41,6 @@ const BuildsTabMessage = UiSchema.TaggedEnum({
   ClickedNewBuild: {},
   ClosedNewBuild: {},
   ClickedMore: {},
-  ClickedRetry: {},
 });
 type BuildsTabMessage = typeof BuildsTabMessage.Type;
 
@@ -220,7 +218,6 @@ export const BuildsTab = Html.component({
     ClickedNewBuild: ($) => $.evolve({ creating: true }),
     ClosedNewBuild: ($) => $.evolve({ creating: false }),
     ClickedMore: ($) => $.loadMore("builds"),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, { search, opened, creating }) => {
     const { projectId, orgId } = h.props;
@@ -289,7 +286,6 @@ export const BuildsTab = Html.component({
             result: read,
             what: "builds",
             className: "m-4",
-            onRetry: BuildsTabMessage.ClickedRetry(),
             children: () => [history()],
           }),
           list === null || !more

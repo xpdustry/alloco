@@ -6,8 +6,8 @@ import * as Option from "effect/Option";
 
 import * as Journal from "./Journal.ts";
 import { canTake } from "./Locks.ts";
+import { releaseRequest } from "./OperationExecution.ts";
 import { Operation, type State } from "./OperationLifecycle.ts";
-import { releaseRequest } from "./OperationTransitions.ts";
 
 interface Snapshot {
   readonly phase: State;

@@ -3,7 +3,9 @@
  * panel, the CLI and refusals show them in. A role is a set of these; nothing is ranked.
  */
 
-import type { ScopeKind } from "./IdPrefixes.ts";
+import type { IdPrefixes } from "./Ids.ts";
+
+type ScopeKind = IdPrefixes.ScopeKind;
 
 export type Reach = ScopeKind | "node";
 

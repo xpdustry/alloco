@@ -11,74 +11,38 @@
 import { Access, Alerts as Wire, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { Forbidden } from "#access/AccessErrors.ts";
 import * as Policy from "#access/AccessPolicy.ts";
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type Seen,
-  type Viewer,
-} from "#access/Authorizer.ts";
+import { Authorizer, type Viewer } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
 
-import * as Alerts from "./AlertService.ts";
+import * as Alerts from "./Alerts.ts";
 import {
   deletedUnitProject,
   type Filed,
   newestPerScope,
-  type Page,
   pageOver,
   readsOperationsOn,
   scopedPage,
   scopesWithin,
 } from "./OperationQueries.ts";
 
-interface AlertFilter {
+export interface AlertFilter {
   readonly scope?: Wire.AlertScope | undefined;
   readonly state?: Wire.AlertState | undefined;
   readonly before?: Ids.AlertId | undefined;
   readonly limit: number;
 }
 
-interface Shape {
-  readonly notifications: (
-    principal: PrincipalLoader.Principal,
-    orgId: Ids.OrgId | undefined,
-  ) => Effect.Effect<Seen<Omit<Wire.Notifications, "cursor">>, ReadFailure>;
-  readonly list: (
-    principal: PrincipalLoader.Principal,
-    filter: AlertFilter,
-  ) => Effect.Effect<Seen<Page<Wire.Alert, Ids.AlertId>>, ReadFailure>;
-  /**
-   * Marks the alert seen by the caller; it stays open. Not found to whoever may not read it;
-   * whoever may, and lacks the write, is refused.
-   */
-  readonly acknowledge: Change;
-  /** Ends an alert by hand unless its condition requires confirmation. */
-  readonly resolve: Change;
-}
-
 type Action = "acknowledge" | "resolve";
-
-type Change = (
-  principal: PrincipalLoader.Principal,
-  id: Ids.AlertId,
-) => Effect.Effect<Wire.Alert, RunFailure<NotFound>>;
-
-export class AlertQueries extends Context.Service<AlertQueries, Shape>()(
-  "alloco/ops/AlertQueries",
-) {}
 
 const ALERTS: Filed = { table: "alert", scope: "scope", at: "raised_at", tie: "id" };
 const IdRow = Schema.Struct({ id: Ids.AlertId });
@@ -231,10 +195,8 @@ const notificationScopes = Effect.fn("AlertQueries.notificationScopes")(function
   return allowed;
 });
 
-const make = Effect.gen(function* () {
-  const authorizer = yield* Authorizer;
-
-  const notifications: Shape["notifications"] = (principal, orgId) =>
+export const notifications = (principal: PrincipalLoader.Principal, orgId: Ids.OrgId | undefined) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const sql = yield* ReadSql;
@@ -273,9 +235,11 @@ const make = Effect.gen(function* () {
           unseen: (ids[0]?.unseen ?? 0) + (stuck[0]?.total ?? 0),
         };
       }),
-    );
+    ),
+  );
 
-  const list: Shape["list"] = (principal, filter) =>
+export const list = (principal: PrincipalLoader.Principal, filter: AlertFilter) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const own = ownScope(viewer);
@@ -296,52 +260,48 @@ const make = Effect.gen(function* () {
         );
         return { items, nextBefore: page.nextBefore };
       }),
+    ),
+  );
+
+/**
+ * Commits a change to the alert for a caller who may read it and holds the write. The read is
+ * settled first, so an alert the caller cannot read is not found whatever else they hold, and
+ * again in the commit that decides the write: a revocation committed meanwhile leaves the alert
+ * as it was.
+ */
+const changing = (action: Action) =>
+  Effect.fn(`AlertQueries.${action}`)(function* (
+    principal: PrincipalLoader.Principal,
+    id: Ids.AlertId,
+  ) {
+    const authorizer = yield* Authorizer;
+    const { value: scope } = yield* authorizer.read(principal, (viewer) =>
+      weighedOn(viewer, id, action),
     );
-
-  /**
-   * Commits a change to the alert for a caller who may read it and holds the write. The read is
-   * settled first, so an alert the caller cannot read is not found whatever else they hold, and
-   * again in the commit that decides the write: a revocation committed meanwhile leaves the alert
-   * as it was.
-   */
-  const changing =
-    (action: Action): Change =>
-    (principal, id) =>
-      Effect.gen(function* () {
-        const { value: scope } = yield* authorizer.read(principal, (viewer) =>
-          weighedOn(viewer, id, action),
-        );
-        const apply = Effect.fn("AlertQueries.apply")(function* (proof: {
-          readonly actor: PrincipalLoader.Caller;
-        }) {
-          const now = yield* Clock.currentTimeMillis;
-          const loaded = yield* PrincipalLoader.loadSubject(principal, now);
-          // The read above filed what this one leans on.
-          const viewer = yield* Policy.viewerOf(loaded, now);
-          yield* weighedOn(viewer, id, action);
-          const events =
-            action === "acknowledge"
-              ? yield* Alerts.acknowledge(id, PrincipalLoader.actorKey(proof.actor), now)
-              : yield* Alerts.resolveById(id, now);
-          const found = yield* Alerts.byIds([id], seesOf(viewer));
-          const after = Arr.head(found);
-          if (Option.isNone(after)) return yield* NotFound.make({ resource: id });
-          return { result: after.value, events };
-        });
-        if (scope === "node") {
-          return yield* authorizer.run(principal, "node.alerts.update", { resource: id }, apply);
-        }
-        return yield* isPersonal(scope)
-          ? authorizer.run(principal, "alert.updateOwn", { resource: id }, apply)
-          : authorizer.run(principal, "alert.update", { scope, resource: id }, apply);
-      });
-
-  return AlertQueries.of({
-    list,
-    notifications,
-    acknowledge: changing("acknowledge"),
-    resolve: changing("resolve"),
+    const apply = Effect.fn("AlertQueries.apply")(function* (proof: {
+      readonly actor: PrincipalLoader.Caller;
+    }) {
+      const now = yield* Clock.currentTimeMillis;
+      const loaded = yield* PrincipalLoader.loadSubject(principal, now);
+      // The read above filed what this one leans on.
+      const viewer = yield* Policy.viewerOf(loaded, now);
+      yield* weighedOn(viewer, id, action);
+      const events =
+        action === "acknowledge"
+          ? yield* Alerts.acknowledge(id, PrincipalLoader.actorKey(proof.actor), now)
+          : yield* Alerts.resolveById(id, now);
+      const found = yield* Alerts.byIds([id], seesOf(viewer));
+      const after = Arr.head(found);
+      if (Option.isNone(after)) return yield* NotFound.make({ resource: id });
+      return { result: after.value, events };
+    });
+    if (scope === "node") {
+      return yield* authorizer.run(principal, "node.alerts.update", { resource: id }, apply);
+    }
+    return yield* isPersonal(scope)
+      ? authorizer.run(principal, "alert.updateOwn", { resource: id }, apply)
+      : authorizer.run(principal, "alert.update", { scope, resource: id }, apply);
   });
-});
 
-export const layer = Layer.effect(AlertQueries, make);
+export const acknowledge = changing("acknowledge");
+export const resolve = changing("resolve");

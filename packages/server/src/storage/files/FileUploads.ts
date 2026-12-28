@@ -40,7 +40,7 @@ import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 import { DiskRoom, refusedFor } from "../DiskRoom.ts";
 import { UploadRejected } from "../StorageErrors.ts";
-import { Volumes } from "../VolumeService.ts";
+import { Volumes } from "../Volumes.ts";
 import { type SerialLease, VolumeWrites } from "../VolumeWrites.ts";
 import { type FilesRefusal, problemOf } from "./FileProblems.ts";
 import * as Managed from "./ManagedFileRules.ts";
@@ -74,7 +74,7 @@ const UPLOAD_IDLE_MS = 24 * 60 * 60 * 1000;
 const STAGING_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const STAGING_PART = FileMode.of({ owner: { r: true, w: true } });
 
-export interface Upload {
+interface Upload {
   readonly id: Ids.UploadId;
   readonly path: string;
   readonly offset: number;

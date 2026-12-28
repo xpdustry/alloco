@@ -1,18 +1,11 @@
 import { Access, Ids, Permissions } from "@alloco/contract";
 import * as Equal from "effect/Equal";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { UpdateRole } from "../account/shared/accessCommands.ts";
-import {
-  type AccessAnswers,
-  deniedBecause,
-  type Gate,
-  gateOf,
-} from "../account/shared/accessGates.ts";
+import { UpdateRole } from "../access/accessCommands.ts";
 import {
   catalogOf,
   catalogOfHome,
@@ -21,15 +14,15 @@ import {
   listedIn,
   NODE_HOME,
   roleSummaryOf,
-} from "../account/shared/accessRoles.ts";
-import { AccessHome, AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
-import { LockedBecause, rowReason } from "../account/shared/LockedBecause.ts";
-import { quoted } from "../account/shared/permissionCatalogTree.ts";
-import { PermissionOutline } from "../account/shared/PermissionOutline.ts";
-import { roleOutlineProps } from "../account/shared/RolePreview.ts";
+} from "../access/accessRoles.ts";
+import { AccessHome } from "../access/accountOrgNodeApi.ts";
+import { LockedBecause, rowReason } from "../access/LockedBecause.ts";
+import { quoted } from "../access/permissionCatalogTree.ts";
+import { PermissionOutline } from "../access/PermissionOutline.ts";
+import { roleOutlineProps } from "../access/RolePreview.ts";
+import { type AccessAnswers, deniedBecause, type Gate, gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
 import { expecting, withReceipts } from "../api/Receipts.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { Button } from "../ui/Button.ts";
@@ -85,7 +78,6 @@ const RoleDialogMessage = UiSchema.TaggedEnum({
   ClickedClose: {},
   ConfirmedDiscard: {},
   ClickedKeep: {},
-  ClickedRetry: {},
 });
 const Message = RoleDialogMessage;
 type Message = typeof Message.Type;
@@ -316,7 +308,6 @@ const RoleDialogNoDeps = Html.component({
     ConfirmedDiscard: ($) =>
       $.evolve({ asking: false, edit: null, along: [] }).emit(RoleDialogEvents.Closed()),
     ClickedKeep: ($) => $.evolve({ asking: false }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   subscriptions: ({ model }) => expecting([model.saving], () => model.saving),
   view: (h, model) => {
@@ -422,7 +413,7 @@ const RoleDialogNoDeps = Html.component({
                 ? ProblemBanner(h, {
                     title: "Could not check what you can add",
                     error: queries.offers._tag === "Failure" ? queries.offers.cause : null,
-                    retry: { onPress: Message.ClickedRetry(), pending: queries.offers.waiting },
+                    retry: { pending: queries.offers.waiting },
                   })
                 : null,
               status.stuck.length === 0
@@ -547,11 +538,4 @@ const RoleDialogNoDeps = Html.component({
   },
 });
 
-export const RoleDialog = RoleDialogNoDeps.pipe(
-  withReceipts,
-  Component.provide(
-    Layer.mergeAll(CheckAccess.layerLive, UpdateRole.layerLasting).pipe(
-      Layer.provide(AccountOrgNodeClient.layer),
-    ),
-  ),
-);
+export const RoleDialog = RoleDialogNoDeps.pipe(withReceipts);

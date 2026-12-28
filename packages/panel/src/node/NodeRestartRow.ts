@@ -3,8 +3,8 @@ import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { GetSystemUpdate } from "../account/shared/accountOrgNodeApi.ts";
+import { GetSystemUpdate } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Callout } from "../ui/Callout.ts";
@@ -13,9 +13,9 @@ import { WideRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts";
-import { hostCommand } from "./hostCommand.ts";
 import { RestartNode } from "./nodeCommands.ts";
 import { listed, recreatesGateway, RESTART_LABELS } from "./nodeSettingsDraft.ts";
+import { hostCommand } from "./updateProgress.ts";
 import { FollowedUpdate, isEnded, isUnderWay, type UpdateProgress } from "./updateProgress.ts";
 
 const NodeRestartMessage = UiSchema.TaggedEnum({

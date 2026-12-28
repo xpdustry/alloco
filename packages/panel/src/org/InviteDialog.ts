@@ -1,18 +1,11 @@
 import { Access, Ids } from "@alloco/contract";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
-import { Command, Component, type Query, UiSchema } from "effect/ui";
+import { Command, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { CreateInvite, WithdrawInvite } from "../account/shared/accessCommands.ts";
-import {
-  type AccessAnswers,
-  CHECKING,
-  deniedBecause,
-  gateOf,
-} from "../account/shared/accessGates.ts";
+import { CreateInvite, WithdrawInvite } from "../access/accessCommands.ts";
 import {
   builtInRolesOf,
   catalogOfHome,
@@ -23,20 +16,15 @@ import {
   roleOptions,
   roleSummaryOf,
   viewerRoleOf,
-} from "../account/shared/accessRoles.ts";
-import {
-  AccessHome,
-  AccountOrgNodeClient,
-  ListRoles,
-} from "../account/shared/accountOrgNodeApi.ts";
-import { CopyFrame } from "../account/shared/CopyFrame.ts";
-import { inviteLinkOf, invitePayloadOf, inviteScopesOf } from "../account/shared/inviteDetails.ts";
-import { panelOrigin } from "../account/shared/panelOrigin.ts";
-import { RolePreview } from "../account/shared/RolePreview.ts";
+} from "../access/accessRoles.ts";
+import { AccessHome, ListRoles } from "../access/accountOrgNodeApi.ts";
+import { inviteLinkOf, invitePayloadOf, inviteScopesOf } from "../access/inviteDetails.ts";
+import { RolePreview } from "../access/RolePreview.ts";
+import { type AccessAnswers, CHECKING, deniedBecause, gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
+import { panelOrigin } from "../navigation/pageAddress.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
@@ -44,6 +32,7 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { CopyFrame } from "../ui/ScopedPage.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { givableRoles, roleListCheck } from "./assignableRoles.ts";
 import { InviteScopePicker } from "./InviteScopePicker.ts";
@@ -77,7 +66,6 @@ const InviteDialogMessage = UiSchema.TaggedEnum({
   ClickedWithdraw: {},
   SucceededWithdraw: {},
   ClickedClose: {},
-  ClickedRetry: {},
 });
 const Message = InviteDialogMessage;
 
@@ -155,7 +143,7 @@ const statusOf = (
 
 const isRoleId = Schema.is(Ids.RoleId);
 
-const InviteDialogNoDeps = Html.component({
+export const InviteDialog = Html.component({
   name: "InviteDialog",
   props: Props,
   model: Model,
@@ -237,7 +225,6 @@ const InviteDialogNoDeps = Html.component({
         .send(ToastProvider, notice("success", "Invite revoked"))
         .emit(InviteDialogEvents.Closed()),
     ClickedClose: ($) => $.set(emptyFor($.props.home)).emit(InviteDialogEvents.Closed()),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { props, queries } = h;
@@ -294,7 +281,6 @@ const InviteDialogNoDeps = Html.component({
               },
               onEmit: {
                 Changed: ({ scopes: next }) => Message.ChangedScopes({ scopes: next }),
-                Retried: () => Message.ClickedRetry(),
               },
             })
           : null,
@@ -404,14 +390,3 @@ const InviteDialogNoDeps = Html.component({
     });
   },
 });
-
-export const InviteDialog = InviteDialogNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(
-      ListRoles.layer,
-      CheckAccess.layerLive,
-      CreateInvite.layerLasting,
-      WithdrawInvite.layerLasting,
-    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
-  ),
-);

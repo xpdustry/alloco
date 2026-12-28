@@ -1,5 +1,5 @@
 /** A session that sees the node as someone else: who may, what it shows, and how it ends. */
-import { Access, Catalog, History, SessionEndpoints, System } from "@alloco/contract";
+import { Access, Catalog, History, SessionEndpoints } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
@@ -17,13 +17,16 @@ import {
   as,
   bodyAs,
   Created,
+  createPerson,
+  createRole,
   elsewhere,
+  grantNode,
   inviteBob,
-  PASSWORD,
+  joinAs,
+  openEvents,
   type Send,
   signIn,
   typeOf,
-  watch,
   withSeed,
 } from "./TestHttp.ts";
 
@@ -74,8 +77,10 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
     "shows what they see and no more, changes nothing, and gives the session back",
     withSeed(function* ({ send, cookie, first, project }, { org }) {
       yield* elsewhere(send, cookie);
-      const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
-      const bob = yield* signIn(send, "bob");
+      const {
+        cookie: bob,
+        membership: { person },
+      } = yield* joinAs(send, cookie, Access.orgScope(org));
       const mine = yield* orgsOf(send, cookie);
 
       yield* answers(view(send, cookie, person.id), 204);
@@ -119,33 +124,21 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
   it.effect(
     "takes covering all they hold, and is never of oneself, the disabled, or by a token",
     withSeed(function* ({ send, cookie }, { org }) {
-      const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
-      const bob = yield* signIn(send, "bob");
-      const steward = yield* send
-        .post("/v1/node/roles", cookie, {
-          name: "Steward",
-          permissions: [
-            "members.read",
-            "members.manage",
-            "roles.manage",
-            "shares.manage",
-            "people.manage",
-            "people.impersonate",
-            "node.access",
-          ],
-        })
-        .pipe(bodyAs(Access.Role));
-      const sam = yield* send
-        .post("/v1/people", cookie, { username: "sam", password: PASSWORD })
-        .pipe(bodyAs(System.Person));
-      yield* answers(
-        send.post("/v1/memberships", cookie, {
-          personId: sam.id,
-          scope: Access.NODE_SCOPE,
-          roleId: steward.id,
-        }),
-        201,
-      );
+      const {
+        cookie: bob,
+        membership: { person },
+      } = yield* joinAs(send, cookie, Access.orgScope(org));
+      const steward = yield* createRole(send, cookie, Access.NODE_SCOPE, "Steward", [
+        "members.read",
+        "members.manage",
+        "roles.manage",
+        "shares.manage",
+        "people.manage",
+        "people.impersonate",
+        "node.access",
+      ]);
+      const sam = yield* createPerson(send, cookie, "sam");
+      yield* grantNode(send, cookie, sam.id, steward.id);
       const admin = (yield* meOf(send, cookie)).person.id;
       const token = yield* send
         .post("/v1/me/tokens", cookie, {
@@ -199,16 +192,8 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
     "ends once they are disabled, or the viewer no longer covers them",
     withSeed(function* ({ send, cookie }, { org }) {
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
-      const nora = yield* send
-        .post("/v1/people", cookie, { username: "nora", password: PASSWORD })
-        .pipe(bodyAs(System.Person));
-      const held = yield* send
-        .post("/v1/memberships", cookie, {
-          personId: nora.id,
-          scope: Access.NODE_SCOPE,
-          roleId: Access.NODE_ADMIN_ROLE_ID,
-        })
-        .pipe(bodyAs(Access.Membership));
+      const nora = yield* createPerson(send, cookie, "nora");
+      const held = yield* grantNode(send, cookie, nora.id, Access.NODE_ADMIN_ROLE_ID);
       const hers = yield* signIn(send, "nora");
       yield* answers(view(send, hers, person.id), 204);
       yield* answers(view(send, cookie, person.id), 204);
@@ -229,11 +214,10 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
     "tells every open tab of the session as a view starts and ends",
     withSeed(function* ({ send, cookie }, { org }) {
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
-      const open = (scope: string) =>
-        Effect.flatMap(send.get(`/v1/events?scope=${scope}`, cookie), (opened) =>
-          Effect.tap(watch(opened), (live) => live.next),
-        );
-      const tabs = [yield* open("me"), yield* open(`org:${org}`)];
+      const tabs = [
+        yield* openEvents(send, "me", cookie),
+        yield* openEvents(send, `org:${org}`, cookie),
+      ];
       const told = Effect.forEach(tabs, (tab) => Effect.map(tab.next, typeOf), { concurrency: 1 });
       yield* answers(view(send, cookie, person.id), 204);
       assert.deepStrictEqual(
@@ -253,8 +237,7 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
     withSeed(function* ({ send, cookie }, { org }) {
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
       yield* answers(view(send, cookie, person.id), 204);
-      const live = yield* Effect.flatMap(send.get("/v1/events?scope=me", cookie), watch);
-      yield* live.next;
+      const live = yield* openEvents(send, "me", cookie);
       yield* TestClock.adjust("1 hour");
       const rest = yield* live.rest;
       assert.isTrue(Arr.every(rest, (frame) => frame.startsWith(": ping")));

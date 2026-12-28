@@ -1,24 +1,24 @@
 import { Access, Ids, Permissions } from "@alloco/contract";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
-import { Command, Component, UiSchema, type View } from "effect/ui";
+import { UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ALLOWED, type Gate, gateOf } from "../account/shared/accessGates.ts";
-import { roleNameOf } from "../account/shared/accessRoles.ts";
-import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
-import { Face } from "../account/shared/Face.ts";
-import { ListGroup } from "../account/shared/ListGroup.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
+import { roleNameOf } from "../access/accessRoles.ts";
+import {
+  Face,
+  isFoldOpen,
+  PersonBadges,
+  SectionFold,
+  toggleFold,
+  toggleOpenedPerson,
+} from "../access/peopleList.ts";
+import { ALLOWED, type Gate, gateOf } from "../api/accessGates.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
 import { nodeTabsOf, paths } from "../navigation/routes.ts";
-import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { Disclosure } from "../ui/Disclosure.ts";
 import { FilterField } from "../ui/FilterField.ts";
@@ -26,7 +26,9 @@ import { SectionBand, FoldSection } from "../ui/FoldSection.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
+import { ListGroup } from "../ui/ListGroup.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RoleGlyph } from "../ui/RoleGlyph.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import {
@@ -56,8 +58,6 @@ import { scopeChoicesOf, unitArgsIn } from "./scopeChoices.ts";
 const BATCH = 20;
 const ANYTHING = "any";
 
-const Fold = Schema.Struct({ id: Schema.String, open: Schema.Boolean });
-
 const PeopleWithAccessMessage = UiSchema.TaggedEnum({
   UpdatedText: { text: Schema.String },
   PickedPermission: { value: Schema.String },
@@ -69,7 +69,6 @@ const PeopleWithAccessMessage = UiSchema.TaggedEnum({
   ClickedAdd: {},
   ClickedInvite: {},
   ClosedDialog: {},
-  ClickedRetry: {},
 });
 const Message = PeopleWithAccessMessage;
 type Message = typeof Message.Type;
@@ -216,7 +215,131 @@ const WhoCan = (h: Html.H<Message>, can: string | null, target: Parameters<typeo
     onEmit: { Picked: ({ value }) => Message.PickedPermission({ value }) },
   });
 
-const PeopleWithAccessNoDeps = Html.component({
+const AccessActions = (
+  h: Html.H<Message>,
+  options: {
+    readonly canAdd: boolean;
+    readonly grant: Gate;
+    readonly invite: Gate;
+    readonly title: string | null;
+  },
+) => [
+  options.canAdd && options.grant.state !== "denied"
+    ? GatedButton(h, {
+        key: "add",
+        props: {
+          label: "Add",
+          rest: "member",
+          icon: "userPlus",
+          iconClass: "@max-md/group:hidden",
+          variant: options.invite.state === "denied" ? "default" : "outline",
+          gate: options.grant,
+        },
+        onEmit: { Pressed: () => Message.ClickedAdd() },
+      })
+    : null,
+  options.invite.state === "denied"
+    ? null
+    : GatedButton(h, {
+        key: "invite",
+        props: {
+          label: "Invite",
+          icon: "link",
+          iconClass: "@max-md/group:hidden",
+          variant: options.title === null ? "default" : "outline",
+          gate: options.invite,
+        },
+        onEmit: { Pressed: () => Message.ClickedInvite() },
+      }),
+];
+
+const AccessFooter = (
+  h: Html.H<Message>,
+  options: {
+    readonly me: typeof Access.Me.Type | null;
+    readonly manages: boolean;
+    readonly grantAllowed: boolean;
+    readonly orgId: Ids.OrgId;
+  },
+) =>
+  h.p
+    .class(
+      "flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-3 text-xs text-muted-foreground pointer-coarse:py-3.5",
+    )
+    .children(
+      h.span.class("mr-auto").children("Access given through the node is not listed here."),
+      h.span
+        .class("flex flex-wrap gap-x-4 gap-y-1.5 empty:hidden pointer-coarse:gap-y-7")
+        .children(
+          options.me !== null && nodeTabsOf(options.me).includes("people")
+            ? Link(h, paths.node("people")).class(NOTE_LINK).children("See node access")
+            : null,
+          options.manages && options.grantAllowed
+            ? Link(h, paths.organisation(options.orgId, "members"))
+                .class(NOTE_LINK)
+                .children("Manage organisation members")
+            : null,
+        ),
+    );
+
+const AccessSectionView = <R>(
+  h: Html.H<Message>,
+  options: {
+    readonly section: AccessSection;
+    readonly kept: ReadonlyArray<PersonWithAccess>;
+    readonly open: boolean;
+    readonly limit: number;
+    readonly matched: number;
+    readonly names: PlaceNames;
+    readonly renderPerson: (each: PersonWithAccess) => View.Content<Message, R>;
+  },
+) => {
+  const { section, kept, open, limit, matched, names, renderPerson } = options;
+  const label = sectionLabel(section, names);
+  if (section.people.length === 0)
+    return h.div.key(section.id).children(
+      SectionBand(h, {
+        label,
+        kept: 0,
+        total: 0,
+        amongFolds: true,
+        text: `Nobody was added here.${matched > 0 ? " Everyone below has access from above." : ""}`,
+      }),
+    );
+  const shown = kept.slice(0, limit);
+  return FoldSection(h, {
+    key: `section:${section.id}`,
+    label,
+    unit: ["person", "people"],
+    kept: kept.length,
+    total: section.people.length,
+    open,
+    onToggle: (next) => Message.ToggledSection({ id: section.id, open: next }),
+    beside: [
+      section.kind === "above" && section.place !== null
+        ? h.span.class("text-xs text-muted-foreground").children(PLACE_KINDS[section.place.kind])
+        : null,
+      h.span
+        .class(
+          "flex min-w-0 flex-wrap items-baseline gap-x-2.5 text-xs text-muted-foreground @max-md/group:basis-full",
+        )
+        .children(
+          talliesOf(section, kept, names).map(({ key, text }) =>
+            h.span.key(key).class("min-w-0 wrap-anywhere").children(text),
+          ),
+        ),
+    ],
+    children: [
+      h.ul
+        .class("divide-y divide-border/60")
+        .attr("aria-label", label)
+        .children(shown.map(renderPerson)),
+      kept.length > shown.length ? More(h, section.id, shown.length, kept.length) : null,
+    ],
+  });
+};
+
+export const PeopleWithAccess = Html.component({
   name: "PeopleWithAccess",
   props: Schema.Struct({
     target: OrgAccessPlace,
@@ -226,8 +349,8 @@ const PeopleWithAccessNoDeps = Html.component({
   model: Schema.Struct({
     text: Schema.String,
     can: Schema.NullOr(Access.Permission),
-    resting: Schema.Array(Fold),
-    filtered: Schema.Array(Fold),
+    resting: Schema.Array(SectionFold),
+    filtered: Schema.Array(SectionFold),
     limits: Schema.Array(Schema.Struct({ id: Schema.String, count: Schema.Finite })),
     opened: Schema.Array(Ids.PersonId),
     adding: Schema.NullOr(MembershipRequest),
@@ -289,19 +412,12 @@ const PeopleWithAccessNoDeps = Html.component({
     },
     ToggledSection: ($, { id, open }) => {
       const { text, can } = $.model;
-      const folded = (folds: ReadonlyArray<typeof Fold.Type>) => [
-        ...folds.filter((each) => each.id !== id),
-        { id, open },
-      ];
       return isFiltering({ text, can, roleId: $.props.roleId })
-        ? $.evolve({ filtered: folded })
-        : $.evolve({ resting: folded });
+        ? $.evolve({ filtered: (folds) => toggleFold(folds, id, open) })
+        : $.evolve({ resting: (folds) => toggleFold(folds, id, open) });
     },
     ToggledPerson: ($, { personId, open }) =>
-      $.evolve({
-        opened: (opened) =>
-          open ? [...opened, personId] : opened.filter((each) => each !== personId),
-      }),
+      $.evolve({ opened: (opened) => toggleOpenedPerson(opened, personId, open) }),
     ClickedMore: ($, { id }) =>
       $.evolve({
         limits: (limits) => [
@@ -313,7 +429,6 @@ const PeopleWithAccessNoDeps = Html.component({
       $.evolve({ adding: MembershipRequest.Add({ scope: scopeOfPlace($.props.target) }) }),
     ClickedInvite: ($) => $.evolve({ inviting: true }),
     ClosedDialog: ($) => $.evolve({ adding: null, inviting: false }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const { target, title, roleId } = h.props;
@@ -333,8 +448,7 @@ const PeopleWithAccessNoDeps = Html.component({
       .map((section) => ({
         section,
         kept: section.people.filter((person) => matchesFilter(person, filter)),
-        open:
-          folds.find(({ id }) => id === section.id)?.open ?? (filtering || section.id === nearest),
+        open: isFoldOpen(folds, section.id, filtering, nearest),
         limit: model.limits.find(({ id }) => id === section.id)?.count ?? BATCH,
       }))
       .filter(({ kept }) => !filtering || kept.length > 0);
@@ -367,9 +481,7 @@ const PeopleWithAccessNoDeps = Html.component({
                 h.span
                   .class("flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5")
                   .children(
-                    h.span.class("min-w-0 font-medium wrap-anywhere").children(username),
-                    id === me?.person.id ? Badge(h, { variant: "outline" }).children("You") : null,
-                    disabled ? Badge(h, { variant: "destructive" }).children("Disabled") : null,
+                    ...PersonBadges(h, { username, isMe: id === me?.person.id, disabled }),
                     h.span
                       .class(
                         "flex min-w-0 basis-full items-center gap-1.5 text-xs text-muted-foreground @md/group:ml-auto @md/group:basis-auto @md/group:justify-end",
@@ -396,34 +508,23 @@ const PeopleWithAccessNoDeps = Html.component({
       );
     };
 
-    const frame = <
-      const T extends View.Children<Message>,
-      const A extends View.Children<Message>,
-      const C extends View.Children<Message>,
-    >(parts: {
-      readonly toolbar: T;
-      readonly actions: A;
-      readonly children: C;
-    }) =>
-      title === null
-        ? ListGroup(h, {
-            label: "Members",
-            count:
-              list === null
-                ? null
-                : { shown: matched, total: people.length, one: "person", many: "people" },
-            ...parts,
-          })
-        : TitledGroup(h, {
-            id: h.id("people"),
-            title,
-            icon: "users",
-            count: list === null ? undefined : { shown: matched, total: people.length },
-            ...parts,
-          });
-
     return h.div.class("contents").children(
-      frame({
+      ListGroup(h, {
+        ...(title === null
+          ? {
+              label: "Members",
+              count:
+                list === null
+                  ? null
+                  : { shown: matched, total: people.length, one: "person", many: "people" },
+            }
+          : {
+              id: h.id("people"),
+              label: title,
+              title,
+              icon: "users",
+              count: list === null ? null : { shown: matched, total: people.length },
+            }),
         toolbar: [
           h.div.class("flex min-w-0 flex-1 flex-wrap items-center gap-2").children(
             FilterField(h, {
@@ -439,35 +540,12 @@ const PeopleWithAccessNoDeps = Html.component({
             roleId === null ? null : RoleFilter(h, roleId, roleNameOf(list?.roles ?? [], roleId)),
           ),
         ],
-        actions: [
-          me?.node.includes("members.read") === true && grant.state !== "denied"
-            ? GatedButton(h, {
-                key: "add",
-                props: {
-                  label: "Add",
-                  rest: "member",
-                  icon: "userPlus",
-                  iconClass: "@max-md/group:hidden",
-                  variant: invite.state === "denied" ? "default" : "outline",
-                  gate: grant,
-                },
-                onEmit: { Pressed: () => Message.ClickedAdd() },
-              })
-            : null,
-          invite.state === "denied"
-            ? null
-            : GatedButton(h, {
-                key: "invite",
-                props: {
-                  label: "Invite",
-                  icon: "link",
-                  iconClass: "@max-md/group:hidden",
-                  variant: title === null ? "default" : "outline",
-                  gate: invite,
-                },
-                onEmit: { Pressed: () => Message.ClickedInvite() },
-              }),
-        ],
+        actions: AccessActions(h, {
+          canAdd: me?.node.includes("members.read") === true,
+          grant,
+          invite,
+          title,
+        }),
         children: [
           recipesOnly && model.can !== null && Permissions.RECIPES_ONLY_REFUSED.has(model.can)
             ? h.p
@@ -480,7 +558,6 @@ const PeopleWithAccessNoDeps = Html.component({
               result: queries.list,
               what: "who has access",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: (listed) => {
                 const names = placeNamesOf(listed);
                 if (filtering && matched === 0)
@@ -492,76 +569,21 @@ const PeopleWithAccessNoDeps = Html.component({
                       onClear: Message.ClickedClearFilters(),
                     }),
                   ];
-                return groups.map(({ section, kept, open, limit }) => {
-                  const label = sectionLabel(section, names);
-                  if (section.people.length === 0)
-                    return h.div.key(section.id).children(
-                      SectionBand(h, {
-                        label,
-                        kept: 0,
-                        total: 0,
-                        amongFolds: true,
-                        text: `Nobody was added here.${matched > 0 ? " Everyone below has access from above." : ""}`,
-                      }),
-                    );
-                  const shown = kept.slice(0, limit);
-                  return FoldSection(h, {
-                    key: `section:${section.id}`,
-                    label,
-                    unit: ["person", "people"],
-                    kept: kept.length,
-                    total: section.people.length,
+                return groups.map(({ section, kept, open, limit }) =>
+                  AccessSectionView(h, {
+                    section,
+                    kept,
                     open,
-                    onToggle: (next) => Message.ToggledSection({ id: section.id, open: next }),
-                    beside: [
-                      section.kind === "above" && section.place !== null
-                        ? h.span
-                            .class("text-xs text-muted-foreground")
-                            .children(PLACE_KINDS[section.place.kind])
-                        : null,
-                      h.span
-                        .class(
-                          "flex min-w-0 flex-wrap items-baseline gap-x-2.5 text-xs text-muted-foreground @max-md/group:basis-full",
-                        )
-                        .children(
-                          talliesOf(section, kept, names).map(({ key, text }) =>
-                            h.span.key(key).class("min-w-0 wrap-anywhere").children(text),
-                          ),
-                        ),
-                    ],
-                    children: [
-                      h.ul
-                        .class("divide-y divide-border/60")
-                        .attr("aria-label", label)
-                        .children(shown.map((each) => person(each, names, listed))),
-                      kept.length > shown.length
-                        ? More(h, section.id, shown.length, kept.length)
-                        : null,
-                    ],
-                  });
-                });
+                    limit,
+                    matched,
+                    names,
+                    renderPerson: (each) => person(each, names, listed),
+                  }),
+                );
               },
             }),
           ),
-          h.p
-            .class(
-              "flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-3 text-xs text-muted-foreground pointer-coarse:py-3.5",
-            )
-            .children(
-              h.span.class("mr-auto").children("Access given through the node is not listed here."),
-              h.span
-                .class("flex flex-wrap gap-x-4 gap-y-1.5 empty:hidden pointer-coarse:gap-y-7")
-                .children(
-                  me !== null && nodeTabsOf(me).includes("people")
-                    ? Link(h, paths.node("people")).class(NOTE_LINK).children("See node access")
-                    : null,
-                  manages && grant.allowed
-                    ? Link(h, paths.organisation(target.org, "members"))
-                        .class(NOTE_LINK)
-                        .children("Manage organisation members")
-                    : null,
-                ),
-            ),
+          AccessFooter(h, { me, manages, grantAllowed: grant.allowed, orgId: target.org }),
         ],
       }),
       MembershipDialog(h, {
@@ -584,11 +606,3 @@ const PeopleWithAccessNoDeps = Html.component({
 
 const NOTE_LINK =
   "touch-target relative rounded-sm font-medium text-foreground underline underline-offset-2 focus-ring";
-
-export const PeopleWithAccess = PeopleWithAccessNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(ListMemberships.layerLive, CheckAccess.layerLive).pipe(
-      Layer.provide(AccountOrgNodeClient.layer),
-    ),
-  ),
-);

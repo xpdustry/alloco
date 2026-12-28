@@ -9,13 +9,7 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { UpdatePin } from "../account/accountCommands.ts";
-import {
-  deniedBecause,
-  type Gate,
-  gateOf,
-  type AccessAnswers,
-} from "../account/shared/accessGates.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { deniedBecause, type Gate, gateOf, type AccessAnswers } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
@@ -32,19 +26,19 @@ import { Icon, type IconName, Spinner } from "../ui/Icons.ts";
 import { failureNotice, notice, undoTaskNotice } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { ListManagedFiles } from "../unit-sections/unitManagedFilesApi.ts";
 import { ExplorerSplit } from "./ExplorerSplit.ts";
 import { moveId, movedWords, MoveFiles } from "./fileCommands.ts";
 import { FileDragging } from "./fileDragging.ts";
-import { notablesOf, pathsOf } from "./fileNotables.ts";
+import { notablesOf, pathsOf } from "./fileFilters.ts";
+import { type FilesPlace, isOnVolume, placeOf, searchFor } from "./fileLocation.ts";
 import { isWritable, joinPath, mountAt, movesInto, nameOf } from "./filePaths.ts";
 import { ListFileRoots, ListFiles, ListKeyPatches } from "./filesApi.ts";
 import { FilesLive } from "./filesLive.ts";
-import { type FilesPlace, isOnVolume, placeOf, searchFor } from "./filesPlace.ts";
 import { FilesMessage, FilesModel, FilesProps, ManagedAsking } from "./filesProtocol.ts";
 import { FileTransferBar } from "./FileTransferBar.ts";
 import { FileTransfers } from "./fileTransfers.ts";
 import { FileTree } from "./FileTree.ts";
+import { askedIn, ManageMenu, TreeHead, TreeToggle } from "./FileTreeHeader.ts";
 import { HoldFiles } from "./fileUploads.ts";
 import { FolderBrowser } from "./FolderBrowser.ts";
 import { ReadKeptDraft } from "./keptDrafts.ts";
@@ -53,8 +47,8 @@ import { ManagedFileDialog } from "./ManagedFileDialog.ts";
 import { ManagedFileView } from "./ManagedFileView.ts";
 import { ManagedKeysAside } from "./ManagedKeysAside.ts";
 import { OpenFile } from "./OpenFile.ts";
-import { askedIn, ManageMenu, TreeHead, TreeToggle } from "./treeHead.ts";
 import { openedFor, toggled } from "./treeRows.ts";
+import { ListManagedFiles } from "./unitManagedFilesApi.ts";
 
 const DOTTED = "alloco_files_dotted";
 const TREE = "alloco_files_tree";
@@ -317,7 +311,7 @@ const RootsFailed = (
     title: "Could not load the server's volumes",
     raised: false,
     error: read.cause,
-    retry: { onPress: FilesMessage.ClickedRetry(), pending: read.waiting },
+    retry: { pending: read.waiting },
   });
 
 const ManagedUnread = (h: Html.H<FilesMessage>, reads: ReadonlyArray<Read>) =>
@@ -326,10 +320,7 @@ const ManagedUnread = (h: Html.H<FilesMessage>, reads: ReadonlyArray<Read>) =>
       title: "Could not load managed files and keys",
       raised: false,
       error: reads.find(AsyncResult.isFailure)?.cause ?? null,
-      retry: {
-        onPress: FilesMessage.ClickedRetry(),
-        pending: reads.some(({ waiting }) => waiting),
-      },
+      retry: { pending: reads.some(({ waiting }) => waiting) },
     }),
   );
 
@@ -584,7 +575,6 @@ export const FilesPanelNoDeps = Html.component({
         ToastProvider,
         failureNotice(`Could not ${pinned ? "pin" : "unpin"} ${nameOf(path)}`, problem),
       ),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   subscriptions: ({ props }) => [
     followChoice(DOTTED, (value) => FilesMessage.ReadDotted({ on: value !== "off" })),
@@ -663,7 +653,7 @@ export const FilesPanelNoDeps = Html.component({
               "min-h-0 min-w-0 flex-1 phone:flex phone:flex-col desk:grid",
               patch === null
                 ? "desk:grid-rows-1"
-                : "desk:grid-rows-keys desk:xl:grid-cols-keys desk:xl:grid-rows-1",
+                : "desk:grid-rows-[minmax(20rem,1fr)_minmax(0,auto)] desk:xl:grid-cols-[minmax(0,1fr)_20rem] desk:xl:grid-rows-1",
             ),
           )
           .children(
@@ -835,10 +825,12 @@ export const FilesPanelNoDeps = Html.component({
               key: `keys:${model.asks}`,
               props: {
                 open: model.asked,
-                unitId,
-                patch: null,
-                target: asking.target,
-                fixed: asking.fixed,
+                subject: {
+                  unitId,
+                  patch: null,
+                  target: asking.target,
+                  fixed: asking.fixed,
+                },
               },
               onEmit: { Closed: () => FilesMessage.ClosedManaged() },
             })

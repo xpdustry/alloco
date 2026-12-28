@@ -16,6 +16,7 @@ import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { formatExact } from "../ui/RelativeTime.ts";
+import { CHANGED_MEANWHILE, Episode, isOver, startsAt } from "../volumes/restoreSnapshot.ts";
 import { RestoreProblem } from "./BackupFormField.ts";
 import { RestoreBackup } from "./backupsApi.ts";
 import {
@@ -26,7 +27,6 @@ import {
   restoreTitle,
   serversOf,
 } from "./backupWording.ts";
-import { CHANGED_MEANWHILE, Episode, isOver, startsAt } from "./volumeEpisode.ts";
 
 const RestoreBackupMessage = UiSchema.TaggedEnum({
   Opened: {},
@@ -68,9 +68,7 @@ const Facts = (
               Icon(h, "archive", "size-3.5 text-muted-foreground"),
               `Backup of ${backup.volume.name}`,
             ),
-      backup.sizeBytes === null
-        ? null
-        : DataSize(h, { key: "size", props: { bytes: backup.sizeBytes } }),
+      backup.sizeBytes === null ? null : DataSize(h, { key: "size", bytes: backup.sizeBytes }),
     );
 
 export const RestoreBackupDialog = Html.component({

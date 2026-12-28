@@ -6,7 +6,14 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { type RecipeFacts, recipeValueProblem } from "../recipes/recipeFacts.ts";
-import { scratchPathsOf, scratchProblems, userIn } from "../unit-sections/unitProcessDraft.ts";
+import { amountIn } from "../server/settings/unitLimitsDraft.ts";
+import { mountPath } from "../server/settings/unitMounts.ts";
+import {
+  scratchPathsOf,
+  scratchProblems,
+  userIn,
+  wholeIn,
+} from "../server/settings/unitProcessDraft.ts";
 import { sourceName } from "./buildSourceView.ts";
 import {
   nextRowId,
@@ -148,7 +155,7 @@ export const addMount = (
   mounts: ReadonlyArray<MountDraft>,
   mode: MountDraft["mode"],
 ): ReadonlyArray<MountDraft> => {
-  const used = new Set(mounts.map(({ target }) => cleanTarget(target)));
+  const used = new Set(mounts.map(({ target }) => mountPath(target)));
   let target = "/data";
   for (let copy = 2; used.has(target); copy += 1) target = `/data${copy}`;
   return [...mounts, { ...createdMount(nextRowId(mounts), target), mode }];
@@ -223,11 +230,6 @@ export const withBuild = (
 export const withImage = (draft: ServerDraft): ServerDraft =>
   draft.source === "image" ? draft : switchSource(draft, "image", "");
 
-const cleanTarget = (typed: string) => {
-  const target = typed.trim();
-  return target.length > 1 ? target.replace(/\/+$/u, "") : target;
-};
-
 const cutName = (text: string, limit: number) => {
   let kept = "";
   for (const point of text) {
@@ -263,14 +265,11 @@ export const newVolumeNames = ({
 };
 
 const amountOf = (typed: string) => {
-  const amount = Number(typed);
-  return typed.trim() !== "" && Number.isFinite(amount) && amount > 0 ? amount : null;
+  const amount = amountIn(typed);
+  return amount !== null && amount > 0 ? amount : null;
 };
 
-const wholeOf = (typed: string, lowest = 0) => {
-  const whole = Number(typed);
-  return typed.trim() !== "" && Number.isInteger(whole) && whole >= lowest ? whole : null;
-};
+const wholeOf = (typed: string, lowest = 0) => wholeIn(typed, lowest, Number.MAX_SAFE_INTEGER);
 
 export interface ServerOwner {
   readonly uid: number;
@@ -415,7 +414,7 @@ const mountProblem = (draft: ServerDraft): string | null => {
     return "Each volume can only be mounted once.";
   }
   if (new Set(names.values()).size < names.size) return "Give each new volume its own name.";
-  const targets = draft.mounts.map(({ target }) => cleanTarget(target));
+  const targets = draft.mounts.map(({ target }) => mountPath(target));
   if (targets.some((target) => !target.startsWith("/")))
     return "Each mount path must start with /.";
   const repeated = targets.find((target, index) => targets.indexOf(target) !== index);
@@ -523,7 +522,7 @@ const changedValues = (draft: ServerDraft, facts: RecipeFacts | null) =>
 const mountsOf = (draft: ServerDraft): ReadonlyArray<Catalog.CreateMountInput> => {
   const names = newVolumeNames(draft);
   return draft.mounts.map((mount) => {
-    const target = cleanTarget(mount.target);
+    const target = mountPath(mount.target);
     return mount.volumeId !== null && mount.mode === "existing"
       ? { volumeId: mount.volumeId, target }
       : {

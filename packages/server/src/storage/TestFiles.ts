@@ -16,8 +16,6 @@ import * as Schema from "effect/Schema";
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as Registries from "#catalog/Registries.ts";
-import * as CatalogVariables from "#catalog/VariableService.ts";
 import type * as Journal from "#ops/Journal.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
@@ -26,14 +24,14 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import * as FileSteps from "./files/FileSteps.ts";
 import * as Verdicts from "./files/FileWorkerVerdicts.ts";
-import * as FileSteps from "./files/WorkerSteps.ts";
 import * as StorageLayer from "./StorageLayer.ts";
-import * as Files from "./UnitFilesService.ts";
+import * as UnitFiles from "./UnitFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
-import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as VolumeRows from "./VolumeRows.ts";
-import * as Volumes from "./VolumeService.ts";
+import * as Volumes from "./Volumes.ts";
+import * as VolumeSteps from "./VolumeSteps.ts";
 
 export const MiB = 1024 * 1024;
 export const VOLUMES = "/srv/alloco/volumes";
@@ -64,16 +62,16 @@ export interface Scene {
   readonly directory: string;
 }
 
-/** Files and what it stands on, down to `store`: the engine, its workers and the host are left to provide. */
+/** UnitFiles and what it stands on, down to `store`: the engine, its workers and the host are left to provide. */
 export const services = <ROut, E, RIn>(
   store: Layer.Layer<ROut, E, RIn>,
   { managedDir, uploadChunkBytes, quotaGuard }: NodeOptions = {},
 ) =>
-  Files.layer({ volumesDir: VOLUMES, workerImage: WORKER, uploadChunkBytes }).pipe(
+  UnitFiles.layer({ volumesDir: VOLUMES, workerImage: WORKER, uploadChunkBytes }).pipe(
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.gen(function* () {
-          const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
+          const provisioner = yield* VolumeSteps.VolumeSteps;
           const helpers = yield* FileSteps.steps;
           return { steps: { ...provisioner.steps, ...helpers } };
         }),
@@ -85,12 +83,10 @@ export const services = <ROut, E, RIn>(
         ...(managedDir === undefined ? {} : { managedDir }),
       }),
     ),
-    Layer.provideMerge(Registries.layer),
     // No NodeProbe here: the seccomp guard probe passed.
     Layer.provideMerge(
       quotaGuard ?? QuotaGuard.settled(true).pipe(Layer.provideMerge(QuotaGuard.layer)),
     ),
-    Layer.provideMerge(CatalogVariables.layer),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(store),
     Layer.provideMerge(EventBus.layer()),
@@ -129,7 +125,7 @@ export const arranged = Effect.fn("TestFiles.arranged")(function* (options: Node
     shareGroupGid,
   });
   const operationRunner = yield* OperationRunner;
-  const prepared = yield* VolumeProvisioner.prepare(admin, created, { workerImage: WORKER });
+  const prepared = yield* VolumeSteps.prepare(admin, created, { workerImage: WORKER });
   yield* operationRunner.awaitOperation(prepared);
   yield* commits.commit(
     Effect.map(
@@ -178,7 +174,7 @@ export const mountReadOnly = (unit: Ids.UnitId) =>
     ),
   );
 
-/** A Files operation that ended other than done, with no refusal of its own to rebuild. */
+/** A UnitFiles operation that ended other than done, with no refusal of its own to rebuild. */
 class OperationEnded extends Schema.TaggedError<OperationEnded>()("OperationEnded", {
   state: Schema.String,
   error: Schema.NullOr(Schema.String),
@@ -214,11 +210,11 @@ const refusalOf = Effect.fn("TestFiles.refusalOf")(function* (record: Journal.Op
 }, Effect.orDie);
 
 /**
- * Files as a caller following each worker-backed change to its end meets it: done, or failed
+ * UnitFiles as a caller following each worker-backed change to its end meets it: done, or failed
  * with the refusal its operation ended on (`OperationEnded` when there is none to rebuild).
  */
 export const settling = Effect.gen(function* () {
-  const files = yield* Files.Files;
+  const files = yield* UnitFiles.UnitFiles;
   const operationRunner = yield* OperationRunner;
   const ended = Effect.fn("TestFiles.ended")(function* (record: Journal.OperationRecord) {
     if (record.state === "done") return;
@@ -232,7 +228,7 @@ export const settling = Effect.gen(function* () {
   });
   const settle = <E>(submitted: Effect.Effect<Ids.OperationId, E>) =>
     submitted.pipe(Effect.flatMap(operationRunner.awaitOperation), Effect.flatMap(ended));
-  type Service = Files.Files["Service"];
+  type Service = UnitFiles.UnitFiles["Service"];
   return {
     ...files,
     rename: (...args: Parameters<Service["rename"]>) => settle(files.rename(...args)),

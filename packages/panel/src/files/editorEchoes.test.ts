@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { awaitEcho, NO_ECHOES, takeEcho } from "./editorEchoes.ts";
+import { awaitEcho, NO_ECHOES, takeEcho } from "./CodeEditor.ts";
 
 describe("editorEchoes", () => {
   it("recognizes text the editor sent, even after newer keystrokes", () => {

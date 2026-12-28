@@ -21,7 +21,7 @@ import * as Str from "effect/String";
 
 import { DnsLookupFailed } from "#catalog/CatalogErrors.ts";
 
-import * as Cloudflare from "./Cloudflare.ts";
+import * as CloudflareIps from "./CloudflareIps.ts";
 import * as DnsAddresses from "./DnsAddresses.ts";
 import * as Hostnames from "./Hostnames.ts";
 
@@ -81,20 +81,13 @@ export interface TxtAnswer extends Answer {
 
 /** One check's lookups: they share what they learn about zones and their nameservers. */
 export interface Session {
-  /** Every A and AAAA record of `hostname`, each marked as this node's, a Cloudflare edge's, or neither. */
+  /** Every A and AAAA record of `hostname`, each marked as this node's, a CloudflareIps edge's, or neither. */
   readonly addresses: (
     hostname: string,
     cloudflare: ReadonlyArray<string>,
   ) => Effect.Effect<AddressAnswer>;
   readonly txt: (name: string) => Effect.Effect<TxtAnswer>;
 }
-
-interface Shape {
-  /** Opens a session falling back to the `recursive` resolvers' IP addresses. */
-  readonly session: (recursive: ReadonlyArray<string>) => Effect.Effect<Session>;
-}
-
-export class DnsCheck extends Context.Service<DnsCheck, Shape>()("alloco/domains/DnsCheck") {}
 
 /** Public recursive resolvers asked when a zone's own nameservers cannot be. */
 export const DEFAULT_RECURSIVE: ReadonlyArray<string> = ["1.1.1.1", "8.8.8.8"];
@@ -347,7 +340,7 @@ const makeSession = Effect.fn("DnsCheck.session")(function* (
 
   const targetOf = (address: string, cloudflare: ReadonlyArray<string>) => {
     if (isNodeAddress(address)) return "node" as const;
-    return Cloudflare.contains(cloudflare, address)
+    return CloudflareIps.contains(cloudflare, address)
       ? ("cloudflare" as const)
       : ("elsewhere" as const);
   };
@@ -390,9 +383,13 @@ const makeSession = Effect.fn("DnsCheck.session")(function* (
 const make = (options: DnsCheckOptions) => {
   const connect = options.connect ?? connectNode;
   const isNodeAddress = addressMatcher(options.nodeAddresses);
-  return DnsCheck.of({
-    session: (recursive) => makeSession(connect, isNodeAddress, recursive),
-  });
+  return {
+    session: (recursive: ReadonlyArray<string>) => makeSession(connect, isNodeAddress, recursive),
+  };
 };
+
+export class DnsCheck extends Context.Service<DnsCheck, ReturnType<typeof make>>()(
+  "alloco/domains/DnsCheck",
+) {}
 
 export const layer = (options: DnsCheckOptions) => Layer.succeed(DnsCheck, make(options));

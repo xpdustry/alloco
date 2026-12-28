@@ -24,46 +24,22 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 
-import type { Forbidden } from "#access/AccessErrors.ts";
-import { Authorizer, type ReadFailure, type Seen } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
-import { Volumes } from "#storage/VolumeService.ts";
-import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
+import { Volumes } from "#storage/Volumes.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import type { NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import type { UnitRun, UnitView } from "#units/reconciler/UnitViews.ts";
 import { UnitContainers } from "#units/UnitContainers.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 
-import { bucketOf, type Rollup, type Sample, SampleRing } from "./MetricsRing.ts";
+import { bucketOf, type Sample, SampleRing } from "./MetricsRing.ts";
 import { NodeCapabilities } from "./NodeCapabilities.ts";
-
-interface Metrics {
-  readonly samples: ReadonlyArray<Sample>;
-  readonly rollups: ReadonlyArray<Rollup>;
-}
-
-interface Shape {
-  readonly tickOnce: Effect.Effect<void>;
-  readonly flushRollups: Effect.Effect<void, CommitFailure>;
-  readonly readMetrics: (
-    principal: Principal,
-    unitId: Ids.UnitId,
-    options?: { readonly sinceMs?: number | undefined },
-  ) => Effect.Effect<Seen<Metrics>, ReadFailure<Forbidden | NotFound>>;
-  /** Starts sampling and rollup flushing loops for the lifetime of the scope. */
-  readonly start: Effect.Effect<void, never, Scope.Scope>;
-}
-
-export class MetricsLoop extends Context.Service<MetricsLoop, Shape>()(
-  "alloco/system/MetricsLoop",
-) {}
 
 export interface Options {
   readonly sampleIntervalMs?: number;
@@ -539,7 +515,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     });
   });
 
-  const tickOnce: Shape["tickOnce"] = Effect.gen(function* () {
+  const tickOnce = Effect.gen(function* () {
     yield* evict;
     const views = yield* reconciler.views;
     const id = yield* node.nodeContainerId;
@@ -588,7 +564,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
       ),
     );
 
-  const flushRollups: Shape["flushRollups"] = Effect.gen(function* () {
+  const flushRollups = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const pending = pendingRollups(now);
     // With no server running there is nothing to write each minute, only old buckets to drop, and
@@ -627,7 +603,11 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     }
   });
 
-  const readMetrics: Shape["readMetrics"] = (principal, unitId, readOptions) =>
+  const readMetrics = (
+    principal: Principal,
+    unitId: Ids.UnitId,
+    readOptions?: { readonly sinceMs?: number | undefined },
+  ) =>
     Effect.andThen(
       evict,
       authorizer
@@ -662,7 +642,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
         ),
     );
 
-  const start: Shape["start"] = Effect.asVoid(
+  const start = Effect.asVoid(
     Effect.all(
       [
         tickOnce.pipe(
@@ -681,7 +661,12 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     ),
   );
 
-  return MetricsLoop.of({ tickOnce, flushRollups, readMetrics, start });
+  return { tickOnce, flushRollups, readMetrics, start };
 });
+
+export class MetricsLoop extends Context.Service<
+  MetricsLoop,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/system/MetricsLoop") {}
 
 export const layer = (options?: Options) => Layer.effect(MetricsLoop, make(options));

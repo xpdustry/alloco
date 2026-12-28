@@ -24,8 +24,8 @@ import { ShellKind, Viewport } from "./ui/Viewport.ts";
 const Shell = Component.lazy("Shell", () =>
   import("./shell/Shell.ts").then((module) => module.Shell),
 );
-const SignInPage = Component.lazy("SignInPage", () =>
-  import("./auth/SignInPage.ts").then((module) => module.SignInPage),
+const SignInScreen = Component.lazy("SignInScreen", () =>
+  import("./account/SignInScreen.ts").then((module) => module.SignInScreen),
 );
 const NodeSetupScreen = Component.lazy("NodeSetupScreen", () =>
   import("./account/NodeSetupScreen.ts").then((module) => module.NodeSetupScreen),
@@ -39,7 +39,6 @@ const AppMessage = UiSchema.TaggedEnum({
   LearnedViewer: { viewer: Schema.NullOr(Schema.String), until: Schema.NullOr(Schema.Finite) },
   EndedView: {},
   ReselectedRoot: {},
-  ClickedRetry: {},
 });
 
 const ScrollToTop = Command.make("ScrollToTop", {}, () => scrollToTop);
@@ -94,7 +93,7 @@ const contentOf = (
       .children(
         ProblemBanner(h, {
           error,
-          retry: { onPress: AppMessage.ClickedRetry(), pending: me.waiting },
+          retry: { pending: me.waiting },
         }),
       );
   const fallback = (result: Component.Lazy.Result) =>
@@ -109,7 +108,7 @@ const contentOf = (
     if (route._tag === "NodeSetup") return NodeSetupScreen(h, { key: "setup", fallback });
     return route._tag === "AcceptInvite"
       ? SignedOutInvite(h, { key: "invite", fallback })
-      : SignInPage(h, { key: "sign-in", fallback });
+      : SignInScreen(h, { key: "sign-in", fallback });
   }
   if (AsyncResult.isFailure(me) && isBetweenEyes()) return banner(me.cause);
   const known = AsyncResult.value(me);
@@ -158,7 +157,6 @@ const AppNoDeps = Html.component({
     },
     EndedView: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
     ReselectedRoot: ($) => $.run(ScrollToTop.make().pipe(Command.asNoop)),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   subscriptions: () => [
     Subscription.make(

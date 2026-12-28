@@ -1,21 +1,68 @@
-import { Archives, Files } from "@alloco/contract";
+import { Archives, Bytes, Files } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { Button } from "../ui/Button.ts";
-import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { plural } from "../ui/format.ts";
+import { FormDialog } from "../ui/makeFormDialog.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { TextField } from "../ui/TextField.ts";
-import {
-  type ArchiveFormat,
-  checkArchiveName,
-  DEFAULT_FORMAT,
-  replaceLabel,
-  submitLabel,
-} from "./archiveNaming.ts";
 import { joinPath, nameOf } from "./filePaths.ts";
+
+export type ArchiveFormat = (typeof Archives.SUFFIXES)[number];
+
+const DEFAULT_FORMAT: ArchiveFormat = ".zip";
+
+const TAKEN: Readonly<Record<Files.FileEntry["type"], string | null>> = {
+  directory: "A folder with this name already exists here. Choose another name.",
+  symlink: "A symlink with this name already exists here. Choose another name.",
+  other: "An item with this name already exists here. Choose another name.",
+  file: null,
+};
+
+const nameProblem = (name: string) => {
+  if (name === "") return "Enter an archive name.";
+  if (name.includes("/"))
+    return "Name cannot contain a slash. Archives are created in the current folder.";
+  return name === "." || name === ".." ? "Name cannot be . or .." : null;
+};
+
+type Replaced = { readonly kind: "file"; readonly size: number } | { readonly kind: "unlisted" };
+
+export const checkArchiveName = (
+  name: string,
+  format: ArchiveFormat,
+  sources: ReadonlyArray<string>,
+  listing: Files.FileListing,
+): { readonly problem: string | null; readonly replaces: Replaced | null } => {
+  const archive = `${name}${format}`;
+  const problem = nameProblem(name);
+  if (problem !== null) return { problem, replaces: null };
+  if (sources.includes(archive))
+    return {
+      problem: "Archive cannot overwrite a file it contains. Choose another name.",
+      replaces: null,
+    };
+  const there = listing.entries.find((entry) => entry.name === archive);
+  if (there === undefined)
+    return { problem: null, replaces: listing.truncated ? { kind: "unlisted" } : null };
+  return {
+    problem: TAKEN[there.type],
+    replaces: there.type === "file" ? { kind: "file", size: there.size } : null,
+  };
+};
+
+const replaceLabel = (replaces: Replaced, archive: string) =>
+  replaces.kind === "file"
+    ? `Permanently replace existing ${archive} (${Bytes.format(replaces.size)})`
+    : `Replace ${archive} if it already exists (not all folder items are listed)`;
+
+export const submitLabel = (replaces: Replaced | null) =>
+  replaces === null
+    ? "Compress"
+    : replaces.kind === "file"
+      ? "Replace and compress"
+      : "Compress anyway";
 
 const Format = Schema.Literals(Archives.SUFFIXES);
 
@@ -93,76 +140,64 @@ export const CompressFilesDialog = Html.component({
   view: (h, model) => {
     const { open, names, listing } = h.props;
     const { archive, problem, replaces, ready } = checkOf(h.props, model);
-    return Dialog(h, {
+    return FormDialog(h, {
+      key: "compress-files",
       open,
       title: `Compress ${names.length === 1 ? names[0] : plural(names.length, "item")}`,
       description:
         "Creates one archive in this folder. The server keeps running, and you can cancel any time.",
+      submitLabel: submitLabel(replaces),
+      saving: false,
+      ready,
+      problem: null,
+      onSubmit: CompressMessage.Submitted(),
       onClose: CompressMessage.ClickedClose(),
       body: (dialog) => [
-        h.form
-          .class("grid gap-4")
-          .id(h.id("form"))
-          .on("submit", CompressMessage.Submitted(), { preventDefault: true })
-          .children(
-            h.div.class("flex items-end gap-2").children(
-              TextField(h, {
-                key: "name",
-                label: "Archive name",
-                value: model.name,
-                className: "min-w-0 flex-1",
-                onUpdate: (name) => CompressMessage.UpdatedName({ name }),
-                decorate: (input) =>
-                  dialog
-                    .initialFocus(input)
-                    .attr("aria-invalid", problem === null ? undefined : "true"),
-              }),
-              SelectField(h, {
-                key: "format",
-                props: {
-                  label: "Archive format",
-                  value: model.format,
-                  options: Archives.SUFFIXES.map((format) => ({ value: format, label: format })),
-                  className: "w-28 shrink-0",
-                },
-                onEmit: {
-                  Picked: ({ value }) => CompressMessage.PickedFormat({ format: formatOf(value) }),
-                },
-              }),
-            ),
-            h.p
-              .class(
-                "-mt-2 text-xs wrap-anywhere",
-                problem === null
-                  ? "font-mono text-muted-foreground"
-                  : "text-destructive-foreground",
-              )
-              .attr("role", "status")
-              .children(problem ?? joinPath(listing.path, archive)),
-            replaces === null
-              ? null
-              : h.label
-                  .key("replace")
-                  .class("flex min-h-11 items-center gap-2.5 text-sm wrap-anywhere")
-                  .children(
-                    h.input
-                      .class("size-4 shrink-0 accent-primary focus-ring")
-                      .attr("type", "checkbox")
-                      .checked(model.replace)
-                      .on("change", CompressMessage.ToggledReplace()),
-                    replaceLabel(replaces, archive),
-                  ),
-          ),
-      ],
-      footer: (dialog) => [
-        DialogCancel(h, dialog),
-        Button(h, {
-          variant: "default",
-          type: "submit",
-          form: h.id("form"),
-          disabled: !ready,
-          children: [submitLabel(replaces)],
-        }),
+        h.div.class("flex items-end gap-2").children(
+          TextField(h, {
+            key: "name",
+            label: "Archive name",
+            value: model.name,
+            className: "min-w-0 flex-1",
+            onUpdate: (name) => CompressMessage.UpdatedName({ name }),
+            decorate: (input) =>
+              dialog
+                .initialFocus(input)
+                .attr("aria-invalid", problem === null ? undefined : "true"),
+          }),
+          SelectField(h, {
+            key: "format",
+            props: {
+              label: "Archive format",
+              value: model.format,
+              options: Archives.SUFFIXES.map((format) => ({ value: format, label: format })),
+              className: "w-28 shrink-0",
+            },
+            onEmit: {
+              Picked: ({ value }) => CompressMessage.PickedFormat({ format: formatOf(value) }),
+            },
+          }),
+        ),
+        h.p
+          .class(
+            "-mt-2 text-xs wrap-anywhere",
+            problem === null ? "font-mono text-muted-foreground" : "text-destructive-foreground",
+          )
+          .attr("role", "status")
+          .children(problem ?? joinPath(listing.path, archive)),
+        replaces === null
+          ? null
+          : h.label
+              .key("replace")
+              .class("flex min-h-11 items-center gap-2.5 text-sm wrap-anywhere")
+              .children(
+                h.input
+                  .class("size-4 shrink-0 accent-primary focus-ring")
+                  .attr("type", "checkbox")
+                  .checked(model.replace)
+                  .on("change", CompressMessage.ToggledReplace()),
+                replaceLabel(replaces, archive),
+              ),
       ],
     });
   },

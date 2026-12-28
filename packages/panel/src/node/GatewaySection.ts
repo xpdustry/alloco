@@ -1,32 +1,24 @@
 import type { Gateway } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { GetGateway, GetSystem } from "../account/shared/accountOrgNodeApi.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetGateway, GetSystem } from "../access/accountOrgNodeApi.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetNodeIdentity } from "../api/sharedQueries.ts";
 import { StatusDot } from "../ui/Badge.ts";
 import { Callout } from "../ui/Callout.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { ValueRow, WideRow } from "../ui/FormRows.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { Awaited } from "../ui/Together.ts";
 import { asSentence, gatewayFailure, isDetached, syncOf } from "./nodeHealthReport.ts";
 import { PanelHostnameForm } from "./PanelHostnameForm.ts";
 import { SyncGatewayButton } from "./SyncGatewayButton.ts";
 
-const GatewayMessage = UiSchema.TaggedEnum({
-  ClickedRetry: {},
-});
-const Message = GatewayMessage;
-type Message = typeof Message.Type;
-
-const StateRows = (h: Html.H<Message>, gateway: Gateway.GatewayStatus, detached: boolean) => {
+const StateRows = <M>(h: Html.H<M>, gateway: Gateway.GatewayStatus, detached: boolean) => {
   const { tone, label } = syncOf(gateway, detached);
   const { desiredRevision, appliedRevision, lastAppliedAt, failures } = gateway;
   return [
@@ -63,8 +55,8 @@ const StateRows = (h: Html.H<Message>, gateway: Gateway.GatewayStatus, detached:
   ];
 };
 
-const FailureRow = (
-  h: Html.H<Message>,
+const FailureRow = <M>(
+  h: Html.H<M>,
   error: Gateway.GatewayStatus["lastError"],
   detached: boolean,
 ) => {
@@ -102,7 +94,7 @@ export const GatewaySection = Html.component({
   name: "GatewaySection",
   props: Schema.Struct({ manages: Schema.Boolean }),
   model: Schema.Struct({}),
-  message: Message,
+  message: Schema.Never,
   queries: {
     gateway: {
       query: GetGateway,
@@ -113,9 +105,7 @@ export const GatewaySection = Html.component({
   },
 }).make({
   init: () => ({}),
-  update: {
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
-  },
+  update: ($) => $.model,
   view: (h) => {
     const { manages } = h.props;
     const { gateway, system, identity } = h.queries;
@@ -133,11 +123,10 @@ export const GatewaySection = Html.component({
         actions: [SyncGatewayButton(h, { key: "sync", props: { size: "default" } })],
         children: [
           h.div.class("contents").children(
-            ReadState<unknown, unknown, Message, ReadonlyArray<never>>(h, {
+            ReadState<unknown, unknown, never, ReadonlyArray<never>>(h, {
               result: manages ? gateway : system,
               what: "the gateway",
               className: "p-4",
-              onRetry: Message.ClickedRetry(),
               children: () => [],
             }),
           ),

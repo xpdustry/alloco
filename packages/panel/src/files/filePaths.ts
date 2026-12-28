@@ -68,3 +68,23 @@ export const movesInto = (
     .map((path) => ({ from: path, to: joinPath(folder, nameOf(path)) }));
   return moves.length === 0 ? null : moves;
 };
+
+const SHELL_PROFILE = /^\.(?:bashrc|bash_profile|bash_aliases|profile|zshrc|zprofile|zshenv)$/u;
+const SHELL_EXTENSION = /\.(?:sh|bash|zsh)$/iu;
+const SHELL_INTERPRETER = /^(?:sh|bash|zsh|dash|ash|ksh|mksh)$/u;
+
+export const isShellScript = (path: string, content: string) => {
+  if (!content.startsWith("#!")) {
+    const base = nameOf(path);
+    return SHELL_EXTENSION.test(base) || SHELL_PROFILE.test(base);
+  }
+  const end = content.indexOf("\n");
+  const [command = "", ...args] = content
+    .slice(2, end < 0 ? undefined : end)
+    .trim()
+    .split(/\s+/u);
+  const interpreter = nameOf(command);
+  if (interpreter !== "env") return SHELL_INTERPRETER.test(interpreter);
+  const program = args.find((arg) => !arg.startsWith("-") && !arg.includes("="));
+  return program !== undefined && SHELL_INTERPRETER.test(nameOf(program));
+};

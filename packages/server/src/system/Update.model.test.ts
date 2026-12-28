@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
-import { direction } from "./Update.ts";
+import { resumeDirection } from "./UpdateRecord.ts";
 
 it.each([
   { boots: "candidate", accepted: false, back: false, expected: "candidate" },
@@ -12,6 +12,6 @@ it.each([
 ] as const)(
   "resumes $boots with accepted=$accepted and back=$back as $expected",
   ({ boots, accepted, back, expected }) => {
-    assert.strictEqual(direction(boots, accepted, back), expected);
+    assert.strictEqual(resumeDirection(boots, accepted, back), expected);
   },
 );

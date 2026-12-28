@@ -1,11 +1,11 @@
 import { Catalog, Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
 import { Problem, problemOf } from "../ui/problem.ts";
-import { lasting, type Outcome } from "./Mutations.ts";
+import { lastingLayer } from "./apiBundle.ts";
+import type { Outcome } from "./Mutations.ts";
 import { GetFleet, GetUnit, ListUnits } from "./queries.ts";
 import { ServerApi, ServerClient } from "./ServerApi.ts";
 
@@ -44,11 +44,11 @@ export class RenameUnit extends UiHttpApi.CommandService<RenameUnit>()("panel/Re
     })),
   ],
 }) {
-  static readonly layerLasting = lasting(RenameUnit, ({ name }) => ({
+  static readonly layerLasting = lastingLayer(RenameUnit, RenameUnit.layer, ({ name }) => ({
     done: `Renamed to ${name}`,
     refused: `Could not rename to ${name}`,
     receipt: "rename",
-  })).pipe(Layer.provide(RenameUnit.layer));
+  }));
 }
 
 export class DeleteUnit extends UiHttpApi.CommandService<DeleteUnit>()("panel/DeleteUnit", {
@@ -59,11 +59,11 @@ export class DeleteUnit extends UiHttpApi.CommandService<DeleteUnit>()("panel/De
   request: unitRequest,
   invalidates: entriesOf,
 }) {
-  static readonly layerLasting = lasting(DeleteUnit, ({ name }) => ({
+  static readonly layerLasting = lastingLayer(DeleteUnit, DeleteUnit.layer, ({ name }) => ({
     done: `${name} deleted`,
     refused: `Could not delete ${name}`,
     receipt: "delete",
-  })).pipe(Layer.provide(DeleteUnit.layer));
+  }));
 }
 
 export const Verb = Schema.Literals(["start", "stop", "restart", "skip-wait"]);
@@ -100,10 +100,10 @@ export class PowerUnit extends Command.Service<PowerUnit>()("panel/PowerUnit", {
           ),
     ),
   );
-  static readonly layerLasting = lasting(PowerUnit, ({ name, verb }) => ({
+  static readonly layerLasting = lastingLayer(PowerUnit, PowerUnit.layer, ({ name, verb }) => ({
     ...OUTCOMES[verb](name),
     receipt: "power",
-  })).pipe(Layer.provide(PowerUnit.layer));
+  }));
 }
 
 export class SendConsoleCommand extends UiHttpApi.CommandService<SendConsoleCommand>()(
@@ -115,7 +115,7 @@ export class SendConsoleCommand extends UiHttpApi.CommandService<SendConsoleComm
     mode: "queue",
   },
 ) {
-  static readonly layerLasting = lasting(SendConsoleCommand, () => ({
+  static readonly layerLasting = lastingLayer(SendConsoleCommand, SendConsoleCommand.layer, () => ({
     refused: "Could not send the command",
-  })).pipe(Layer.provide(SendConsoleCommand.layer));
+  }));
 }

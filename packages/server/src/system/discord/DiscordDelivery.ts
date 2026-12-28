@@ -14,7 +14,7 @@
  *   Skip changes older than a day, counting from the later of the change and URL update.
  *   A 401, 403 or 404 disables delivery and updates the integration without raising an alert.
  */
-import { Access, Alerts, Gateway, type HistoryVerbs, Ids, IdSuffix } from "@alloco/contract";
+import { Access, Alerts, type HistoryVerbs, Ids, IdSuffix } from "@alloco/contract";
 import { EventBus, type Signal } from "@alloco/core/events/EventBus.ts";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Background from "@alloco/core/fibers/Background.ts";
@@ -31,13 +31,12 @@ import * as Queue from "effect/Queue";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 import type { SqlError } from "effect/sql";
 
-import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { parse } from "#catalog/DiscordUrls.ts";
-import { fetchIntegration, StoredPings } from "#catalog/IntegrationService.ts";
+import { fetchIntegration, StoredPings } from "#catalog/Integrations.ts";
 import * as GatewaySettings from "#domains/GatewaySettings.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -92,23 +91,6 @@ const VERBS = {
 type NotificationVerb = keyof typeof VERBS;
 
 const isNotificationVerb = (verb: string): verb is NotificationVerb => Object.hasOwn(VERBS, verb);
-
-interface Shape {
-  /** Runs passes until the scope closes. */
-  readonly start: Effect.Effect<void, never, Scope.Scope>;
-  /** One pass, now. */
-  readonly pass: Effect.Effect<void>;
-  /** Sends a test message; one that goes through uses a stopped webhook again. */
-  readonly test: (
-    principal: Principal,
-    org: Ids.OrgId,
-    id: Ids.IntegrationId,
-  ) => Effect.Effect<Gateway.Integration, RunFailure<NotFound | Invalid>>;
-}
-
-export class DiscordDelivery extends Context.Service<DiscordDelivery, Shape>()(
-  "alloco/system/DiscordDelivery",
-) {}
 
 const HookRow = Schema.Struct({
   id: Ids.IntegrationId,
@@ -562,7 +544,7 @@ const make = Effect.gen(function* () {
       if (sent && verbs.length > 0) yield* sendActivity(hook, entries, top, open);
     });
 
-  const pass: Shape["pass"] = Effect.gen(function* () {
+  const pass = Effect.gen(function* () {
     const all = yield* readDb.read(hooksWhere((sql) => sql`i.kind = 'discord'`));
     const live = new Set(all.map((hook) => hook.credential));
     for (const key of backoff.keys()) if (!live.has(key)) backoff.delete(key);
@@ -609,7 +591,8 @@ const make = Effect.gen(function* () {
     yield* Queue.clear(wakes);
   });
 
-  const start: Shape["start"] = Effect.gen(function* () {
+  /** Runs passes until the scope closes. */
+  const start = Effect.gen(function* () {
     yield* pass.pipe(Effect.andThen(untilNext), Loops.forever, Background.forkScoped);
     // An overflowing subscription ends; waking covers what it dropped, and it subscribes again.
     const listen = Effect.scoped(
@@ -623,7 +606,12 @@ const make = Effect.gen(function* () {
     yield* listen.pipe(Loops.forever, Background.forkScoped);
   });
 
-  const test: Shape["test"] = Effect.fn("DiscordDelivery.test")(function* (principal, org, id) {
+  /** Sends a test message; one that goes through uses a stopped webhook again. */
+  const test = Effect.fn("DiscordDelivery.test")(function* (
+    principal: Principal,
+    org: Ids.OrgId,
+    id: Ids.IntegrationId,
+  ) {
     yield* authorizer.authorize(principal, "integration.write", { org });
     const [hook] = yield* readDb.read(
       hooksWhere((sql) => sql.and([sql`i.id = ${id}`, sql`i.organisation_id = ${org}`])),
@@ -650,7 +638,17 @@ const make = Effect.gen(function* () {
     return yield* readDb.read(fetchIntegration(org, id));
   });
 
-  return DiscordDelivery.of({ start, pass, test });
+  return {
+    start,
+    /** One pass, now. */
+    pass,
+    test,
+  };
 });
+
+export class DiscordDelivery extends Context.Service<
+  DiscordDelivery,
+  Effect.Success<typeof make>
+>()("alloco/system/DiscordDelivery") {}
 
 export const layer = Layer.effect(DiscordDelivery, make);

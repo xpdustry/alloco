@@ -6,11 +6,11 @@ import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { ToastProvider } from "effect/ui/kit";
 import { Locator } from "effect/ui/testing";
 
+import { at, cursor } from "../access/TestAccount.ts";
 import { SignOut } from "../api/session.ts";
 import { notice } from "../ui/notices.ts";
 import { RevokeSession } from "./accountCommands.ts";
-import { ActiveSessionsSectionNoDeps } from "./ActiveSessionsSection.ts";
-import { at, cursor } from "./shared/TestAccount.ts";
+import { ActiveSessionsSection } from "./ActiveSessionsSection.ts";
 
 const session = (id: string, changes: Partial<Access.Session>): Access.Session => ({
   id: Ids.SessionId.make(id),
@@ -31,7 +31,7 @@ const away = session("ses_4rjwbb", {});
 
 const unreachable = HttpApiClientError.HttpApiClientError.make({ kind: "TransportError" });
 
-const sections = Effect.map(HtmlScene.make(ActiveSessionsSectionNoDeps, {}), (scene) =>
+const sections = Effect.map(HtmlScene.make(ActiveSessionsSection, {}), (scene) =>
   scene.loaded("sessions", { cursor, sessions: [away, here] }),
 );
 

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { permissionsOf } from "./filePermissions.ts";
+import { permissionsOf } from "./EntryPermissions.ts";
 
 describe("permissionsOf", () => {
   it("says who can do what", () => {

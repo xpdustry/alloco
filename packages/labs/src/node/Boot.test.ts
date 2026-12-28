@@ -11,15 +11,15 @@ import { STEPS as BACKUP_STEPS } from "@alloco/server/backups/BackupStepStates.t
 import { CaddyContainer } from "@alloco/server/domains/CaddyContainer.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { RECIPE_STEPS } from "@alloco/server/recipes/RecipeSteps.ts";
-import * as FileSteps from "@alloco/server/storage/files/WorkerSteps.ts";
-import * as VolumeProvisioner from "@alloco/server/storage/VolumeProvisioner.ts";
+import * as FileSteps from "@alloco/server/storage/files/FileSteps.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";
+import * as VolumeSteps from "@alloco/server/storage/VolumeSteps.ts";
 import { CommitCoordinator } from "@alloco/server/store/Commit.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import { ReadSql } from "@alloco/server/store/ReadSql.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { WriteSql } from "@alloco/server/store/WriteSql.ts";
-import { EnginePhase } from "@alloco/server/units/EnginePhase.ts";
+import { EngineAvailability } from "@alloco/server/units/EngineAvailability.ts";
 import { UNIT_STEPS } from "@alloco/server/units/UnitSteps.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -59,7 +59,7 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
     booted(
       Effect.gen(function* () {
         const registry = yield* StepRegistry.registry;
-        const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
+        const provisioner = yield* VolumeSteps.VolumeSteps;
         const files = yield* FileSteps.steps;
         const backups = yield* BackupSteps;
         const declared = [
@@ -106,10 +106,10 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
         const steps = yield* stepsOf(web.id, "unit.create");
         assert.deepStrictEqual(steps, [
           UNIT_STEPS.process,
-          VolumeProvisioner.PREPARATION_STEPS.allocate,
-          VolumeProvisioner.PREPARATION_STEPS.seed,
-          VolumeProvisioner.PREPARATION_STEPS.handOver,
-          VolumeProvisioner.PREPARATION_STEPS.permissions,
+          VolumeSteps.PREPARATION_STEPS.allocate,
+          VolumeSteps.PREPARATION_STEPS.seed,
+          VolumeSteps.PREPARATION_STEPS.handOver,
+          VolumeSteps.PREPARATION_STEPS.permissions,
           UNIT_STEPS.restart,
         ]);
         const after = yield* readDb.read(VolumeRows.fetchVolume(site.id));
@@ -223,7 +223,7 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
               { concurrency: 1, discard: true },
             ),
         );
-        const phase = yield* EnginePhase;
+        const phase = yield* EngineAvailability;
         yield* phase.tell("full");
         const recovering = yield* scheduler.tickOnce;
         assert.deepStrictEqual(recovering, [], "held while the engine recovers");

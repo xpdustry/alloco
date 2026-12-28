@@ -2,7 +2,7 @@ import { Files, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { Artwork } from "../ui/Imprime.ts";
 import { EditorAction, EditorFind, EditorMatches, EditorStep } from "./editorProtocol.ts";
 import { FileProblem } from "./fileProblem.ts";

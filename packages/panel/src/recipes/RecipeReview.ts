@@ -11,6 +11,7 @@ import type { Problem } from "../ui/problem.ts";
 import { countChanges, diffLines, finalNewlineChange } from "../ui/textLineDiff.ts";
 import { RecipeDiffLines } from "./RecipeDiffView.ts";
 import { isShowable, RecipeEditorMessage as Message } from "./recipeEditorModel.ts";
+import { KIND_LABELS, kindOf, labelOf, shortValue, unlistedOf } from "./recipeLabels.ts";
 import type { RecipeProblemAt } from "./recipeSchema.ts";
 import {
   type Change,
@@ -24,7 +25,6 @@ import {
   type Path,
   textAt,
 } from "./recipeText.ts";
-import { KIND_LABELS, kindOf, labelOf, shortValue, unlistedOf } from "./recipeWords.ts";
 
 type H = Html.H<Message>;
 

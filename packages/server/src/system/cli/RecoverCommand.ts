@@ -21,9 +21,8 @@ import * as DoctorNode from "../DoctorNode.ts";
 import * as FetchBackup from "../FetchBackup.ts";
 import * as OffsiteTarget from "../OffsiteTarget.ts";
 import * as Recovery from "../Recovery.ts";
-import { OfflineFailed, usage } from "./Failure.ts";
 import { backupsDir, dataDir, valued, volumesDir } from "./Flags.ts";
-import { fields, type JsonSetting, orDash, print, when } from "./Output.ts";
+import { fields, type JsonSetting, OfflineFailed, orDash, print, usage, when } from "./Output.ts";
 
 const STDIN = Option.some(Input.STDIN);
 

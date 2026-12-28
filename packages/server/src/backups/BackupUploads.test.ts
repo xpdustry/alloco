@@ -14,12 +14,12 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
 
+import * as BackupCopySteps from "./BackupCopySteps.ts";
 import * as BackupScratch from "./BackupScratch.ts";
 import * as BackupStepStates from "./BackupStepStates.ts";
 import { BackupStore } from "./store/BackupStore.ts";
 import { PART_BYTES } from "./store/S3Store.ts";
 import * as TestS3 from "./store/TestS3.ts";
-import * as StoreStep from "./StoreStep.ts";
 import { keepIn, keyOf, firstRecord, onNode, ran, type Scene } from "./TestBackups.ts";
 
 /** Three whole parts and some of a fourth, no two alike. */
@@ -107,7 +107,7 @@ layer(TestStore.platform, { buildPerTest: true })("uploading while packing", (it
     onNode(function* (scene, backups) {
       const { pack } = yield* packing(scene);
       const runner = yield* OperationRunner;
-      const most = StoreStep.PACKS_AT_ONCE;
+      const most = BackupCopySteps.PACKS_AT_ONCE;
       const copied = (count: number) =>
         TestAccess.select`
           SELECT count(*) FROM operation_step

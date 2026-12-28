@@ -1,54 +1,289 @@
 import { Access, DnsWarnings, Gateway, Ids } from "@alloco/contract";
+import * as Background from "@alloco/core/fibers/Background.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Str from "effect/String";
 
 import { Authorizer } from "#access/Authorizer.ts";
+import { KeyRing } from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { Secrets } from "#store/Secrets.ts";
+import { NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import {
   type Checked,
+  type Evidence,
   type Findings,
-  movedSince,
-  blockerOf,
+  NO_EVIDENCE,
   activateRow,
   approvedHistory,
+  blockerOf,
   contextOf,
+  movedSince,
 } from "./ClaimActivation.ts";
+import { CloudflareDns } from "./CloudflareDns.ts";
+import * as DomainDirect from "./DirectClaimRows.ts";
+import { type AddressAnswer, type Session, type TxtAnswer, DnsCheck } from "./DnsCheck.ts";
+import { verificationOf } from "./DnsRecords.ts";
 import * as Diagnostics from "./DomainDiagnostics.ts";
-import { type Within, statusSaid, budget, type DomainEvidence } from "./DomainEvidence.ts";
 import * as DomainProof from "./DomainProof.ts";
-import type { DomainReads } from "./DomainReads.ts";
-import { encodeLastCheck, type HttpRow, domainChanged } from "./DomainRows.ts";
-import type { Domains } from "./DomainService.ts";
+import {
+  type DomainRow,
+  type HttpRow,
+  type Where,
+  ClaimIdRow,
+  directDomainOf,
+  domainChanged,
+  encodeLastCheck,
+  httpDomainOf,
+  selectHttpRows,
+  selectRows,
+} from "./DomainRows.ts";
+import { GatewayCertificates } from "./GatewayCertificates.ts";
+import { NodeIdentity } from "./NodeIdentity.ts";
 import { RouteSignal } from "./RouteSignal.ts";
+
+/** Bounds one domain check, so `retry` answers in time whatever DNS and Cloudflare do. */
+const CHECK_TIMEOUT = Duration.seconds(20);
+
+/** Bounds one lookup of a check: a slow one fails alone, and what the others found stands. */
+const LOOKUP_TIMEOUT = Duration.seconds(8);
+
+/** Bounds a lookup whose answer the check can conclude without. */
+const OPTIONAL_TIMEOUT = Duration.seconds(3);
+
+const CLOUDFLARE_TIMEOUT = Duration.seconds(6);
+
+const SERVED_CHECK_EVERY = Duration.minutes(15);
 
 const EPOCH = DateTime.makeUnsafe(0);
 
-type Shape = Domains["Service"];
+const TXT: DomainProof.Proof = { method: "txt", zone: null };
 
-interface DomainChecksDependencies {
-  readonly fetchHttp: DomainReads["fetchHttp"];
-  readonly cloudflareSeen: DomainEvidence["cloudflareSeen"];
-  readonly inspect: DomainEvidence["inspect"];
-  readonly checkedAt: Map<Ids.DomainClaimId, number>;
-}
+/**
+ * Runs `lookup` for at most `share`, and gives what `late` makes of the reason when it has not
+ * answered by then.
+ */
+export type Within = <A>(
+  lookup: Effect.Effect<A>,
+  share: Duration.Duration,
+  late: (reason: string) => A,
+) => Effect.Effect<A>;
 
-export const makeDomainChecks = Effect.fnUntraced(function* ({
-  fetchHttp,
-  cloudflareSeen,
-  inspect,
-  checkedAt,
-}: DomainChecksDependencies) {
+export const budget = Effect.map(Clock.currentTimeMillis, (began): Within => {
+  const deadline = began + Duration.toMillis(CHECK_TIMEOUT);
+  return (lookup, share, late) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) => {
+      if (now >= deadline) {
+        return Effect.succeed(
+          late(`the check's ${Duration.format(CHECK_TIMEOUT)} ran out before this was asked`),
+        );
+      }
+      const most = Duration.min(share, Duration.millis(deadline - now));
+      return Effect.map(
+        Effect.timeoutOption(lookup, most),
+        Option.getOrElse(() => late(`no answer in ${Duration.format(most)}`)),
+      );
+    });
+});
+
+/** The status to keep of a zone Cloudflare was asked about; `null` when it gave no answer. */
+export const statusSaid = (seen: Diagnostics.CloudflareSeen) => {
+  if ("status" in seen) return seen.status;
+  return seen.absent ? DomainProof.UNSEEN : null;
+};
+
+export const makeDomainChecks = Effect.fnUntraced(function* () {
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
   const readDb = yield* ReadDb;
+  const keyRing = yield* KeyRing;
+  const certificates = yield* GatewayCertificates;
+  const secrets = yield* Secrets;
+  const cloudflareDns = yield* CloudflareDns;
+  const identity = yield* NodeIdentity;
+  const dns = yield* DnsCheck;
+
+  /** When each claim was last checked since boot: a check that finds nothing new stores nothing. */
+  const checkedAt = new Map<Ids.DomainClaimId, number>();
 
   /** When Cloudflare was last asked about each other organisation's zone: its token is not a claimant's to spend. */
   const rivalAskedAt = new Map<Ids.IntegrationId, number>();
+
+  /** The value of the organisation's own TXT record, the same for as long as the node keeps its key. */
+  const zoneTokenOf = (org: Ids.OrgId) =>
+    Effect.map(keyRing.hmac("alloco/domain-zone", org), Str.slice(0, 32));
+
+  const toHttp = (row: HttpRow) =>
+    Effect.zipWith(
+      certificates.of(row.hostname),
+      zoneTokenOf(row.organisation_id),
+      (observed, zoneToken) =>
+        httpDomainOf(row, { observed, zoneToken, checkedAt: checkedAt.get(row.id) }),
+    );
+
+  const toDomain = (row: DomainRow): Effect.Effect<Gateway.Domain> =>
+    row.kind === "direct" ? Effect.succeed(directDomainOf(row)) : toHttp(row);
+
+  const selectDomains = (where: Where) =>
+    Effect.flatMap(selectRows(where), (rows) => Effect.forEach(rows, toDomain, { concurrency: 1 }));
+
+  const fetchDomain = (unit: Ids.UnitId, id: Ids.DomainClaimId) =>
+    selectRows({ unit, id }).pipe(
+      Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: id }))),
+      Effect.flatMap(toDomain),
+    );
+
+  const fetchHttp = (where: Where & { readonly id: Ids.DomainClaimId }) =>
+    selectHttpRows(where).pipe(
+      Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: where.id }))),
+      Effect.flatMap(toHttp),
+    );
+
+  const cloudflareSeen = (
+    zone: Pick<DomainProof.CloudflareZone, "credential" | "zone">,
+    within: Within,
+  ) =>
+    within<Diagnostics.CloudflareSeen>(
+      secrets.decryptVersion(zone.credential).pipe(
+        Effect.flatMap((token) => cloudflareDns.readZone(token, zone.zone)),
+        Effect.match({
+          onFailure: (error) =>
+            error._tag === "CloudflareDnsError"
+              ? { error: error.detail, absent: error.status === 404 }
+              : { error: "the integration's token cannot be read", absent: false },
+          onSuccess: ({ status }) => ({ status }),
+        }),
+      ),
+      CLOUDFLARE_TIMEOUT,
+      (error) => ({ error, absent: false }),
+    );
+
+  /** Asks Cloudflare whether one of the organisation's own integrations holds the hostname in an active zone. */
+  const cloudflareProof = Effect.fn("Domains.cloudflareProof")(function* (
+    zones: ReadonlyArray<DomainProof.CloudflareZone>,
+    within: Within,
+  ) {
+    const checks: Array<Gateway.DomainCheck> = [];
+    for (const zone of Arr.take(zones, 2)) {
+      const seen = yield* cloudflareSeen(zone, within);
+      const check = Diagnostics.cloudflareCheck(zone.zone, seen);
+      checks.push(check);
+      if (check.status === "ok") {
+        const held: Evidence = {
+          proof: { method: "cloudflare", zone: zone.zone },
+          witnessed: null,
+          checks,
+          through: zone,
+        };
+        return held;
+      }
+    }
+    const none: Evidence = { ...NO_EVIDENCE, checks };
+    return none;
+  });
+
+  const txtWithin = (session: Session, within: Within, name: string, share: Duration.Duration) =>
+    within<TxtAnswer>(session.txt(name), share, (error) => ({
+      name,
+      resolver: null,
+      error,
+      values: [],
+    }));
+
+  /**
+   * Looks for the claim's own TXT record, and for the organisation's at the apex of the hostname's
+   * zone. Either one at the apex shows the organisation to hold the zone. Once the claim's own
+   * record proves it, the apex's is looked for only briefly: it can add the zone, never the proof.
+   */
+  const txtProof = Effect.fn("Domains.txtProof")(function* (
+    row: HttpRow,
+    zone: string | null,
+    session: Session,
+    within: Within,
+  ) {
+    const own = verificationOf(row.hostname, row.verification_token);
+    const asked = yield* txtWithin(session, within, own.name, LOOKUP_TIMEOUT);
+    const txt = Diagnostics.txtCheck("txt", asked, own.value);
+    const proof = txt.status === "ok" ? TXT : null;
+    if (zone === null) {
+      const lone: Evidence = { ...NO_EVIDENCE, proof, checks: [txt] };
+      return lone;
+    }
+    const zoneToken = yield* zoneTokenOf(row.organisation_id);
+    const apex = verificationOf(zone, zoneToken);
+    const atApex = apex.name === own.name;
+    const zoneTxt = Diagnostics.txtCheck(
+      "zone_txt",
+      atApex
+        ? asked
+        : yield* txtWithin(
+            session,
+            within,
+            apex.name,
+            proof === null ? LOOKUP_TIMEOUT : OPTIONAL_TIMEOUT,
+          ),
+      apex.value,
+    );
+    const proven = zoneTxt.status === "ok";
+    const found: Evidence = {
+      proof: proof ?? (proven ? { method: "zone", zone } : null),
+      witnessed: proven || (proof !== null && atApex) ? zone : null,
+      checks: [txt, zoneTxt],
+      through: null,
+    };
+    return found;
+  });
+
+  const evidenceOf = Effect.fn("Domains.evidenceOf")(function* (
+    checked: Checked,
+    session: Session,
+    within: Within,
+  ) {
+    if (checked.proof !== null) {
+      const standing: Evidence = { ...NO_EVIDENCE, proof: checked.proof };
+      return standing;
+    }
+    const held = yield* cloudflareProof(checked.facts.cloudflare, within);
+    if (held.proof !== null) return held;
+    const published = yield* txtProof(checked.row, checked.facts.zone, session, within);
+    const all: Evidence = { ...published, checks: [...held.checks, ...published.checks] };
+    return all;
+  });
+
+  /**
+   * Asks DNS, and Cloudflare, what the claim needs known. A waiting claim's ownership is only sought
+   * while unproven. Each question has its own time within the check's: one left unanswered is
+   * recorded as such, and takes nothing from what the others found.
+   */
+  const inspect = Effect.fn("Domains.inspect")(function* (checked: Checked, within: Within) {
+    const name = Gateway.probeName(checked.row.hostname);
+    const session = yield* dns.session(checked.settings.dnsResolvers);
+    const answer = yield* within<AddressAnswer>(
+      session.addresses(name, checked.cloudflare),
+      LOOKUP_TIMEOUT,
+      (error) => ({ name, resolver: null, error, records: [] }),
+    );
+    const evidence =
+      checked.row.acme_state === "active"
+        ? NO_EVIDENCE
+        : yield* evidenceOf(checked, session, within);
+    const findings: Findings = {
+      ...evidence,
+      answer,
+      address: Diagnostics.addressCheck(answer, identity.addresses, checked.cloudflare),
+    };
+    return findings;
+  });
 
   const lastCheckOf = (
     checked: Checked,
@@ -271,9 +506,96 @@ export const makeDomainChecks = Effect.fnUntraced(function* ({
     return state;
   });
 
-  const checkDns: Shape["checkDns"] = (id) => check(id, false);
+  /**
+   * Checks DNS and ownership for `id` and records what it found as `lastCheck`. Activates waiting
+   * claims (deleting competing unverified claims); updates `dnsWarning` on active claims without
+   * removing their route. A lookup that fails is part of what it found, never a failure of the check.
+   */
+  const checkDns = (id: Ids.DomainClaimId) => check(id, false);
 
-  return { check, checkDns };
+  const checkAllIn = Effect.fn("Domains.checkAllIn")(function* (state: Gateway.AcmeState) {
+    const ids = yield* readDb.read(
+      ReadSql.use((sql) =>
+        sql`
+          SELECT id FROM domain_claim WHERE kind = 'http' AND acme_state = ${state} ORDER BY id
+        `.pipe(Rows.all(ClaimIdRow)),
+      ),
+    );
+    return yield* Effect.forEach(
+      ids,
+      ({ id }) =>
+        checkDns(id).pipe(Effect.catchTags({ NotFound: () => Effect.succeed("gone" as const) })),
+      { concurrency: 4 },
+    );
+  });
+
+  const startSweeps = Effect.fnUntraced(function* <E>(
+    checkDirect: (id: Ids.DomainClaimId) => Effect.Effect<"held" | "waiting" | null, E>,
+    due: Queue.Dequeue<Ids.DomainClaimId>,
+  ) {
+    /** Checks all `active` claims and returns how many carry a `dnsWarning`. */
+    const checkServed = Effect.gen(function* () {
+      yield* checkAllIn("active");
+      return yield* readDb.read(
+        ReadSql.use((sql) =>
+          Rows.count(sql`
+            SELECT count(*) AS count FROM domain_claim WHERE kind = 'http' AND dns_lost_at IS NOT NULL
+          `),
+        ),
+      );
+    });
+
+    /**
+     * Checks all `waiting_for_dns` claims, and every `direct` claim waiting for its zone, and returns
+     * how many `http` claims transitioned to `active`.
+     */
+    const checkWaiting = Effect.gen(function* () {
+      const states = yield* checkAllIn("waiting_for_dns");
+      const direct = yield* readDb.read(DomainDirect.waiting);
+      yield* Effect.forEach(direct, ({ id }) => checkDirect(id), {
+        concurrency: 4,
+        discard: true,
+      });
+      return Arr.filter(states, (state) => state === "active").length;
+    });
+
+    // These loops outlive the span this layer is built under: each round starts its own trace, or
+    // every check the node ever runs would join one endless trace.
+    yield* checkServed.pipe(
+      Effect.withSpan("Domains.checkServed", { root: true }),
+      Effect.catchCause((cause) => Effect.logWarning("active domain DNS check failed", cause)),
+      Effect.delay(SERVED_CHECK_EVERY),
+      Loops.forever,
+      Background.forkScoped,
+    );
+
+    const checkQueued = Effect.fn("Domains.checkQueued", { root: true })(function* (
+      id: Ids.DomainClaimId,
+    ) {
+      if ((yield* checkDirect(id)) === null) yield* checkDns(id);
+    });
+
+    yield* Queue.take(due).pipe(
+      Effect.flatMap((id) => Effect.ignore(checkQueued(id))),
+      Loops.forever,
+      Background.forkScoped,
+    );
+
+    return { checkWaiting, checkServed };
+  });
+
+  return {
+    checkedAt,
+    selectDomains,
+    fetchDomain,
+    zoneTokenOf,
+    fetchHttp,
+    toHttp,
+    cloudflareSeen,
+    check,
+    checkDns,
+    startSweeps,
+  };
 });
 
 export type DomainChecks = Effect.Success<ReturnType<typeof makeDomainChecks>>;

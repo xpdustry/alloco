@@ -6,14 +6,14 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Organisations } from "#access/OrganisationService.ts";
+import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Integrations } from "#catalog/IntegrationService.ts";
-import { Projects } from "#catalog/ProjectService.ts";
+import { Integrations } from "#catalog/Integrations.ts";
+import { Projects } from "#catalog/Projects.ts";
 import { TOKEN } from "#catalog/TestCatalog.ts";
-import { Units } from "#catalog/UnitService.ts";
-import { Variables } from "#catalog/VariableService.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
+import { Domains } from "#domains/Domains.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import * as TestStore from "#store/TestStore.ts";
 

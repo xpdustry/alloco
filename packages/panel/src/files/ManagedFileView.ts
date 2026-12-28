@@ -3,36 +3,29 @@ import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ListVolumes } from "../api/sharedQueries.ts";
 import { followChoice, KeepChoice } from "../browser/localChoices.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, PlainButton, ROUND } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
+import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { Menu, type MenuEntry } from "../ui/Menu.ts";
-import { notice } from "../ui/notices.ts";
-import { CodedProblem } from "../ui/problem.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import {
-  ChangeManagedFile,
-  ListManagedFiles,
-  PreviewManagedFile,
-} from "../unit-sections/unitManagedFilesApi.ts";
 import { EditorFindBar, NO_FIND } from "./EditorFindBar.ts";
 import { EditorAction, EditorFind, EditorMatches, EditorStep } from "./editorProtocol.ts";
 import { FileHeader, PinToggleButton, WrapToggleButton } from "./fileHeader.ts";
+import { isShellScript } from "./filePaths.ts";
 import { ManagedFileDialog } from "./ManagedFileDialog.ts";
 import { FileProps } from "./openFileProtocol.ts";
-import { isShellScript } from "./shellScript.ts";
+import { ChangeManagedFile, ListManagedFiles, PreviewManagedFile } from "./unitManagedFilesApi.ts";
 
 const FileTextEditor = Component.lazy("FileTextEditor", () =>
   import("./FileTextEditor.ts").then((module) => module.FileTextEditor),
@@ -42,10 +35,8 @@ const WRAP = "alloco_files_wrap";
 
 const ManagedMessage = UiSchema.TaggedEnum({
   Asked: { asking: Schema.NullOr(Schema.Literals(["edit", "remove"])) },
+  ClosedRemove: { confirmed: Schema.Boolean },
   ToggledPreview: {},
-  ConfirmedRemove: {},
-  SucceededRemove: {},
-  FailedRemove: { problem: CodedProblem },
   ChangedWrap: { wrap: Schema.NullOr(Schema.Boolean) },
   PickedAction: { action: Schema.String },
   ChangedFind: { find: Schema.NullOr(EditorFind) },
@@ -53,6 +44,29 @@ const ManagedMessage = UiSchema.TaggedEnum({
   ChangedMatches: { matches: EditorMatches },
   Stepped: { action: EditorAction },
   ClickedClose: {},
+});
+
+const StopManagingTarget = Schema.Struct({
+  unitId: Ids.UnitId,
+  file: Runtime.ManagedFile,
+  notes: Schema.Array(Schema.String),
+});
+
+const { definition: StopManagingFileConfirm } = makeConfirmAction({
+  name: "StopManagingFileConfirm",
+  target: StopManagingTarget,
+  describe: ({ notes }) => ({
+    title: "Stop managing this file?",
+    notes,
+    confirmLabel: "Stop managing",
+  }),
+  run: ({ unitId, file }) =>
+    ChangeManagedFile.make({
+      unitId,
+      target: file.target,
+      change: { op: "remove", fileId: file.id, revision: file.revision },
+    }),
+  done: ({ file }) => `Stopped managing ${file.target}`,
 });
 
 const ManagedEvents = UiSchema.TaggedEnum({ Closed: {}, ToggledPin: {}, AskedTree: {} });
@@ -215,8 +229,6 @@ export const ManagedFileView = Html.component({
     asking: Schema.NullOr(Schema.Literals(["edit", "remove"])),
     edits: Schema.Finite,
     previewing: Schema.Boolean,
-    removing: Schema.Boolean,
-    problem: Schema.NullOr(CodedProblem),
     wrap: Schema.NullOr(Schema.Boolean),
     find: Schema.NullOr(EditorFind),
     matches: Schema.NullOr(EditorMatches),
@@ -249,8 +261,6 @@ export const ManagedFileView = Html.component({
     asking: null,
     edits: 0,
     previewing: false,
-    removing: false,
-    problem: null,
     wrap: null,
     find: null,
     matches: null,
@@ -260,32 +270,13 @@ export const ManagedFileView = Html.component({
     Asked: ($, { asking }) =>
       $.evolve({
         asking,
-        problem: null,
         edits: (edits) => (asking === "edit" ? edits + 1 : edits),
       }),
+    ClosedRemove: ($, { confirmed }) =>
+      confirmed
+        ? $.evolve({ asking: null }).emit(ManagedEvents.Closed())
+        : $.evolve({ asking: null }),
     ToggledPreview: ($) => $.evolve({ previewing: (previewing) => !previewing }),
-    ConfirmedRemove: ($) => {
-      const { unitId, file } = $.props;
-      return $.model.removing
-        ? $.model
-        : $.evolve({ removing: true, problem: null }).run(
-            ChangeManagedFile.make({
-              unitId,
-              target: file.target,
-              change: { op: "remove", fileId: file.id, revision: file.revision },
-            }).pipe(
-              Command.match({
-                onSuccess: () => ManagedMessage.SucceededRemove(),
-                onFailure: (problem) => ManagedMessage.FailedRemove({ problem }),
-              }),
-            ),
-          );
-    },
-    SucceededRemove: ($) =>
-      $.evolve({ removing: false, asking: null })
-        .send(ToastProvider, notice("success", `Stopped managing ${$.props.file.target}`))
-        .emit(ManagedEvents.Closed()),
-    FailedRemove: ($, { problem }) => $.evolve({ removing: false, problem }),
     ChangedWrap: ($, { wrap }) => $.evolve({ wrap }),
     PickedAction: ($, { action }) => {
       switch (action) {
@@ -302,7 +293,7 @@ export const ManagedFileView = Html.component({
         case "tree":
           return $.emit(ManagedEvents.AskedTree());
         case "remove":
-          return $.evolve({ asking: "remove", problem: null });
+          return $.evolve({ asking: "remove" });
         default:
           return $.model;
       }
@@ -422,7 +413,7 @@ export const ManagedFileView = Html.component({
                   : null,
                 h.span
                   .class("ml-auto text-muted-foreground")
-                  .children(DataSize(h, { key: "size", props: { bytes: file.bytes } })),
+                  .children(DataSize(h, { key: "size", bytes: file.bytes })),
               ),
             isShared(volume)
               ? h.p
@@ -480,19 +471,14 @@ export const ManagedFileView = Html.component({
           },
           onEmit: { Closed: () => ManagedMessage.Asked({ asking: null }) },
         }),
-        ConfirmDialog(h, {
+        StopManagingFileConfirm(h, {
           key: "remove",
           props: {
-            open: model.asking === "remove",
-            title: "Stop managing this file?",
-            notes: stopNotes(file, volume),
-            confirmLabel: "Stop managing",
-            pending: model.removing,
-            problem: model.problem,
+            target:
+              model.asking === "remove" ? { unitId, file, notes: stopNotes(file, volume) } : null,
           },
           onEmit: {
-            Confirmed: () => ManagedMessage.ConfirmedRemove(),
-            Closed: () => ManagedMessage.Asked({ asking: null }),
+            Closed: ({ confirmed }) => ManagedMessage.ClosedRemove({ confirmed }),
           },
         }),
       );

@@ -59,27 +59,23 @@ const HealthBar = <M>(h: Html.H<M>, { shown, orgId }: ProjectOptions) =>
           .children(
             HintLink(h, {
               key: `server-${unit.id}`,
-              props: {
-                to: paths.server(unit.id, "overview", orgId),
-                label: `${unit.name}, ${label}`,
-                text: `${unit.name}, ${label.toLowerCase()}`,
-                look: "group/server relative z-10 flex h-6 items-center rounded-sm focus-ring",
-                // A segment is narrower than a finger, and the project's own list has the same link.
-                attrs: { "data-touch-exempt": "equivalent" },
-              },
-              slots: {
-                content: [
-                  h.span
-                    .class(
-                      cn(
-                        "h-2 w-full rounded-xs transition-transform group-hover/server:scale-y-125 motion-reduce:transition-none",
-                        SEGMENT[tone],
-                        isDimmed(shown, unit) && "opacity-20",
-                      ),
-                    )
-                    .attr("data-health", tone),
-                ],
-              },
+              to: paths.server(unit.id, "overview", orgId),
+              label: `${unit.name}, ${label}`,
+              text: `${unit.name}, ${label.toLowerCase()}`,
+              look: "group/server relative z-10 flex h-6 items-center rounded-sm focus-ring",
+              // A segment is narrower than a finger, and the project's own list has the same link.
+              attrs: { "data-touch-exempt": "equivalent" },
+              children: [
+                h.span
+                  .class(
+                    cn(
+                      "h-2 w-full rounded-xs transition-transform group-hover/server:scale-y-125 motion-reduce:transition-none",
+                      SEGMENT[tone],
+                      isDimmed(shown, unit) && "opacity-20",
+                    ),
+                  )
+                  .attr("data-health", tone),
+              ],
             }),
           );
       }),

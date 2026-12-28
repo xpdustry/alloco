@@ -4,11 +4,11 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { Backups } from "#backups/BackupService.ts";
+import { Backups } from "#backups/Backups.ts";
 import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import type { VolumeRecord } from "#storage/VolumeRows.ts";
-import { Volumes } from "#storage/VolumeService.ts";
+import { Volumes } from "#storage/Volumes.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 
 import { asCaller, call, snapshot } from "./HandlerContext.ts";

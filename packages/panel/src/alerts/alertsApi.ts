@@ -1,25 +1,19 @@
-import { Alerts, AlertsGroup, Ids, Undeclared } from "@alloco/contract";
+import { Alerts, AlertsGroup, Ids } from "@alloco/contract";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import { HttpApi, HttpApiClient, HttpApiMiddleware } from "effect/http-api";
+import { HttpApi, HttpApiClient } from "effect/http-api";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Query, UiHttpApi } from "effect/ui";
 
+import { lastingLayer, panelApi } from "../api/apiBundle.ts";
 import { follows } from "../api/follows.ts";
-import { lasting } from "../api/Mutations.ts";
 import { ServerClient } from "../api/ServerApi.ts";
 import { PowerUnit } from "../api/serverCommands.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 
-class AlertsApi extends HttpApi.make("alloco")
-  .add(AlertsGroup)
-  .prefix("/v1")
-  .middleware(HttpApiMiddleware.ProblemDetails)
-  .middleware(Undeclared)
-  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-  .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" }) {}
+class AlertsApi extends panelApi(HttpApi.make("alloco").add(AlertsGroup)) {}
 
 class AlertsClient extends Context.Service<AlertsClient, HttpApiClient.ForApi<typeof AlertsApi>>()(
   "panel/AlertsClient",
@@ -80,22 +74,22 @@ export class AcknowledgeAlert extends UiHttpApi.CommandService<AcknowledgeAlert>
   "panel/AcknowledgeAlert",
   { ...contract, endpoint: "acknowledgeAlert" },
 ) {
-  static readonly layerLasting = lasting(AcknowledgeAlert, () => ({
+  static readonly layerLasting = lastingLayer(AcknowledgeAlert, AcknowledgeAlert.layer, () => ({
     done: "Notification acknowledged",
     refused: "Could not acknowledge the notification",
     invalidates: [ListAlerts, GetNotifications],
-  })).pipe(Layer.provide(AcknowledgeAlert.layer));
+  }));
 }
 
 export class ResolveAlert extends UiHttpApi.CommandService<ResolveAlert>()("panel/ResolveAlert", {
   ...contract,
   endpoint: "resolveAlert",
 }) {
-  static readonly layerLasting = lasting(ResolveAlert, () => ({
+  static readonly layerLasting = lastingLayer(ResolveAlert, ResolveAlert.layer, () => ({
     done: "Notification resolved",
     refused: "Could not resolve the notification",
     invalidates: [ListAlerts, GetNotifications],
-  })).pipe(Layer.provide(ResolveAlert.layer));
+  }));
 }
 
 export const alertsLayer = Layer.mergeAll(

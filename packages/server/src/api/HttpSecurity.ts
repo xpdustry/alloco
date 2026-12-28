@@ -18,7 +18,7 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import type * as Types from "effect/Types";
 
-import { Domains } from "#domains/DomainService.ts";
+import { Domains } from "#domains/Domains.ts";
 import * as Initiated from "#ops/InitiatedOperations.ts";
 import { isDiskFailure, StoreError } from "#store/StoreErrors.ts";
 import { DISK_FAILED, SelfUpdate, type Settling, UNREADABLE_RECORD } from "#system/SelfUpdate.ts";

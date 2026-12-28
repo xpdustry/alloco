@@ -18,12 +18,11 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import * as Alerts from "./AlertService.ts";
+import * as Alerts from "./Alerts.ts";
 import * as BudgetUsage from "./BudgetUsage.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
-import * as OperationQueriesLayer from "./OperationQueries.ts";
-import type { Submission } from "./OperationSubmission.ts";
+import type { Submission } from "./OperationControl.ts";
 import type * as StepDefinitions from "./StepDefinitions.ts";
 import type * as TestCrash from "./TestCrash.ts";
 import * as TestOperationRunner from "./TestOperationRunner.ts";
@@ -62,7 +61,7 @@ const runtime = (
   stepRegistry: StepDefinitions.StepRegistry,
   crash: TestCrash.Crash | undefined,
 ) =>
-  Layer.mergeAll(TestOperationRunner.layer(stepRegistry), OperationQueriesLayer.layer).pipe(
+  TestOperationRunner.layer(stepRegistry).pipe(
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
     Layer.provideMerge(

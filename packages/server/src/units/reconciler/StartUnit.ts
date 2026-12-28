@@ -17,7 +17,7 @@ import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import type { TemplateInputs } from "#storage/TemplateSources.ts";
 import { requireComplete } from "#storage/VolumeRows.ts";
-import { Volumes } from "#storage/VolumeService.ts";
+import { Volumes } from "#storage/Volumes.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Conflict } from "#store/StoreErrors.ts";
 import { NodeCapabilities } from "#system/NodeCapabilities.ts";
@@ -54,7 +54,6 @@ const landSafety = {
   NotFound: (error: { readonly resource: string }) =>
     Conflict.make({ code: "start_safety_failed", detail: `Volume ${error.resource} is gone.` }),
   QuotaError: quotaFailed,
-  SymlinkRefused: symlinkRefused,
 };
 
 const sourceSafety = {

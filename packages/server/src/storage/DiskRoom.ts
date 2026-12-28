@@ -22,7 +22,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 
 import type { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -96,23 +95,6 @@ export interface Claim {
   readonly path: string;
   readonly bytes: number;
 }
-
-interface Shape {
-  /** Admits `claims` and holds them until the scope closes, or fails without holding any. */
-  readonly admit: (
-    what: string,
-    claims: ReadonlyArray<Claim>,
-  ) => Effect.Effect<void, NoDiskRoom | HostFsError, Scope.Scope>;
-  /** Checks whether `claims` fit right now without holding a reservation. */
-  readonly check: (
-    what: string,
-    claims: ReadonlyArray<Claim>,
-  ) => Effect.Effect<void, NoDiskRoom | HostFsError>;
-  /** Bytes a new claim on the volumes filesystem could still take: free space past the reserve and what is held. */
-  readonly room: Effect.Effect<number, HostFsError>;
-}
-
-export class DiskRoom extends Context.Service<DiskRoom, Shape>()("alloco/storage/DiskRoom") {}
 
 const SumRow = Schema.Struct({ bytes: Schema.Finite });
 
@@ -196,7 +178,8 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
     return needs;
   });
 
-  const admit: Shape["admit"] = (what, claims) =>
+  /** Admits `claims` and holds them until the scope closes, or fails without holding any. */
+  const admit = (what: string, claims: ReadonlyArray<Claim>) =>
     Effect.acquireRelease(
       deciding.use(
         Effect.map(decide(what, claims), (needs) => {
@@ -219,17 +202,23 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
         }),
     ).pipe(Effect.asVoid);
 
-  const check: Shape["check"] = (what, claims) =>
+  /** Checks whether `claims` fit right now without holding a reservation. */
+  const check = (what: string, claims: ReadonlyArray<Claim>) =>
     deciding.use(decide(what, claims).pipe(Effect.asVoid));
 
-  const room: Shape["room"] = Effect.gen(function* () {
+  /** Bytes a new claim on the volumes filesystem could still take: free space past the reserve and what is held. */
+  const room = Effect.gen(function* () {
     const storage = yield* storageNear(volumesDir);
     const uploads = yield* storageNear(uploadsRoot).pipe(Effect.option);
     const owed = yield* uploadsOwed;
     return Math.max(0, standingOn(storage, uploads, owed).room);
   });
 
-  return DiskRoom.of({ admit, check, room });
+  return { admit, check, room };
 });
+
+export class DiskRoom extends Context.Service<DiskRoom, Effect.Success<ReturnType<typeof make>>>()(
+  "alloco/storage/DiskRoom",
+) {}
 
 export const layer = (options: Options = {}) => Layer.effect(DiskRoom, make(options));

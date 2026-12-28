@@ -1,6 +1,6 @@
 import type { Html } from "effect/ui/html";
 
-import { ALLOWED, type Gate } from "../account/shared/accessGates.ts";
+import { ALLOWED, type Gate } from "../api/accessGates.ts";
 import { GatedButton } from "./GatedButton.ts";
 
 export const RemoveButton = <M>(

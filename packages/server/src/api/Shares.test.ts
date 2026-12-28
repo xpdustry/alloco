@@ -22,15 +22,17 @@ import {
   asUnit,
   bodyAs,
   Created,
+  createOrg,
   done,
   elsewhere,
-  inviteBob,
+  joinAs,
+  mintToken,
+  openEvents,
   refused,
   seed,
   type Send,
   signIn,
   typeOf,
-  watch,
   withApi,
 } from "./TestHttp.ts";
 
@@ -39,8 +41,12 @@ const shared = Effect.fn("Shares.shared")(function* (send: Send, org: Ids.OrgId)
   const admin = yield* signIn(send);
   const { first } = yield* seed(send, admin, org);
   const other = yield* elsewhere(send, admin);
-  yield* inviteBob(send, admin, Access.orgScope(other.org.id), Access.OWNER_ROLE_ID);
-  const bob = yield* signIn(send, "bob");
+  const { cookie: bob } = yield* joinAs(
+    send,
+    admin,
+    Access.orgScope(other.org.id),
+    Access.OWNER_ROLE_ID,
+  );
   const share = yield* send
     .post("/v1/shares", admin, { scope: Access.unitScope(first.id), receivingOrgId: other.org.id })
     .pipe(bodyAs(Access.Share));
@@ -98,11 +104,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
     "never bring a shared server's events to its receivers",
     withApi(function* ({ send }, { org }) {
       const { admin, bob, first, other } = yield* shared(send, org);
-      const opened = yield* send.get(`/v1/events?scope=org:${other.org.id}`, bob);
-      assert.strictEqual(opened.status, 200);
-      const live = yield* watch(opened);
-      const opening = yield* live.next;
-      assert.strictEqual(opening, ": open");
+      const live = yield* openEvents(send, `org:${other.org.id}`, bob);
       yield* TestLifecycle.desire(first.id);
       yield* answers(send.post(`/v1/units/${first.id}/actions/start`, admin), 200);
       yield* TestLifecycle.started(first.id);
@@ -133,9 +135,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         );
       const before = yield* unit(bob);
       assert.deepStrictEqual(before.startsAfter, [first.id]);
-      const opened = yield* send.get(`/v1/events?scope=unit:${other.unit.id}`, bob);
-      const live = yield* watch(opened);
-      assert.strictEqual(yield* live.next, ": open");
+      const live = yield* openEvents(send, `unit:${other.unit.id}`, bob);
 
       yield* answers(send.delete(`/v1/shares/${share.id}`, admin), 204);
       const after = yield* unit(bob);
@@ -163,8 +163,13 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         .pipe(asUnit);
       yield* startsAfter(other.unit.id, hidden.id);
       yield* startsAfter(hidden.id, first.id);
-      yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID, "cid");
-      const cid = yield* signIn(send, "cid");
+      const { cookie: cid } = yield* joinAs(
+        send,
+        admin,
+        Access.orgScope(org),
+        Access.OWNER_ROLE_ID,
+        "cid",
+      );
       const { unit } = yield* send
         .get(`/v1/units/${first.id}`, cid)
         .pipe(bodyAs(Catalog.UnitSnapshot));
@@ -219,8 +224,12 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
       const admin = yield* signIn(send);
       const { first } = yield* seed(send, admin, org);
       const other = yield* elsewhere(send, admin);
-      const bob = yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID);
-      const cookie = yield* signIn(send, "bob");
+      const { cookie, membership: bob } = yield* joinAs(
+        send,
+        admin,
+        Access.orgScope(org),
+        Access.OWNER_ROLE_ID,
+      );
       yield* answers(
         send.post("/v1/shares", admin, {
           scope: Access.unitScope(first.id),
@@ -240,17 +249,16 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
     "still name who asked on their own side once their token is gone",
     withApi(function* ({ send }, { org }) {
       const { admin, first, other } = yield* shared(send, org);
-      const { token } = yield* send
-        .post("/v1/me/tokens", admin, {
-          name: "cleanup",
-          expiresAt: null,
-          // It reached both sides, so only its revocation hides it from the other.
-          grants: [org, other.org.id].map((each) => ({
-            scope: Access.orgScope(each),
-            roleId: Access.OWNER_ROLE_ID,
-          })),
-        })
-        .pipe(bodyAs(Created));
+      const { token } = yield* mintToken(
+        send,
+        admin,
+        // It reached both sides, so only its revocation hides it from the other.
+        [org, other.org.id].map((each) => ({
+          scope: Access.orgScope(each),
+          roleId: Access.OWNER_ROLE_ID,
+        })),
+        { name: "cleanup" },
+      );
       yield* answers(send.delete(`/v1/me/tokens/${token.id}`, admin), 204);
       yield* TestCatalog.retire(first.id, `token:${token.id}`);
       const source = yield* endsIn(send, admin, org);
@@ -265,9 +273,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
     withApi(function* ({ send }, { org }) {
       const admin = yield* signIn(send);
       const { first } = yield* seed(send, admin, org);
-      const doomed = yield* send
-        .post("/v1/orgs", admin, { name: "doomed", budget: ADMIN.budget })
-        .pipe(bodyAs(Access.Organisation));
+      const doomed = yield* createOrg(send, admin, "doomed");
       yield* answers(
         send.post("/v1/shares", admin, {
           scope: Access.unitScope(first.id),
@@ -322,9 +328,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
       );
       yield* Deferred.await(refused);
       yield* TestClock.adjust("50 millis");
-      const late = yield* send
-        .post("/v1/orgs", admin, { name: "late", budget: ADMIN.budget })
-        .pipe(bodyAs(Access.Organisation));
+      const late = yield* createOrg(send, admin, "late");
       yield* answers(
         send.post("/v1/shares", admin, {
           scope: Access.unitScope(first.id),
@@ -352,9 +356,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
     (named) =>
       withApi(function* ({ send }, { org }) {
         const admin = yield* signIn(send);
-        const doomed = yield* send
-          .post("/v1/orgs", admin, { name: "doomed", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
+        const doomed = yield* createOrg(send, admin, "doomed");
         const project = yield* send
           .post(`/v1/orgs/${org}/projects`, admin, { name: "empty" })
           .pipe(bodyAs(Catalog.Project));

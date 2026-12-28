@@ -1,13 +1,25 @@
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import { Actor, Budget, Scope } from "./Access.ts";
+import type * as Catalog from "./Catalog.ts";
 import { ConsoleLine } from "./Console.ts";
 import { Conflict, NotFound, ValidationProblem } from "./Errors.ts";
-import { Cursor, EventScope, OperationState, StepState, UnitState } from "./Events.ts";
+import {
+  Cursor,
+  cursorList,
+  cursorPage,
+  cursorSnapshot,
+  EventScope,
+  OperationState,
+  StepState,
+  UnitState,
+} from "./Events.ts";
 import * as Ids from "./Ids.ts";
-import * as Ownership from "./Ownership.ts";
-import { Name, Revision, listingChoices } from "./Scalars.ts";
+import { Name, Ownership, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Amount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
@@ -111,14 +123,9 @@ export const interruptedFiles = ({ incomplete: write }: Volume) => {
   return `An interrupted restore may have left incomplete files.${files} Servers and backups are blocked. ${safety}`;
 };
 
-export const VolumeList = Schema.Struct({
-  cursor: Cursor,
-  volumes: Schema.Array(Volume),
-}).annotate({ identifier: "VolumeList" });
+export const VolumeList = cursorList("VolumeList", "volumes", Volume);
 
-export const VolumeSnapshot = Schema.Struct({ cursor: Cursor, volume: Volume }).annotate({
-  identifier: "VolumeSnapshot",
-});
+export const VolumeSnapshot = cursorSnapshot("VolumeSnapshot", "volume", Volume);
 
 export const VolumeCreate = Schema.Struct({
   name: Name,
@@ -202,9 +209,7 @@ export const VolumeUsage = Schema.Struct({
 });
 export type VolumeUsage = typeof VolumeUsage.Type;
 
-export const VolumeUsageSnapshot = Schema.Struct({ cursor: Cursor, usage: VolumeUsage }).annotate({
-  identifier: "VolumeUsageSnapshot",
-});
+export const VolumeUsageSnapshot = cursorSnapshot("VolumeUsageSnapshot", "usage", VolumeUsage);
 
 export const ManagedFile = Schema.Struct({
   id: Ids.ManagedFileId,
@@ -223,10 +228,7 @@ export const ManagedFile = Schema.Struct({
 });
 export type ManagedFile = typeof ManagedFile.Type;
 
-export const ManagedFileList = Schema.Struct({
-  cursor: Cursor,
-  files: Schema.Array(ManagedFile),
-}).annotate({ identifier: "ManagedFileList" });
+export const ManagedFileList = cursorList("ManagedFileList", "files", ManagedFile);
 
 export const ManagedFileCreate = Schema.Struct({
   target: Target,
@@ -300,10 +302,7 @@ export const KeyPatch = Schema.Struct({
 });
 export type KeyPatch = typeof KeyPatch.Type;
 
-export const KeyPatchList = Schema.Struct({
-  cursor: Cursor,
-  patches: Schema.Array(KeyPatch),
-}).annotate({ identifier: "KeyPatchList" });
+export const KeyPatchList = cursorList("KeyPatchList", "patches", KeyPatch);
 
 export const KeyPatchSet = Schema.Struct({
   target: Target,
@@ -427,9 +426,7 @@ export const Operation = Schema.Struct({
 });
 export type Operation = typeof Operation.Type;
 
-export const OperationSnapshot = Schema.Struct({ cursor: Cursor, operation: Operation }).annotate({
-  identifier: "OperationSnapshot",
-});
+export const OperationSnapshot = cursorSnapshot("OperationSnapshot", "operation", Operation);
 
 export const Place = Schema.Union([Scope, Schema.Literal("node")]).annotate({
   identifier: "Place",
@@ -440,15 +437,13 @@ export type Place = typeof Place.Type;
 
 export const MAX_PAGE_LIMIT = 200;
 
-export const OperationList = Schema.Struct({
-  cursor: Cursor,
-  operations: Schema.Array(Operation),
-  nextBefore: Schema.NullOr(Ids.OperationId),
-}).annotate({
-  identifier: "OperationList",
-  description:
-    "Operations visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older operations; `null` means there are no more.",
-});
+export const OperationList = cursorPage(
+  "OperationList",
+  "operations",
+  Operation,
+  Ids.OperationId,
+  "Operations visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older operations; `null` means there are no more.",
+);
 export type OperationList = typeof OperationList.Type;
 
 export const OperationOutput = Schema.Struct({
@@ -524,15 +519,13 @@ export const RunLogs = Schema.Struct({
 });
 export type RunLogs = typeof RunLogs.Type;
 
-export const UnitRunList = Schema.Struct({
-  cursor: Cursor,
-  runs: Schema.Array(UnitRun),
-  nextBefore: Schema.NullOr(Ids.RunId),
-}).annotate({
-  identifier: "UnitRunList",
-  description:
-    "Container runs ordered newest first. A `crash` or `oom` run followed by a newer run indicates an automatic restart. Pass `nextBefore` as `before` to fetch older runs; `null` means there are no more.",
-});
+export const UnitRunList = cursorPage(
+  "UnitRunList",
+  "runs",
+  UnitRun,
+  Ids.RunId,
+  "Container runs ordered newest first. A `crash` or `oom` run followed by a newer run indicates an automatic restart. Pass `nextBefore` as `before` to fetch older runs; `null` means there are no more.",
+);
 export type UnitRunList = typeof UnitRunList.Type;
 
 export const HoldUser = Schema.Union([
@@ -588,10 +581,11 @@ export const OrganisationUsage = Schema.Struct({
 });
 export type OrganisationUsage = typeof OrganisationUsage.Type;
 
-export const OrganisationUsageSnapshot = Schema.Struct({
-  cursor: Cursor,
-  usage: OrganisationUsage,
-}).annotate({ identifier: "OrganisationUsageSnapshot" });
+export const OrganisationUsageSnapshot = cursorSnapshot(
+  "OrganisationUsageSnapshot",
+  "usage",
+  OrganisationUsage,
+);
 
 export const MetricSample = Schema.Struct({
   runId: Ids.RunId,
@@ -633,7 +627,31 @@ export const UnitMetrics = Schema.Struct({
 });
 export type UnitMetrics = typeof UnitMetrics.Type;
 
-export const UnitMetricsSnapshot = Schema.Struct({
-  cursor: Cursor,
-  metrics: UnitMetrics,
-}).annotate({ identifier: "UnitMetricsSnapshot" });
+export const UnitMetricsSnapshot = cursorSnapshot("UnitMetricsSnapshot", "metrics", UnitMetrics);
+
+const isOperationId = Schema.is(Ids.OperationId);
+const awaitsRestart = (unit: Catalog.Unit, reason?: Catalog.PendingRestartReason) =>
+  unit.config?.pendingRestart === true &&
+  (reason === undefined || unit.config.pendingRestartReasons.includes(reason));
+
+const FINISHED_STATES: ReadonlySet<string> = new Set([
+  "done",
+  "failed",
+  "cancelled",
+  "needs_attention",
+]);
+
+export const OperationWaits = {
+  FINISHED: FINISHED_STATES,
+  operationNamed: (answer: unknown) => {
+    if (Predicate.hasProperty(answer, "operationId") && isOperationId(answer.operationId)) {
+      return Option.some(answer.operationId);
+    }
+    return Predicate.hasProperty(answer, "id") && isOperationId(answer.id)
+      ? Option.some(answer.id)
+      : Option.none();
+  },
+  awaitsRestart,
+  awaitingRestart: (units: ReadonlyArray<Catalog.Unit>, reason: Catalog.PendingRestartReason) =>
+    Arr.filter(units, (unit) => awaitsRestart(unit, reason)),
+};

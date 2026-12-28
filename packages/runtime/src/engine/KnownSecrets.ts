@@ -16,7 +16,6 @@ interface Shape {
   readonly of: (unitId: string) => Effect.Effect<() => Secrets>;
 }
 
-// oxlint-disable-next-line alloco/service-module-shape -- the implementation reads the store, which only the server package has.
 export class KnownSecrets extends Context.Service<KnownSecrets, Shape>()(
   "alloco/engine/KnownSecrets",
 ) {}

@@ -2,7 +2,7 @@ import type { Catalog, Ids, Runtime } from "@alloco/contract";
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
-import type { Gate } from "../account/shared/accessGates.ts";
+import type { Gate } from "../api/accessGates.ts";
 import {
   ConsolePreview,
   PHONE_PREVIEW,
@@ -14,12 +14,12 @@ import { cn } from "../ui/cn.ts";
 import { Group } from "../ui/Group.ts";
 import { GroupLink } from "../ui/GroupLink.ts";
 import { SelectField } from "../ui/SelectField.ts";
-import { SourceCard } from "../unit-sections/SourceCard.ts";
 import { consoleOf } from "./consoleLink.ts";
 import { type Range, RANGES } from "./metrics.ts";
 import { QuickSections } from "./QuickSections.ts";
 import { RecentActivity } from "./RecentActivity.ts";
 import { ServerAlerts } from "./ServerAlerts.ts";
+import { SourceCard } from "./settings/SourceCard.ts";
 import { isActive, isRunning } from "./unitView.ts";
 import { UsagePanel } from "./UsagePanel.ts";
 

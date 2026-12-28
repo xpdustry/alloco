@@ -2,10 +2,10 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Access from "../Access.ts";
+const { Pins } = Access;
 import { TooManyRequests } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
 import * as Pairings from "../Pairings.ts";
-import * as Pins from "../Pins.ts";
 import { Authentication } from "./Authentication.ts";
 import { SharedRefusals, created, removed } from "./Endpoints.ts";
 import * as Session from "./SessionEndpoints.ts";

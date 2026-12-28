@@ -9,13 +9,12 @@ import {
   OperationsGroup,
   RuntimeGroup,
   StorageGroup,
-  Undeclared,
 } from "@alloco/contract";
 import * as Context from "effect/Context";
 import { SecureRandom } from "effect/crypto";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { HttpApi, HttpApiClient, HttpApiMiddleware } from "effect/http-api";
+import { HttpApi, HttpApiClient } from "effect/http-api";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -24,8 +23,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Query, UiHttpApi } from "effect/ui";
 
+import { lastingLayer, panelApi } from "../api/apiBundle.ts";
 import { follows, polls } from "../api/follows.ts";
-import { lasting } from "../api/Mutations.ts";
 import { GetFleet, ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
 import {
   CheckAccess,
@@ -46,19 +45,16 @@ import { Problem, problemOf } from "../ui/problem.ts";
 import { appendBuildLog, BuildLogBuffer, EMPTY_BUILD_LOG } from "./buildLogBuffer.ts";
 import { isActiveBuild } from "./buildStates.ts";
 
-class ProjectsRecipesApi extends HttpApi.make("alloco")
-  .add(CatalogGroup)
-  .add(BuildsGroup)
-  .add(AccessGroup)
-  .add(StorageGroup)
-  .add(GatewayGroup)
-  .add(RuntimeGroup)
-  .add(OperationsGroup)
-  .prefix("/v1")
-  .middleware(HttpApiMiddleware.ProblemDetails)
-  .middleware(Undeclared)
-  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-  .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" }) {}
+class ProjectsRecipesApi extends panelApi(
+  HttpApi.make("alloco")
+    .add(CatalogGroup)
+    .add(BuildsGroup)
+    .add(AccessGroup)
+    .add(StorageGroup)
+    .add(GatewayGroup)
+    .add(RuntimeGroup)
+    .add(OperationsGroup),
+) {}
 
 export class ProjectsRecipesClient extends Context.Service<
   ProjectsRecipesClient,
@@ -178,11 +174,15 @@ export class CreateProject extends UiHttpApi.CommandService<CreateProject>()(
     invalidates: ({ params }) => [GetFleet.entry({ params }), ListProjects.entry({ params })],
   },
 ) {
-  static readonly layerLasting = lasting(CreateProject, ({ params, payload }) => ({
-    done: `${payload.name} created`,
-    refused: `Could not create ${payload.name}`,
-    invalidates: [GetFleet.entry({ params }), ListProjects.entry({ params })],
-  })).pipe(Layer.provide(CreateProject.layer));
+  static readonly layerLasting = lastingLayer(
+    CreateProject,
+    CreateProject.layer,
+    ({ params, payload }) => ({
+      done: `${payload.name} created`,
+      refused: `Could not create ${payload.name}`,
+      invalidates: [GetFleet.entry({ params }), ListProjects.entry({ params })],
+    }),
+  );
 }
 
 const ProjectRef = { projectId: Ids.ProjectId, orgId: Ids.OrgId };
@@ -210,15 +210,19 @@ export class UpdateProject extends UiHttpApi.CommandService<UpdateProject>()(
     ],
   },
 ) {
-  static readonly layerLasting = lasting(UpdateProject, ({ name, projectId, orgId }) => ({
-    done: `${name} saved`,
-    refused: `Could not save ${name}`,
-    invalidates: [
-      GetProject.entry({ params: { projectId } }),
-      GetFleet.entry({ params: { orgId } }),
-      ListProjects.entry({ params: { orgId } }),
-    ],
-  })).pipe(Layer.provide(UpdateProject.layer));
+  static readonly layerLasting = lastingLayer(
+    UpdateProject,
+    UpdateProject.layer,
+    ({ name, projectId, orgId }) => ({
+      done: `${name} saved`,
+      refused: `Could not save ${name}`,
+      invalidates: [
+        GetProject.entry({ params: { projectId } }),
+        GetFleet.entry({ params: { orgId } }),
+        ListProjects.entry({ params: { orgId } }),
+      ],
+    }),
+  );
 }
 
 class DeleteProject extends UiHttpApi.CommandService<DeleteProject>()("panel/DeleteProject", {
@@ -232,11 +236,18 @@ class DeleteProject extends UiHttpApi.CommandService<DeleteProject>()("panel/Del
     ListProjects.entry({ params: { orgId } }),
   ],
 }) {
-  static readonly layerLasting = lasting(DeleteProject, ({ name, orgId }) => ({
-    done: `${name} deleted`,
-    refused: `Could not delete ${name}`,
-    invalidates: [GetFleet.entry({ params: { orgId } }), ListProjects.entry({ params: { orgId } })],
-  })).pipe(Layer.provide(DeleteProject.layer));
+  static readonly layerLasting = lastingLayer(
+    DeleteProject,
+    DeleteProject.layer,
+    ({ name, orgId }) => ({
+      done: `${name} deleted`,
+      refused: `Could not delete ${name}`,
+      invalidates: [
+        GetFleet.entry({ params: { orgId } }),
+        ListProjects.entry({ params: { orgId } }),
+      ],
+    }),
+  );
 }
 
 export class CreateServer extends Command.Service<CreateServer>()("panel/CreateServer", {
@@ -258,11 +269,15 @@ export class CreateServer extends Command.Service<CreateServer>()("panel/CreateS
             .pipe(Effect.mapError(problemOf)),
     ),
   );
-  static readonly layerLasting = lasting(CreateServer, ({ name, projectId }) => ({
-    done: `${name} created`,
-    refused: `Could not create ${name}`,
-    invalidates: [GetFleet, ListUnits.entry({ params: { projectId } })],
-  })).pipe(Layer.provide(CreateServer.layer));
+  static readonly layerLasting = lastingLayer(
+    CreateServer,
+    CreateServer.layer,
+    ({ name, projectId }) => ({
+      done: `${name} created`,
+      refused: `Could not create ${name}`,
+      invalidates: [GetFleet, ListUnits.entry({ params: { projectId } })],
+    }),
+  );
 }
 
 export class StartBuild extends Command.Service<StartBuild>()("panel/StartBuild", {
@@ -283,11 +298,11 @@ export class StartBuild extends Command.Service<StartBuild>()("panel/StartBuild"
             .pipe(Effect.mapError(problemOf)),
     ),
   );
-  static readonly layerLasting = lasting(StartBuild, () => ({
+  static readonly layerLasting = lastingLayer(StartBuild, StartBuild.layer, () => ({
     done: "Build started",
     refused: "Could not start the build",
     invalidates: [ListBuilds],
-  })).pipe(Layer.provide(StartBuild.layer));
+  }));
 }
 
 /** Stops the build of a server's deploy, which its operators may do without a right to its builds. */
@@ -296,10 +311,10 @@ export class CancelDeploy extends UiHttpApi.CommandService<CancelDeploy>()("pane
   group: "operations",
   endpoint: "cancelOperation",
 }) {
-  static readonly layerLasting = lasting(CancelDeploy, () => ({
+  static readonly layerLasting = lastingLayer(CancelDeploy, CancelDeploy.layer, () => ({
     done: "Cancellation requested",
     refused: "Could not cancel the deploy",
-  })).pipe(Layer.provide(CancelDeploy.layer));
+  }));
 }
 
 export class CancelBuild extends UiHttpApi.CommandService<CancelBuild>()("panel/CancelBuild", {
@@ -308,11 +323,11 @@ export class CancelBuild extends UiHttpApi.CommandService<CancelBuild>()("panel/
   endpoint: "cancelBuild",
   invalidates: ({ params }) => [GetBuild.entry({ params }), ListBuilds],
 }) {
-  static readonly layerLasting = lasting(CancelBuild, ({ params }) => ({
+  static readonly layerLasting = lastingLayer(CancelBuild, CancelBuild.layer, ({ params }) => ({
     done: "Cancellation requested",
     refused: "Could not cancel the build",
     invalidates: [GetBuild.entry({ params }), ListBuilds],
-  })).pipe(Layer.provide(CancelBuild.layer));
+  }));
 }
 
 export class CreateRecipe extends UiHttpApi.CommandService<CreateRecipe>()("panel/CreateRecipe", {
@@ -321,11 +336,11 @@ export class CreateRecipe extends UiHttpApi.CommandService<CreateRecipe>()("pane
   endpoint: "createRecipe",
   invalidates: () => [ListRecipes],
 }) {
-  static readonly layerLasting = lasting(CreateRecipe, ({ payload }) => ({
+  static readonly layerLasting = lastingLayer(CreateRecipe, CreateRecipe.layer, ({ payload }) => ({
     done: `${payload.name} created`,
     refused: `Could not create ${payload.name}`,
     invalidates: [ListRecipes],
-  })).pipe(Layer.provide(CreateRecipe.layer));
+  }));
 }
 
 export class UpdateRecipe extends UiHttpApi.CommandService<UpdateRecipe>()("panel/UpdateRecipe", {
@@ -344,15 +359,19 @@ export class UpdateRecipe extends UiHttpApi.CommandService<UpdateRecipe>()("pane
     ListRecipes,
   ],
 }) {
-  static readonly layerLasting = lasting(UpdateRecipe, ({ recipeId, title }) => ({
-    done: `${title} saved`,
-    refused: `Could not save ${title}`,
-    invalidates: [
-      GetRecipe.entry({ params: { recipeId } }),
-      ListRecipeRevisions.entry({ recipeId }),
-      ListRecipes,
-    ],
-  })).pipe(Layer.provide(UpdateRecipe.layer));
+  static readonly layerLasting = lastingLayer(
+    UpdateRecipe,
+    UpdateRecipe.layer,
+    ({ recipeId, title }) => ({
+      done: `${title} saved`,
+      refused: `Could not save ${title}`,
+      invalidates: [
+        GetRecipe.entry({ params: { recipeId } }),
+        ListRecipeRevisions.entry({ recipeId }),
+        ListRecipes,
+      ],
+    }),
+  );
 }
 
 export class DeleteRecipe extends UiHttpApi.CommandService<DeleteRecipe>()("panel/DeleteRecipe", {
@@ -363,11 +382,11 @@ export class DeleteRecipe extends UiHttpApi.CommandService<DeleteRecipe>()("pane
   request: ({ recipeId }) => ({ params: { recipeId } }),
   invalidates: () => [ListRecipes],
 }) {
-  static readonly layerLasting = lasting(DeleteRecipe, ({ name }) => ({
+  static readonly layerLasting = lastingLayer(DeleteRecipe, DeleteRecipe.layer, ({ name }) => ({
     done: `${name} deleted`,
     refused: `Could not delete ${name}`,
     invalidates: [ListRecipes],
-  })).pipe(Layer.provide(DeleteRecipe.layer));
+  }));
 }
 
 export class CheckRecipeYaml extends Command.Service<CheckRecipeYaml>()("panel/CheckRecipeYaml", {
@@ -449,6 +468,6 @@ const Commands = Layer.mergeAll(
   AskToLeave.layer,
 );
 
-export const projectsRecipesLayer = Layer.merge(Queries, Commands).pipe(
+export const projectsRecipesLayer = Layer.mergeAll(Queries, Commands).pipe(
   Layer.provide(ProjectsRecipesClient.layer),
 );

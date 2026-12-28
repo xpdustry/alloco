@@ -3,13 +3,13 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import { Html } from "effect/ui/html";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { settingsForm, thenRefetched } from "../account/shared/settingsForm.ts";
-import { TitledGroup } from "../account/shared/TitledGroup.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { MORE_ROWS, TextRow, ValueRow } from "../ui/FormRows.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
+import { TitledGroup } from "../ui/TitledGroup.ts";
 import { RenameOrganisation } from "./orgCommands.ts";
 import { OrgDomainsSection } from "./OrgDomainsSection.ts";
 import { RecipePolicyFacts, RecipePolicyForm } from "./RecipePolicyForm.ts";

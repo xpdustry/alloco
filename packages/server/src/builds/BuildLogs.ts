@@ -40,15 +40,6 @@ interface Kept {
 /** Epoch identifier for finished build logs read from the operation journal. */
 export const JOURNAL_EPOCH = "journal";
 
-interface Shape {
-  /** Per-process sequence epoch so clients reset cursors across restarts. */
-  readonly epoch: string;
-  readonly append: (build: Ids.BuildId, lines: ReadonlyArray<MaskedText>) => Effect.Effect<void>;
-  readonly read: (build: Ids.BuildId, after: number) => Effect.Effect<Option.Option<Page>>;
-}
-
-export class BuildLogs extends Context.Service<BuildLogs, Shape>()("alloco/builds/BuildLogs") {}
-
 /** Lines are numbered without gaps, so the first one asked for is found by its number. */
 export const pageOf = (lines: ReadonlyArray<Line>, after: number): Page => {
   const start = Math.max(0, after + 1 - (lines[0]?.seq ?? 1));
@@ -65,7 +56,7 @@ const make = Effect.gen(function* () {
   const rings = new Map<Ids.BuildId, Kept>();
   const epoch = yield* Effect.sync(() => `live-${randomHex(8)}`);
 
-  const append: Shape["append"] = (build, lines) =>
+  const append = (build: Ids.BuildId, lines: ReadonlyArray<MaskedText>) =>
     lines.length === 0
       ? Effect.void
       : Effect.sync(() => {
@@ -98,12 +89,16 @@ const make = Effect.gen(function* () {
           }
         });
 
-  const read: Shape["read"] = (build, after) =>
+  const read = (build: Ids.BuildId, after: number) =>
     Effect.sync(() =>
       Option.map(Option.fromNullishOr(rings.get(build)), (kept) => pageOf(kept.lines, after)),
     );
 
-  return BuildLogs.of({ epoch, append, read });
+  return { epoch, append, read };
 });
+
+export class BuildLogs extends Context.Service<BuildLogs, Effect.Success<typeof make>>()(
+  "alloco/builds/BuildLogs",
+) {}
 
 export const layer = Layer.effect(BuildLogs, make);

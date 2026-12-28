@@ -3,30 +3,26 @@ import { Host } from "@alloco/runtime/host/Host.ts";
 import { inReserved } from "@alloco/worker/Leftovers.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-import type { Forbidden } from "#access/AccessErrors.ts";
-import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { type StoreFailure, type NotFound, Conflict } from "#store/StoreErrors.ts";
+import { Conflict, Invalid } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as PathAccess from "./files/PathAccess.ts";
 import * as Patch from "./KeyPatchEngine.ts";
 import * as Codec from "./patch/Codec.ts";
-import { KeyPatchError, type TemplateError } from "./StorageErrors.ts";
 import * as Templates from "./Templates.ts";
 import { MAX_MANAGED_FILE_BYTES } from "./Templates.ts";
 import * as TemplateSources from "./TemplateSources.ts";
@@ -76,46 +72,6 @@ interface ApplyWarning {
   readonly reason: string;
 }
 
-interface ApplyReport {
-  readonly files: ReadonlyArray<{
-    readonly target: string;
-    readonly applied: ReadonlyArray<string>;
-    readonly written: boolean;
-  }>;
-  readonly warnings: ReadonlyArray<ApplyWarning>;
-}
-
-type SetFailure = Conflict | KeyPatchError | TemplateError;
-
-interface Shape {
-  readonly list: (
-    principal: Principal,
-    unit: Ids.UnitId,
-  ) => Effect.Effect<Seen<ReadonlyArray<KeyPatch>>, ReadFailure<Forbidden | NotFound>>;
-  /** Creates or replaces the unit's key patch for one file. Rejects secrets because volume backups include patched files. */
-  readonly set: (
-    principal: Principal,
-    unit: Ids.UnitId,
-    input: KeyPatchSet,
-  ) => Effect.Effect<KeyPatch, RunFailure<SetFailure>>;
-  readonly delete: (
-    principal: Principal,
-    unit: Ids.UnitId,
-    target: string,
-    revision?: number,
-  ) => Effect.Effect<void, RunFailure<KeyPatchError | Conflict>>;
-  /**
-   * Applies all managed key patches before a unit starts, preserving file formatting. Never blocks
-   * startup; unpatchable files or keys return as warnings.
-   */
-  readonly apply: (
-    unit: Ids.UnitId,
-    inputs: TemplateInputs,
-  ) => Effect.Effect<ApplyReport, StoreFailure>;
-}
-
-export class KeyPatches extends Context.Service<KeyPatches, Shape>()("alloco/storage/KeyPatches") {}
-
 const PatchRow = Schema.Struct({
   unit_id: Ids.UnitId,
   target: Schema.String,
@@ -151,12 +107,14 @@ const findRow = (unit: Ids.UnitId, target: string) =>
     `.pipe(Rows.oneOption(PatchRow)),
   );
 
+const keyPatchInvalid = (target: string, key: string, detail: string) =>
+  Invalid.make({ code: "key_patch_error", detail: `${target} ${key}: ${detail}` });
+
 const fetchRow = (unit: Ids.UnitId, target: string) =>
   Effect.flatMap(
     findRow(unit, target),
     Option.match({
-      onNone: () =>
-        KeyPatchError.make({ target, key: "", detail: "No keys are managed in this file." }),
+      onNone: () => keyPatchInvalid(target, "", "No keys are managed in this file."),
       onSome: Effect.succeed,
     }),
   );
@@ -169,7 +127,7 @@ const checkEntry = Effect.fn("KeyPatches.checkEntry")(function* (
   entry: Patch.PatchEntry,
   secrets: ReadonlySet<string>,
 ) {
-  const refuse = (detail: string) => KeyPatchError.make({ target, key: entry.key, detail });
+  const refuse = (detail: string) => keyPatchInvalid(target, entry.key, detail);
   if (Str.trim(entry.key) === "") return yield* refuse("Enter a key name.");
   if (typeof entry.value === "number" && !Number.isFinite(entry.value)) {
     return yield* refuse("Use a finite number.");
@@ -189,7 +147,7 @@ const checkEntries = Effect.fn("KeyPatches.checkEntries")(function* (
   secrets: ReadonlySet<string>,
 ) {
   const { target } = input;
-  const refuse = (detail: string) => KeyPatchError.make({ target, key: "", detail });
+  const refuse = (detail: string) => keyPatchInvalid(target, "", detail);
   if (!isNormalizedTarget(target)) return yield* refuse("Use an absolute, normalized file path.");
   if (input.entries.length === 0) return yield* refuse("Add at least one key.");
   const keys = Arr.map(input.entries, (entry) => entry.key);
@@ -227,10 +185,10 @@ const make = Effect.fn("KeyPatches.make")(function* () {
   const access = yield* PathAccess.make();
   const writes = yield* VolumeWrites;
 
-  const list: Shape["list"] = (principal, unit) =>
+  const list = (principal: Principal, unit: Ids.UnitId) =>
     readUnitConfig(authorizer, principal, unit, Effect.map(selectRows(unit), Arr.map(patchOf)));
 
-  const set: Shape["set"] = (principal, id, input) =>
+  const set = (principal: Principal, id: Ids.UnitId, input: KeyPatchSet) =>
     runUnitConfig(
       authorizer,
       principal,
@@ -304,7 +262,7 @@ const make = Effect.fn("KeyPatches.make")(function* () {
       (_, owner) => needsOf(owner, input),
     );
 
-  const remove: Shape["delete"] = (principal, unit, target, revision) =>
+  const remove = (principal: Principal, unit: Ids.UnitId, target: string, revision?: number) =>
     runUnitConfig(
       authorizer,
       principal,
@@ -436,7 +394,7 @@ const make = Effect.fn("KeyPatches.make")(function* () {
       }),
     );
 
-  const apply: Shape["apply"] = Effect.fn("KeyPatches.apply")(function* (unit, inputs) {
+  const apply = Effect.fn("KeyPatches.apply")(function* (unit: Ids.UnitId, inputs: TemplateInputs) {
     const rows = yield* readDb.read(selectRows(unit));
     if (rows.length === 0) return { files: [], warnings: [] };
     const templates = yield* templatesFor(unit, inputs);
@@ -449,7 +407,7 @@ const make = Effect.fn("KeyPatches.make")(function* () {
     };
   });
 
-  return KeyPatches.of({ list, set, delete: remove, apply });
+  return { list, set, delete: remove, apply };
 });
 
-export const layer = Layer.effect(KeyPatches, make());
+export const KeyPatches = make();

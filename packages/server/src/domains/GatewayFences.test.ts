@@ -12,19 +12,19 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { select } from "#access/TestAccess.ts";
-import { Projects } from "#catalog/ProjectService.ts";
+import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { TestProjectNetworks } from "#catalog/TestProjectNetworks.ts";
-import { Units } from "#catalog/UnitService.ts";
+import { Units } from "#catalog/Units.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as GatewayConfig from "./CaddyConfig.ts";
+import { lifted, names } from "./CaddyLoads.ts";
 import { CaddySync } from "./CaddySync.ts";
-import { Domains } from "./DomainService.ts";
+import { Domains } from "./Domains.ts";
 import * as FakeCaddy from "./FakeCaddy.ts";
-import { lifted, names } from "./GatewayFences.ts";
 import { stateOf } from "./GatewayStatus.ts";
 
 const { httpUnit, otherOrg } = TestCatalog;

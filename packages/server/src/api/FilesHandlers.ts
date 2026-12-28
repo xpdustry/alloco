@@ -1,6 +1,5 @@
 import {
   Api,
-  type Backups,
   Errors,
   FileMode,
   Files as Wire,
@@ -11,25 +10,103 @@ import {
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { HttpServerResponse } from "effect/http";
+import { HttpPlatform, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
+import * as Option from "effect/Option";
+import type * as Scope from "effect/Scope";
+import type * as Stream from "effect/Stream";
 
 import { refused, versionOf, type WriteBase } from "#storage/files/PathAccess.ts";
 import * as TextSearch from "#storage/files/TextSearch.ts";
-import { Files } from "#storage/UnitFilesService.ts";
+import { UnitFiles } from "#storage/UnitFiles.ts";
 import { Invalid } from "#store/StoreErrors.ts";
 
-import * as DownloadResponse from "./ArchiveDownload.ts";
-import * as ByteRanges from "./ByteRanges.ts";
 import * as EngineGate from "./EngineGate.ts";
-import { asCaller, call } from "./HandlerContext.ts";
+import { accepted, asCaller, call } from "./HandlerContext.ts";
 import { MEDIA_POLICY } from "./HttpSecurity.ts";
 import { type Known, concealed } from "./ProblemMap.ts";
 
-const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
+interface ByteRange {
+  readonly offset: number;
+  readonly length: number;
+}
 
-type Listing = Effect.Success<ReturnType<Files["Service"]["listDir"]>>;
-type Upload = Effect.Success<ReturnType<Files["Service"]["createUpload"]>>;
+type AskedRange =
+  | { readonly _tag: "whole" }
+  | { readonly _tag: "range"; readonly range: ByteRange }
+  | { readonly _tag: "unsatisfiable" };
+
+const WHOLE_RANGE: AskedRange = { _tag: "whole" };
+const UNSATISFIABLE_RANGE: AskedRange = { _tag: "unsatisfiable" };
+const RANGE_SPEC = /^bytes=[ \t]*(\d*)-(\d*)[ \t]*$/iu;
+
+const ranged = (first: number, last: number): AskedRange => ({
+  _tag: "range",
+  range: { offset: first, length: last - first + 1 },
+});
+
+/** RFC 9110 `Range: bytes=…` for one range; unrecognized values fall back to the whole file. */
+const askRange = (header: string | undefined, size: number): AskedRange => {
+  const match = header === undefined ? null : RANGE_SPEC.exec(header);
+  if (match === null) return WHOLE_RANGE;
+  const [, from = "", to = ""] = match;
+  if (from === "") {
+    if (to === "") return WHOLE_RANGE;
+    const suffix = Number(to);
+    if (suffix === 0 || size === 0) return UNSATISFIABLE_RANGE;
+    return ranged(Math.max(0, size - suffix), size - 1);
+  }
+  const first = Number(from);
+  if (to !== "" && Number(to) < first) return WHOLE_RANGE;
+  if (first >= size) return UNSATISFIABLE_RANGE;
+  return ranged(first, to === "" ? size - 1 : Math.min(Number(to), size - 1));
+};
+
+const contentRange = (size: number, range?: ByteRange) =>
+  range === undefined
+    ? `bytes */${size}`
+    : `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`;
+
+const downloadResponse = Effect.fn("Download.response")(function* <E, E2>(
+  open: Effect.Effect<number | Uint8Array, E, Scope.Scope> | undefined,
+  stream: Stream.Stream<Uint8Array, E2>,
+  options: {
+    readonly contentType: string;
+    readonly contentLength: number;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly status?: number;
+    readonly offset?: number;
+  },
+) {
+  const platform = yield* Effect.serviceOption(HttpPlatform.HttpPlatform);
+  if (open === undefined || Option.isNone(platform) || platform.value.platform !== "bun") {
+    return HttpServerResponse.stream(stream, options);
+  }
+  const file = yield* open;
+  const offset = options.offset ?? 0;
+  if (typeof file !== "number") {
+    return HttpServerResponse.uint8Array(
+      file.subarray(offset, offset + options.contentLength),
+      options,
+    );
+  }
+  // Bun borrows numeric fds for sendfile, so pass `/proc/self/fd/<fd>` for an independent fd.
+  // `yieldNow` keeps `file` open until Bun reopens it when the response resolves; recheck on Bun upgrades.
+  yield* Effect.addFinalizer(() => Effect.yieldNow);
+  const served = yield* platform.value
+    .fileResponse(`/proc/self/fd/${file}`, {
+      ...options,
+      bytesToRead: options.contentLength,
+    })
+    .pipe(Effect.orDie);
+  return served.pipe(
+    HttpServerResponse.removeHeader("etag"),
+    HttpServerResponse.removeHeader("last-modified"),
+  );
+});
+
+type Listing = Effect.Success<ReturnType<UnitFiles["Service"]["listDir"]>>;
+type Upload = Effect.Success<ReturnType<UnitFiles["Service"]["createUpload"]>>;
 
 const listingOf = (path: string, listing: Listing): Wire.FileListing => ({
   path,
@@ -73,7 +150,7 @@ const disposition = (type: "attachment" | "inline", path: string) => {
   return `${type}; filename="${ascii}"; filename*=UTF-8''${exact}`;
 };
 
-type Download = Effect.Success<ReturnType<Files["Service"]["download"]>>;
+type Download = Effect.Success<ReturnType<UnitFiles["Service"]["download"]>>;
 
 /**
  * The file whole, or the one range asked for (RFC 9110 §14): `206` with its `Content-Range`, or
@@ -93,28 +170,28 @@ const rangedOf = (
     "x-content-type-options": "nosniff",
     ...(download.secret ? { [Wire.FILE_SECRET_HEADER]: "rendered" } : {}),
   };
-  const asked = ByteRanges.ask(range, download.bytes);
+  const asked = askRange(range, download.bytes);
   switch (asked._tag) {
     case "unsatisfiable":
       return Effect.succeed(
         HttpServerResponse.empty({
           status: 416,
-          headers: { ...headers, "content-range": ByteRanges.contentRange(download.bytes) },
+          headers: { ...headers, "content-range": contentRange(download.bytes) },
         }),
       );
     case "range":
-      return DownloadResponse.response(download.open, download.content(asked.range), {
+      return downloadResponse(download.open, download.content(asked.range), {
         offset: asked.range.offset,
         status: 206,
         contentType,
         contentLength: asked.range.length,
         headers: {
           ...headers,
-          "content-range": ByteRanges.contentRange(download.bytes, asked.range),
+          "content-range": contentRange(download.bytes, asked.range),
         },
       });
     case "whole":
-      return DownloadResponse.response(download.open, download.content(), {
+      return downloadResponse(download.open, download.content(), {
         contentType,
         contentLength: download.bytes,
         headers,
@@ -156,7 +233,7 @@ export const layer = HttpApiBuilder.group(
   Api,
   "files",
   Effect.fn("Files.handlers")(function* (handlers) {
-    const files = yield* Files;
+    const files = yield* UnitFiles;
     const engine = yield* EngineGate.make;
 
     // File mutations run in a contained worker and require the engine to be ready.

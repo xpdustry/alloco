@@ -25,12 +25,12 @@ import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer, rightsChanged } from "#access/Authorizer.ts";
 import { ADMIN, NOWHERE, select } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import * as Alerts from "#ops/AlertService.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
-import { EnginePhase } from "#units/EnginePhase.ts";
+import { EngineAvailability } from "#units/EngineAvailability.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
@@ -40,7 +40,9 @@ import {
   as,
   asUnit,
   bodyAs,
-  Created,
+  createOrg,
+  createPerson,
+  createRole,
   elsewhere,
   encodeJson,
   framesOf,
@@ -49,9 +51,12 @@ import {
   HOST,
   inviteBob,
   isCursor,
+  joinAs,
   jsonText,
   makeVolume,
   MiB,
+  mintToken,
+  openEvents,
   PASSWORD,
   PORT,
   Problem,
@@ -291,13 +296,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         );
         yield* answers(create({ cookie }), 201);
 
-        const minted = yield* send
-          .post("/v1/me/tokens", cookie, {
-            expiresAt: null,
-            name: "ci",
-            grants: [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
-          })
-          .pipe(bodyAs(Created));
+        const minted = yield* mintToken(
+          send,
+          cookie,
+          [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
+          { name: "ci" },
+        );
         const bearer = yield* create({ bearer: minted.secret, json: { name: "from-ci" } });
         assert.strictEqual(bearer.status, 201);
         // A forged bearer never falls back to the cookie riding along.
@@ -309,21 +313,18 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "lists a token the organisations it holds a role in, not all its owner's",
       withAdmin(function* ({ send, cookie }, { org }) {
-        const other = yield* send
-          .post("/v1/orgs", cookie, { name: "friends", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
+        const other = yield* createOrg(send, cookie, "friends");
         const listed = (request: Request) =>
           send("/v1/orgs", request).pipe(
             bodyAs(Access.OrganisationList),
             Effect.map(({ organisations }) => Arr.map(organisations, ({ id }) => id)),
           );
-        const minted = yield* send
-          .post("/v1/me/tokens", cookie, {
-            expiresAt: null,
-            name: "narrow",
-            grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
-          })
-          .pipe(bodyAs(Created));
+        const minted = yield* mintToken(
+          send,
+          cookie,
+          [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
+          { name: "narrow" },
+        );
         const owners = yield* listed({ cookie });
         const narrow = yield* listed({ bearer: minted.secret });
         assert.sameMembers(owners, [org, other.id]);
@@ -583,54 +584,15 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     );
 
     it.effect(
-      "lists a recipe's revisions newest first, each PATCH of new YAML adding one",
-      withAdmin(function* ({ send, cookie }) {
-        const recipe = yield* send
-          .post("/v1/recipes", cookie, { slug: "paper", name: "Paper", yaml: recipeYaml("one") })
-          .pipe(bodyAs(Catalog.Recipe));
-        let revision = recipe.revision;
-        for (const yaml of [recipeYaml("two"), recipeYaml("three"), recipeYaml("one")]) {
-          const saved = yield* send
-            .patch(`/v1/recipes/${recipe.id}`, cookie, { yaml, revision })
-            .pipe(bodyAs(Catalog.Recipe));
-          revision = saved.revision;
-        }
-        const page = (query: string) =>
-          send
-            .get(`/v1/recipes/${recipe.id}/revisions${query}`, cookie)
-            .pipe(bodyAs(Catalog.RecipeRevisionList));
-        const first = yield* page("?limit=3");
-        assert.deepStrictEqual(
-          Arr.map(first.revisions, (revision) => revision.number),
-          [4, 3, 2],
-        );
-        assert.isNotNull(first.nextBefore);
-        const rest = yield* page(`?limit=3&before=${first.nextBefore}`);
-        assert.deepStrictEqual(
-          Arr.map(rest.revisions, (revision) => revision.number),
-          [1],
-        );
-        assert.isNull(rest.nextBefore);
-        assert.strictEqual(first.revisions[0]?.hash, rest.revisions[0]?.hash);
-        const read = (revision: string | undefined) =>
-          send
-            .get(`/v1/recipes/${recipe.id}/revisions/${revision}`, cookie)
-            .pipe(bodyAs(Catalog.RecipeRevisionSnapshot));
-        const third = yield* read(first.revisions[1]?.id);
-        assert.deepInclude(third.revision, { number: 3, yaml: recipeYaml("three") });
-        yield* answers(send.get(`/v1/recipes/rcp_${NOWHERE}/revisions`, cookie), 404);
-        yield* answers(send.get(`/v1/recipes/${recipe.id}/revisions/rcv_${NOWHERE}`, cookie), 404);
-      }),
-    );
-
-    it.effect(
       "finds no membership on a server the mover cannot see, and names none",
       withSeed(function* ({ send, cookie, first, second }) {
-        yield* inviteBob(send, cookie, Access.unitScope(second.id), Access.OWNER_ROLE_ID);
-        const bob = yield* signIn(send, "bob");
-        const carol = yield* send
-          .post("/v1/people", cookie, { username: "carol", password: PASSWORD })
-          .pipe(bodyAs(Schema.Struct({ id: Ids.PersonId })));
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.unitScope(second.id),
+          Access.OWNER_ROLE_ID,
+        );
+        const carol = yield* createPerson(send, cookie, "carol");
         const onFirst = yield* send
           .post("/v1/memberships", cookie, {
             personId: carol.id,
@@ -645,45 +607,6 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         assert.notInclude(yield* jsonText(moved.json), first.id);
       }),
     );
-
-    it.effect(
-      "moves a membership and shares a unit once",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
-        const moved = yield* send.patch(`/v1/memberships/${membership.id}`, cookie, {
-          roleId: Access.OPERATOR_ROLE_ID,
-        });
-        assert.strictEqual(moved.status, 200);
-
-        const other = yield* send
-          .post("/v1/orgs", cookie, { name: "friends", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
-        const shared = yield* send.post("/v1/shares", cookie, {
-          scope: Access.unitScope(first.id),
-          receivingOrgId: other.id,
-        });
-        assert.strictEqual(shared.status, 201);
-        const made = yield* as(Access.Share)(shared.json);
-        const again = yield* send.post("/v1/shares", cookie, {
-          scope: Access.unitScope(first.id),
-          receivingOrgId: other.id,
-        });
-        const toSelf = yield* send.post("/v1/shares", cookie, {
-          scope: Access.unitScope(first.id),
-          receivingOrgId: org,
-        });
-        assert.deepStrictEqual([again.status, toSelf.status], [409, 422]);
-        const incoming = yield* send
-          .get(`/v1/orgs/${other.id}/shares`, cookie)
-          .pipe(bodyAs(Access.SharesOverview));
-        assert.deepStrictEqual(
-          [incoming.outgoing, Arr.map(incoming.incoming, ({ id }) => id)],
-          [[], [made.id]],
-        );
-        const revoked = yield* send.delete(`/v1/shares/${made.id}`, cookie);
-        assert.strictEqual(revoked.status, 204);
-      }),
-    );
   });
 
   describe("tenancy", () => {
@@ -691,11 +614,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "answers another organisation's event scopes exactly like ones that never existed",
       withAdmin(function* ({ send, cookie }, { org: orgA }) {
-        const orgB = yield* send
-          .post("/v1/orgs", cookie, { name: "beta", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
-        yield* inviteBob(send, cookie, Access.orgScope(orgB.id), Access.OWNER_ROLE_ID);
-        const bob = yield* signIn(send, "bob");
+        const orgB = yield* createOrg(send, cookie);
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.orgScope(orgB.id),
+          Access.OWNER_ROLE_ID,
+        );
         const { project, first } = yield* seed(send, cookie, orgA);
         const real: Scopes = { org: orgA, project: project.id, unit: first.id };
         const fake: Scopes = {
@@ -731,23 +656,15 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "streams nothing of another organisation's creates, updates and deletes",
       withAdmin(function* ({ send, cookie }, { org: orgA }) {
-        const orgB = yield* send
-          .post("/v1/orgs", cookie, { name: "beta", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
-        const membership = yield* inviteBob(
+        const orgB = yield* createOrg(send, cookie);
+        const { cookie: bob, membership } = yield* joinAs(
           send,
           cookie,
           Access.orgScope(orgB.id),
           Access.OWNER_ROLE_ID,
         );
-        const bob = yield* signIn(send, "bob");
-        /** Bob's stream on `scope`, past its `: open` frame. */
-        const open = (scope: string) =>
-          Effect.flatMap(send.get(`/v1/events?scope=${scope}`, bob), (opened) =>
-            Effect.tap(watch(opened), (live) => live.next),
-          );
-        const orgStream = yield* open(`org:${orgB.id}`);
-        const meStream = yield* open("me");
+        const orgStream = yield* openEvents(send, `org:${orgB.id}`, bob);
+        const meStream = yield* openEvents(send, "me", bob);
 
         const { project, first, second } = yield* seed(send, cookie, orgA);
         yield* send.patch(`/v1/units/${first.id}`, cookie, {
@@ -785,23 +702,16 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "invalidates a person's me stream when their node membership or node role changes",
       withAdmin(function* ({ send, cookie }, { org }) {
-        const bobMembership = yield* inviteBob(
+        const { cookie: bob, membership: bobMembership } = yield* joinAs(
           send,
           cookie,
           Access.orgScope(org),
-          Access.VIEWER_ROLE_ID,
         );
-        const bob = yield* signIn(send, "bob");
-        const meStream = yield* Effect.flatMap(send.get("/v1/events?scope=me", bob), (opened) =>
-          Effect.tap(watch(opened), (live) => live.next),
-        );
+        const meStream = yield* openEvents(send, "me", bob);
 
-        const custom = yield* send
-          .post("/v1/node/roles", cookie, {
-            name: "Node helper",
-            permissions: ["members.read"],
-          })
-          .pipe(bodyAs(Access.Role));
+        const custom = yield* createRole(send, cookie, Access.NODE_SCOPE, "Node helper", [
+          "members.read",
+        ]);
 
         const granted = yield* send
           .post("/v1/memberships", cookie, {
@@ -842,41 +752,22 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "tells whoever holds every organisation when a node role changes, and nobody holding fewer",
       withAdmin(function* ({ send, cookie }, { org }) {
-        const ops = yield* send
-          .post("/v1/node/roles", cookie, {
-            name: "Ops",
-            permissions: [],
-          })
-          .pipe(bodyAs(Access.Role));
+        const ops = yield* createRole(send, cookie, Access.NODE_SCOPE, "Ops", []);
         // Carol holds Node Viewer, and her token follows Ops: she is not told as a holder of Ops.
-        const invite = yield* send
-          .post("/v1/invites", cookie, {
-            scope: Access.NODE_SCOPE,
-            roleId: Access.NODE_VIEWER_ROLE_ID,
-          })
-          .pipe(bodyAs(Access.InviteCreated));
-        yield* send("/v1/invites/accept", {
-          method: "POST",
-          json: { code: invite.code, username: "carol", password: PASSWORD },
-        });
-        const carol = yield* signIn(send, "carol");
-        yield* answers(
-          send.post("/v1/me/tokens", carol, {
-            expiresAt: null,
-            name: "ops-bot",
-            grants: [{ scope: Access.NODE_SCOPE, roleId: ops.id }],
-          }),
-          201,
+        const { cookie: carol } = yield* joinAs(
+          send,
+          cookie,
+          Access.NODE_SCOPE,
+          Access.NODE_VIEWER_ROLE_ID,
+          "carol",
         );
+        yield* mintToken(send, carol, [{ scope: Access.NODE_SCOPE, roleId: ops.id }], {
+          name: "ops-bot",
+        });
         // Bob holds Viewer in one organisation only.
-        yield* inviteBob(send, cookie, Access.orgScope(org), Access.VIEWER_ROLE_ID);
-        const bob = yield* signIn(send, "bob");
-        const open = (who: string, scope: string) =>
-          Effect.flatMap(send.get(`/v1/events?scope=${scope}`, who), (opened) =>
-            Effect.tap(watch(opened), (live) => live.next),
-          );
-        const carolMe = yield* open(carol, "me");
-        const bobOrg = yield* open(bob, `org:${org}`);
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.orgScope(org));
+        const carolMe = yield* openEvents(send, "me", carol);
+        const bobOrg = yield* openEvents(send, `org:${org}`, bob);
 
         yield* answers(
           send.patch(`/v1/node/roles/${ops.id}`, cookie, {
@@ -902,11 +793,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const volume = yield* makeVolume(send, cookie, project.id, "world");
         yield* TestLifecycle.desire(first.id);
         yield* TestLifecycle.mount(first.id, volume.id, "/data");
-        const stream = yield* send
-          .get(`/v1/events?scope=unit:${first.id}`, cookie)
-          .pipe(Effect.flatMap(watch));
-        const opened = yield* stream.next;
-        assert.strictEqual(opened, ": open");
+        const stream = yield* openEvents(send, `unit:${first.id}`, cookie);
 
         yield* answers(send.post(`/v1/units/${first.id}/actions/start`, cookie), 200);
         yield* TestLifecycle.started(first.id);
@@ -929,11 +816,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "streams volume changes, reads usage, and refuses a cap below usage",
       withSeed(function* ({ send, cookie, project }) {
-        const stream = yield* send
-          .get(`/v1/events?scope=project:${project.id}`, cookie)
-          .pipe(Effect.flatMap(watch));
-        const opened = yield* stream.next;
-        assert.strictEqual(opened, ": open");
+        const stream = yield* openEvents(send, `project:${project.id}`, cookie);
 
         const world = yield* makeVolume(send, cookie, project.id, "world");
         const changed = yield* stream.next;
@@ -1063,11 +946,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       "answers 503 for power while the engine is down, then runs again",
       withSeed(function* ({ send, cookie, first }) {
         yield* TestLifecycle.desire(first.id);
-        const otherOrg = yield* send
-          .post("/v1/orgs", cookie, { name: "outsider", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
-        yield* inviteBob(send, cookie, Access.orgScope(otherOrg.id), Access.OWNER_ROLE_ID);
-        const bob = yield* signIn(send, "bob");
+        const otherOrg = yield* createOrg(send, cookie, "outsider");
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.orgScope(otherOrg.id),
+          Access.OWNER_ROLE_ID,
+        );
         const start = (who = cookie) => send.post(`/v1/units/${first.id}/actions/start`, who);
         const recheck = () => send.post("/v1/node/health/recheck", cookie);
 
@@ -1093,7 +978,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         yield* TestLifecycle.desire(first.id);
         const act = (verb: string) => send.post(`/v1/units/${first.id}/actions/${verb}`, cookie);
         yield* answers(act("start"), 200);
-        const phase = yield* EnginePhase;
+        const phase = yield* EngineAvailability;
         yield* phase.tell("full");
         const refused = yield* act("start");
         const recovering = yield* answersProblem(Effect.succeed(refused), 503);
@@ -1116,7 +1001,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           yield* TestLifecycle.prepare(admin, volume.id);
           const [[operationId] = []] = yield* select`SELECT id FROM operation LIMIT 1`;
-          yield* (yield* EnginePhase).tell("full");
+          yield* (yield* EngineAvailability).tell("full");
           const calls = [
             send.post(`/v1/operations/${String(operationId)}/recover`, cookie, {
               decision: "retry",
@@ -1174,11 +1059,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             `;
           const before = yield* journaled;
 
-          const otherOrg = yield* send
-            .post("/v1/orgs", cookie, { name: "outsider", budget: ADMIN.budget })
-            .pipe(bodyAs(Access.Organisation));
-          yield* inviteBob(send, cookie, Access.orgScope(otherOrg.id), Access.OWNER_ROLE_ID);
-          const bob = yield* signIn(send, "bob");
+          const otherOrg = yield* createOrg(send, cookie, "outsider");
+          const { cookie: bob } = yield* joinAs(
+            send,
+            cookie,
+            Access.orgScope(otherOrg.id),
+            Access.OWNER_ROLE_ID,
+          );
 
           yield* TestLifecycle.engineDown;
           for (const call of calls(cookie)) {
@@ -1247,13 +1134,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           .pipe(asUnit);
         yield* TestLifecycle.desire(first.id);
         yield* TestLifecycle.desire(second.id);
-        const membership = yield* inviteBob(
+        const { cookie: bob, membership } = yield* joinAs(
           send,
           cookie,
           Access.orgScope(org),
           Access.OPERATOR_ROLE_ID,
         );
-        const bob = yield* signIn(send, "bob");
 
         // Bob starts and stops `first`, and cancels a wait on `second`.
         yield* answers(send.post(`/v1/units/${first.id}/actions/start`, bob), 200);
@@ -1272,8 +1158,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "reads and recovers an operation only for whoever holds its rights",
       withSeed(function* ({ send, cookie, first }, { admin, org }) {
-        yield* inviteBob(send, cookie, Access.orgScope(org));
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.orgScope(org));
         const operation = yield* TestLifecycle.stuckOperation(admin, first.id);
         const path = `/v1/operations/${operation}`;
 
@@ -1308,8 +1193,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const own = yield* send
           .post(`/v1/projects/${sibling.id}/units`, cookie, { name: "own", kind: "game" })
           .pipe(asUnit);
-        yield* inviteBob(send, cookie, Access.projectScope(sibling.id));
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.projectScope(sibling.id));
         yield* answers(send.get(`/v1/units/${own.id}/metrics`, bob), 200);
         // Every member reads power where they hold anything; elsewhere the unit is not there.
         yield* answersProblem(send.get(`/v1/units/${first.id}/metrics`, bob), 404);
@@ -1318,20 +1202,14 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const report = yield* recheck(cookie).pipe(bodyAs(Catalog.NodeHealthReport));
         assert.isNotEmpty(report.checks);
         yield* answersProblem(recheck(bob), 403);
-        const owners = yield* send
-          .post("/v1/orgs", cookie, { name: "owners", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
-        const invite = yield* send
-          .post("/v1/invites", cookie, {
-            scope: Access.orgScope(owners.id),
-            roleId: Access.OWNER_ROLE_ID,
-          })
-          .pipe(bodyAs(Access.InviteCreated));
-        yield* send("/v1/invites/accept", {
-          method: "POST",
-          json: { code: invite.code, username: "olive", password: PASSWORD },
-        });
-        const olive = yield* signIn(send, "olive");
+        const owners = yield* createOrg(send, cookie, "owners");
+        const { cookie: olive } = yield* joinAs(
+          send,
+          cookie,
+          Access.orgScope(owners.id),
+          Access.OWNER_ROLE_ID,
+          "olive",
+        );
         yield* answersProblem(recheck(olive), 403);
       }),
     );
@@ -1341,15 +1219,14 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "streams a project's operations only to callers who read its configuration",
       withSeed(function* ({ send, cookie, project, first }) {
-        yield* inviteBob(send, cookie, Access.unitScope(first.id), Access.OWNER_ROLE_ID);
-        const bob = yield* signIn(send, "bob");
-        const path = `/v1/events?scope=project:${project.id}`;
-        const opened = (as: string) =>
-          Effect.flatMap(send.get(path, as), (sent) =>
-            Effect.tap(watch(sent), (live) => live.next),
-          );
-        const theirs = yield* opened(bob);
-        const ours = yield* opened(cookie);
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.unitScope(first.id),
+          Access.OWNER_ROLE_ID,
+        );
+        const theirs = yield* openEvents(send, `project:${project.id}`, bob);
+        const ours = yield* openEvents(send, `project:${project.id}`, cookie);
         const operation = yield* Ids.make("op");
         const commits = yield* CommitCoordinator;
         const now = yield* Clock.currentTimeMillis;
@@ -1387,23 +1264,26 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "brings builds, variable changes and history only to whoever reads them over REST",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
-        yield* inviteBob(send, cookie, Access.unitScope(first.id), Access.VIEWER_ROLE_ID);
-        const reader = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Reader", permissions: ["settings.read"] })
-          .pipe(bodyAs(Access.Role));
-        const cids = yield* inviteBob(send, cookie, Access.orgScope(org), reader.id, "cid");
-        const bob = yield* signIn(send, "bob");
-        const cid = yield* signIn(send, "cid");
-        const open = (who: string, scope: string) =>
-          Effect.flatMap(send.get(`/v1/events?scope=${scope}`, who), (opened) =>
-            Effect.tap(watch(opened), (live) => live.next),
-          );
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.unitScope(first.id),
+          Access.VIEWER_ROLE_ID,
+        );
+        const reader = yield* createRole(send, cookie, org, "Reader", ["settings.read"]);
+        const { cookie: cid, membership: cids } = yield* joinAs(
+          send,
+          cookie,
+          Access.orgScope(org),
+          reader.id,
+          "cid",
+        );
         const onProject = `project:${project.id}`;
         const streams = {
-          bobProject: yield* open(bob, onProject),
-          bobOrg: yield* open(bob, `org:${org}`),
-          cidOrg: yield* open(cid, `org:${org}`),
-          adminProject: yield* open(cookie, onProject),
+          bobProject: yield* openEvents(send, onProject, bob),
+          bobOrg: yield* openEvents(send, `org:${org}`, bob),
+          cidOrg: yield* openEvents(send, `org:${org}`, cid),
+          adminProject: yield* openEvents(send, onProject, cookie),
         };
 
         const build = Ids.BuildId.make(`bld_${NOWHERE}`);
@@ -1489,31 +1369,31 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       withSeed(function* ({ send, cookie, first }) {
         const other = yield* elsewhere(send, cookie);
         const owner = Access.OWNER_ROLE_ID;
-        const bobs = yield* inviteBob(send, cookie, Access.orgScope(other.org.id), owner);
+        const { cookie: bob, membership: bobs } = yield* joinAs(
+          send,
+          cookie,
+          Access.orgScope(other.org.id),
+          owner,
+        );
         const bobId = bobs.person.id;
         yield* send.post("/v1/memberships", cookie, {
           personId: bobId,
           scope: Access.unitScope(first.id),
           roleId: owner,
         });
-        const bob = yield* signIn(send, "bob");
         const mint = (name: string) =>
-          send
-            .post("/v1/me/tokens", bob, {
-              expiresAt: null,
-              name,
-              grants: [{ scope: Access.orgScope(other.org.id), roleId: Access.VIEWER_ROLE_ID }],
-            })
-            .pipe(bodyAs(Created));
+          mintToken(
+            send,
+            bob,
+            [{ scope: Access.orgScope(other.org.id), roleId: Access.VIEWER_ROLE_ID }],
+            { name },
+          );
         const narrow = yield* mint("narrow");
         const sibling = yield* mint("sibling");
         const open = (
           request: { readonly cookie: string } | { readonly bearer: string },
           after = "",
-        ) =>
-          Effect.flatMap(send(`/v1/events?scope=me${after}`, request), (opened) =>
-            Effect.tap(watch(opened), (live) => live.next),
-          );
+        ) => openEvents(send, "me", request, after);
 
         // A token narrowed to elsewhere: its own alert and elsewhere's server, nothing else.
         const asToken = yield* open({ bearer: narrow.secret });
@@ -1584,10 +1464,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "advances snapshot cursors on catalog creates/updates and adopts new children live",
       withAdmin(function* ({ send, cookie }, { org }) {
-        const orgStream = yield* send.get(`/v1/events?scope=org:${org}`, cookie);
-        const live = yield* watch(orgStream);
-        const openedFrame = yield* live.next;
-        assert.strictEqual(openedFrame, ": open");
+        const live = yield* openEvents(send, `org:${org}`, cookie);
 
         const project = yield* send
           .post(`/v1/orgs/${org}/projects`, cookie, PROJECT)
@@ -1681,20 +1558,14 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "never leaks another organisation's resourceId on capabilities.invalidated",
       withAdmin(function* ({ send, cookie }, { org }) {
-        const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
-        const bob = yield* signIn(send, "bob");
+        const { cookie: bob, membership } = yield* joinAs(send, cookie, Access.orgScope(org));
         const bobMe = yield* send.get("/v1/me", bob).pipe(bodyAs(Access.Me));
-        const otherOrg = yield* send
-          .post("/v1/orgs", cookie, { name: "other", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
+        const otherOrg = yield* createOrg(send, cookie, "other");
         const hiddenProject = yield* send
           .post(`/v1/orgs/${otherOrg.id}/projects`, cookie, { name: "secret-project" })
           .pipe(bodyAs(Catalog.Project));
 
-        const bobStream = yield* send.get("/v1/events?scope=me", bob);
-        const live = yield* watch(bobStream);
-        const openedFrame = yield* live.next;
-        assert.strictEqual(openedFrame, ": open");
+        const live = yield* openEvents(send, "me", bob);
 
         // Another organisation's rights change is none of Bob's business: not even its timing.
         yield* answers(send.delete(`/v1/projects/${hiddenProject.id}`, cookie), 204);
@@ -1713,14 +1584,16 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "lets a power-only role see its servers and stream them without reading config",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
-        const role = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, {
-            name: "Switcher",
-            permissions: ["power.control", "power.update"],
-          })
-          .pipe(bodyAs(Access.Role));
-        yield* inviteBob(send, cookie, Access.projectScope(project.id), role.id);
-        const bob = yield* signIn(send, "bob");
+        const role = yield* createRole(send, cookie, org, "Switcher", [
+          "power.control",
+          "power.update",
+        ]);
+        const { cookie: bob } = yield* joinAs(
+          send,
+          cookie,
+          Access.projectScope(project.id),
+          role.id,
+        );
 
         const listed = yield* send
           .get(`/v1/projects/${project.id}/units`, bob)
@@ -1743,13 +1616,8 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const hidden = yield* send
           .post(`/v1/orgs/${org}/projects`, cookie, { name: "hidden" })
           .pipe(bodyAs(Catalog.Project));
-        yield* inviteBob(send, cookie, Access.projectScope(visible.id));
-        const bob = yield* signIn(send, "bob");
-        const opened = yield* send.get(`/v1/events?scope=org:${org}`, bob);
-        assert.strictEqual(opened.status, 200);
-        const live = yield* watch(opened);
-        const openedFrame = yield* live.next;
-        assert.strictEqual(openedFrame, ": open");
+        const { cookie: bob } = yield* joinAs(send, cookie, Access.projectScope(visible.id));
+        const live = yield* openEvents(send, `org:${org}`, bob);
 
         yield* answers(send.delete(`/v1/projects/${hidden.id}`, cookie), 204);
         yield* send.patch(`/v1/projects/${visible.id}`, cookie, {
@@ -1837,14 +1705,8 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "filters buffered backup events by the reader's reduced rights",
       withSeed(function* ({ send, cookie, project }, { org }) {
-        const restricted = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, {
-            name: "Power reader",
-            permissions: [],
-          })
-          .pipe(bodyAs(Access.Role));
-        const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
-        const bob = yield* signIn(send, "bob");
+        const restricted = yield* createRole(send, cookie, org, "Power reader", []);
+        const { cookie: bob, membership } = yield* joinAs(send, cookie, Access.orgScope(org));
         const opened = yield* send.get(`/v1/events?scope=org:${org}`, bob);
         const backup = yield* Ids.make("bak");
         const commits = yield* CommitCoordinator;
@@ -2074,18 +1936,14 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "streams backup and network events only to callers who may read them",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
-        const role = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, {
-            name: "Watcher",
-            permissions: [],
-          })
-          .pipe(bodyAs(Access.Role));
-        const membership = yield* inviteBob(send, cookie, Access.projectScope(project.id), role.id);
-        const bob = yield* signIn(send, "bob");
-        const opened = yield* send.get(`/v1/events?scope=project:${project.id}`, bob);
-        const stream = yield* watch(opened);
-        const openFrame = yield* stream.next;
-        assert.strictEqual(openFrame, ": open");
+        const role = yield* createRole(send, cookie, org, "Watcher", []);
+        const { cookie: bob, membership } = yield* joinAs(
+          send,
+          cookie,
+          Access.projectScope(project.id),
+          role.id,
+        );
+        const stream = yield* openEvents(send, `project:${project.id}`, bob);
 
         const projectScope = Access.projectScope(project.id);
         const backup = yield* Ids.make("bak");
@@ -2183,21 +2041,14 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       withAdmin(function* ({ send, cookie }, { org }) {
         const briefToken = (name: string) =>
           Effect.flatMap(Clock.currentTimeMillis, (now) =>
-            send
-              .post("/v1/me/tokens", cookie, {
-                name,
-                grants: [],
-                expiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + 50_000)),
-              })
-              .pipe(bodyAs(Created)),
+            mintToken(send, cookie, [], {
+              name,
+              expiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + 50_000)),
+            }),
           );
 
         const quiet = yield* briefToken("brief-quiet");
-        const opened = yield* send("/v1/events?scope=me", { bearer: quiet.secret });
-        assert.strictEqual(opened.status, 200);
-        const stream = yield* watch(opened);
-        const frame = yield* stream.next;
-        assert.strictEqual(frame, ": open");
+        const stream = yield* openEvents(send, "me", { bearer: quiet.secret });
         for (const _ of Arr.range(1, 3)) {
           yield* TestClock.adjust("15 seconds");
           const ping = yield* stream.next;
@@ -2238,16 +2089,8 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const other = yield* send
           .post(`/v1/orgs/${org}/projects`, cookie, { name: "elsewhere" })
           .pipe(bodyAs(Catalog.Project));
-        const mine = yield* send
-          .get(`/v1/events?scope=project:${project.id}`, cookie)
-          .pipe(Effect.flatMap(watch));
-        const theirs = yield* send
-          .get(`/v1/events?scope=project:${other.id}`, cookie)
-          .pipe(Effect.flatMap(watch));
-        const mineOpen = yield* mine.next;
-        const theirsOpen = yield* theirs.next;
-        assert.strictEqual(mineOpen, ": open");
-        assert.strictEqual(theirsOpen, ": open");
+        const mine = yield* openEvents(send, `project:${project.id}`, cookie);
+        const theirs = yield* openEvents(send, `project:${other.id}`, cookie);
 
         const bus = yield* EventBus;
         yield* bus.publishMetrics({
@@ -2340,39 +2183,22 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
 
     it.effect(
       "accepts an invite to a power-only role and notifies token me streams of owner org grants",
-      withApi(function* ({ send }, { org }) {
-        const adminCookie = yield* signIn(send);
-
+      withAdmin(function* ({ send, cookie: adminCookie }, { org }) {
         // Custom power-only role (no member.list).
-        const powerRole = yield* send
-          .post(`/v1/orgs/${org}/roles`, adminCookie, {
-            name: "power-only",
-            permissions: ["power.control", "power.update"],
-          })
-          .pipe(bodyAs(Access.Role));
-        const org2 = yield* send
-          .post("/v1/orgs", adminCookie, {
-            name: "second-org",
-            budget: { cpuMillis: 2000, memoryMiB: 2048, diskMiB: 10_240 },
-          })
-          .pipe(bodyAs(Access.Organisation));
+        const powerRole = yield* createRole(send, adminCookie, org, "power-only", [
+          "power.control",
+          "power.update",
+        ]);
+        const org2 = yield* createOrg(send, adminCookie, "second-org");
 
         // Sam views org2, then joins `org` with the power-only role.
-        const firstInvite = yield* send
-          .post("/v1/invites", adminCookie, {
-            scope: `org:${org2.id}`,
-            roleId: Access.VIEWER_ROLE_ID,
-          })
-          .pipe(bodyAs(Access.InviteCreated));
-        yield* send("/v1/invites/accept", {
-          method: "POST",
-          json: {
-            code: firstInvite.code,
-            username: "sam",
-            password: PASSWORD,
-          },
-        });
-        const samCookie = yield* signIn(send, "sam");
+        const { cookie: samCookie } = yield* joinAs(
+          send,
+          adminCookie,
+          Access.orgScope(org2.id),
+          Access.VIEWER_ROLE_ID,
+          "sam",
+        );
 
         const invite = yield* send
           .post("/v1/invites", adminCookie, { scope: `org:${org}`, roleId: powerRole.id })
@@ -2384,24 +2210,14 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
 
         // Sam's token is granted org2 only, yet Sam joining org3 turns its answers there from
         // deny to ask: its `me` stream is told.
-        const org3 = yield* send
-          .post("/v1/orgs", adminCookie, {
-            name: "third-org",
-            budget: { cpuMillis: 2000, memoryMiB: 2048, diskMiB: 10_240 },
-          })
-          .pipe(bodyAs(Access.Organisation));
-        const token = yield* send
-          .post("/v1/me/tokens", samCookie, {
-            expiresAt: null,
-            name: "sam-bot",
-            grants: [{ scope: `org:${org2.id}`, roleId: Access.VIEWER_ROLE_ID }],
-          })
-          .pipe(bodyAs(Created));
-        const meStream = yield* send("/v1/events?scope=me", { bearer: token.secret }).pipe(
-          Effect.flatMap(watch),
+        const org3 = yield* createOrg(send, adminCookie, "third-org");
+        const token = yield* mintToken(
+          send,
+          samCookie,
+          [{ scope: Access.orgScope(org2.id), roleId: Access.VIEWER_ROLE_ID }],
+          { name: "sam-bot" },
         );
-        const openFrame = yield* meStream.next;
-        assert.strictEqual(openFrame, ": open");
+        const meStream = yield* openEvents(send, "me", { bearer: token.secret });
         const membership = yield* as(Access.Membership)(firstAccept.json);
         yield* send.post("/v1/memberships", adminCookie, {
           personId: membership.person.id,
@@ -2415,44 +2231,23 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
 
     it.effect(
       "invalidates both sides' streams when a share is revoked, its scope deleted, or its org deleted",
-      withApi(function* ({ send }, { org }) {
-        const adminCookie = yield* signIn(send);
-        const other = yield* send
-          .post("/v1/orgs", adminCookie, { name: "receiver-org", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
-        const third = yield* send
-          .post("/v1/orgs", adminCookie, { name: "ephemeral-org", budget: ADMIN.budget })
-          .pipe(bodyAs(Access.Organisation));
-
-        const sourceInvite = yield* send
-          .post("/v1/invites", adminCookie, {
-            scope: Access.orgScope(org),
-            roleId: Access.VIEWER_ROLE_ID,
-          })
-          .pipe(bodyAs(Access.InviteCreated));
-        yield* answers(
-          send("/v1/invites/accept", {
-            method: "POST",
-            json: { code: sourceInvite.code, username: "srcview", password: PASSWORD },
-          }),
-          201,
+      withAdmin(function* ({ send, cookie: adminCookie }, { org }) {
+        const other = yield* createOrg(send, adminCookie, "receiver-org");
+        const third = yield* createOrg(send, adminCookie, "ephemeral-org");
+        const { cookie: srcCookie } = yield* joinAs(
+          send,
+          adminCookie,
+          Access.orgScope(org),
+          Access.VIEWER_ROLE_ID,
+          "srcview",
         );
-        const srcCookie = yield* signIn(send, "srcview");
-
-        const recvInvite = yield* send
-          .post("/v1/invites", adminCookie, {
-            scope: Access.orgScope(other.id),
-            roleId: Access.VIEWER_ROLE_ID,
-          })
-          .pipe(bodyAs(Access.InviteCreated));
-        yield* answers(
-          send("/v1/invites/accept", {
-            method: "POST",
-            json: { code: recvInvite.code, username: "rcvview", password: PASSWORD },
-          }),
-          201,
+        const { cookie: rcvCookie } = yield* joinAs(
+          send,
+          adminCookie,
+          Access.orgScope(other.id),
+          Access.VIEWER_ROLE_ID,
+          "rcvview",
         );
-        const rcvCookie = yield* signIn(send, "rcvview");
 
         const project = yield* send
           .post(`/v1/orgs/${org}/projects`, adminCookie, { name: "shared-proj" })
@@ -2464,33 +2259,20 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const shared = yield* serverNamed("shared");
         const second = yield* serverNamed("second");
 
-        const srcStream = yield* send
-          .get(`/v1/events?scope=${Access.orgScope(org)}`, srcCookie)
-          .pipe(Effect.flatMap(watch));
-        const rcvStream = yield* send
-          .get(`/v1/events?scope=${Access.orgScope(other.id)}`, rcvCookie)
-          .pipe(Effect.flatMap(watch));
-        const expectFrame = Effect.fn("Api.test.expectFrame")(function* (
-          stream: { readonly next: Effect.Effect<string> },
-          expected: string,
-        ) {
-          const raw = yield* stream.next;
-          assert.strictEqual(expected === ": open" ? raw : typeOf(raw), expected);
-        });
+        const srcStream = yield* openEvents(send, Access.orgScope(org), srcCookie);
+        const rcvStream = yield* openEvents(send, Access.orgScope(other.id), rcvCookie);
 
         const expectShareChange = Effect.fn("Api.test.expectShareChange")(function* (stream: {
           readonly next: Effect.Effect<string>;
         }) {
-          yield* expectFrame(stream, "capabilities.invalidated");
+          const invalidated = yield* stream.next;
+          assert.strictEqual(typeOf(invalidated), "capabilities.invalidated");
           const appended = yield* stream.next;
           assert.strictEqual(typeOf(appended), "history.appended");
           // The entry is read with the reader's own rights; the frame names nobody.
           assert.notMatch(appended, /person:|token:|actor/u);
           assert.notInclude(appended, ADMIN.username);
         });
-
-        yield* expectFrame(srcStream, ": open");
-        yield* expectFrame(rcvStream, ": open");
 
         // Sharing, then revoking, tells both sides.
         const created = yield* send

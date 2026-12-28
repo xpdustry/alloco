@@ -3,7 +3,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as Str from "effect/String";
 import type { Component, Query } from "effect/ui";
 
-import { checkHostname, isInZone } from "../account/shared/hostnames.ts";
+import { checkHostname, isInZone } from "../access/hostnames.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import type { GetMe } from "../api/session.ts";
 import { type ListIntegrations } from "../api/sharedQueries.ts";

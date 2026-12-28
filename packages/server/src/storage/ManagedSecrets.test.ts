@@ -16,15 +16,15 @@ import type { SqlError } from "effect/sql";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Variables } from "#catalog/VariableService.ts";
+import { Variables } from "#catalog/Variables.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import { versionOf } from "./files/PathAccess.ts";
+import { managedPathsIn } from "./ManagedFilePlacement.ts";
 import { ManagedFiles } from "./ManagedFiles.ts";
-import { managedPathsIn } from "./ManagedPlaces.ts";
 import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 

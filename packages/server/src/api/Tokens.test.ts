@@ -20,7 +20,7 @@ import * as PermissionRules from "#access/PermissionRules.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { NODE, type Place } from "#access/ResolvedScopes.ts";
 import { ADMIN } from "#access/TestAccess.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Domains } from "#domains/Domains.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";

@@ -6,15 +6,13 @@ import { Command, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { gateOf } from "../account/shared/accessGates.ts";
-import { GetNodeHealth, GetSystemUpdate } from "../account/shared/accountOrgNodeApi.ts";
-import { queryStream } from "../account/shared/pageAddress.ts";
-import { ReadState } from "../account/shared/ReadState.ts";
-import { RetryReads } from "../api/refetch.ts";
+import { GetNodeHealth, GetSystemUpdate } from "../access/accountOrgNodeApi.ts";
+import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ReplaceView } from "../navigation/Navigation.ts";
+import { queryStream } from "../navigation/pageAddress.ts";
 import { paths } from "../navigation/routes.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Card } from "../ui/Card.ts";
@@ -26,6 +24,7 @@ import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { HealthStorage } from "./HealthStorage.ts";
 import { HealthVolumes } from "./HealthVolumes.ts";
@@ -41,7 +40,6 @@ const NodeHealthMessage = UiSchema.TaggedEnum({
   FailedRecheck: { problem: Problem },
   Folded: { id: Schema.String, open: Schema.Boolean },
   LearnedAddress: { search: Schema.String },
-  ClickedRetry: {},
 });
 const Message = NodeHealthMessage;
 type Message = typeof Message.Type;
@@ -299,7 +297,6 @@ export const NodeHealthSection = Html.component({
       );
     },
     LearnedAddress: ($, { search }) => $.evolve({ asked: new URLSearchParams(search).get(VIEW) }),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, { checking, asked }) => {
     const report = retainedQueryValue(h.queries.health)?.report;
@@ -365,7 +362,6 @@ export const NodeHealthSection = Html.component({
         ReadState(h, {
           result: h.queries.health,
           what: "the health checks",
-          onRetry: Message.ClickedRetry(),
           children: () => [
             group("Fix these", "", broken),
             group("Good to know", broken.length > 0 ? "nothing is broken" : "", notes),

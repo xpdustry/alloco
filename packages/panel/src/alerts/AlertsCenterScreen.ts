@@ -1,10 +1,9 @@
 import { Alerts, Ids, Runtime } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ChoiceField } from "../operations/ChoiceField.ts";
 import { OperationDetail } from "../operations/OperationDetail.ts";
@@ -54,7 +53,6 @@ const AlertsCenterMessage = UiSchema.TaggedEnum({
   ToggledFault: { key: Schema.String, open: Schema.Boolean },
   ClickedClear: {},
   ClickedLoadMore: {},
-  ClickedRetry: {},
 });
 type AlertsCenterMessage = typeof AlertsCenterMessage.Type;
 
@@ -183,7 +181,6 @@ export const AlertsCenter = Html.component({
       }),
     ClickedClear: ($) => $.evolve({ severity: "all", place: null }),
     ClickedLoadMore: ($) => $.loadMore("alerts"),
-    ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h, model) => {
     const places = placesOf(h.queries);
@@ -227,14 +224,13 @@ export const AlertsCenter = Html.component({
         ? ProblemBanner(h, {
             title: "Could not load the operations that need attention",
             error: stuck.cause,
-            retry: { onPress: AlertsCenterMessage.ClickedRetry(), pending: stuck.waiting },
+            retry: { pending: stuck.waiting },
           })
         : null,
       Card(h).children(
         PagedList(h, {
           read: h.queries.alerts,
           what: "notifications",
-          onRetry: AlertsCenterMessage.ClickedRetry(),
           onLoadMore: AlertsCenterMessage.ClickedLoadMore(),
           children: (alerts) => {
             const faults = [

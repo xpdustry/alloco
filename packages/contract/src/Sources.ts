@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 
 import * as Builds from "./Builds.ts";
 import * as Catalog from "./Catalog.ts";
-import { Cursor } from "./Events.ts";
+import { cursorSnapshot } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 
 const GitSource = Schema.Struct({
@@ -88,10 +88,7 @@ export const UnitSourceView = Schema.Struct({
 }).annotate({ identifier: "UnitSourceView" });
 export type UnitSourceView = typeof UnitSourceView.Type;
 
-export const UnitSourceSnapshot = Schema.Struct({
-  cursor: Cursor,
-  source: UnitSourceView,
-}).annotate({ identifier: "UnitSourceSnapshot" });
+export const UnitSourceSnapshot = cursorSnapshot("UnitSourceSnapshot", "source", UnitSourceView);
 export type UnitSourceSnapshot = typeof UnitSourceSnapshot.Type;
 
 export const DeploySource = Schema.Union([

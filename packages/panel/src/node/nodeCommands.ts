@@ -21,9 +21,9 @@ import {
   GetSystemUpdate,
   ListPeople,
   ListSystemBackups,
-} from "../account/shared/accountOrgNodeApi.ts";
+} from "../access/accountOrgNodeApi.ts";
 import { GetNotifications, ListAlerts } from "../alerts/alertsApi.ts";
-import { lasting } from "../api/Mutations.ts";
+import { lastingLayer } from "../api/apiBundle.ts";
 import { GetMe } from "../api/session.ts";
 import { GetNodeIdentity } from "../api/sharedQueries.ts";
 import { changeEyes } from "../api/viewAs.ts";
@@ -37,10 +37,10 @@ export class CreatePerson extends UiHttpApi.CommandService<CreatePerson>()("pane
   endpoint: "createPerson",
   invalidates: () => [ListPeople],
 }) {
-  static readonly layerLasting = lasting(CreatePerson, () => ({
+  static readonly layerLasting = lastingLayer(CreatePerson, CreatePerson.layer, () => ({
     done: "Person created",
     refused: "Could not create the person",
-  })).pipe(Layer.provide(CreatePerson.layer));
+  }));
 }
 
 export class UpdatePerson extends UiHttpApi.CommandService<UpdatePerson>()("panel/UpdatePerson", {
@@ -49,10 +49,10 @@ export class UpdatePerson extends UiHttpApi.CommandService<UpdatePerson>()("pane
   endpoint: "updatePerson",
   invalidates: () => [ListPeople, GetMe],
 }) {
-  static readonly layerLasting = lasting(UpdatePerson, () => ({
+  static readonly layerLasting = lastingLayer(UpdatePerson, UpdatePerson.layer, () => ({
     done: "Person updated",
     refused: "Could not update the person",
-  })).pipe(Layer.provide(UpdatePerson.layer));
+  }));
 }
 
 export class ResetPassword extends UiHttpApi.CommandService<ResetPassword>()(
@@ -64,10 +64,10 @@ export class ResetPassword extends UiHttpApi.CommandService<ResetPassword>()(
     invalidates: () => [ListPeople],
   },
 ) {
-  static readonly layerLasting = lasting(ResetPassword, () => ({
+  static readonly layerLasting = lastingLayer(ResetPassword, ResetPassword.layer, () => ({
     done: "Password reset",
     refused: "Could not reset the password",
-  })).pipe(Layer.provide(ResetPassword.layer));
+  }));
 }
 
 export class RevokePersonSessions extends UiHttpApi.CommandService<RevokePersonSessions>()(
@@ -79,10 +79,14 @@ export class RevokePersonSessions extends UiHttpApi.CommandService<RevokePersonS
     invalidates: () => [ListPeople],
   },
 ) {
-  static readonly layerLasting = lasting(RevokePersonSessions, () => ({
-    done: "Signed out of all sessions",
-    refused: "Could not sign the person out",
-  })).pipe(Layer.provide(RevokePersonSessions.layer));
+  static readonly layerLasting = lastingLayer(
+    RevokePersonSessions,
+    RevokePersonSessions.layer,
+    () => ({
+      done: "Signed out of all sessions",
+      refused: "Could not sign the person out",
+    }),
+  );
 }
 
 export class UpdateNodeSettings extends UiHttpApi.CommandService<UpdateNodeSettings>()(
@@ -100,10 +104,10 @@ export class UpdateNodeSettings extends UiHttpApi.CommandService<UpdateNodeSetti
     ],
   },
 ) {
-  static readonly layerLasting = lasting(UpdateNodeSettings, () => ({
+  static readonly layerLasting = lastingLayer(UpdateNodeSettings, UpdateNodeSettings.layer, () => ({
     done: "Node settings saved",
     refused: "Could not save the node settings",
-  })).pipe(Layer.provide(UpdateNodeSettings.layer));
+  }));
 }
 
 export class UpdateBuildSettings extends UiHttpApi.CommandService<UpdateBuildSettings>()(
@@ -115,19 +119,23 @@ export class UpdateBuildSettings extends UiHttpApi.CommandService<UpdateBuildSet
     invalidates: () => [GetBuildSettings],
   },
 ) {
-  static readonly layerLasting = lasting(UpdateBuildSettings, () => ({
-    done: "Build settings saved",
-    refused: "Could not save the build settings",
-  })).pipe(Layer.provide(UpdateBuildSettings.layer));
+  static readonly layerLasting = lastingLayer(
+    UpdateBuildSettings,
+    UpdateBuildSettings.layer,
+    () => ({
+      done: "Build settings saved",
+      refused: "Could not save the build settings",
+    }),
+  );
 }
 
 export class ClearBuildCache extends UiHttpApi.CommandService<ClearBuildCache>()(
   "panel/ClearBuildCache",
   { ...contract, group: "system", endpoint: "clearBuildCache", invalidates: () => [] },
 ) {
-  static readonly layerLasting = lasting(ClearBuildCache, () => ({
+  static readonly layerLasting = lastingLayer(ClearBuildCache, ClearBuildCache.layer, () => ({
     refused: "Could not clear the build cache",
-  })).pipe(Layer.provide(ClearBuildCache.layer));
+  }));
 }
 
 export class UpdateStartSettings extends UiHttpApi.CommandService<UpdateStartSettings>()(
@@ -139,10 +147,14 @@ export class UpdateStartSettings extends UiHttpApi.CommandService<UpdateStartSet
     invalidates: () => [GetStartSettings],
   },
 ) {
-  static readonly layerLasting = lasting(UpdateStartSettings, () => ({
-    done: "Start settings saved",
-    refused: "Could not save the start settings",
-  })).pipe(Layer.provide(UpdateStartSettings.layer));
+  static readonly layerLasting = lastingLayer(
+    UpdateStartSettings,
+    UpdateStartSettings.layer,
+    () => ({
+      done: "Start settings saved",
+      refused: "Could not save the start settings",
+    }),
+  );
 }
 
 export class UpdateDockerHubCredential extends UiHttpApi.CommandService<UpdateDockerHubCredential>()(
@@ -154,10 +166,14 @@ export class UpdateDockerHubCredential extends UiHttpApi.CommandService<UpdateDo
     invalidates: () => [GetDockerHubCredential],
   },
 ) {
-  static readonly layerLasting = lasting(UpdateDockerHubCredential, () => ({
-    done: "Docker Hub credential saved",
-    refused: "Could not save the Docker Hub credential",
-  })).pipe(Layer.provide(UpdateDockerHubCredential.layer));
+  static readonly layerLasting = lastingLayer(
+    UpdateDockerHubCredential,
+    UpdateDockerHubCredential.layer,
+    () => ({
+      done: "Docker Hub credential saved",
+      refused: "Could not save the Docker Hub credential",
+    }),
+  );
 }
 
 export class CreateSystemBackup extends UiHttpApi.CommandService<CreateSystemBackup>()(
@@ -169,10 +185,10 @@ export class CreateSystemBackup extends UiHttpApi.CommandService<CreateSystemBac
     invalidates: () => [ListSystemBackups, GetSystem],
   },
 ) {
-  static readonly layerLasting = lasting(CreateSystemBackup, () => ({
+  static readonly layerLasting = lastingLayer(CreateSystemBackup, CreateSystemBackup.layer, () => ({
     done: "Backup created",
     refused: "Could not create the backup",
-  })).pipe(Layer.provide(CreateSystemBackup.layer));
+  }));
 }
 
 export class DeleteSystemBackup extends UiHttpApi.CommandService<DeleteSystemBackup>()(
@@ -184,10 +200,10 @@ export class DeleteSystemBackup extends UiHttpApi.CommandService<DeleteSystemBac
     invalidates: () => [ListSystemBackups, GetSystem],
   },
 ) {
-  static readonly layerLasting = lasting(DeleteSystemBackup, () => ({
+  static readonly layerLasting = lastingLayer(DeleteSystemBackup, DeleteSystemBackup.layer, () => ({
     done: "Backup deleted",
     refused: "Could not delete the backup",
-  })).pipe(Layer.provide(DeleteSystemBackup.layer));
+  }));
 }
 
 export class TestOffsiteBackups extends UiHttpApi.CommandService<TestOffsiteBackups>()(
@@ -214,10 +230,10 @@ export class ConfirmMasterKey extends UiHttpApi.CommandService<ConfirmMasterKey>
     invalidates: () => [GetMasterKey, GetNodeHealth, GetNotifications, ListAlerts],
   },
 ) {
-  static readonly layerLasting = lasting(ConfirmMasterKey, () => ({
+  static readonly layerLasting = lastingLayer(ConfirmMasterKey, ConfirmMasterKey.layer, () => ({
     done: "Master key marked as saved",
     refused: "Could not confirm the saved key",
-  })).pipe(Layer.provide(ConfirmMasterKey.layer));
+  }));
 }
 
 export const MasterKeyCommandsLive = Layer.mergeAll(
@@ -234,9 +250,9 @@ export class CheckSystemUpdate extends UiHttpApi.CommandService<CheckSystemUpdat
     invalidates: () => [GetSystemUpdate, GetNodeIdentity],
   },
 ) {
-  static readonly layerLasting = lasting(CheckSystemUpdate, () => ({
+  static readonly layerLasting = lastingLayer(CheckSystemUpdate, CheckSystemUpdate.layer, () => ({
     refused: "Could not check for updates",
-  })).pipe(Layer.provide(CheckSystemUpdate.layer));
+  }));
 }
 
 export class StartSystemUpdate extends UiHttpApi.CommandService<StartSystemUpdate>()(
@@ -248,10 +264,10 @@ export class StartSystemUpdate extends UiHttpApi.CommandService<StartSystemUpdat
     invalidates: () => [GetSystemUpdate, GetNodeIdentity],
   },
 ) {
-  static readonly layerLasting = lasting(StartSystemUpdate, () => ({
+  static readonly layerLasting = lastingLayer(StartSystemUpdate, StartSystemUpdate.layer, () => ({
     done: "Update started",
     refused: "Could not start the update",
-  })).pipe(Layer.provide(StartSystemUpdate.layer));
+  }));
 }
 
 export class RestartNode extends UiHttpApi.CommandService<RestartNode>()("panel/RestartNode", {
@@ -260,10 +276,10 @@ export class RestartNode extends UiHttpApi.CommandService<RestartNode>()("panel/
   endpoint: "restartSystem",
   invalidates: () => [GetSystemUpdate, GetNodeSettings, GetNodeIdentity],
 }) {
-  static readonly layerLasting = lasting(RestartNode, () => ({
+  static readonly layerLasting = lastingLayer(RestartNode, RestartNode.layer, () => ({
     done: "Restart started",
     refused: "Could not restart Alloco",
-  })).pipe(Layer.provide(RestartNode.layer));
+  }));
 }
 
 export class UpdateDomainSettings extends UiHttpApi.CommandService<UpdateDomainSettings>()(
@@ -275,10 +291,14 @@ export class UpdateDomainSettings extends UiHttpApi.CommandService<UpdateDomainS
     invalidates: () => [GetDomainSettings],
   },
 ) {
-  static readonly layerLasting = lasting(UpdateDomainSettings, () => ({
-    done: "DNS resolvers saved",
-    refused: "Could not save the DNS resolvers",
-  })).pipe(Layer.provide(UpdateDomainSettings.layer));
+  static readonly layerLasting = lastingLayer(
+    UpdateDomainSettings,
+    UpdateDomainSettings.layer,
+    () => ({
+      done: "DNS resolvers saved",
+      refused: "Could not save the DNS resolvers",
+    }),
+  );
 }
 
 export class SetPanelHostname extends UiHttpApi.CommandService<SetPanelHostname>()(
@@ -290,10 +310,10 @@ export class SetPanelHostname extends UiHttpApi.CommandService<SetPanelHostname>
     invalidates: () => [GetGateway, GetNodeHealth],
   },
 ) {
-  static readonly layerLasting = lasting(SetPanelHostname, () => ({
+  static readonly layerLasting = lastingLayer(SetPanelHostname, SetPanelHostname.layer, () => ({
     done: "Panel hostname saved",
     refused: "Could not save the panel hostname",
-  })).pipe(Layer.provide(SetPanelHostname.layer));
+  }));
 }
 
 export class ReconcileGateway extends UiHttpApi.CommandService<ReconcileGateway>()(
@@ -305,10 +325,10 @@ export class ReconcileGateway extends UiHttpApi.CommandService<ReconcileGateway>
     invalidates: () => [GetGateway, GetNodeHealth, GetSystem],
   },
 ) {
-  static readonly layerLasting = lasting(ReconcileGateway, () => ({
+  static readonly layerLasting = lastingLayer(ReconcileGateway, ReconcileGateway.layer, () => ({
     done: "Gateway reloaded",
     refused: "Could not reload the gateway",
-  })).pipe(Layer.provide(ReconcileGateway.layer));
+  }));
 }
 
 export class RecheckNodeHealth extends UiHttpApi.CommandService<RecheckNodeHealth>()(
@@ -320,9 +340,9 @@ export class RecheckNodeHealth extends UiHttpApi.CommandService<RecheckNodeHealt
     invalidates: () => [GetNodeHealth, GetNodeStatus],
   },
 ) {
-  static readonly layerLasting = lasting(RecheckNodeHealth, () => ({
+  static readonly layerLasting = lastingLayer(RecheckNodeHealth, RecheckNodeHealth.layer, () => ({
     refused: "Could not run the checks",
-  })).pipe(Layer.provide(RecheckNodeHealth.layer));
+  }));
 }
 
 export class ViewAsPerson extends Command.Service<ViewAsPerson>()("panel/ViewAsPerson", {
@@ -345,9 +365,9 @@ export class ViewAsPerson extends Command.Service<ViewAsPerson>()("panel/ViewAsP
           );
     }),
   );
-  static readonly layerLasting = lasting(ViewAsPerson, () => ({
+  static readonly layerLasting = lastingLayer(ViewAsPerson, ViewAsPerson.layer, () => ({
     refused: "Could not view as this person",
-  })).pipe(Layer.provide(ViewAsPerson.layer));
+  }));
 }
 
 export const NodeCommandsLive = Layer.mergeAll(

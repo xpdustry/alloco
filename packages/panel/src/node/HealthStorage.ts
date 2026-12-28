@@ -57,10 +57,7 @@ export const HealthStorage = <M>(h: Html.H<M>, storage: Catalog.HealthStorage) =
           h.li
             .key(volume.id)
             .class("grid grid-cols-label-value items-baseline gap-x-4 py-2")
-            .children(
-              VolumeLinks(h, volume),
-              DataSize(h, { key: `size-${volume.id}`, props: { bytes } }),
-            ),
+            .children(VolumeLinks(h, volume), DataSize(h, { key: `size-${volume.id}`, bytes })),
         ),
       ),
   );

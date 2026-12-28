@@ -207,7 +207,7 @@ const unknownArgument = (name: string, known: ReadonlyArray<string>) =>
     ? `Unknown argument: ${name} does not accept any arguments`
     : `Unknown argument: ${name} accepts ${known.join(", ")}`;
 
-export const tool = <
+const tool = <
   Name extends string,
   S extends Schema.Top,
   P extends Schema.Struct<Schema.Struct.Fields>,
@@ -226,7 +226,7 @@ export const tool = <
     .annotateMerge(annotations)
     .annotate(Tool.Strict, true);
 
-export const bare = <Name extends string, S extends Schema.Top>(
+const bare = <Name extends string, S extends Schema.Top>(
   name: Name,
   annotations: Context.Context<never>,
   options: { readonly description: string; readonly success: S },
@@ -241,6 +241,167 @@ export const bare = <Name extends string, S extends Schema.Top>(
   })
     .annotateMerge(annotations)
     .annotate(Tool.Strict, true);
+
+export interface DefinedTool<T extends Tool.Any = Tool.Any> {
+  readonly definition: T;
+  readonly handle: (
+    api: V1,
+    origin: Effect.Effect<string>,
+  ) => (params: never) => Effect.Effect<unknown, Refused>;
+}
+
+/** Co-locates a tool's schema definition and handler so names, params, and return types are declared once. */
+export const defineTool = <
+  Name extends string,
+  S extends Schema.Top,
+  P extends Schema.Struct<Schema.Struct.Fields>,
+>(
+  name: Name,
+  annotations: Context.Context<never>,
+  options: {
+    readonly description: string;
+    readonly parameters: P;
+    readonly success: S;
+    readonly openWorld?: true;
+    readonly handle: (
+      api: V1,
+      params: P["Type"],
+      origin: Effect.Effect<string>,
+    ) => Effect.Effect<S["Type"], Refused>;
+  },
+) => {
+  const base = tool(name, annotations, {
+    description: options.description,
+    parameters: options.parameters,
+    success: options.success,
+  });
+  const definition = options.openWorld === true ? base.annotate(Tool.OpenWorld, true) : base;
+  return {
+    definition,
+    handle: (api: V1, origin: Effect.Effect<string>) => (params: P["Type"]) =>
+      options.handle(api, params, origin),
+  };
+};
+
+/** Co-locates a no-argument tool's definition and handler. */
+export const defineBareTool = <Name extends string, S extends Schema.Top>(
+  name: Name,
+  annotations: Context.Context<never>,
+  options: {
+    readonly description: string;
+    readonly success: S;
+    readonly handle: (api: V1, origin: Effect.Effect<string>) => Effect.Effect<S["Type"], Refused>;
+  },
+) => ({
+  definition: bare(name, annotations, {
+    description: options.description,
+    success: options.success,
+  }),
+  handle: (api: V1, origin: Effect.Effect<string>) => (_params: Record<string, never>) =>
+    options.handle(api, origin),
+});
+
+/** Pass-through read tool that wraps a `/v1` call directly in `call(...)`. */
+export const proxyTool = <
+  Name extends string,
+  S extends Schema.Top,
+  P extends Schema.Struct<Schema.Struct.Fields>,
+  E,
+>(
+  name: Name,
+  annotations: Context.Context<never>,
+  options: {
+    readonly description: string;
+    readonly parameters: P;
+    readonly success: S;
+    readonly request: (api: V1, params: P["Type"]) => Effect.Effect<S["Type"], E>;
+  },
+) =>
+  defineTool(name, annotations, {
+    description: options.description,
+    parameters: options.parameters,
+    success: options.success,
+    handle: (api, params) => call(options.request(api, params)),
+  });
+
+/** Pass-through no-argument read tool that wraps a `/v1` call directly in `call(...)`. */
+export const proxyBareTool = <Name extends string, S extends Schema.Top, E>(
+  name: Name,
+  annotations: Context.Context<never>,
+  options: {
+    readonly description: string;
+    readonly success: S;
+    readonly request: (api: V1) => Effect.Effect<S["Type"], E>;
+  },
+) =>
+  defineBareTool(name, annotations, {
+    description: options.description,
+    success: options.success,
+    handle: (api) => call(options.request(api)),
+  });
+
+type EntryDefinitions<T extends ReadonlyArray<DefinedTool>> = {
+  readonly [K in keyof T]: T[K]["definition"];
+};
+
+type EntryHandlers<T extends ReadonlyArray<DefinedTool>> = {
+  readonly [E in T[number] as E["definition"]["name"]]: ReturnType<E["handle"]>;
+};
+
+/** Splits co-located tool entries into the `definitions` tuple and `handlers(api, origin)` map. */
+export const bundle = <const T extends ReadonlyArray<DefinedTool>>(
+  entries: T,
+): {
+  readonly definitions: EntryDefinitions<T>;
+  readonly handlers: (api: V1, origin?: Effect.Effect<string>) => EntryHandlers<T>;
+} => ({
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- Array.map loses tuple length/element types in TypeScript.
+  definitions: entries.map((entry) => entry.definition) as unknown as EntryDefinitions<T>,
+  handlers: (api: V1, origin: Effect.Effect<string> = Effect.succeed("")) =>
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- Object.fromEntries widens mapped record keys to string.
+    Object.fromEntries(
+      entries.map((entry) => [entry.definition.name, entry.handle(api, origin)] as const),
+    ) as unknown as EntryHandlers<T>,
+});
+
+interface ToolBundle<
+  D extends ReadonlyArray<Tool.Any> = ReadonlyArray<Tool.Any>,
+  H extends Record<string, unknown> = Record<string, unknown>,
+> {
+  readonly definitions: D;
+  readonly handlers: (api: V1, origin?: Effect.Effect<string>) => H;
+}
+
+type FlattenDefinitions<T extends ReadonlyArray<ToolBundle>> = T extends readonly [
+  infer Head extends ToolBundle,
+  ...infer Tail extends ReadonlyArray<ToolBundle>,
+]
+  ? readonly [...Head["definitions"], ...FlattenDefinitions<Tail>]
+  : readonly [];
+
+type UnionToIntersection<U> = (U extends unknown ? (arg: U) => void : never) extends (
+  arg: infer I,
+) => void
+  ? I
+  : never;
+
+type CombinedHandlers<T extends ReadonlyArray<ToolBundle>> = UnionToIntersection<
+  ReturnType<T[number]["handlers"]>
+>;
+
+/** Combines ordered domain bundles into one definitions tuple and one handlers factory. */
+export const combineBundles = <const T extends ReadonlyArray<ToolBundle>>(
+  bundles: T,
+): {
+  readonly definitions: FlattenDefinitions<T>;
+  readonly handlers: (api: V1, origin?: Effect.Effect<string>) => CombinedHandlers<T>;
+} => ({
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- Array.flatMap loses tuple length/element types in TypeScript.
+  definitions: bundles.flatMap((b) => b.definitions) as unknown as FlattenDefinitions<T>,
+  handlers: (api: V1, origin: Effect.Effect<string> = Effect.succeed("")) =>
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- Object.assign over a spread widens to Record<string, unknown>.
+    Object.assign({}, ...bundles.map((b) => b.handlers(api, origin))) as CombinedHandlers<T>,
+});
 
 export type V1 = HttpApiClient.ForApi<typeof Api>;
 

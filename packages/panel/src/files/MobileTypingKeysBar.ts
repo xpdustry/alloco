@@ -4,8 +4,33 @@ import type { Html } from "effect/ui/html";
 import { Button } from "../ui/Button.ts";
 import { Icon } from "../ui/Icons.ts";
 import { KeepsFocus } from "../ui/keepsFocus.ts";
+import { languageOf } from "./codeMirrorLanguages.ts";
 import type { EditorAction } from "./editorProtocol.ts";
-import { mobileTypingKeysFor } from "./mobileTypingKeys.ts";
+
+const COMMON = ["{", "}", "[", "]", "=", ":", '"', "/", "-", "_"];
+
+const FIRST: Readonly<Record<string, ReadonlyArray<string>>> = {
+  YAML: [":", "-", "#", '"'],
+  Properties: ["=", "#", ":", "-", "_"],
+  TOML: ["=", '"', "[", "]", "#"],
+  JSON: ["{", "}", "[", "]", '"', ":", ","],
+  Shell: ["$", "/", "|", '"', "-", "=", "&"],
+  Dockerfile: ["$", "/", '"', "-", "=", "\\", "&"],
+  Caddyfile: ["{", "}", "@", "/", "*", ":", "#"],
+  Nginx: ["{", "}", ";", "/", "$"],
+  XML: ["<", ">", "/", "=", '"'],
+  HTML: ["<", ">", "/", "=", '"'],
+  Markdown: ["#", "-", "*", "`", "[", "]"],
+};
+
+const CODE = ["{", "}", "(", ")", "=", '"', ";", "/"];
+const TEXT = [":", "-", "#", '"', "=", "/"];
+
+export const mobileTypingKeysFor = (path: string): ReadonlyArray<string> => {
+  const language = languageOf(path)?.name;
+  const first = language === undefined ? TEXT : (FIRST[language] ?? CODE);
+  return [...first, ...COMMON.filter((key) => !first.includes(key))];
+};
 
 export const MobileTypingKeysBar = <M, const S extends View.Children<M>>(
   h: Html.H<M>,

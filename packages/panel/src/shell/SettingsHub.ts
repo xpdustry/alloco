@@ -22,11 +22,11 @@ import { OrganisationMark } from "../ui/OrganisationMark.ts";
 import { Page } from "../ui/Page.ts";
 import { PANEL_THEMES, PanelTheme, PanelThemes, PickTheme } from "../ui/panelTheme.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { organisationEntries, pickedOrganisation } from "./organisationChoices.ts";
 import { ScopeLabel } from "./SettingsNav.ts";
 import { checksIn, openGroups, settingsGroups } from "./settingsPages.ts";
 import { Asked, ask, ShellDialogs } from "./ShellDialogs.ts";
 import { PresenceLine, Release, ShellStatus } from "./shellStatus.ts";
+import { organisationEntries, pickedOrganisation } from "./WorkspaceSwitch.ts";
 
 const HubMessage = UiSchema.TaggedEnum({
   FoundInstall: { way: Schema.NullOr(InstallWay) },

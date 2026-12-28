@@ -14,16 +14,16 @@ import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import { onNode } from "./TestFiles.ts";
-import * as Files from "./UnitFilesService.ts";
+import * as UnitFiles from "./UnitFiles.ts";
 import { VolumeWrites } from "./VolumeWrites.ts";
 
 const encoder = new TextEncoder();
 
-layer(TestStore.platform, { buildPerTest: true })("A Files change whose mount moved", (it) => {
+layer(TestStore.platform, { buildPerTest: true })("A UnitFiles change whose mount moved", (it) => {
   it.effect("is refused once its path no longer lands where it was decided", () =>
     onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* UnitFiles.UnitFiles;
         const writes = yield* VolumeWrites;
         const commits = yield* CommitCoordinator;
         const host = yield* FakeHostControl;

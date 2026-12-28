@@ -1,7 +1,6 @@
 import { FileMode } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Background from "@alloco/core/fibers/Background.ts";
-import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
@@ -59,9 +58,15 @@ import {
 import * as Restarts from "./ContainerdRestarts.ts";
 import * as Volumes from "./ContainerdVolumes.ts";
 import {
+  askOf,
+  deleteTask as deleteContainerTask,
   exitOf,
+  killAndWait,
+  listContainers as listContainerdContainers,
   type Process,
   processOf,
+  readVersion,
+  requireSupportedVersion,
   startTask,
   UNKNOWN_EXIT,
   untilTaskIsFree,
@@ -84,10 +89,8 @@ import * as Probes from "./Probes.ts";
 import * as Registry from "./Registry.ts";
 import * as Signals from "./Signals.ts";
 import * as Snapshots from "./Snapshots.ts";
-import * as Versions from "./Versions.ts";
 
 const STOP_TIMEOUT_SECONDS = 10;
-const KILL_TIMEOUT = "30 seconds";
 const PRIVATE_DIR = FileMode.dirOf({ owner: { r: true, w: true, x: true } });
 const EXECUTABLE = FileMode.of({
   owner: { r: true, w: true, x: true },
@@ -205,11 +208,6 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   const tasks = Lease.keyed(LockOrder.Locks.containerTask);
   const local = yield* PubSub.unbounded<Events.LocalEvent>();
 
-  const askOf = (operation: string, id: string): Grpc.Ask => ({
-    operation,
-    target: { kind: "container", id },
-  });
-
   const publish = Effect.fnUntraced(function* (
     id: string,
     action: string,
@@ -257,12 +255,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     extensions[Records.SELF] !== undefined || labels[Label.tool] !== undefined;
   const isMadeByEngine = ({ extensions }: Container) => extensions[Records.CREATED] !== undefined;
 
-  const stored = (operation: string) =>
-    Effect.map(
-      Stream.runCollect(connection.stream(Containers.ListStream, {}, { operation })),
-      (answers) =>
-        Arr.flatMap(answers, ({ container }) => (container === undefined ? [] : [container])),
-    );
+  const stored = (operation: string) => listContainerdContainers(connection, operation);
 
   const everyContainer = (operation: string) =>
     Effect.flatMap(stored(operation), (all) =>
@@ -327,10 +320,10 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     ),
   });
 
-  const version = Versions.read(connection);
+  const version = readVersion(connection);
 
   const ping = version.pipe(
-    Effect.flatMap(Versions.requireSupported),
+    Effect.flatMap(requireSupportedVersion),
     Effect.catchTags({
       EngineNotFound: (error) => Effect.die(error),
       EngineConflict: (error) => Effect.die(error),
@@ -590,19 +583,8 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     return Effect.asVoid(probes.watch({ id, pid, plan, run }, options));
   };
 
-  const deleteTask = Effect.fnUntraced(function* (operation: string, id: string) {
-    const deleted = connection.call(Tasks.Delete, { container_id: id }, askOf(operation, id));
-    yield* deleted.pipe(
-      // A shim that died fails the call until containerd has cleaned up after it.
-      Bounded.retry({
-        times: 8,
-        while: (error) => error._tag === "EngineError",
-        schedule: Schedule.spaced("250 millis"),
-      }),
-      Effect.asVoid,
-      Effect.catchTags({ EngineNotFound: () => Effect.void }),
-    );
-  });
+  const deleteTask = (operation: string, id: string) =>
+    deleteContainerTask(connection, operation, id);
 
   const settingsOf = ({ console, output }: Records.Created): Consoles.Settings | null =>
     output === "file" ? null : { console, output };
@@ -838,18 +820,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     yield* thaw(freezer);
   });
 
-  const killNow = Effect.fnUntraced(function* (operation: string, id: string) {
-    yield* Effect.catchTags(signal(operation, id, Signals.SIGKILL), {
-      EngineConflict: () => Effect.void,
-    });
-    yield* ended(operation, id).pipe(
-      Effect.timeoutOrElse({
-        duration: KILL_TIMEOUT,
-        orElse: () =>
-          EngineError.make({ operation, detail: `Container ${id} did not end after SIGKILL.` }),
-      }),
-    );
-  });
+  const killNow = (operation: string, id: string) => killAndWait(connection, operation, id);
 
   const stopContainer: EngineShape["stopContainer"] = Effect.fn("Engine.stopContainer")(function* (
     id,

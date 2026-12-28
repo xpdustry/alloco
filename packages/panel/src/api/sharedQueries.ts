@@ -8,36 +8,32 @@ import {
   OperationsGroup,
   RuntimeGroup,
   StorageGroup,
-  Undeclared,
 } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import { HttpApi, HttpApiClient, HttpApiMiddleware } from "effect/http-api";
+import { HttpApi, HttpApiClient } from "effect/http-api";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Query, UiHttpApi } from "effect/ui";
 
 import { Problem, problemOf } from "../ui/problem.ts";
+import { lastingLayer, panelApi } from "./apiBundle.ts";
 import { follows, followsUnit, live, polls } from "./follows.ts";
-import { lasting } from "./Mutations.ts";
 import { ListRecipes } from "./queries.ts";
 import { retainedQueryValue } from "./retainedQueryValue.ts";
 import { GetMe } from "./session.ts";
 
-class SharedApi extends HttpApi.make("alloco")
-  .add(AccessGroup)
-  .add(CatalogGroup)
-  .add(GatewayGroup)
-  .add(OperationsGroup)
-  .add(RuntimeGroup)
-  .add(StorageGroup)
-  .prefix("/v1")
-  .middleware(HttpApiMiddleware.ProblemDetails)
-  .middleware(Undeclared)
-  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-  .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" }) {}
+class SharedApi extends panelApi(
+  HttpApi.make("alloco")
+    .add(AccessGroup)
+    .add(CatalogGroup)
+    .add(GatewayGroup)
+    .add(OperationsGroup)
+    .add(RuntimeGroup)
+    .add(StorageGroup),
+) {}
 
 export class SharedClient extends Context.Service<
   SharedClient,
@@ -276,8 +272,8 @@ export class SetRecipePolicy extends UiHttpApi.CommandService<SetRecipePolicy>()
     invalidates: ({ params }) => [GetMe, ListRecipes, GetOrganisation.entry({ params })],
   },
 ) {
-  static readonly layerLasting = lasting(SetRecipePolicy, () => ({
+  static readonly layerLasting = lastingLayer(SetRecipePolicy, SetRecipePolicy.layer, () => ({
     done: "Recipe policy saved",
     refused: "Could not save the recipe policy",
-  })).pipe(Layer.provide(SetRecipePolicy.layer), Layer.provide(SharedClient.layer));
+  })).pipe(Layer.provide(SharedClient.layer));
 }

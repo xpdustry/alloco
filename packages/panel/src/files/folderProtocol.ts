@@ -2,7 +2,7 @@ import { Files, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { FolderSort, SortKey } from "./fileListing.ts";
 import { FileProblem } from "./fileProblem.ts";
 
@@ -39,7 +39,7 @@ export const FolderMessage = UiSchema.TaggedEnum({
   ClickedDownload: { entries: Entries },
   SubmittedName: { name: Schema.String },
   Created: { path: Schema.String },
-  ConfirmedDelete: {},
+  ClosedDelete: { confirmed: Schema.Boolean },
   ConfirmedReplace: {},
   SubmittedArchive: { archive: Schema.String, replace: Schema.Boolean },
   PickedMoves: { moves: Schema.Array(Files.FileRename) },

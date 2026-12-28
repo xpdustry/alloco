@@ -12,7 +12,7 @@ import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
 import * as Specs from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as BuildKit from "@alloco/server/builds/BuildKit.ts";
-import * as FetchScript from "@alloco/server/builds/FetchScript.ts";
+import * as FetchScript from "@alloco/server/builds/GitFetch.ts";
 import * as CaddyContainer from "@alloco/server/domains/CaddyContainer.ts";
 import type * as OpsSteps from "@alloco/server/ops/StepDefinitions.ts";
 import * as Parser from "@alloco/server/recipes/format/Parser.ts";
@@ -531,44 +531,51 @@ const sizedGateway = CaddyContainer.specOf(INSTALLATION, {
 const bridged = (network: Extract<ContainerCreateSpec["network"], { readonly mode: "bridge" }>) =>
   ({ ...server, network }) as const;
 
+const SERVER_BASE = "server (apparmor)";
+const WORKER_BASE = "volume hand-over (apparmor)";
+const BASELINES = [SERVER_BASE, WORKER_BASE] as const;
+const BASELINE_SET: ReadonlySet<string> = new Set(BASELINES);
+
 const CASES: ReadonlyArray<
-  readonly [string, ContainerCreateSpec, ReadonlyArray<Policy.NodeContext>]
+  readonly [string, ContainerCreateSpec, ReadonlyArray<Policy.NodeContext>, string | null]
 > = [
-  ["server", server, [apparmor, selinux, noLsm]],
-  ["server on an IPv4-only node", ipv4Server, [apparmor]],
-  ["bare server under the smallest limits", bareServer, [apparmor]],
-  ["server with its own tmpfs", tmpfsServer, [apparmor]],
-  ["server with an empty entrypoint and command", emptyArgvServer, [apparmor]],
-  ["recipe test server", recipeServer, [noLsm]],
-  ["install step", workerOf(installStep.request), [apparmor]],
-  ["recipe hand-over", workerOf(recipeHandOver.request), [apparmor]],
-  ["volume seed", workerOf(seed), [apparmor]],
-  ["volume hand-over", workerOf(handOver), [apparmor]],
-  ["volume permissions", workerOf(permissions), [apparmor]],
-  ["backup copy", workerOf(backupCopy), [apparmor]],
-  ["backup pack", workerOf(backupPack), [apparmor]],
-  ["restore check", workerOf(restoreCheck), [apparmor]],
-  ["restore", workerOf(restoreOf(false)), [apparmor]],
-  ["shared restore", workerOf(restoreOf(true)), [apparmor]],
-  ["file helper", workerOf(fileHelper), [apparmor]],
-  ["image user", workerOf(resolveUser), [apparmor]],
-  ["git fetch", workerOf(gitFetch), [apparmor, selinux, noLsm]],
-  ["buildkit", workerOf(buildKit), [apparmor, selinux, noLsm]],
-  ["builder probe", builderProbe, [apparmor, selinux, noLsm]],
-  ["node probe", nodeProbe, [apparmor, noLsm]],
-  ["recipe volume reader", recipeReader, [apparmor]],
-  ["gateway", gateway, [apparmor, selinux, noLsm]],
-  ["gateway with its own limits", sizedGateway, [apparmor]],
-  ["server with output streamed", { ...server, streamsOutput: true }, [apparmor]],
+  ["server", server, [apparmor, selinux, noLsm], null],
+  ["server on an IPv4-only node", ipv4Server, [apparmor], SERVER_BASE],
+  ["bare server under the smallest limits", bareServer, [apparmor], SERVER_BASE],
+  ["server with its own tmpfs", tmpfsServer, [apparmor], SERVER_BASE],
+  ["server with an empty entrypoint and command", emptyArgvServer, [apparmor], SERVER_BASE],
+  ["recipe test server", recipeServer, [noLsm], SERVER_BASE],
+  ["install step", workerOf(installStep.request), [apparmor], WORKER_BASE],
+  ["recipe hand-over", workerOf(recipeHandOver.request), [apparmor], WORKER_BASE],
+  ["volume seed", workerOf(seed), [apparmor], WORKER_BASE],
+  ["volume hand-over", workerOf(handOver), [apparmor], null],
+  ["volume permissions", workerOf(permissions), [apparmor], WORKER_BASE],
+  ["backup copy", workerOf(backupCopy), [apparmor], WORKER_BASE],
+  ["backup pack", workerOf(backupPack), [apparmor], WORKER_BASE],
+  ["restore check", workerOf(restoreCheck), [apparmor], WORKER_BASE],
+  ["restore", workerOf(restoreOf(false)), [apparmor], WORKER_BASE],
+  ["shared restore", workerOf(restoreOf(true)), [apparmor], WORKER_BASE],
+  ["file helper", workerOf(fileHelper), [apparmor], WORKER_BASE],
+  ["image user", workerOf(resolveUser), [apparmor], WORKER_BASE],
+  ["git fetch", workerOf(gitFetch), [apparmor, selinux, noLsm], WORKER_BASE],
+  ["buildkit", workerOf(buildKit), [apparmor, selinux, noLsm], WORKER_BASE],
+  ["builder probe", builderProbe, [apparmor, selinux, noLsm], WORKER_BASE],
+  ["node probe", nodeProbe, [apparmor, noLsm], WORKER_BASE],
+  ["recipe volume reader", recipeReader, [apparmor], WORKER_BASE],
+  ["gateway", gateway, [apparmor, selinux, noLsm], WORKER_BASE],
+  ["gateway with its own limits", sizedGateway, [apparmor], "gateway (apparmor)"],
+  ["server with output streamed", { ...server, streamsOutput: true }, [apparmor], SERVER_BASE],
   [
     "server with only a bridge address",
     bridged({ mode: "bridge", network: "alloco.inst1.prj", ipv4Address: "10.88.1.11" }),
     [apparmor],
+    SERVER_BASE,
   ],
   [
     "server with only aliases",
     bridged({ mode: "bridge", network: "alloco.inst1.prj", aliases: ["survival", "smp"] }),
     [apparmor],
+    SERVER_BASE,
   ],
 ];
 
@@ -602,23 +609,128 @@ const record = (spec: ContainerCreateSpec, node: Policy.NodeContext) => {
   const { seccomp, ...confined } = linux;
   const profile =
     seccomp === undefined ? null : `sha256:${Crypto.sha256Hex(canonicalJson(seccomp))}`;
+  const normalized = { ...config, linux: { ...confined, seccomp: profile } };
   return {
     specHash: Policy.specHash(spec),
-    config: { ...config, linux: { ...confined, seccomp: profile } },
+    ociSha256: `sha256:${Crypto.sha256Hex(canonicalJson(normalized))}`,
+    config: normalized,
   };
 };
 
-const recordAll = () =>
-  Object.fromEntries(
-    Arr.flatMap(CASES, ([name, spec, nodes]) =>
-      Arr.map(nodes, (node) => [`${name} (${node.lsm})`, record(spec, node)] as const),
+type Recorded = ReturnType<typeof record>;
+type Config = Recorded["config"];
+type Mount = Config["mounts"][number];
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const flatDiff = (
+  base: unknown,
+  target: unknown,
+  prefix: string,
+  out: Record<string, unknown>,
+): Record<string, unknown> => {
+  if (canonicalJson(base) === canonicalJson(target)) return out;
+  if (!isPlainObject(base) || !isPlainObject(target)) {
+    out[prefix] = target;
+    return out;
+  }
+  const keys = new Set([...Object.keys(base), ...Object.keys(target)]);
+  for (const key of keys) {
+    const path = prefix === "" ? key : `${prefix}.${key}`;
+    if (!(key in target)) out[path] = null;
+    else if (!(key in base)) out[path] = target[key];
+    else flatDiff(base[key], target[key], path, out);
+  }
+  return out;
+};
+
+const summarizeMounts = (baseMounts: Config["mounts"], targetMounts: Config["mounts"]) => {
+  const byDest = (mounts: Config["mounts"]) =>
+    new Map(mounts.map((mount) => [mount.destination, mount] as const));
+  const baseByDest = byDest(baseMounts);
+  const targetByDest = byDest(targetMounts);
+  const added: Array<Mount> = [];
+  const changed: Array<Mount> = [];
+  for (const [dest, mount] of targetByDest) {
+    const prev = baseByDest.get(dest);
+    if (prev === undefined) added.push(mount);
+    else if (canonicalJson(prev) !== canonicalJson(mount)) changed.push(mount);
+  }
+  const removed = [...baseByDest.keys()].filter((dest) => !targetByDest.has(dest));
+  const summary: {
+    added?: ReadonlyArray<Mount>;
+    removed?: ReadonlyArray<string>;
+    changed?: ReadonlyArray<Mount>;
+  } = {};
+  if (added.length > 0) summary.added = added;
+  if (removed.length > 0) summary.removed = removed;
+  if (changed.length > 0) summary.changed = changed;
+  return summary;
+};
+
+const deltaOf = (baseConfig: Config, targetConfig: Config): Record<string, unknown> => {
+  const delta = flatDiff(baseConfig, targetConfig, "", {});
+  if ("mounts" in delta) {
+    delta["mounts"] = summarizeMounts(baseConfig.mounts, targetConfig.mounts);
+  }
+  if ("linux.namespaces" in delta) {
+    delta["linux.namespaces"] = targetConfig.linux.namespaces.map((ns) => ns.type);
+  }
+  return delta;
+};
+
+const recordAll = () => {
+  const raw = new Map<string, { readonly recorded: Recorded; readonly base: string | null }>(
+    Arr.flatMap(CASES, ([name, spec, nodes, explicitBase]) =>
+      Arr.map(nodes, (node) => {
+        const key = `${name} (${node.lsm})`;
+        const apparmorPeer = `${name} (apparmor)`;
+        const hasApparmorPeer = node.lsm !== "apparmor" && nodes.some((n) => n.lsm === "apparmor");
+        const base = hasApparmorPeer ? apparmorPeer : explicitBase;
+        return [key, { recorded: record(spec, node), base }] as const;
+      }),
     ),
   );
+  const baselines: Record<string, Recorded> = {};
+  for (const name of BASELINES) {
+    const entry = raw.get(name);
+    if (entry === undefined) throw new Error(`Missing baseline ${name}`);
+    baselines[name] = entry.recorded;
+  }
+  const variants: Record<
+    string,
+    {
+      readonly base: string;
+      readonly specHash: string;
+      readonly ociSha256: string;
+      readonly delta: Record<string, unknown>;
+    }
+  > = {};
+  for (const [name, { recorded, base }] of raw) {
+    if (BASELINE_SET.has(name)) continue;
+    if (base === null) throw new Error(`Variant ${name} must name a baseline`);
+    const baseEntry = raw.get(base);
+    if (baseEntry === undefined) throw new Error(`Missing base ${base}`);
+    variants[name] = {
+      base,
+      specHash: recorded.specHash,
+      ociSha256: recorded.ociSha256,
+      delta: deltaOf(baseEntry.recorded.config, recorded.config),
+    };
+  }
+  return { baselines, variants };
+};
 
 describe("labs/containerd/PolicyGolden", () => {
   it("tells runc to run every kind of container as recorded", () => {
     // oxlint-disable-next-line effecttsgo/global-json -- a fixture this repository commits.
     const recorded: unknown = JSON.parse(NodeFS.readFileSync(FIXTURE, "utf8"));
-    assert.deepStrictEqual(recordAll(), recorded);
+    const actual = recordAll();
+    assert.strictEqual(
+      Object.keys(actual.baselines).length + Object.keys(actual.variants).length,
+      39,
+    );
+    assert.deepStrictEqual(actual, recorded);
   });
 });

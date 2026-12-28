@@ -1,9 +1,10 @@
 import type { Runtime } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
-import type { Gate } from "../account/shared/accessGates.ts";
+import type { Gate } from "../api/accessGates.ts";
 import { LimitSliders } from "../org/LimitSliders.ts";
 import { ceilingIn, freeIn } from "../org/resourceBudget.ts";
+import { UnitTextField } from "../server/settings/unitFormFields.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { Pills } from "../ui/FormRows.ts";
@@ -13,7 +14,6 @@ import type { Problem } from "../ui/problem.ts";
 import { ResourceSlider } from "../ui/ResourceSlider.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { parseAmount, stopsAround, VOLUME_STOPS } from "../ui/sliderStops.ts";
-import { UnitTextField } from "../unit-sections/unitFormFields.ts";
 import {
   addMount,
   limitProblems,
@@ -24,8 +24,7 @@ import {
   volumeOwnerWarning,
 } from "./createServerDraft.ts";
 import type { EditServerDraft } from "./serverBasicsStep.ts";
-import { addRowRef, removeRowRef } from "./serverRows.ts";
-import { StepHeading, StepList } from "./serverStepSection.ts";
+import { addRowRef, removeRowRef, StepHeading, StepList } from "./serverStepSection.ts";
 
 export const ServerResourcesStep = <M>(
   h: Html.H<M>,
@@ -40,7 +39,6 @@ export const ServerResourcesStep = <M>(
     readonly disabled: boolean;
     readonly onEdit: EditServerDraft<M>;
     readonly onRemove: (id: number) => M;
-    readonly onRetry: M;
   },
 ) => {
   const { draft, volumes, usage, disabled, createVolume, onEdit } = options;
@@ -233,7 +231,7 @@ export const ServerResourcesStep = <M>(
               ProblemBanner(h, {
                 title: "Could not load this project's volumes",
                 error: options.volumesProblem,
-                retry: { onPress: options.onRetry, pending: false },
+                retry: { pending: false },
               }),
             ),
         StepList(h, { label: "Mounts", children: draft.mounts.map(MountRow) }),

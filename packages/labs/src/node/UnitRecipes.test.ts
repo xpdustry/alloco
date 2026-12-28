@@ -14,7 +14,7 @@ import {
   revisionAt,
   type Sent,
 } from "@alloco/server/api/TestHttp.ts";
-import { Variables } from "@alloco/server/catalog/VariableService.ts";
+import { Variables } from "@alloco/server/catalog/Variables.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { RECIPE_STEPS } from "@alloco/server/recipes/RecipeSteps.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";

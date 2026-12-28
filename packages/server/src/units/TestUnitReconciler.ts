@@ -28,9 +28,9 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Projects } from "#catalog/ProjectService.ts";
-import { Units } from "#catalog/UnitService.ts";
-import { Variables } from "#catalog/VariableService.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -195,7 +195,11 @@ const STEP: {
     readonly running: ContainerId | null;
     readonly address: string;
     readonly roll: number;
-  }) => Effect.Effect<boolean, never, Engine | FakeEngineControl | UnitReconciler | Variables>;
+  }) => Effect.Effect<
+    boolean,
+    never,
+    Engine | FakeEngineControl | UnitReconciler | Effect.Services<typeof Variables>
+  >;
 } = {
   start: ({ world, unitId }) =>
     Effect.flatMap(UnitReconciler, (reconciler) => ends(reconciler.start(world.admin, unitId))),

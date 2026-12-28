@@ -1,16 +1,97 @@
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
+import * as Arr from "effect/Array";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
 
-import { EngineConflict, type EngineFailure, EngineOffline } from "../EngineErrors.ts";
-import { Tasks, TaskStatus, type Timestamp } from "./ContainerdMessages.ts";
+import { EngineConflict, EngineError, type EngineFailure, EngineOffline } from "../EngineErrors.ts";
+import { Containers, Tasks, TaskStatus, type Timestamp, Version } from "./ContainerdMessages.ts";
+import * as Restarts from "./ContainerdRestarts.ts";
 import type * as Grpc from "./Grpc.ts";
 import { SIGKILL } from "./Signals.ts";
 
 /** containerd's `UnknownExitStatus`: the process ended while nothing could record how. */
 export const UNKNOWN_EXIT = 255;
 const DISCARD_TIMEOUT = "10 seconds";
+const KILL_TIMEOUT = "30 seconds";
+
+export const askOf = (operation: string, id: string): Grpc.Ask => ({
+  operation,
+  target: { kind: "container", id },
+});
+
+export const listContainers = (
+  connection: Grpc.Connection,
+  operation: string,
+  filters?: ReadonlyArray<string>,
+) =>
+  connection
+    .stream(Containers.ListStream, filters === undefined ? {} : { filters }, { operation })
+    .pipe(
+      Stream.runCollect,
+      Effect.map((answers) =>
+        Arr.flatMap(answers, ({ container }) => (container === undefined ? [] : [container])),
+      ),
+    );
+
+export const deleteTask = (connection: Grpc.Connection, operation: string, id: string) =>
+  connection.call(Tasks.Delete, { container_id: id }, askOf(operation, id)).pipe(
+    // A shim that died fails the call until containerd has cleaned up after it.
+    Bounded.retry({
+      times: 8,
+      while: (error) => error._tag === "EngineError",
+      schedule: Schedule.spaced("250 millis"),
+    }),
+    Effect.asVoid,
+    Effect.catchTags({ EngineNotFound: () => Effect.void }),
+  );
+
+export const killAndWait = (
+  connection: Grpc.Connection,
+  operation: string,
+  id: string,
+  timeout: Duration.Input = KILL_TIMEOUT,
+) =>
+  connection.call(Tasks.Kill, { container_id: id, signal: SIGKILL }, askOf(operation, id)).pipe(
+    Effect.asVoid,
+    Effect.catchTags({ EngineNotFound: () => Effect.void }),
+    Effect.andThen(exitOf(connection, { container_id: id }, askOf(operation, id))),
+    Effect.timeoutOrElse({
+      duration: timeout,
+      orElse: () =>
+        EngineError.make({ operation, detail: `Container ${id} did not end after SIGKILL.` }),
+    }),
+    Effect.asVoid,
+  );
+
+const OLDEST_MAJOR = 2;
+
+export const readVersion = (connection: Grpc.Connection) =>
+  Effect.map(
+    connection.call(Version.Version, {}, { operation: "version" }),
+    (answer) => answer.version,
+  );
+
+export const requireSupportedVersion = Effect.fnUntraced(function* (found: string) {
+  const major = Number(/^v?(?<major>\d+)\./u.exec(found)?.groups?.["major"]);
+  if (major >= OLDEST_MAJOR) return;
+  return yield* EngineError.make({
+    operation: "version",
+    detail: `containerd ${found} is too old. alloco needs ${OLDEST_MAJOR}.0 or newer.`,
+  });
+});
+
+export const relabel = (
+  connection: Grpc.Connection,
+  operation: string,
+  id: string,
+  labels: Readonly<Record<string, string>>,
+) =>
+  Effect.asVoid(
+    connection.call(Containers.Update, Restarts.relabelled(id, labels), askOf(operation, id)),
+  );
 
 interface ProcessKey {
   readonly container_id: string;

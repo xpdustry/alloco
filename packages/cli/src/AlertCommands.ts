@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Calls from "./ApiCalls.ts";
 import * as Args from "./CliArgs.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 
 const SEVERITY_RANK = { critical: 0, warning: 1 } as const;
 
@@ -49,10 +50,16 @@ const alertTable = (alerts: ReadonlyArray<Alerts.Alert>, now: DateTime.DateTime,
   );
 
 const showAlerts = (empty: string) =>
-  Render.answer(Alerts.AlertList, (list, now) => [
-    ...alertTable(Arr.sort(list.alerts, mostUrgent), now, empty),
-    ...(list.nextBefore === null ? [] : [`(older: --before ${list.nextBefore})`]),
-  ]);
+  Render.tableAnswer(
+    Alerts.AlertList,
+    HEADERS,
+    (list) => Arr.sort(list.alerts, mostUrgent),
+    alertRow,
+    {
+      empty,
+      footer: (list) => (list.nextBefore === null ? [] : [`(older: --before ${list.nextBefore})`]),
+    },
+  );
 
 const detailOf = (alert: Alerts.Alert) =>
   Arr.join(
@@ -60,37 +67,34 @@ const detailOf = (alert: Alerts.Alert) =>
     ", ",
   );
 
-const showAlert = Render.answer(Alerts.Alert, (alert, now) =>
-  Render.fields([
-    ["alert", alert.id],
-    ["kind", alert.kind],
-    ["severity", alert.severity],
-    ["scope", alert.scope],
-    ["subject", alert.subject],
-    ["summary", alert.summary],
-    ["detail", Render.orDash(detailOf(alert))],
-    ["occurrences", `${alert.occurrences} (last ${Render.age(alert.lastRaisedAt, now)} ago)`],
-    ["raised", Render.when(alert.raisedAt)],
-    [
-      "acknowledged",
-      alert.acknowledgedAt === null
-        ? "-"
-        : `${Render.when(alert.acknowledgedAt)} by ${Render.orDash(alert.acknowledgedBy)}`,
-    ],
-    ["resolved", Render.when(alert.resolvedAt)],
-  ]),
-);
+const showAlert = Render.fieldsAnswer(Alerts.Alert, (alert, now) => [
+  ["alert", alert.id],
+  ["kind", alert.kind],
+  ["severity", alert.severity],
+  ["scope", alert.scope],
+  ["subject", alert.subject],
+  ["summary", alert.summary],
+  ["detail", Render.orDash(detailOf(alert))],
+  ["occurrences", `${alert.occurrences} (last ${Render.age(alert.lastRaisedAt, now)} ago)`],
+  ["raised", Render.when(alert.raisedAt)],
+  [
+    "acknowledged",
+    alert.acknowledgedAt === null
+      ? "-"
+      : `${Render.when(alert.acknowledgedAt)} by ${Render.orDash(alert.acknowledgedBy)}`,
+  ],
+  ["resolved", Render.when(alert.resolvedAt)],
+]);
 
 const StateFilter = Schema.Literals(["open", "resolved", "all"]);
-
 const alertArgument = Args.argument("alert", Ids.AlertId, "Alert ID (alr_...)");
 
 const alertList = Command.make(
   "list",
   {
     ...Args.placeFlags,
-    state: Args.flag("state", StateFilter, "open (default), resolved or all").pipe(Flag.optional),
-    before: Args.flag("before", Ids.AlertId, "Pagination cursor (alr_...)").pipe(Flag.optional),
+    state: Args.optFlag("state", StateFilter, "open (default), resolved or all"),
+    before: Args.optFlag("before", Ids.AlertId, "Pagination cursor (alr_...)"),
     limit: Args.limit,
   },
   ({ state, before, limit, ...given }) =>
@@ -101,10 +105,8 @@ const alertList = Command.make(
         (api) =>
           api.alerts.listAlerts({
             query: {
-              ...Args.some("scope", scope),
+              ...Args.pickSome({ scope, before, limit }),
               ...(chosen === "all" ? {} : { state: chosen }),
-              ...Args.some("before", before),
-              ...Args.some("limit", limit),
             },
           }),
         showAlerts(chosen === "all" ? "no alerts" : `no ${chosen} alerts`),
@@ -116,58 +118,45 @@ const alertList = Command.make(
   ),
 );
 
-const notifications = Command.make(
+const notifications = Res.readCmd(
   "notifications",
+  "Show node and account notifications. Add --org to include that organisation's alerts and operations needing attention",
   { org: Args.orgFlag.pipe(Flag.optional) },
-  ({ org }) =>
-    Calls.read(
-      (api) => api.alerts.getNotifications({ query: Args.some("orgId", org) }),
-      Render.answer(Alerts.Notifications, ({ alerts, operations, unseen }, now) => [
-        `Needs attention: ${unseen}`,
-        ...alertTable(alerts, now, "no open alerts"),
-        ...(operations.length === 0
-          ? []
-          : Render.table(
-              ["OPERATION", "KIND", "SCOPE", "AGE"],
-              Arr.map(operations, (op) => [
-                op.id,
-                op.kind,
-                op.scope,
-                Render.age(op.createdAt, now),
-              ]),
-            )),
-      ]),
-    ),
-).pipe(
-  Command.withDescription(
-    "Show node and account notifications. Add --org to include that organisation's alerts and operations needing attention",
-  ),
+  (api, { org }) => api.alerts.getNotifications({ query: Args.some("orgId", org) }),
+  Render.answer(Alerts.Notifications, ({ alerts, operations, unseen }, now) => [
+    `Needs attention: ${unseen}`,
+    ...alertTable(alerts, now, "no open alerts"),
+    ...(operations.length === 0
+      ? []
+      : Render.table(
+          ["OPERATION", "KIND", "SCOPE", "AGE"],
+          Arr.map(operations, (op) => [op.id, op.kind, op.scope, Render.age(op.createdAt, now)]),
+        )),
+  ]),
 );
 
 const WRITES =
   "Needs power.control where the alert is filed; an alert about the node, node.settings";
 
-const alertAcknowledge = Command.make("acknowledge", { alert: alertArgument }, ({ alert }) =>
-  Calls.send((api) => api.alerts.acknowledgeAlert({ params: { alertId: alert } })).pipe(
-    Effect.flatMap(showAlert),
-  ),
-).pipe(
-  Command.withDescription(
-    `Mark an alert seen by you; it stays open until its cause ends. ${WRITES}`,
-  ),
+const alertAcknowledge = Res.sendCmd(
+  "acknowledge",
+  `Mark an alert seen by you; it stays open until its cause ends. ${WRITES}`,
+  { alert: alertArgument },
+  (api, { alert }) => api.alerts.acknowledgeAlert({ params: { alertId: alert } }),
+  showAlert,
 );
 
-const alertResolve = Command.make("resolve", { alert: alertArgument }, ({ alert }) =>
-  Calls.send((api) => api.alerts.resolveAlert({ params: { alertId: alert } })).pipe(
-    Effect.flatMap(showAlert),
-  ),
-).pipe(
-  Command.withDescription(
-    `Close an alert by hand. A new occurrence raises a new alert. The master key alert closes only when you confirm a saved key. ${WRITES}`,
-  ),
+const alertResolve = Res.sendCmd(
+  "resolve",
+  `Close an alert by hand. A new occurrence raises a new alert. The master key alert closes only when you confirm a saved key. ${WRITES}`,
+  { alert: alertArgument },
+  (api, { alert }) => api.alerts.resolveAlert({ params: { alertId: alert } }),
+  showAlert,
 );
 
-export const alert = Command.make("alert").pipe(
-  Command.withDescription("Read, acknowledge and resolve alerts"),
-  Command.withSubcommands([alertList, notifications, alertAcknowledge, alertResolve]),
-);
+export const alert = Res.group("alert", "Read, acknowledge and resolve alerts", [
+  alertList,
+  notifications,
+  alertAcknowledge,
+  alertResolve,
+]);

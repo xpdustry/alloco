@@ -16,18 +16,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import type { Forbidden } from "#access/AccessErrors.ts";
-import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
-import { appendNodeHistory } from "#access/PeopleService.ts";
+import { Authorizer } from "#access/Authorizer.ts";
+import { appendNodeHistory } from "#access/People.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import type { Destination } from "#backups/store/BackupDestination.ts";
 import { DiskRoom } from "#storage/DiskRoom.ts";
-import type { CommitFailure } from "#store/Commit.ts";
 import * as Preflight from "#store/Preflight.ts";
-import { Conflict, type StoreFailure, NotFound } from "#store/StoreErrors.ts";
+import { Conflict, NotFound } from "#store/StoreErrors.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
 import {
@@ -41,58 +38,6 @@ import {
 import * as OffsiteBackups from "./OffsiteBackups.ts";
 import { failed, openStore, type Reader, type Writer } from "./SystemBackupStore.ts";
 import { SystemBackupFailed } from "./SystemErrors.ts";
-
-type Failure = SystemBackupFailed | StoreFailure;
-
-interface Shape {
-  /** Lists restorable system backups, newest first. */
-  readonly list: (
-    principal: Principal,
-  ) => Effect.Effect<
-    ReadonlyArray<System.SystemBackup>,
-    ReadFailure<Forbidden | NotFound> | Failure
-  >;
-  readonly latest: Effect.Effect<Option.Option<System.SystemBackup>, Failure>;
-  /** Creates a manual backup retained until explicitly deleted. */
-  readonly create: (
-    principal: Principal,
-  ) => Effect.Effect<System.SystemBackup, RunFailure | Failure | Conflict>;
-  readonly remove: (
-    principal: Principal,
-    id: Ids.SystemBackupId,
-  ) => Effect.Effect<void, RunFailure | NotFound | Failure>;
-  /** Takes a scheduled backup and prunes older scheduled backups beyond `keepScheduled`. */
-  readonly runScheduled: Effect.Effect<System.SystemBackup, Failure | Conflict>;
-  /**
-   * Forks the backup scheduler for the scope, running whenever the newest scheduled backup is
-   * older than `every` (or immediately if none exists) and retrying failures after `retryAfter`.
-   */
-  readonly schedule: Effect.Effect<void, never, Scope.Scope>;
-  readonly offsite: {
-    /** What the last pass found in the bucket. */
-    readonly status: (
-      principal: Principal,
-    ) => Effect.Effect<System.OffsiteBackups, ReadFailure<Forbidden | NotFound>>;
-    /** Lists the copies in the bucket now, newest first. */
-    readonly list: (
-      principal: Principal,
-    ) => Effect.Effect<
-      ReadonlyArray<System.SystemBackup>,
-      ReadFailure<Forbidden | NotFound> | SystemBackupFailed | Conflict
-    >;
-    readonly test: (
-      principal: Principal,
-    ) => Effect.Effect<System.OffsiteTest, RunFailure | Conflict>;
-    /** Uploads what the bucket lacks and prunes it. Failures are recorded for Node Health. */
-    readonly syncOnce: Effect.Effect<void, StoreFailure | CommitFailure>;
-    /** Has the scheduler run a pass now, as after a settings change. */
-    readonly wake: Effect.Effect<void>;
-  };
-}
-
-export class SystemBackups extends Context.Service<SystemBackups, Shape>()(
-  "alloco/system/SystemBackups",
-) {}
 
 export interface Options {
   /** Destination directory created with mode `0700`; defaults to `system-backups` beside the database. */
@@ -298,14 +243,14 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     });
   });
 
-  const list: Shape["list"] = (principal) =>
+  const list = (principal: Principal) =>
     authorizer
       .read(principal, (viewer) => viewer.require("system.read", {}))
       .pipe(Effect.andThen(manifests), Effect.map(Arr.map(wireOf)));
 
-  const latest: Shape["latest"] = Effect.map(manifests, (all) => Option.map(Arr.head(all), wireOf));
+  const latest = Effect.map(manifests, (all) => Option.map(Arr.head(all), wireOf));
 
-  const create: Shape["create"] = Effect.fn("SystemBackups.create")(function* (principal) {
+  const create = Effect.fn("SystemBackups.create")(function* (principal: Principal) {
     return yield* store.withLock((writer) =>
       Effect.gen(function* () {
         const proof = yield* authorizer.authorize(principal, "systemBackup.create", {});
@@ -343,7 +288,10 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     );
   });
 
-  const remove: Shape["remove"] = Effect.fn("SystemBackups.remove")(function* (principal, id) {
+  const remove = Effect.fn("SystemBackups.remove")(function* (
+    principal: Principal,
+    id: Ids.SystemBackupId,
+  ) {
     // Check authorization before lookup to avoid revealing whether a backup ID exists.
     yield* authorizer.read(principal, (viewer) =>
       viewer.require("systemBackup.delete", { resource: id }),
@@ -372,7 +320,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     );
   });
 
-  const runScheduled: Shape["runScheduled"] = store
+  const runScheduled = store
     .withLock((writer) => Effect.tap(take(writer, "scheduled"), () => prune(writer)))
     .pipe(Effect.map(wireOf));
 
@@ -395,7 +343,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     yield* runScheduled;
   });
 
-  const schedule: Shape["schedule"] = waitForNext.pipe(
+  const schedule = waitForNext.pipe(
     Effect.andThen(scheduled),
     Effect.catchCause((cause) =>
       Effect.andThen(Effect.logError("system backup failed", cause), Effect.sleep(retryAfter)),
@@ -406,16 +354,16 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
   );
 
   const READ: Access.Action = "system.read";
-  const offsiteShape: Shape["offsite"] = {
-    status: (principal) =>
+  const offsiteShape = {
+    status: (principal: Principal) =>
       authorizer
         .read(principal, (viewer) => Effect.andThen(viewer.require(READ, {}), offsite.status))
         .pipe(Effect.map(({ value }) => value)),
-    list: (principal) =>
+    list: (principal: Principal) =>
       authorizer
         .read(principal, (viewer) => viewer.require(READ, {}))
         .pipe(Effect.andThen(offsite.list)),
-    test: (principal) =>
+    test: (principal: Principal) =>
       authorizer
         .authorize(principal, "node.settings.update", {})
         .pipe(Effect.andThen(offsite.test)),
@@ -423,7 +371,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     wake: offsite.wake,
   };
 
-  return SystemBackups.of({
+  return {
     list,
     latest,
     create,
@@ -431,7 +379,12 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     runScheduled,
     schedule,
     offsite: offsiteShape,
-  });
+  };
 });
+
+export class SystemBackups extends Context.Service<
+  SystemBackups,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/system/SystemBackups") {}
 
 export const layer = (options: Options = {}) => Layer.effect(SystemBackups, make(options));

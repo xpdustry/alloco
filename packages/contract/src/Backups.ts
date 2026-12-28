@@ -1,17 +1,29 @@
 import { HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
-import { Cursor } from "./Events.ts";
+import { cursorList, cursorSnapshot } from "./Events.ts";
 import * as Ids from "./Ids.ts";
-import {
+import { Name, Revision, listingChoices } from "./Scalars.ts";
+
+/** Backup retention limits outside a policy's scheduled tiers. */
+export const Retention = {
+  SAFETY_BACKUPS_KEPT: 3,
+  FAILED_BACKUP_DAYS: 30,
+  MANUAL_BACKUPS_MAX: 50,
+  EXPORT_KEPT_HOURS: 24,
+  isTransfer: (kind: string) => kind === "export" || kind === "uploaded",
+  UPLOAD_KEPT_HOURS: 24,
+  UPLOAD_MAX_BYTES: 64 * 1024 * 1024 * 1024,
+} as const;
+
+const {
   EXPORT_KEPT_HOURS,
   FAILED_BACKUP_DAYS,
   MANUAL_BACKUPS_MAX,
   SAFETY_BACKUPS_KEPT,
   UPLOAD_KEPT_HOURS,
   UPLOAD_MAX_BYTES,
-} from "./Retention.ts";
-import { Name, Revision, listingChoices } from "./Scalars.ts";
+} = Retention;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -87,10 +99,7 @@ export const BackupPolicyUpdate = Schema.Struct({
 }).annotate({ identifier: "BackupPolicyUpdate" });
 export type BackupPolicyUpdate = typeof BackupPolicyUpdate.Type;
 
-export const BackupPolicyList = Schema.Struct({
-  cursor: Cursor,
-  policies: Schema.Array(BackupPolicy),
-}).annotate({ identifier: "BackupPolicyList" });
+export const BackupPolicyList = cursorList("BackupPolicyList", "policies", BackupPolicy);
 
 export const BackupKind = Schema.Literals([
   "scheduled",
@@ -170,14 +179,9 @@ export const Backup = Schema.Struct({
 });
 export type Backup = typeof Backup.Type;
 
-export const BackupList = Schema.Struct({
-  cursor: Cursor,
-  backups: Schema.Array(Backup),
-}).annotate({ identifier: "BackupList" });
+export const BackupList = cursorList("BackupList", "backups", Backup);
 
-export const BackupSnapshot = Schema.Struct({ cursor: Cursor, backup: Backup }).annotate({
-  identifier: "BackupSnapshot",
-});
+export const BackupSnapshot = cursorSnapshot("BackupSnapshot", "backup", Backup);
 
 export const RestoreRequest = Schema.Struct({
   keepStopped: Schema.optionalKey(Schema.Boolean),

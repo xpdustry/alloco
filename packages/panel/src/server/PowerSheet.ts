@@ -3,15 +3,15 @@ import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { Gate } from "../account/shared/accessGates.ts";
+import { Gate } from "../api/accessGates.ts";
 import { Verb } from "../api/serverCommands.ts";
 import { BulletList } from "../ui/BulletList.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.ts";
 import { Icon, IconName, Spinner } from "../ui/Icons.ts";
-import { POWER } from "./power.ts";
 import { restartReasons, restartWords } from "./restart.ts";
+import { POWER } from "./unitView.ts";
 import { verbsOf, viewOf } from "./unitView.ts";
 
 const Interrupting = Schema.Literals(["stop", "restart"]);

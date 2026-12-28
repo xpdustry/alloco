@@ -1,11 +1,10 @@
 import { Files, Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, Query, UiHttpApi } from "effect/ui";
 
+import { lastingLayer } from "../api/apiBundle.ts";
 import { followsUnit } from "../api/follows.ts";
-import { lasting } from "../api/Mutations.ts";
 import { nameOf } from "./filePaths.ts";
 import { FileProblem, fileProblemOf } from "./fileProblem.ts";
 import { FilesApi, FilesClient } from "./filesHttpClient.ts";
@@ -142,9 +141,9 @@ export class WriteFile extends Command.Service<WriteFile>()("panel/WriteFile", {
             .pipe(Effect.mapError(fileProblemOf)),
     ),
   );
-  static readonly layerLasting = lasting(WriteFile, ({ path }) => ({
+  static readonly layerLasting = lastingLayer(WriteFile, WriteFile.layer, ({ path }) => ({
     receipt: path,
     done: `${nameOf(path)} saved`,
     refused: `Could not save ${nameOf(path)}`,
-  })).pipe(Layer.provide(WriteFile.layer));
+  }));
 }

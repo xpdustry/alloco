@@ -13,9 +13,7 @@ import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { EnvValue } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Arr from "effect/Array";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
@@ -87,18 +85,6 @@ export const recipeValues = Effect.fn("RecipeSteps.recipeValues")(function* (
     return from === undefined || typeof from === "string" ? value : from;
   });
 });
-
-interface Shape {
-  readonly steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]>;
-  /** Fallback cleanup handler that resumes any writers quiesced by recipe steps. */
-  readonly resumeWriters: (
-    context: StepDefinitions.CleanupContext,
-  ) => Effect.Effect<void, StepDefinitions.StepError>;
-}
-
-export class RecipeSteps extends Context.Service<RecipeSteps, Shape>()(
-  "alloco/recipes/RecipeSteps",
-) {}
 
 const make = Effect.gen(function* () {
   const readDb = yield* ReadDb;
@@ -364,16 +350,18 @@ const make = Effect.gen(function* () {
     }),
   });
 
-  return RecipeSteps.of({
-    steps: {
-      [RECIPE_STEPS.check]: check,
-      [RECIPE_STEPS.stopWriters]: stopWriters,
-      [RECIPE_STEPS.wipe]: wipe,
-      [RECIPE_STEPS.step]: step,
-      [RECIPE_STEPS.restartWriters]: restartWriters,
-    },
-    resumeWriters: (context) => resumeAll(context.operationId, context.writers),
-  });
+  const steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]> = {
+    [RECIPE_STEPS.check]: check,
+    [RECIPE_STEPS.stopWriters]: stopWriters,
+    [RECIPE_STEPS.wipe]: wipe,
+    [RECIPE_STEPS.step]: step,
+    [RECIPE_STEPS.restartWriters]: restartWriters,
+  };
+  return {
+    steps,
+    resumeWriters: (context: StepDefinitions.CleanupContext) =>
+      resumeAll(context.operationId, context.writers),
+  };
 });
 
-export const layer = Layer.effect(RecipeSteps, make);
+export const RecipeSteps = make;

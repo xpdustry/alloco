@@ -20,7 +20,7 @@ import {
   toast,
   unitPath,
   words,
-} from "../unit-sections/TestUnitSections.ts";
+} from "../server/settings/TestUnitSections.ts";
 import { VolumesPanel } from "./VolumesPanel.ts";
 
 const Stage = stageOf((h, unitId) => [

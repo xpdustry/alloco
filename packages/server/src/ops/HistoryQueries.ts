@@ -1,20 +1,18 @@
 import { Access, History, HistoryVerbs, Ids, type Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { Authorizer, type ReadFailure, type Seen } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
-import { type Filed, newestPerScope, type Page, scopedPage } from "./OperationQueries.ts";
+import { type Filed, newestPerScope, scopedPage } from "./OperationQueries.ts";
 
-interface HistoryFilter {
+export interface HistoryFilter {
   readonly scope: Runtime.Place;
   readonly category?: History.HistoryCategory | undefined;
   readonly search?: string | undefined;
@@ -22,17 +20,6 @@ interface HistoryFilter {
   readonly before?: Ids.HistoryEntryId | undefined;
   readonly limit: number;
 }
-
-interface Shape {
-  readonly list: (
-    principal: PrincipalLoader.Principal,
-    filter: HistoryFilter,
-  ) => Effect.Effect<Seen<Page<History.HistoryEntry, Ids.HistoryEntryId>>, ReadFailure>;
-}
-
-export class HistoryQueries extends Context.Service<HistoryQueries, Shape>()(
-  "alloco/ops/HistoryQueries",
-) {}
 
 const EntryRow = Schema.Struct({
   id: Ids.HistoryEntryId,
@@ -200,22 +187,19 @@ const conditions = (
   return clauses.length === 0 ? sql`1 = 1` : sql.and(clauses);
 };
 
-const make = Effect.gen(function* () {
-  const authorizer = yield* Authorizer;
-
-  const load =
-    (filter: HistoryFilter, canListMembers: boolean) => (allowedJson: string, limit: number) =>
-      ReadSql.use((sql) =>
-        Effect.gen(function* () {
-          const ids = yield* newestPerScope(
-            HISTORY,
-            allowedJson,
-            filter.before,
-            conditions(sql, filter, allowedJson, canListMembers),
-            limit,
-          );
-          if (Option.isNone(ids)) return [];
-          return yield* sql`
+const load =
+  (filter: HistoryFilter, canListMembers: boolean) => (allowedJson: string, limit: number) =>
+    ReadSql.use((sql) =>
+      Effect.gen(function* () {
+        const ids = yield* newestPerScope(
+          HISTORY,
+          allowedJson,
+          filter.before,
+          conditions(sql, filter, allowedJson, canListMembers),
+          limit,
+        );
+        if (Option.isNone(ids)) return [];
+        return yield* sql`
           SELECT h.id, h.at, h.organisation_id, h.project_id, h.unit_id, h.actor,
             coalesce(p.username, CASE WHEN o.id IS NOT NULL THEN t.name END) AS actor_name,
             o.username AS actor_owner_name, m.username AS member_name,
@@ -230,10 +214,11 @@ const make = Effect.gen(function* () {
             AND m.id = json_extract(h.detail_json, '$.personId') AND m.deactivated_at IS NULL
           ORDER BY h.at DESC, h.seq DESC LIMIT ${limit}
         `.pipe(Rows.all(EntryRow));
-        }),
-      );
+      }),
+    );
 
-  const list: Shape["list"] = (principal, filter) =>
+export const list = (principal: PrincipalLoader.Principal, filter: HistoryFilter) =>
+  Authorizer.use((authorizer) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const { scope } = filter;
@@ -243,9 +228,5 @@ const make = Effect.gen(function* () {
         const page = yield* scopedPage(viewer, scope, load(filter, canListMembers), filter.limit);
         return { items: Arr.map(page.items, entryOf), nextBefore: page.nextBefore };
       }),
-    );
-
-  return HistoryQueries.of({ list });
-});
-
-export const layer = Layer.effect(HistoryQueries, make);
+    ),
+  );

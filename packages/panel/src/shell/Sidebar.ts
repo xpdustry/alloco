@@ -7,7 +7,7 @@ import { Command, type Query, Subscription, UiSchema, type View } from "effect/u
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { pinnedFirst } from "../api/pinnedPlaces.ts";
+import { pinnedFirst } from "../api/pinnedFirst.ts";
 import { GetFleet, ListProjects } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
@@ -29,12 +29,11 @@ import { failureNotice } from "../ui/notices.ts";
 import { OrganisationMark } from "../ui/OrganisationMark.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { ScrollFade } from "../ui/ScrollFade.ts";
-import { organisationEntries, pickedOrganisation } from "./organisationChoices.ts";
-import { SettingsNav } from "./SettingsNav.ts";
+import { NAV_BUTTON, SettingsNav } from "./SettingsNav.ts";
 import { settingsEntry } from "./settingsPages.ts";
 import { Asked, ask, ShellDialogs } from "./ShellDialogs.ts";
 import { PresenceLine, Release, ShellStatus } from "./shellStatus.ts";
-import { NAV_BUTTON } from "./sidebarLook.ts";
+import { organisationEntries, pickedOrganisation } from "./WorkspaceSwitch.ts";
 
 const SidebarMessage = UiSchema.TaggedEnum({
   PickedOrganisation: { value: Schema.String },

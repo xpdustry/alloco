@@ -4,7 +4,7 @@ import { noMapSemaphore } from "./noMapSemaphore.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
 const rule = ruleHarness(noMapSemaphore, {
-  filename: "packages/server/src/storage/VolumeService.ts",
+  filename: "packages/server/src/storage/Volumes.ts",
 });
 
 describe("alloco/no-map-semaphore", () => {

@@ -2,7 +2,7 @@ import { Access, Catalog, Ids, TokenExtension } from "@alloco/contract";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
-import { Organisations } from "@alloco/server/access/OrganisationService.ts";
+import { Organisations } from "@alloco/server/access/Organisations.ts";
 import * as TestAccess from "@alloco/server/access/TestAccess.ts";
 import {
   as,

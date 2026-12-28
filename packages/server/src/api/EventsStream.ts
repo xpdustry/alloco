@@ -24,10 +24,10 @@ import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
 import { type Check, Authorizer, type Viewer } from "#access/Authorizer.ts";
-import { hasPins } from "#access/PinService.ts";
+import { hasPins } from "#access/Pins.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { readsKeyAlert, readsPersonal } from "#ops/AlertQueries.ts";
-import * as Recipes from "#recipes/RecipeService.ts";
+import * as Recipes from "#recipes/Recipes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";

@@ -20,7 +20,7 @@ import * as Stream from "effect/Stream";
 
 import * as HostBinary from "../HostBinary.ts";
 import * as Releases from "../Releases.ts";
-import { OfflineFailed } from "./Failure.ts";
+import { OfflineFailed } from "./Output.ts";
 
 const RELEASES_URL = "https://github.com/xpdustry/alloco/releases";
 const MAX_REDIRECTS = 5;

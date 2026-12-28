@@ -5,14 +5,14 @@ import type { Html } from "effect/ui/html";
 import { MemorySlider } from "../org/LimitSliders.ts";
 import type { RecipeFacts } from "../recipes/recipeFacts.ts";
 import { RecipeInstallForm } from "../recipes/RecipeInstallForm.ts";
+import { ARGUMENTS_HINT, ProcessRunFields } from "../server/settings/ProcessRunFields.ts";
+import { UnitCheckbox, UnitTextArea, UnitTextField } from "../server/settings/unitFormFields.ts";
+import { processSummary } from "../server/settings/unitProcessDraft.ts";
 import { Advanced } from "../ui/Advanced.ts";
 import { BulletList } from "../ui/BulletList.ts";
 import { Button } from "../ui/Button.ts";
 import { Callout } from "../ui/Callout.ts";
 import { Icon } from "../ui/Icons.ts";
-import { ARGUMENTS_HINT, ProcessRunFields } from "../unit-sections/ProcessRunFields.ts";
-import { UnitCheckbox, UnitTextArea, UnitTextField } from "../unit-sections/unitFormFields.ts";
-import { processSummary } from "../unit-sections/unitProcessDraft.ts";
 import { shortCommit, sourceName } from "./buildSourceView.ts";
 import { basicsProblems, isQuick, limitProblems, type ServerDraft } from "./createServerDraft.ts";
 

@@ -11,13 +11,15 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { appendNodeHistory, Users } from "#access/PeopleService.ts";
-import { Builds } from "#builds/BuildService.ts";
+import { appendNodeHistory, People } from "#access/People.ts";
+import { Builds } from "#builds/Builds.ts";
 import * as BuildSettings from "#builds/BuildSettings.ts";
 import * as Registries from "#catalog/Registries.ts";
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import * as GatewaySettings from "#domains/GatewaySettings.ts";
+import type { ReadSql } from "#store/ReadSql.ts";
+import type { WriteSql } from "#store/WriteSql.ts";
 import { MasterKey } from "#system/MasterKey.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
 import { NodeSettings } from "#system/NodeSettings.ts";
@@ -30,15 +32,15 @@ import { UnitReconciler } from "#units/UnitReconciler.ts";
 
 import { clientAddress, sayingWhen } from "./ClientAddress.ts";
 import { statusOf } from "./GatewayHandlers.ts";
-import { asCaller, call, snapshot } from "./HandlerContext.ts";
-import { problems } from "./ProblemMap.ts";
+import { accepted, asCaller, call, snapshot, value } from "./HandlerContext.ts";
+import { type Known, problems } from "./ProblemMap.ts";
 
 export const layer = HttpApiBuilder.group(
   Api,
   "system",
   Effect.fn("System.handlers")(function* (handlers) {
     const authorizer = yield* Authorizer;
-    const users = yield* Users;
+    const users = yield* People;
     const backups = yield* SystemBackups;
     const masterKey = yield* MasterKey;
     const caddyContainer = yield* CaddyContainer;
@@ -71,19 +73,26 @@ export const layer = HttpApiBuilder.group(
       return status;
     });
 
-    const buildSettingsFor = (principal: Principal) =>
-      authorizer
-        .read(principal, (viewer) =>
-          Effect.andThen(viewer.require("system.builds.read", {}), BuildSettings.readRevised),
-        )
-        .pipe(Effect.map(({ value }) => value));
+    const readSetting = <A, E extends Known>(
+      action: "system.builds.read" | "node.settings.update",
+      read: Effect.Effect<A, E, ReadSql>,
+    ) =>
+      value((principal) =>
+        authorizer.read(principal, (viewer) => Effect.andThen(viewer.require(action, {}), read)),
+      );
 
-    const startSettingsFor = (principal: Principal) =>
-      authorizer
-        .read(principal, (viewer) =>
-          Effect.andThen(viewer.require("node.settings.update", {}), StartSettings.readRevised),
-        )
-        .pipe(Effect.map(({ value }) => value));
+    const writeSetting = <A, E extends Known>(
+      action: "system.builds.update" | "node.settings.update",
+      write: (now: number) => Effect.Effect<A, E, ReadSql | WriteSql>,
+    ) =>
+      call((principal) =>
+        authorizer.run(principal, action, {}, () =>
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap(write),
+            Effect.map((saved) => ({ result: saved })),
+          ),
+        ),
+      );
 
     const withRestart = (settings: Omit<Wire.NodeSettings, "restart" | "host">) =>
       Effect.zipWith(
@@ -154,88 +163,43 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("viewAsPerson", ({ params }) => call(users.view, params.personId))
       .handle("revokePersonSessions", ({ params }) => call(users.revokeSessions, params.personId))
-      .handle("getSystem", () => asCaller((principal) => problems(statusFor(principal))))
+      .handle("getSystem", () => call(statusFor))
       .handle("getSystemUpdate", () => call(updates.status))
-      .handle("checkSystemUpdate", () =>
-        asCaller((principal) => problems(updates.check(principal))),
-      )
-      .handle("startSystemUpdate", ({ payload }) =>
-        asCaller((principal) => problems(updates.start(principal, payload))),
-      )
-      .handle("restartSystem", () => asCaller((principal) => problems(updates.restart(principal))))
+      .handle("checkSystemUpdate", () => call(updates.check))
+      .handle("startSystemUpdate", ({ payload }) => call(updates.start, payload))
+      .handle("restartSystem", () => call(updates.restart))
       .handle("getNodeSettings", () => call(nodeSettingsFor))
-      .handle("updateNodeSettings", ({ payload }) =>
-        call((principal) => saveNodeSettings(principal, payload)),
-      )
+      .handle("updateNodeSettings", ({ payload }) => call(saveNodeSettings, payload))
       .handle("readSystemLogs", ({ query }) => call(logs.read, query))
-      .handle("getBuildSettings", () => call(buildSettingsFor))
+      .handle("getBuildSettings", () =>
+        readSetting("system.builds.read", BuildSettings.readRevised),
+      )
       .handle("updateBuildSettings", ({ payload }) =>
-        call((principal) =>
-          authorizer.run(principal, "system.builds.update", {}, () =>
-            Clock.currentTimeMillis.pipe(
-              Effect.flatMap((now) => BuildSettings.write(payload, now)),
-              Effect.map((saved) => ({ result: saved })),
-            ),
-          ),
-        ),
+        writeSetting("system.builds.update", (now) => BuildSettings.write(payload, now)),
       )
-      .handle("clearBuildCache", () =>
-        asCaller((principal) =>
-          problems(builds.clearCache(principal)).pipe(
-            Effect.map((operationId) => ({ operationId })),
-          ),
-        ),
+      .handle("clearBuildCache", () => Effect.map(call(builds.clearCache), accepted))
+      .handle("getStartSettings", () =>
+        readSetting("node.settings.update", StartSettings.readRevised),
       )
-      .handle("getStartSettings", () => call(startSettingsFor))
       .handle("updateStartSettings", ({ payload }) =>
-        call((principal) =>
-          authorizer
-            .run(principal, "node.settings.update", {}, () =>
-              Clock.currentTimeMillis.pipe(
-                Effect.flatMap((now) => StartSettings.write(payload, now)),
-                Effect.map((saved) => ({ result: saved })),
-              ),
-            )
-            .pipe(Effect.tap(() => reconciler.dispatch)),
+        writeSetting("node.settings.update", (now) => StartSettings.write(payload, now)).pipe(
+          Effect.tap(() => reconciler.dispatch),
         ),
       )
       .handle("getDockerHubCredential", () =>
-        call((principal) =>
-          authorizer
-            .read(principal, (viewer) =>
-              Effect.andThen(viewer.require("node.settings.update", {}), Registries.readDockerHub),
-            )
-            .pipe(Effect.map(({ value }) => value)),
-        ),
+        readSetting("node.settings.update", Registries.readDockerHub),
       )
       .handle("updateDockerHubCredential", ({ payload }) =>
-        call((principal) =>
-          authorizer.run(principal, "node.settings.update", {}, () =>
-            Clock.currentTimeMillis.pipe(
-              Effect.flatMap((now) => registries.writeDockerHub(payload, now)),
-              Effect.map((saved) => ({ result: saved })),
-            ),
-          ),
-        ),
+        writeSetting("node.settings.update", (now) => registries.writeDockerHub(payload, now)),
       )
       .handle("listSystemBackups", () =>
-        asCaller((principal) =>
-          problems(backups.list(principal)).pipe(Effect.map((found) => ({ backups: found }))),
-        ),
+        Effect.map(call(backups.list), (found) => ({ backups: found })),
       )
-      .handle("createSystemBackup", () =>
-        asCaller((principal) => problems(backups.create(principal))),
-      )
-      .handle("deleteSystemBackup", ({ params }) =>
-        asCaller((principal) => problems(backups.remove(principal, params.backupId))),
-      )
+      .handle("createSystemBackup", () => call(backups.create))
+      .handle("deleteSystemBackup", ({ params }) => call(backups.remove, params.backupId))
       .handle("getOffsiteBackups", () => call(backups.offsite.status))
       .handle("listOffsiteBackups", () =>
-        asCaller((principal) =>
-          problems(backups.offsite.list(principal)).pipe(
-            Effect.map((found) => ({ backups: found })),
-          ),
-        ),
+        Effect.map(call(backups.offsite.list), (found) => ({ backups: found })),
       )
       .handle("testOffsiteBackups", () => call(backups.offsite.test))
       .handle("getMasterKey", () => call(masterKey.status))

@@ -30,15 +30,14 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import type { Forbidden } from "#access/AccessErrors.ts";
-import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
-import { appendNodeHistory } from "#access/PeopleService.ts";
+import { Authorizer } from "#access/Authorizer.ts";
+import { appendNodeHistory } from "#access/People.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { OperationBusy } from "#ops/OperationErrors.ts";
-import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
-import { Conflict, type NotFound, type StoreFailure } from "#store/StoreErrors.ts";
+import { Conflict } from "#store/StoreErrors.ts";
 
 import * as InstallSettings from "./InstallSettings.ts";
 import * as Manifest from "./Manifest.ts";
@@ -62,8 +61,6 @@ export interface Options {
   readonly imageDigest?: string | undefined;
 }
 
-type Failure = UpdaterUnavailable | StoreFailure;
-
 /** What has not settled: an update, a restart, a record no one can read to tell, or a disk that does not give it. */
 export type Settling = "update" | "restart" | "unreadable" | "disk";
 
@@ -73,40 +70,6 @@ export const DISK_FAILED =
 
 export const UNREADABLE_RECORD =
   "The update record cannot be read. Run `alloco update status` on the host.";
-
-interface Shape {
-  /** The version offered by the last check, without probing the disk or containerd. */
-  readonly availableVersion: Effect.Effect<string | null>;
-  readonly status: (
-    principal: Principal,
-  ) => Effect.Effect<Wire.SystemUpdateStatus, ReadFailure<Forbidden | NotFound>>;
-  /** Fetches the release feed and remembers the latest release until the node restarts. */
-  readonly check: (
-    principal: Principal,
-  ) => Effect.Effect<
-    Wire.SystemUpdateStatus,
-    ReadFailure<Forbidden | NotFound> | Failure | CommitFailure
-  >;
-  /** Starts the updater beside the node and returns once it runs; the node stops soon after. */
-  readonly start: (
-    principal: Principal,
-    input?: Wire.SystemUpdateStart,
-  ) => Effect.Effect<Wire.SystemUpdateStarted, RunFailure | Conflict | OperationBusy | Failure>;
-  /**
-   * The update or restart that is not settled yet, while there is one. A rollback restores
-   * the store as it was before it began, so whatever an admin changes meanwhile would vanish.
-   * An unreadable record counts as one, `unreadable`.
-   */
-  readonly settling: Effect.Effect<Option.Option<Settling>>;
-  /** Whether this node can restart itself, and why not; callers authorize the read. */
-  readonly restartable: Effect.Effect<Wire.NodeRestart>;
-  /** Starts the updater recreating the node with its current image, like `start` does an update. */
-  readonly restart: (
-    principal: Principal,
-  ) => Effect.Effect<Wire.SystemRestartStarted, RunFailure | Conflict | OperationBusy | Failure>;
-}
-
-export class SelfUpdate extends Context.Service<SelfUpdate, Shape>()("alloco/system/SelfUpdate") {}
 
 interface Checked extends Releases.Release {
   readonly checkedAt: number;
@@ -264,7 +227,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
       ? Effect.succeedNone
       : Effect.map(record(dataDir), Option.filter(isUnfinished));
 
-  const settling: Shape["settling"] = unfinished.pipe(
+  const settling = unfinished.pipe(
     Effect.map(Option.map((last): Settling => last.kind)),
     Effect.catch((error) =>
       Effect.succeedSome<Settling>(error.isDiskError ? "disk" : "unreadable"),
@@ -319,13 +282,13 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   const readable = (principal: Principal) =>
     authorizer.read(principal, (viewer) => viewer.require("system.read", {}));
 
-  const status: Shape["status"] = (principal) =>
+  const status = (principal: Principal) =>
     Effect.andThen(
       readable(principal),
       Effect.flatMap(Ref.get(checked), ({ release }) => statusNow(release)),
     );
 
-  const check: Shape["check"] = Effect.fn("SelfUpdate.check")(function* (principal) {
+  const check = Effect.fn("SelfUpdate.check")(function* (principal: Principal) {
     yield* readable(principal);
     const release = yield* Releases.fetchLatest(manifestUrl).pipe(Effect.provideContext(context));
     const checkedAt = yield* Clock.currentTimeMillis;
@@ -529,7 +492,10 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     });
   });
 
-  const start: Shape["start"] = Effect.fn("SelfUpdate.start")(function* (principal, input) {
+  const start = Effect.fn("SelfUpdate.start")(function* (
+    principal: Principal,
+    input?: Wire.SystemUpdateStart,
+  ) {
     return yield* starting.use(() =>
       Effect.gen(function* () {
         const proof = yield* authorizer.authorize(principal, "system.update", {});
@@ -590,14 +556,14 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     );
   });
 
-  const restartable: Shape["restartable"] = Effect.gen(function* () {
+  const restartable = Effect.gen(function* () {
     const settings = yield* launchFor("restart");
     return typeof settings === "string"
       ? { supported: false, unsupportedReason: settings }
       : { supported: true, unsupportedReason: null };
   });
 
-  const restart: Shape["restart"] = Effect.fn("SelfUpdate.restart")(function* (principal) {
+  const restart = Effect.fn("SelfUpdate.restart")(function* (principal: Principal) {
     return yield* starting.use(() =>
       Effect.gen(function* () {
         const proof = yield* authorizer.authorize(principal, "system.update", {});
@@ -643,8 +609,13 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     );
   });
 
-  return SelfUpdate.of({ availableVersion, status, check, start, settling, restartable, restart });
+  return { availableVersion, status, check, start, settling, restartable, restart };
 });
+
+export class SelfUpdate extends Context.Service<
+  SelfUpdate,
+  Effect.Success<ReturnType<typeof make>>
+>()("alloco/system/SelfUpdate") {}
 
 /**
  * Needs `SelfContainers` for the node's own containerd and an `HttpClient` that reaches the release

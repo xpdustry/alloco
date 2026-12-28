@@ -1,6 +1,8 @@
 import * as Schema from "effect/Schema";
 
-import { MiB } from "./Bytes.ts";
+import { Bytes } from "./Scalars.ts";
+
+const { MiB } = Bytes;
 import { VariableKey } from "./Catalog.ts";
 
 export const EXEC_MARKER = "ALLOCO_EXEC_ID";

@@ -16,7 +16,6 @@ const CommandPaletteMessage = UiSchema.TaggedEnum({
   RequestedClose: {},
   Closed: {},
   Picked: { id: Schema.String },
-  Retried: {},
 });
 
 const CommandPaletteEvents = UiSchema.TaggedEnum({
@@ -24,7 +23,6 @@ const CommandPaletteEvents = UiSchema.TaggedEnum({
   RequestedClose: {},
   Closed: {},
   Picked: { id: Schema.String },
-  Retried: {},
 });
 
 const SHORTCUT = { mod: true, shift: false, whileTyping: true, whileModal: true } as const;
@@ -57,7 +55,6 @@ export const CommandPalette = Html.component({
     RequestedClose: ($) => $.emit(CommandPaletteEvents.RequestedClose()),
     Closed: ($) => $.emit(CommandPaletteEvents.Closed()),
     Picked: ($, { id }) => $.emit(CommandPaletteEvents.Picked({ id })),
-    Retried: ($) => $.emit(CommandPaletteEvents.Retried()),
   },
   subscriptions: () => [
     HtmlSubscription.shortcuts(
@@ -78,7 +75,6 @@ export const CommandPalette = Html.component({
               RequestedClose: () => CommandPaletteMessage.RequestedClose(),
               Closed: () => CommandPaletteMessage.Closed(),
               Picked: ({ id }) => CommandPaletteMessage.Picked({ id }),
-              Retried: () => CommandPaletteMessage.Retried(),
             },
             fallback: (result) =>
               h.div.class("fixed inset-x-4 top-4 z-50 mx-auto max-w-lg empty:hidden").children(

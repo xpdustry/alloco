@@ -19,7 +19,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { refuseCustomProcess, refuseUnallowedRecipe } from "#access/OrganisationService.ts";
+import { refuseCustomProcess, refuseUnallowedRecipe } from "#access/Organisations.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located, processInput, sameProcess } from "#catalog/UnitRows.ts";
 import {
@@ -28,11 +28,11 @@ import {
   type Sees,
   staleUnit,
   updateRecord,
-} from "#catalog/UnitService.ts";
-import * as Alerts from "#ops/AlertService.ts";
+} from "#catalog/Units.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import { checkedBy } from "#recipes/RecipeRevisions.ts";
-import { mutateInTx, refuseSharedPlaces } from "#storage/ManagedPlaces.ts";
+import { mutateInTx, refuseSharedPlaces } from "#storage/ManagedFilePlacement.ts";
 import { settleOwnership } from "#storage/VolumeMounts.ts";
 import { fetchVolume, incompleteFiles } from "#storage/VolumeRows.ts";
 import { ReadSql } from "#store/ReadSql.ts";

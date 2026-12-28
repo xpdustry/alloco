@@ -17,7 +17,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import { NodeHealth } from "./NodeHealth.ts";
+import * as NodeHealth from "./NodeHealth.ts";
 import { SystemBackups } from "./SystemBackups.ts";
 import * as TestSystem from "./TestSystem.ts";
 
@@ -82,7 +82,7 @@ layer(TestStore.platform, { buildPerTest: true })("system backup integrity", (it
             const fs = yield* FileSystem.FileSystem;
             const backups = yield* SystemBackups;
             const writeDb = yield* WriteDb;
-            const health = yield* NodeHealth;
+            const health = NodeHealth;
             const sound = yield* backups.runScheduled;
             const afterSound = yield* writeDb.integrity;
             assert.isTrue(afterSound.sound);

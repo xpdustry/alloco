@@ -92,6 +92,111 @@ export const answer = <S extends Schema.Codec<unknown, unknown>>(
   });
 };
 
+export const tableAnswer = <S extends Schema.Codec<unknown, unknown>, Row>(
+  schema: S,
+  headers: ReadonlyArray<string>,
+  rows: (value: S["Type"], now: DateTime.Utc) => ReadonlyArray<Row>,
+  row: (item: Row, now: DateTime.Utc) => ReadonlyArray<string>,
+  options?: {
+    readonly empty?: string;
+    readonly footer?: (value: S["Type"], now: DateTime.Utc) => ReadonlyArray<Line>;
+  },
+) =>
+  answer(schema, (value, now) => [
+    ...table(
+      headers,
+      Arr.map(rows(value, now), (item) => row(item, now)),
+      options?.empty,
+    ),
+    ...(options?.footer === undefined ? [] : options.footer(value, now)),
+  ]);
+
+export const fieldsAnswer = <S extends Schema.Codec<unknown, unknown>>(
+  schema: S,
+  pairs: (value: S["Type"], now: DateTime.Utc) => ReadonlyArray<readonly [string, string]>,
+) => answer(schema, (value, now) => fields(pairs(value, now)));
+
+interface PresenterSpec<
+  Item extends Schema.Codec<unknown, unknown>,
+  List extends Schema.Codec<unknown, unknown>,
+> {
+  readonly item: Item;
+  readonly list: List;
+  readonly items: (list: List["Type"]) => ReadonlyArray<Item["Type"]>;
+  readonly headers: ReadonlyArray<string>;
+  readonly row: (item: Item["Type"], now: DateTime.Utc) => ReadonlyArray<string>;
+  readonly fields?: (
+    item: Item["Type"],
+    now: DateTime.Utc,
+  ) => ReadonlyArray<readonly [string, string]>;
+  readonly empty?: string;
+  readonly footer?: (list: List["Type"], now: DateTime.Utc) => ReadonlyArray<Line>;
+}
+
+type RenderValue<S extends Schema.Codec<unknown, unknown>> = (
+  value: S["Type"],
+) => Effect.Effect<void>;
+
+/** Unified presenter for a resource that renders as both a single item/snapshot and a list. */
+export function presenter<
+  Item extends Schema.Codec<unknown, unknown>,
+  List extends Schema.Codec<unknown, unknown>,
+  Snapshot extends Schema.Codec<unknown, unknown>,
+>(
+  spec: PresenterSpec<Item, List> & {
+    readonly snapshot: {
+      readonly schema: Snapshot;
+      readonly get: (snapshot: Snapshot["Type"]) => Item["Type"];
+    };
+  },
+): {
+  readonly one: RenderValue<Item>;
+  readonly list: RenderValue<List>;
+  readonly snapshot: RenderValue<Snapshot>;
+};
+export function presenter<
+  Item extends Schema.Codec<unknown, unknown>,
+  List extends Schema.Codec<unknown, unknown>,
+>(
+  spec: PresenterSpec<Item, List> & { readonly snapshot?: undefined },
+): {
+  readonly one: RenderValue<Item>;
+  readonly list: RenderValue<List>;
+};
+export function presenter<
+  Item extends Schema.Codec<unknown, unknown>,
+  List extends Schema.Codec<unknown, unknown>,
+  Snapshot extends Schema.Codec<unknown, unknown> = Item,
+>(
+  spec: PresenterSpec<Item, List> & {
+    readonly snapshot?:
+      | {
+          readonly schema: Snapshot;
+          readonly get: (snapshot: Snapshot["Type"]) => Item["Type"];
+        }
+      | undefined;
+  },
+) {
+  const showItemLines = (item: Item["Type"], now: DateTime.Utc): ReadonlyArray<Line> =>
+    spec.fields !== undefined
+      ? fields(spec.fields(item, now))
+      : table(spec.headers, [spec.row(item, now)], spec.empty);
+  const showOne = answer(spec.item, showItemLines);
+  const showList = tableAnswer(spec.list, spec.headers, spec.items, spec.row, {
+    ...(spec.empty === undefined ? {} : { empty: spec.empty }),
+    ...(spec.footer === undefined ? {} : { footer: spec.footer }),
+  });
+  const snapSpec = spec.snapshot;
+  if (snapSpec === undefined) {
+    return { one: showOne, list: showList };
+  }
+  return {
+    one: showOne,
+    list: showList,
+    snapshot: answer(snapSpec.schema, (snap, now) => showItemLines(snapSpec.get(snap), now)),
+  };
+}
+
 export const done = Effect.fn("Render.done")(function* (line: string, wire: object = {}) {
   if (yield* Settings.Json) return yield* json({ ok: true, ...wire });
   yield* out(line);

@@ -1142,7 +1142,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     const { step } = await watchScreens(page);
     await page.goto(node.orgPath);
     await waitUntilSettled(page);
-    const letServer = await holdRoute(page, /ServerPage-[^/]*\.js/u);
+    const letServer = await holdRoute(page, /ServerScreen-[^/]*\.js/u);
     const letRecipes = await holdRoute(page, /RecipeCatalogScreen-[^/]*\.js/u);
     const sent: Array<string> = [];
     page.on("request", (request) => {
@@ -1226,7 +1226,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     test.skip(isCompactViewport(page), "A phone's editor covers the tabs.");
     await holdForever(page);
     const { editor, saved } = await openEditor(page, node);
-    const letGo = await holdRoute(page, /UnitSettingsPanel-[^/]*\.js/u);
+    const letGo = await holdRoute(page, /SettingsPanel-[^/]*\.js/u);
     const tab = (name: string) =>
       page.getByRole("navigation", { name: "Server sections" }).getByRole("link", { name });
     await tab("Settings").click();
@@ -1266,7 +1266,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     node,
     refusals,
   }) => {
-    const code = /AskedDialogs-[^/]*\.js/u;
+    const code = /GlobalDialogs-[^/]*\.js/u;
     let down = true;
     await page.route(code, (route) => {
       if (!down) return route.continue();

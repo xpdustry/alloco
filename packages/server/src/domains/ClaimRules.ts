@@ -6,9 +6,9 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-import { fetchIntegration } from "#catalog/IntegrationService.ts";
+import { fetchIntegration } from "#catalog/Integrations.ts";
 import { selectPorts } from "#catalog/UnitRows.ts";
-import { callerReaches } from "#catalog/UnitService.ts";
+import { callerReaches } from "#catalog/Units.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound, Conflict } from "#store/StoreErrors.ts";

@@ -11,29 +11,29 @@ import * as Redacted from "effect/Redacted";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import { Authorizer } from "#access/Authorizer.ts";
-import { Organisations } from "#access/OrganisationService.ts";
+import { Organisations } from "#access/Organisations.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ALLOCO_PORT, BUDGET, CHEAP_PASSWORD_HASH, bootstrapped } from "#access/TestAccess.ts";
 import type * as CaddySync from "#domains/CaddySync.ts";
 import * as DnsCheck from "#domains/DnsCheck.ts";
-import { Domains } from "#domains/DomainService.ts";
+import { Domains } from "#domains/Domains.ts";
 import * as DomainsLayer from "#domains/DomainsLayer.ts";
 import * as FakeCaddy from "#domains/FakeCaddy.ts";
 import * as FakeCloudflareDns from "#domains/FakeCloudflareDns.ts";
 import * as NodeIdentity from "#domains/NodeIdentity.ts";
+import * as RouteSignal from "#domains/RouteSignal.ts";
 import * as TestCloudflare from "#domains/TestCloudflare.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import * as CatalogLayer from "./CatalogLayer.ts";
 import * as HostPorts from "./HostPorts.ts";
-import { Integrations } from "./IntegrationService.ts";
-import { Projects } from "./ProjectService.ts";
+import { Integrations } from "./Integrations.ts";
+import { Projects } from "./Projects.ts";
 import * as TestHostPorts from "./TestHostPorts.ts";
 import * as TestProjectNetworks from "./TestProjectNetworks.ts";
 import { fetchUnit } from "./UnitRows.ts";
-import { retireUnit, Units } from "./UnitService.ts";
+import { retireUnit, Units } from "./Units.ts";
 
 export const NODE_IP = "203.0.113.7";
 export const NODE_NAME = "test-node";
@@ -145,7 +145,7 @@ export const zone = (
   cloudflare: FakeCloudflareDns.FakeCloudflareDnsOptions = {},
 ) => {
   const ring = EventBus.layer(options);
-  return CatalogLayer.layer.pipe(
+  return RouteSignal.layer.pipe(
     Layer.provideMerge(FakeCloudflareDns.layer(cloudflare)),
     Layer.provideMerge(hostPorts),
     Layer.provideMerge(
