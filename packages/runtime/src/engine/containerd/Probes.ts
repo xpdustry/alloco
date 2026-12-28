@@ -12,7 +12,13 @@ import type * as Stream from "effect/Stream";
 import type { EngineError, EngineFailure } from "../EngineErrors.ts";
 import type { OutputChunk } from "../EngineTypes.ts";
 import * as Healthcheck from "./Healthcheck.ts";
-import * as ProbeSchedule from "./ProbeSchedule.ts";
+
+export const tick = (pending: boolean, task: "running" | "paused" | "ended") => {
+  if (task !== "running") return task;
+  return pending ? "inspect" : "launch";
+};
+
+export const inspect = (exit: number | null) => (exit === null ? "kill" : "launch");
 
 interface Probe {
   readonly output: Stream.Stream<OutputChunk, EngineError>;
@@ -53,7 +59,7 @@ export const make = Effect.fnUntraced(function* (dependencies: {
       pending = undefined;
       if (previous !== undefined) {
         const exit = yield* previous.exited;
-        if (ProbeSchedule.inspect(exit) === "kill") {
+        if (inspect(exit) === "kill") {
           pending = previous;
           return yield* Effect.as(Effect.ignore(previous.kill), false);
         }
@@ -76,7 +82,7 @@ export const make = Effect.fnUntraced(function* (dependencies: {
       const isEarly = (yield* inStartPeriod) && state._tag === "starting";
       yield* Effect.sleep(isEarly ? plan.startInterval : plan.interval);
       const task = yield* livenessOf(id, pid);
-      const next = ProbeSchedule.tick(pending !== undefined, task);
+      const next = tick(pending !== undefined, task);
       if (next === "paused" || next === "ended") return next === "paused";
       const wasEarly = yield* inStartPeriod;
       const passed = yield* probe(next === "inspect" ? pending : undefined).pipe(

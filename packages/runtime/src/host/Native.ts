@@ -1,13 +1,13 @@
-import * as BunFFI from "bun:ffi";
 import * as NodeFS from "node:fs";
 
+import { EINVAL, openLibc } from "@alloco/worker/Libc.ts";
 import * as Brand from "effect/Brand";
 import * as Effect from "effect/Effect";
 
 export const LOCK_EX = 2;
 export const LOCK_NB = 4;
 const LOCK_UN = 8;
-const INVALID_PATH = { ok: false, errno: 22 } as const;
+const INVALID_PATH = { ok: false, errno: EINVAL } as const;
 
 /** Branded fd opened with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` so `*At` calls and quota ioctls operate on a verified directory inode. */
 export type DirFd = number & Brand.Brand<"DirFd">;
@@ -176,36 +176,28 @@ const SIGNATURES = {
   mkfifo: { args: ["cstring", "u32"], returns: "i32" },
   fcntl: { args: ["i32", "i32", "i32"], returns: "i32" },
   write: { args: ["i32", "buffer", "u64"], returns: "i64" },
-  __errno_location: { args: [], returns: "ptr" },
 } as const;
 
-const open = () => {
-  const { symbols: libc } = BunFFI.dlopen("libc.so.6", SIGNATURES);
-  const errno = libc.__errno_location();
-  if (errno === null) throw new Error("__errno_location returned null");
-  return { libc, errno };
-};
-
-let loaded: ReturnType<typeof open> | undefined;
-const bindings = () => (loaded ??= open());
+let loaded: ReturnType<typeof openLibc<typeof SIGNATURES>> | undefined;
+const bindings = () => (loaded ??= openLibc(SIGNATURES));
 
 export const getdents = (fd: number, block: Buffer): Outcome<number> => {
-  const { libc, errno } = bindings();
+  const { symbols: libc, readErrno } = bindings();
   const bytes = libc.getdents64(fd, block, BigInt(block.length));
-  return bytes === -1n
-    ? { ok: false, errno: BunFFI.read.i32(errno) }
-    : { ok: true, value: Number(bytes) };
+  return bytes === -1n ? { ok: false, errno: readErrno() } : { ok: true, value: Number(bytes) };
 };
 
 const checked = <A>(result: number | bigint, value: () => A): Outcome<A> =>
   result === -1 || result === -1n
-    ? { ok: false, errno: BunFFI.read.i32(bindings().errno) }
+    ? { ok: false, errno: bindings().readErrno() }
     : { ok: true, value: value() };
 
 /** Reads through any descriptor of the directory, such as one a walk holds. */
 export const projectAttrOf = (fd: number): Outcome<ProjectAttr> => {
   const attr = Buffer.alloc(FSXATTR_BYTES);
-  return checked(bindings().libc.ioctl(fd, FS_IOC_FSGETXATTR, attr), () => readProjectAttr(attr));
+  return checked(bindings().symbols.ioctl(fd, FS_IOC_FSGETXATTR, attr), () =>
+    readProjectAttr(attr),
+  );
 };
 
 /** `_IOW(0x94, 13, struct file_clone_range)` from `linux/fs.h`. */
@@ -228,14 +220,14 @@ export const clonesIn = (directory: string): boolean => {
     // The source's descriptor, then zeros: from its start to its end, onto the start.
     const range = Buffer.alloc(32);
     range.writeBigInt64LE(BigInt(from), 0);
-    return bindings().libc.ioctl(unnamed(), FICLONERANGE, range) === 0;
+    return bindings().symbols.ioctl(unnamed(), FICLONERANGE, range) === 0;
   } finally {
     for (const fd of opened) NodeFS.closeSync(fd);
   }
 };
 
 const quotactl = (fd: number, command: number, projectId: number, block: Buffer) =>
-  bindings().libc.syscall(
+  bindings().symbols.syscall(
     SYS_QUOTACTL_FD,
     BigInt(fd),
     BigInt(command * 256 + PRJQUOTA),
@@ -252,7 +244,7 @@ const setProjectQuota: Libc["setProjectQuota"] = (fd, projectId, limits) => {
 };
 
 const bindContainers = (): ContainerLibc => {
-  const { libc } = bindings();
+  const { symbols: libc } = bindings();
   const close = (fd: number) => checked(libc.close(fd), () => undefined);
   return {
     makeFifo: (path) =>
@@ -283,7 +275,7 @@ const bindContainers = (): ContainerLibc => {
 };
 
 const bind = (): Libc => {
-  const { libc, errno } = bindings();
+  const { symbols: libc, readErrno } = bindings();
   return {
     flock: (fd, operation) => checked(libc.flock(fd, operation), () => undefined),
     openDirAt: (dirfd, name) => {
@@ -321,7 +313,7 @@ const bind = (): Libc => {
     assignProject: (fd, projectId) => {
       const attr = Buffer.alloc(FSXATTR_BYTES);
       const got = libc.ioctl(fd, FS_IOC_FSGETXATTR, attr);
-      if (got === -1) return { ok: false, errno: BunFFI.read.i32(errno) };
+      if (got === -1) return { ok: false, errno: readErrno() };
       writeProjectAttr(attr, projectId);
       return checked(libc.ioctl(fd, FS_IOC_FSSETXATTR, attr), () => undefined);
     },

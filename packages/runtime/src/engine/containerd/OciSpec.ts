@@ -10,7 +10,7 @@ import type { ContainerConfig } from "./Oci.ts";
 import * as OciSeccomp from "./OciSeccomp.ts";
 import * as UserNamespace from "./UserNamespace.ts";
 
-const DEFAULT_PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+export const DEFAULT_PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const INIT_TARGET = "/dev/init";
 const HOSTNAME_LENGTH = 12;
 const hostnameOf = (id: string) => id.slice(0, HOSTNAME_LENGTH);
@@ -186,13 +186,13 @@ const processOf = ({ id, resolved, image }: Parts): Process => {
   };
 };
 
-const systemMounts = ({ resolved }: Parts): ReadonlyArray<Mount> => [
-  {
-    destination: "/proc",
-    type: "proc",
-    source: "proc",
-    options: ["nosuid", "noexec", "nodev"],
-  },
+export const BASE_SYSTEM_MOUNTS: ReadonlyArray<{
+  readonly destination: string;
+  readonly type: string;
+  readonly source: string;
+  readonly options: ReadonlyArray<string>;
+}> = [
+  { destination: "/proc", type: "proc", source: "proc", options: ["nosuid", "noexec", "nodev"] },
   {
     destination: "/dev",
     type: "tmpfs",
@@ -205,6 +205,16 @@ const systemMounts = ({ resolved }: Parts): ReadonlyArray<Mount> => [
     source: "devpts",
     options: ["nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620", "gid=5"],
   },
+  {
+    destination: "/dev/shm",
+    type: "tmpfs",
+    source: "shm",
+    options: ["nosuid", "noexec", "nodev", "mode=1777", "size=64m"],
+  },
+];
+
+const systemMounts = ({ resolved }: Parts): ReadonlyArray<Mount> => [
+  ...BASE_SYSTEM_MOUNTS.slice(0, 3),
   {
     destination: "/sys",
     type: "sysfs",

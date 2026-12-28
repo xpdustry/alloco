@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 import { nodeCgroup } from "../Cgroups.ts";
 import { BindMount, type SelfSpec } from "../SelfObjects.ts";
 import type { ContainerConfig } from "./Oci.ts";
-import { argsOf, mergeEnv } from "./OciSpec.ts";
+import { BASE_SYSTEM_MOUNTS, DEFAULT_PATH, argsOf, mergeEnv } from "./OciSpec.ts";
 
 /**
  * What the node needs on its host: `SYS_ADMIN` for quotas and namespaces, `NET_ADMIN` and `NET_RAW`
@@ -38,7 +38,6 @@ const CAPABILITIES = Arr.map(
   ],
   (name) => `CAP_${name}`,
 );
-const DEFAULT_PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const OPEN_FILES = 1_048_576;
 
 const Mount = Schema.Struct({
@@ -85,28 +84,6 @@ export const Created = Schema.Struct({
   logPath: Schema.String,
 });
 
-const SYSTEM_MOUNTS: ReadonlyArray<Mount> = [
-  { destination: "/proc", type: "proc", source: "proc", options: ["nosuid", "noexec", "nodev"] },
-  {
-    destination: "/dev",
-    type: "tmpfs",
-    source: "tmpfs",
-    options: ["nosuid", "strictatime", "mode=755", "size=65536k"],
-  },
-  {
-    destination: "/dev/pts",
-    type: "devpts",
-    source: "devpts",
-    options: ["nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620", "gid=5"],
-  },
-  {
-    destination: "/dev/shm",
-    type: "tmpfs",
-    source: "shm",
-    options: ["nosuid", "noexec", "nodev", "mode=1777", "size=64m"],
-  },
-];
-
 /** `rslave` shows the container what the host mounts below the path later. */
 const bindMount = ({ source, target, readOnly }: BindMount): Mount => ({
   destination: target,
@@ -133,7 +110,7 @@ export const make = (id: string, spec: SelfSpec, image: ContainerConfig): Spec =
     oomScoreAdj: 0,
   },
   root: { path: "rootfs", readonly: false },
-  mounts: [...SYSTEM_MOUNTS, ...Arr.map(spec.mounts, bindMount)],
+  mounts: [...BASE_SYSTEM_MOUNTS, ...Arr.map(spec.mounts, bindMount)],
   linux: {
     cgroupsPath: nodeCgroup(id),
     // The node works in the host's PID, network and cgroup namespaces.

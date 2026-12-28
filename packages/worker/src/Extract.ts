@@ -2,13 +2,14 @@
  * Unpacks tar (plain/gzip/bzip2/xz/zstd) or zip archives for Files into a root-level staging
  * directory, then merges into the destination all-or-nothing, unless its process is killed.
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeProcess from "node:process";
 
 import * as Yauzl from "yauzl";
 
 import { Checker, clean, type Entry, PATH_MAX, type Policy } from "./ArchiveChecker.ts";
-import { decompressed, readFrom, sniff } from "./Codecs.ts";
+import { decompressed, readDigesting, readFrom, sniff } from "./Codecs.ts";
 import {
   IMPLICIT_DIR,
   PERMISSIONS,
@@ -53,20 +54,32 @@ const MSDOS_DIRECTORY = 0x10;
 
 type Land = (entry: Entry, contents: Contents) => Promise<void>;
 
-const passTar = async (
+export const formatOf = (fd: number) => {
+  const head = Buffer.alloc(8);
+  return sniff(head.subarray(0, NodeFS.readSync(fd, head, 0, head.length, 0)));
+};
+
+export const readArchive = async (
   fd: number,
-  format: Parameters<typeof decompressed>[1],
-  checker: Checker,
-  land: Land,
+  take: Land,
+  options?: {
+    readonly format?: ReturnType<typeof formatOf>;
+    readonly digest?: NodeCrypto.Hash;
+  },
 ) => {
-  await readTar(
-    decompressed(readFrom(fd), format),
-    async (entry, contents) => {
-      const landing = checker.add(entry);
-      if (landing !== undefined) await land(landing, contents);
-    },
-    { maxTrailingBytes: MAX_TRAILING_BYTES },
-  );
+  const format = options?.format ?? formatOf(fd);
+  if (format === "zip") {
+    if (options?.digest !== undefined) {
+      // A zip is read out of order, so it is digested in a read of its own.
+      for await (const _ of readDigesting(fd, options.digest)) {
+        // Read through for the digest only.
+      }
+    }
+    await readZip(fd, take);
+  } else {
+    const raw = options?.digest !== undefined ? readDigesting(fd, options.digest) : readFrom(fd);
+    await readTar(decompressed(raw, format), take, { maxTrailingBytes: MAX_TRAILING_BYTES });
+  }
 };
 
 const unixMode = (zipEntry: Yauzl.Entry) => (zipEntry.externalFileAttributes >>> 16) & 0xffff;
@@ -133,7 +146,7 @@ const readAll = async (stream: AsyncIterable<Uint8Array>, limit: number) => {
 };
 
 /** Reads a zip's members in order, handing each to `take` with its contents. */
-export const readZip = async (fd: number, take: Land) => {
+const readZip = async (fd: number, take: Land) => {
   const zip = await Yauzl.fromFdPromise(fd, {
     autoClose: false,
     lazyEntries: true,
@@ -201,8 +214,7 @@ const unpack = async (root: Root, fd: number, into: string, job: ExtractJob) => 
   }
   writable(root, into);
   writable(root, "");
-  const head = Buffer.alloc(8);
-  const format = sniff(head.subarray(0, NodeFS.readSync(fd, head, 0, head.length, 0)));
+  const format = formatOf(fd);
   const policy: Policy = {
     base: join(job.volume, into),
     room: job.room,
@@ -218,14 +230,15 @@ const unpack = async (root: Root, fd: number, into: string, job: ExtractJob) => 
   let keepStaging = false;
   let footprint: Footprint;
   try {
-    const land: Land = (entry, contents) => writer.write(entry, contents);
     try {
-      if (format === "zip") {
-        await readZip(fd, async (entry, contents) => {
+      await readArchive(
+        fd,
+        async (entry, contents) => {
           const landing = checker.add(entry);
-          if (landing !== undefined) await land(landing, contents);
-        });
-      } else await passTar(fd, format, checker, land);
+          if (landing !== undefined) await writer.write(landing, contents);
+        },
+        { format },
+      );
     } catch (error) {
       throw unreadable(error);
     }
