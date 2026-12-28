@@ -1,25 +1,20 @@
 import { Ids, OperationSteps, Printable } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
+import * as DriveSlot from "@alloco/core/machines/DriveSlot.ts";
 import type * as Machine from "@alloco/core/machines/Machine.ts";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { ReadDb } from "#store/ReadDb.ts";
 
 import * as Journal from "./Journal.ts";
-import { endingOf, next } from "./OperationLifecycle.ts";
-import {
-  stateEnded,
-  failureOf,
-  stateDone,
-  type OperationTransitions,
-} from "./OperationTransitions.ts";
+import { Operation, next } from "./OperationLifecycle.ts";
+import { failureOf, type OperationTransitions } from "./OperationTransitions.ts";
 import { within, type StepExecution } from "./StepExecution.ts";
 
 const isSafety = Schema.is(
@@ -47,22 +42,14 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
 }: OperationDriverDependencies) {
   const readDb = yield* ReadDb;
 
-  const driveState = yield* Ref.make<
-    ReadonlyMap<Ids.OperationId, { readonly token: symbol; readonly state: "running" | "rerun" }>
-  >(new Map());
-
+  const move = DriveSlot.make<Ids.OperationId>();
   const fibers = yield* FiberMap.make<Ids.OperationId>();
 
   const failAbandon = (operation: Journal.OperationRecord, reason: string) => {
     const failure = Option.getOrUndefined(failureOf(operation));
-    return transition(operation.id, { _tag: "Blocked" }, (now) =>
-      Journal.setOperationState(
-        operation.id,
-        "needs_attention",
-        Arr.join([...(failure === undefined ? [] : [failure]), Printable.line(reason)], "\n"),
-        now,
-      ),
-    );
+    const why = Printable.line(reason);
+    const error = failure === undefined ? why : `${failure}\n${why}`;
+    return transition(operation.id, { _tag: "Blocked" }, { error });
   };
 
   const finish = Effect.fn("OperationRunner.finish")(function* (
@@ -80,18 +67,10 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
       copies.length > 0 && operation.kind.startsWith("unit.")
         ? `${error ?? ""}\nSafety backups: ${Arr.join(copies, ", ")}.`.trim()
         : error;
-    yield* transition(
-      id,
-      (current) => ({ _tag: "Cleaned", vacant: current.steps.length === 0 }),
-      (now, next) => {
-        if (next._tag !== "failed" && next._tag !== "cancelled")
-          return Effect.die("Cleanup did not finish the operation");
-        return Effect.andThen(
-          stateEnded(id, { state: next._tag, error: message }, now),
-          next._tag === "failed" ? leftByFailure(operation, now) : Effect.succeed([]),
-        );
-      },
-    );
+    yield* transition(id, (current) => ({ _tag: "Cleaned", vacant: current.steps.length === 0 }), {
+      error: message,
+      write: (now, next) => (next._tag === "failed" ? leftByFailure(operation, now) : Effect.void),
+    });
   });
 
   const stopWorkers = Effect.fn("OperationRunner.stopWorkers")(function* (
@@ -100,28 +79,29 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
   ) {
     const operationId = operation.id;
     for (const step of action.steps) {
-      const stopped = yield* Effect.result(stopStepWorker(operationId, step, false));
+      const stopped = yield* Effect.result(stopStepWorker(operationId, step, "abandon"));
       if (Result.isFailure(stopped)) {
-        yield* failAbandon(operation, `abandon could not stop worker: ${stopped.failure.message}`);
-        return false;
-      }
-      if (!stopped.success) {
-        yield* failAbandon(operation, "abandon could not confirm worker exit");
+        yield* failAbandon(operation, stopped.failure.message);
         return false;
       }
     }
     if (action.cancel.length > 0) {
       // Point of no return: mark active steps cancelled before cleanup discards anything, so a
       // crash or cleanup failure can never allow a retry after its inputs are gone.
-      yield* transition(operationId, { _tag: "WorkersStopped" }, (now) =>
-        Effect.forEach(
-          action.cancel,
-          (step) => Journal.setStepState(operationId, step.idx, "cancelled", now),
-          {
-            concurrency: 1,
-            discard: true,
-          },
-        ),
+      yield* transition(
+        operationId,
+        { _tag: "WorkersStopped" },
+        {
+          write: (now) =>
+            Effect.forEach(
+              action.cancel,
+              (step) => Journal.setStepState(operationId, step.idx, "cancelled", now),
+              {
+                concurrency: 1,
+                discard: true,
+              },
+            ),
+        },
       );
     }
 
@@ -167,51 +147,27 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
           progress = (yield* runStep(operationId, action.step)) ? "verified" : "fresh";
           continue;
         case "Complete":
-          yield* transition(
-            operationId,
-            (current) => ({
-              _tag: "Completed",
-              verified: Option.isNone(Journal.currentStep(current)),
-            }),
-            (now) => stateDone(operationId, now),
-          );
+          yield* transition(operationId, (current) => ({
+            _tag: "Completed",
+            verified: Option.isNone(Journal.currentStep(current)),
+          }));
           return;
       }
     }
   });
 
-  const claimDrive = (operationId: Ids.OperationId) =>
-    Ref.modify(driveState, (current) => {
-      const next = new Map(current);
-      const existing = next.get(operationId);
-      if (existing !== undefined) {
-        next.set(operationId, { token: existing.token, state: "rerun" });
-        return [undefined, next] as const;
-      }
-      const token = Symbol(operationId);
-      next.set(operationId, { token, state: "running" });
-      return [token, next] as const;
+  const claimDrive = (id: Ids.OperationId) =>
+    Effect.sync(() => {
+      const token = Symbol(id);
+      return move(id, "Claim", token) ? token : undefined;
     });
 
-  const settleDrive = (operationId: Ids.OperationId, token: symbol) =>
-    Ref.modify(driveState, (current) => {
-      const existing = current.get(operationId);
-      if (existing?.token !== token) return ["exit" as const, current];
-      const next = new Map(current);
-      if (existing.state === "rerun") {
-        next.set(operationId, { token, state: "running" });
-        return ["loop" as const, next];
-      }
-      next.delete(operationId);
-      return ["exit" as const, next];
-    });
+  const settleDrive = (id: Ids.OperationId, token: symbol) =>
+    Effect.sync(() => (move(id, "Settle", token) ? "loop" : "exit"));
 
-  const clearDrive = (operationId: Ids.OperationId, token: symbol) =>
-    Ref.update(driveState, (current) => {
-      if (current.get(operationId)?.token !== token) return current;
-      const next = new Map(current);
-      next.delete(operationId);
-      return next;
+  const clearDrive = (id: Ids.OperationId, token: symbol) =>
+    Effect.sync(() => {
+      move(id, "Interrupt", token);
     });
 
   // An operation can run for hours, polling as it goes: it starts its own trace, linked to the
@@ -237,36 +193,27 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
       function* (cause: Cause.Cause<Effect.Error<ReturnType<typeof drive>>>) {
         yield* Effect.logError("operation driver failed", cause);
         const operation = yield* readDb.read(readOrDie(operationId));
-        if (operation.state !== "running" && !endingOf(operation)) return;
+        const mode = Operation.modes[operation.phase._tag];
+        if (mode === "wait") return;
         const reason = Arr.join(
           Arr.map(Cause.prettyErrors(cause), (error) => error.message),
           "; ",
         );
-        if (endingOf(operation)) {
-          const why = Printable.line(`the operation's driver failed: ${reason}`);
-          const failure = Option.getOrUndefined(failureOf(operation));
-          yield* transition(operationId, { _tag: "Blocked" }, (now) =>
-            Journal.setOperationState(
-              operationId,
-              "needs_attention",
-              failure === undefined ? why : `${failure}\n${why}`,
-              now,
-            ),
-          );
+        const error = Printable.line(`the operation's driver failed: ${reason}`);
+        if (mode === "unwind") {
+          yield* failAbandon(operation, error);
           return;
         }
         const step = Journal.currentStep(operation);
         if (Option.isNone(step)) return;
-        yield* transition(operationId, { _tag: "Attention" }, (now) =>
-          Effect.andThen(
-            Journal.setStepState(operationId, step.value.idx, "needs_attention", now),
-            Journal.setOperationState(
-              operationId,
-              "needs_attention",
-              Printable.line(`the operation's driver failed: ${reason}`),
-              now,
-            ),
-          ),
+        yield* transition(
+          operationId,
+          { _tag: "Attention" },
+          {
+            error,
+            write: (now) =>
+              Journal.setStepState(operationId, step.value.idx, "needs_attention", now),
+          },
         );
       },
       Effect.catchCause((cause) =>
@@ -287,7 +234,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
           ),
     );
 
-  return { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive, driveState };
+  return { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive };
 });
 
 export type OperationDriver = Effect.Success<ReturnType<typeof makeOperationDriver>>;

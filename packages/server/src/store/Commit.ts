@@ -30,7 +30,7 @@ import { WriteDb } from "./WriteDb.ts";
 import { type Tx, provideSql } from "./WriteSql.ts";
 
 /** Return value of a commit body; applied to memory and subscribers only after SQLite commits. */
-interface CommitOutcome<A> {
+export interface CommitOutcome<A> {
   readonly result: A;
   /** In-memory updates applied in order after commit, before releasing the commit lock. */
   readonly hotUpdates?: ReadonlyArray<Effect.Effect<void>> | undefined;

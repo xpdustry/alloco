@@ -54,6 +54,7 @@ const TABLES = [
   "operation",
   "operation_lock",
   "operation_step",
+  "operation_transition",
   "organisation",
   "person",
   "pin",

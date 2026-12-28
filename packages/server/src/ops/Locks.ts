@@ -5,6 +5,7 @@ import type * as Brand from "effect/Brand";
 import * as Clock from "effect/Clock";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
@@ -17,9 +18,11 @@ import { WriteSql } from "#store/WriteSql.ts";
 import { OperationBusy } from "./OperationErrors.ts";
 import type { StepContext } from "./StepDefinitions.ts";
 
+const VOLUME_PREFIX = "vol:";
+
 export const ResourceLockKey = Schema.Union([
   Schema.TemplateLiteral(["unit:", Ids.UnitId]),
-  Schema.TemplateLiteral(["vol:", Ids.VolumeId]),
+  Schema.TemplateLiteral([VOLUME_PREFIX, Ids.VolumeId]),
   Schema.Literal("node:builds"),
 ]);
 export type ResourceLockKey = typeof ResourceLockKey.Type;
@@ -27,8 +30,15 @@ export type ResourceLockKey = typeof ResourceLockKey.Type;
 export type RestoreLocks = Arr.NonEmptyReadonlyArray<ResourceLockKey> & Brand.Brand<"RestoreLocks">;
 
 export const unitLock = (unit: Ids.UnitId): ResourceLockKey => `unit:${unit}`;
-export const volumeLock = (volume: Ids.VolumeId): ResourceLockKey => `vol:${volume}`;
+export const volumeLock = (volume: Ids.VolumeId): ResourceLockKey => `${VOLUME_PREFIX}${volume}`;
 export const nodeBuildsLock: ResourceLockKey = "node:builds";
+
+export const volumesOf = (keys: ReadonlyArray<ResourceLockKey>) =>
+  Arr.filterMap(keys, (key) =>
+    Str.startsWith(VOLUME_PREFIX)(key)
+      ? Result.succeed(key.slice(VOLUME_PREFIX.length))
+      : Result.failVoid,
+  );
 
 const HeldRow = Schema.Struct({ resource_key: ResourceLockKey, operation_id: Ids.OperationId });
 const KeyRow = Schema.Struct({ resource_key: ResourceLockKey });
@@ -42,6 +52,16 @@ const busy = (held: ReadonlyArray<typeof HeldRow.Type>) =>
     operations: Arr.sort(Arr.dedupe(Arr.map(held, (row) => row.operation_id)), Str.Order),
   });
 
+const heldFor = (keys: ReadonlyArray<ResourceLockKey>) =>
+  ReadSql.use((sql) =>
+    sql`SELECT resource_key, operation_id FROM operation_lock WHERE ${sql.in("resource_key", keys)}`.pipe(
+      Rows.all(HeldRow),
+    ),
+  );
+
+export const ownerOf = (key: ResourceLockKey) =>
+  Effect.map(heldFor([key]), (held) => held[0]?.operation_id ?? null);
+
 export const acquire = Effect.fn("Locks.acquire")(function* (
   operationId: Ids.OperationId,
   keys: ReadonlyArray<ResourceLockKey>,
@@ -50,9 +70,7 @@ export const acquire = Effect.fn("Locks.acquire")(function* (
   const sql = yield* WriteSql;
   const wanted = Arr.dedupe(keys);
   if (wanted.length === 0) return;
-  const held = yield* sql`
-    SELECT resource_key, operation_id FROM operation_lock WHERE ${sql.in("resource_key", wanted)}
-  `.pipe(Rows.all(HeldRow));
+  const held = yield* heldFor(wanted);
   const conflicts = Arr.filter(held, (row) => row.operation_id !== operationId);
   if (conflicts.length > 0) return yield* busy(conflicts);
   yield* Effect.forEach(
@@ -67,15 +85,7 @@ export const acquire = Effect.fn("Locks.acquire")(function* (
 });
 
 const isFree = (operationId: Ids.OperationId, key: ResourceLockKey) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT resource_key, operation_id FROM operation_lock
-      WHERE resource_key = ${key} AND operation_id <> ${operationId}
-    `.pipe(
-      Rows.all(HeldRow),
-      Effect.map((held) => held.length === 0),
-    ),
-  );
+  Effect.map(ownerOf(key), (owner) => owner === null || owner === operationId);
 
 /** Takes `key` for the step's operation once it is free. `wanted` can fail to end the wait. */
 export const waitFor = Effect.fn("Locks.waitFor")(function* <E>(
@@ -115,11 +125,8 @@ export const heldKeys = ReadSql.use(
 export const assertUnlocked = Effect.fn("Locks.assertUnlocked")(function* (
   keys: ReadonlyArray<ResourceLockKey>,
 ) {
-  const sql = yield* ReadSql;
   const wanted = Arr.dedupe(keys);
   if (wanted.length === 0) return;
-  const held = yield* sql`
-    SELECT resource_key, operation_id FROM operation_lock WHERE ${sql.in("resource_key", wanted)}
-  `.pipe(Rows.all(HeldRow));
+  const held = yield* heldFor(wanted);
   if (held.length > 0) return yield* busy(held);
 });

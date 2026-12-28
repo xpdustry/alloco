@@ -300,6 +300,45 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     ),
   );
 
+  it.effect("keeps progress and a note written while the same step commits", () =>
+    onNode((node) => {
+      const copy: StepDefinitions.StepHandler = {
+        run: Effect.fnUntraced(function* (context, state) {
+          const entered = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          const writing = yield* state
+            .commit(
+              Effect.gen(function* () {
+                yield* Deferred.succeed(entered, undefined);
+                yield* Deferred.await(resume);
+                return { checkpoint: "arriving", result: undefined };
+              }),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          const noting = yield* context
+            .note("reading")
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Deferred.succeed(resume, undefined);
+          yield* Fiber.join(writing);
+          yield* Fiber.join(noting);
+        }),
+      };
+      return node.boot(registry({ copy }))(
+        Effect.gen(function* () {
+          const { admin, paper } = yield* scene();
+          const runner = yield* OperationRunner;
+          const id = yield* submit(admin, paper, ["copy"]);
+          const ended = yield* runner.awaitOperation(id);
+          assert.deepInclude(ended.steps[0]?.checkpoint ?? {}, {
+            state: "arriving",
+            note: "reading",
+          });
+        }),
+      );
+    }),
+  );
+
   it.effect("rolls back a safety copy that tries to release restore locks", () =>
     onNode((node) => {
       const copy = OperationSteps.BACKUP.copy;
@@ -959,7 +998,8 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               yield* operationRunner.recover(admin, id, "abandon").pipe(Effect.forkScoped);
               yield* Deferred.await(cleaning);
               const interrupted = yield* operation(id);
-              assert.strictEqual(interrupted.state, "needs_attention");
+              assert.strictEqual(interrupted.state, "running");
+              assert.deepStrictEqual(interrupted.phase, { _tag: "ending", failed: false });
               yield* expect(Ref.get(completedCleanup), 0);
               yield* expect(Ref.get(tail), 0);
               assert.strictEqual((yield* held).length, 1);
@@ -1571,7 +1611,12 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
                 }),
                 Effect.andThen(
                   Journal.setStepState(id, 0, "needs_attention", 0),
-                  Journal.setOperationState(id, "needs_attention", "paused", 0),
+                  Journal.enter(
+                    record,
+                    { next: { _tag: "attention" }, event: "Attention" },
+                    0,
+                    "paused",
+                  ),
                 ),
               ),
             );
@@ -2121,10 +2166,16 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         yield* node0.boot(steps)(
           Effect.gen(function* () {
             const operationRunner = yield* OperationRunner;
+            const record = yield* operation(id);
             yield* TestStore.write(
               Effect.andThen(
                 Journal.setStepState(id, 0, "needs_attention", 0),
-                Journal.setOperationState(id, "needs_attention", "paused", 0),
+                Journal.enter(
+                  record,
+                  { next: { _tag: "attention" }, event: "Attention" },
+                  0,
+                  "paused",
+                ),
               ),
             );
             const blockedOffline = yield* operationRunner.recover(admin, id, "abandon");
@@ -2328,6 +2379,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           yield* failReadAt(2);
           const interrupted = yield* operationRunner.recover(admin, id, "abandon");
           assert.strictEqual(interrupted.state, "needs_attention");
+          assert.deepStrictEqual(interrupted.phase, { _tag: "attention" });
           const abandoned = yield* operationRunner.recover(admin, id, "abandon");
           assert.strictEqual(abandoned.state, "cancelled");
           yield* expect(held, []);

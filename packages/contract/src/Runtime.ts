@@ -373,7 +373,38 @@ export const OperationProgress = Schema.Struct({ done: Count, total: Count }).an
   description: "Processed byte count out of total expected bytes.",
 });
 
+export const OperationPhase = Schema.Literals([
+  "running",
+  "attention",
+  "abandoning",
+  "ending",
+  "blocked",
+  "done",
+  "failed",
+  "cancelled",
+]).annotate({ identifier: "OperationPhase" });
+const RecoveryDecision = Schema.Literals(["retry", "abandon"]);
+export const OperationMachine = Schema.Struct({
+  phase: OperationPhase,
+  next: Schema.Literals(["run_steps", "stop_workers", "cleanup", "recover", "none"]),
+  recovery: Schema.Array(RecoveryDecision),
+  history: Schema.Array(
+    Schema.Struct({
+      phase: OperationPhase,
+      event: Schema.String,
+      at: Schema.DateTimeUtcFromString,
+    }),
+  ),
+  truncated: Schema.Boolean,
+}).annotate({
+  identifier: "OperationMachine",
+  description:
+    "Operation detail only. The next obligation and available decisions describe the committed phase. Authorization is checked on recovery. Up to 32 recent transitions in commit order.",
+});
+export type OperationMachine = typeof OperationMachine.Type;
+
 export const Operation = Schema.Struct({
+  machine: Schema.optionalKey(OperationMachine),
   id: Ids.OperationId,
   kind: Schema.String,
   actor: Actor,
@@ -446,7 +477,7 @@ export const OperationLog = Schema.Struct({
 export type OperationLog = typeof OperationLog.Type;
 
 export const OperationRecover = Schema.Struct({
-  decision: Schema.Literals(["retry", "abandon"]),
+  decision: RecoveryDecision,
 }).annotate({
   identifier: "OperationRecover",
   description: "`retry` reruns the failed step; `abandon` cancels remaining steps.",

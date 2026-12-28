@@ -309,7 +309,13 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         const read = yield* send
           .get(`/v1/operations/${operation.id}`, cookie)
           .pipe(bodyAs(Runtime.OperationSnapshot));
-        assert.deepStrictEqual(read.operation, operation);
+        const { machine, ...summary } = read.operation;
+        assert.deepStrictEqual(summary, operation);
+        assert.strictEqual(machine?.phase, "done");
+        assert.strictEqual(machine?.next, "none");
+        assert.deepStrictEqual(machine?.recovery, []);
+        assert.strictEqual(machine?.history[0]?.event, "Submitted");
+        assert.strictEqual(machine?.history.at(-1)?.event, "Completed");
 
         const log = yield* send
           .get(`/v1/operations/${operation.id}/log`, cookie)
@@ -467,7 +473,18 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
       withOperations(function* ({ send, cookie, org, first, second, stuck }) {
         const recover = (operation: string) =>
           send.post(`/v1/operations/${operation}/recover`, cookie, { decision: "abandon" });
+        const detail = () =>
+          send.get(`/v1/operations/${stuck}`, cookie).pipe(bodyAs(Runtime.OperationSnapshot));
+        const waiting = (yield* detail()).operation.machine;
+        assert.strictEqual(waiting?.phase, "attention");
+        assert.deepStrictEqual(waiting?.recovery, ["retry", "abandon"]);
         assert.strictEqual((yield* recover(stuck)).status, 200);
+        const ended = (yield* detail()).operation.machine;
+        assert.deepStrictEqual(
+          ended?.history.slice(-3).map((row) => row.phase),
+          ["abandoning", "ending", "cancelled"],
+        );
+        assert.deepStrictEqual(ended?.recovery, []);
         const history = (query: string, who = cookie) =>
           send.get(`/v1/history?${query}`, who).pipe(bodyAs(History.HistoryPage));
 

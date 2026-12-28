@@ -17,6 +17,7 @@ import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
 
 import * as Journal from "./Journal.ts";
+import * as Lifecycle from "./OperationLifecycle.ts";
 
 interface ListFilter {
   readonly scope?: Runtime.Place | undefined;
@@ -381,6 +382,43 @@ const describe = Effect.fn("OperationQueries.describe")(function* (
   };
 });
 
+const Transition = Schema.Struct({
+  phase: Runtime.OperationPhase,
+  event: Schema.String,
+  at: Schema.Int,
+});
+
+const nextObligation = {
+  running: "run_steps",
+  attention: "recover",
+  abandoning: "stop_workers",
+  ending: "cleanup",
+  blocked: "cleanup",
+  done: "none",
+  cancelled: "none",
+  failed: "none",
+} as const satisfies Record<Lifecycle.State["_tag"], Runtime.OperationMachine["next"]>;
+
+const machineOf = Effect.fnUntraced(function* (operation: Journal.OperationRecord) {
+  const sql = yield* ReadSql;
+  const limit = 32;
+  const rows = yield* sql`
+    SELECT phase, event, at FROM operation_transition
+    WHERE operation_id = ${operation.id} ORDER BY seq DESC LIMIT ${limit + 1}
+  `.pipe(Rows.all(Transition));
+  const phase = operation.phase._tag;
+  return {
+    phase,
+    next: nextObligation[phase],
+    recovery: Lifecycle.recoveryOf(operation),
+    history: Arr.map(Arr.reverse(Arr.take(rows, limit)), (row) => ({
+      ...row,
+      at: DateTime.makeUnsafe(row.at),
+    })),
+    truncated: rows.length > limit,
+  };
+});
+
 const readOperation = (operationId: Ids.OperationId) =>
   Effect.flatMap(Journal.readOperation(operationId), (found) =>
     Effect.fromOption(found).pipe(Effect.mapError(() => NotFound.make({ resource: operationId }))),
@@ -451,7 +489,10 @@ const make = Effect.gen(function* () {
 
   const get: Shape["get"] = (principal, id) =>
     authorizer.read(principal, (viewer) =>
-      Effect.flatMap(visibleOperation(viewer, id), (operation) => describe(viewer, operation)),
+      Effect.gen(function* () {
+        const operation = yield* visibleOperation(viewer, id);
+        return { ...(yield* describe(viewer, operation)), machine: yield* machineOf(operation) };
+      }),
     );
 
   const log: Shape["log"] = (principal, id, after) =>

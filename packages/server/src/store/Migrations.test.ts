@@ -186,6 +186,11 @@ const insert = (db: BunSqlite.Database, table: string, given: Given) => {
 const seed = (db: BunSqlite.Database) => {
   db.exec("PRAGMA foreign_keys = ON");
   for (const [table, given] of ROWS) insert(db, table, given);
+  if (
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'operation_transition'").get() !== null
+  ) {
+    insert(db, "operation_transition", { event: "Submitted", phase: "running" });
+  }
   for (const n of [1, 2]) {
     db.exec(`UPDATE unit SET desired_spec_id = '${ID("spc", n)}' WHERE id = '${ID("unt", n)}'`);
   }
@@ -211,6 +216,89 @@ const rowCounts = (file: string) =>
   );
 
 layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
+  it.effect("moves an interrupted rename to the upload so a new operation can recover it", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 45);
+      withFile(file, (db) => {
+        seed(db);
+        db.prepare(
+          `UPDATE operation_step SET tag = 'storage.files.upload',
+             checkpoint_json = json_object('input', json_object('uploadId', ?), 'state', 'landing')`,
+        ).run(ID("upl"));
+      });
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+      withFile(file, (db) => {
+        assert.deepStrictEqual(db.prepare("SELECT landing, completed_at FROM upload").values(), [
+          [1, null],
+        ]);
+        assert.deepStrictEqual(
+          db
+            .prepare(`SELECT json_extract(checkpoint_json, '$.input.uploadId'),
+          json_extract(checkpoint_json, '$.state') FROM operation_step`)
+            .values(),
+          [[ID("upl"), null]],
+        );
+      });
+    }),
+  );
+
+  it.effect("keeps the recovery decision when upgrading interrupted operations", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 44);
+      withFile(file, (db) => {
+        db.exec(`
+          INSERT INTO operation (id, kind, actor, scope, created_at, state, abandon_requested_at, finished_at)
+          VALUES
+            ('op_1', 'test', 'system', 'node', 1, 'running', NULL, NULL),
+            ('op_2', 'test', 'system', 'node', 1, 'needs_attention', NULL, NULL),
+            ('op_3', 'test', 'system', 'node', 1, 'needs_attention', 2, NULL),
+            ('op_4', 'test', 'system', 'node', 1, 'needs_attention', 2, NULL),
+            ('op_5', 'test', 'system', 'node', 1, 'running', NULL, NULL),
+            ('op_6', 'test', 'system', 'node', 1, 'needs_attention', 2, NULL),
+            ('op_7', 'test', 'system', 'node', 1, 'failed', NULL, 3);
+          INSERT INTO operation_step (operation_id, idx, tag, state)
+          VALUES
+            ('op_3', 0, 'copy', 'needs_attention'),
+            ('op_4', 0, 'copy', 'cancelled'),
+            ('op_5', 0, 'copy', 'failed'),
+            ('op_6', 0, 'copy', 'cancelled'),
+            ('op_6', 1, 'upload', 'failed'),
+            ('op_7', 0, 'copy', 'failed');
+        `);
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+      withFile(file, (db) => {
+        const phases = db
+          .prepare(`
+          SELECT o.state, o.resolution, t.phase
+          FROM operation o JOIN operation_transition t ON t.operation_id = o.id
+          WHERE t.event = 'Migrated' ORDER BY o.id
+        `)
+          .values();
+        assert.deepStrictEqual(phases, [
+          ["running", null, "running"],
+          ["needs_attention", null, "attention"],
+          ["running", "abandoning", "abandoning"],
+          ["needs_attention", "cancelled", "blocked"],
+          ["running", "failed", "ending"],
+          ["needs_attention", "failed", "blocked"],
+          ["failed", null, "failed"],
+        ]);
+        assert.throws(() =>
+          db.exec("UPDATE operation SET resolution = 'abandoning' WHERE id = 'op_2'"),
+        );
+        assert.throws(() =>
+          db.exec("UPDATE operation SET resolution = 'failed' WHERE id = 'op_7'"),
+        );
+      });
+    }),
+  );
+
   it.effect.each(STARTS)(
     "migrates the database that the migrations up to %i built, with its data, to the current schema",
     (id) =>

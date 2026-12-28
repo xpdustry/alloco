@@ -1,4 +1,4 @@
-import { Access, Ids, type Events } from "@alloco/contract";
+import { Access, Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Arr from "effect/Array";
@@ -10,7 +10,6 @@ import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import type { Forbidden } from "#access/AccessErrors.ts";
@@ -59,6 +58,7 @@ interface RecoveryProof {
 }
 
 interface OperationRecoveryDependencies {
+  readonly transition: OperationTransitions["transition"];
   readonly fibers: OperationDriver["fibers"];
   readonly readOrDie: OperationTransitions["readOrDie"];
   readonly fork: OperationDriver["fork"];
@@ -67,11 +67,11 @@ interface OperationRecoveryDependencies {
   readonly settleDrive: OperationDriver["settleDrive"];
   readonly driveLoop: OperationDriver["driveLoop"];
   readonly clearDrive: OperationDriver["clearDrive"];
-  readonly driveState: OperationDriver["driveState"];
   readonly announced: OperationTransitions["announced"];
 }
 
 export const makeOperationRecovery = Effect.fnUntraced(function* ({
+  transition,
   fibers,
   readOrDie,
   fork,
@@ -80,7 +80,6 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
   settleDrive,
   driveLoop,
   clearDrive,
-  driveState,
   announced,
 }: OperationRecoveryDependencies) {
   const readDb = yield* ReadDb;
@@ -89,9 +88,12 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
   const adopt = Effect.fn("OperationRunner.adopt")(function* (operationId: Ids.OperationId) {
     if (yield* FiberMap.has(fibers, operationId)) return false;
     const operation = yield* readDb.read(readOrDie(operationId));
-    // Running, or its end already decided (an abandon or step failure interrupted by a crash or
-    // failed cleanup): either way, drive it on.
-    if (operation.state === "running" || Lifecycle.endingOf(operation)) {
+    if (operation.phase._tag === "blocked") {
+      yield* transition(operationId, { _tag: "Resume" });
+      yield* fork(operationId);
+      return true;
+    }
+    if (operation.state === "running") {
       yield* fork(operationId);
       return true;
     }
@@ -173,10 +175,7 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
       operation.steps,
       (candidate) => candidate.state === "needs_attention",
     );
-    // Refuse while an abandon is in progress; an abandon stopped by a failed cleanup may be
-    // retried.
-    const ending = Lifecycle.endingOf(operation) && (yield* Ref.get(driveState)).has(operationId);
-    if (ending || (decision === "retry" && Option.isNone(step))) {
+    if (!Lifecycle.recoveryOf(operation).includes(decision)) {
       return yield* OperationNotRecoverable.make({ operationId, state: operation.state });
     }
     const move = yield* Lifecycle.plan(
@@ -193,17 +192,14 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
         (candidate) => candidate.state === "cancelled" || candidate.state === "failed",
       ),
     ).pipe(Option.match({ onNone: () => 0, onSome: (value) => value.idx }));
-    if (move.next._tag === "abandoning") yield* Journal.requestAbandon(operationId, now);
-    let events: ReadonlyArray<Events.EventDraft> = [];
-    if (decision === "retry") {
+    yield* Journal.enter(operation, move, now);
+
+    if (move.next._tag === "running") {
       // Keep the worker record: `runStep` removes the worker (outside SQLite) before the new
       // attempt.
       yield* Journal.setStepState(operationId, stepIdx, "waiting", now);
-      yield* Journal.setOperationState(operationId, "running", null, now);
-      const updated = yield* announced(operationId, now);
-      yield* Lifecycle.check(updated.result, move.next);
-      events = updated.events;
     }
+    const { events } = yield* announced(operationId, now);
     const appended = yield* recordRecovery(actor, operation, stepIdx, decision, now);
     const recorded: RecordedOperation = {
       events: [...events, appended],
