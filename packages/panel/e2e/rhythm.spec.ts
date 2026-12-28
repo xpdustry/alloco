@@ -539,7 +539,7 @@ test("loads the fleet where it stays", { tag: "@phone" }, async ({ page, node })
   const answer = await holdRoute(page, "**/v1/orgs/*/fleet");
   const top = async () => (await cardsOn(page))[0]?.[0];
   await page.goto(node.orgPath);
-  await expect(page.locator('main [data-slot="skeleton"]')).toBeVisible();
+  await expect(page.locator('main [data-slot="skeleton"]').first()).toBeVisible();
   const loading = await top();
   expect(loading).toBeDefined();
   answer();
