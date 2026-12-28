@@ -71,7 +71,6 @@ export const FormDialog = <
       title: options.title,
       ...(options.description === undefined ? {} : { description: options.description }),
       dismissible: !saving,
-      closeLabel: "Cancel",
       onClose: options.onClose,
       body: (dialog) => [
         h.form
