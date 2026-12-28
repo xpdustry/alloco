@@ -12,6 +12,7 @@ import type * as Stream from "effect/Stream";
 import type { EngineError, EngineFailure } from "../EngineErrors.ts";
 import type { OutputChunk } from "../EngineTypes.ts";
 import * as Healthcheck from "./Healthcheck.ts";
+import * as ProbeSchedule from "./ProbeSchedule.ts";
 
 interface Probe {
   readonly output: Stream.Stream<OutputChunk, EngineError>;
@@ -28,35 +29,34 @@ interface Subject {
 }
 
 export const make = Effect.fnUntraced(function* (dependencies: {
-  readonly livenessOf: (id: string) => Effect.Effect<"running" | "paused" | "ended", EngineFailure>;
+  readonly livenessOf: (
+    id: string,
+    pid: number,
+  ) => Effect.Effect<"running" | "paused" | "ended", EngineFailure>;
   readonly changed: (id: string, health: Healthcheck.Health) => Effect.Effect<void>;
 }) {
   const { livenessOf, changed } = dependencies;
-  const states = new Map<string, Healthcheck.State>();
-  const pids = new Map<string, number>();
+  const states = new Map<string, { readonly pid: number; health: Healthcheck.State }>();
   const watchers = yield* FiberMap.make<string>();
-
-  const settle = Effect.fnUntraced(function* (id: string, state: Healthcheck.State) {
-    const before = states.get(id);
-    states.set(id, state);
-    if (before?.health !== state.health) yield* changed(id, state.health);
-  });
 
   const watching = Effect.fnUntraced(function* (subject: Subject) {
     const { id, pid, plan } = subject;
     const begun = yield* Clock.currentTimeMillis;
-    states.set(id, Healthcheck.STARTING);
+    const watcher = { pid, health: Healthcheck.STARTING };
+    states.set(id, watcher);
     const inStartPeriod = Effect.map(
       Clock.currentTimeMillis,
       (now) => now - begun < Duration.toMillis(plan.startPeriod),
     );
     let pending: Probe | undefined;
-    const probe = Effect.fn("Probes.probe")(function* () {
-      const previous = pending;
+    const probe = Effect.fn("Probes.probe")(function* (previous: Probe | undefined) {
       pending = undefined;
-      if (previous !== undefined && (yield* previous.exited) === null) {
-        pending = previous;
-        return yield* Effect.as(Effect.ignore(previous.kill), false);
+      if (previous !== undefined) {
+        const exit = yield* previous.exited;
+        if (ProbeSchedule.inspect(exit) === "kill") {
+          pending = previous;
+          return yield* Effect.as(Effect.ignore(previous.kill), false);
+        }
       }
       const check = yield* subject.run;
       return yield* check.exitCode.pipe(
@@ -72,26 +72,30 @@ export const make = Effect.fnUntraced(function* (dependencies: {
       );
     }, Effect.scoped);
     const pass = Effect.gen(function* () {
-      const state = states.get(id) ?? Healthcheck.STARTING;
-      const isEarly = (yield* inStartPeriod) && state.health === "starting";
+      const state = watcher.health;
+      const isEarly = (yield* inStartPeriod) && state._tag === "starting";
       yield* Effect.sleep(isEarly ? plan.startInterval : plan.interval);
-      const liveness = yield* livenessOf(id);
-      if (liveness !== "running") return liveness === "paused";
+      const task = yield* livenessOf(id, pid);
+      const next = ProbeSchedule.tick(pending !== undefined, task);
+      if (next === "paused" || next === "ended") return next === "paused";
       const wasEarly = yield* inStartPeriod;
-      const passed = yield* probe().pipe(
+      const passed = yield* probe(next === "inspect" ? pending : undefined).pipe(
         Effect.catchIf(
           (error) => error._tag !== "EngineOffline",
           () => Effect.succeed(false),
         ),
       );
-      if (!passed && (yield* livenessOf(id)) === "ended") return false;
-      yield* settle(id, Healthcheck.after(state, { passed, inStartPeriod: wasEarly }, plan));
+      if (!passed && (yield* livenessOf(id, pid)) === "ended") return false;
+      const health = Healthcheck.after(state, { passed, inStartPeriod: wasEarly }, plan);
+      if (states.get(id) !== watcher) return false;
+      watcher.health = health;
+      if (state._tag !== health._tag) yield* changed(id, health._tag);
       return true;
     }).pipe(Effect.orElseSucceed(() => true));
     yield* Loops.repeat({ while: (isAlive) => isAlive === true })(pass).pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          if (pids.get(id) === pid) pids.delete(id);
+          if (states.get(id) === watcher) states.delete(id);
         }),
       ),
     );
@@ -99,24 +103,20 @@ export const make = Effect.fnUntraced(function* (dependencies: {
 
   const watch = (subject: Subject, options?: { readonly onlyIfMissing: boolean }) =>
     Effect.suspend(() => {
-      const samePid = pids.get(subject.id) === subject.pid;
+      const samePid = states.get(subject.id)?.pid === subject.pid;
       const keepExisting = options?.onlyIfMissing === true && samePid;
-      if (!keepExisting) pids.set(subject.id, subject.pid);
       return Background.run(watchers, subject.id, { onlyIfMissing: keepExisting })(
         watching(subject),
       );
     });
 
   const forget = (id: string) =>
-    Effect.andThen(
-      FiberMap.remove(watchers, id),
-      Effect.sync(() => {
-        states.delete(id);
-        pids.delete(id);
-      }),
-    );
+    Effect.suspend(() => {
+      states.delete(id);
+      return FiberMap.remove(watchers, id);
+    });
 
-  const healthOf = (id: string): Healthcheck.Health => states.get(id)?.health ?? "starting";
+  const healthOf = (id: string): Healthcheck.Health => states.get(id)?.health._tag ?? "starting";
 
   return { watch, forget, healthOf };
 });

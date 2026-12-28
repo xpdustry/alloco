@@ -29,6 +29,7 @@ import {
   WorkerUnstoppable,
   WorkerVanished,
 } from "./WorkerErrors.ts";
+import { lostTask, neverDispatched, recoveryOf, type Seen } from "./WorkerRecovery.ts";
 import {
   buildWorkerCreateSpec,
   classifyFailure,
@@ -37,7 +38,7 @@ import {
   type WorkerRequest,
 } from "./WorkerSpecs.ts";
 
-type WorkerPhase = "created" | "running" | "exited";
+type WorkerPhase = Seen["phase"];
 
 export interface WorkerResult {
   readonly containerId: ContainerId;
@@ -92,12 +93,6 @@ export interface WorkerHooks<E, R> {
   ) => Effect.Effect<void, E, R>;
   readonly onExited?: (result: WorkerResult) => Effect.Effect<void, E, R>;
   readonly onTimedOut?: (timeout: WorkerTimeoutRecord) => Effect.Effect<void, E, R>;
-}
-
-interface Seen {
-  readonly phase: WorkerPhase;
-  readonly startedAt: number | undefined;
-  readonly finishedAt: number | undefined;
 }
 
 interface Shape {
@@ -191,23 +186,6 @@ const confirm = <A, E extends EngineFailure | WorkerVanished>(read: Effect.Effec
       retryOffline,
     );
   });
-
-/** Read-only jobs, scratch replaced from the start, and preparation of an unmounted volume. */
-// A second restore can report mutated:false after the first already emptied the volume.
-const repeatable = new Set<WorkerRequest["kind"]>([
-  "resolve-user",
-  "restore-check",
-  "backup-copy",
-  "backup-pack",
-  "seed",
-  "hand-over",
-  "permissions",
-]);
-
-const neverDispatched = (found: Seen) => found.phase === "created" && found.startedAt === undefined;
-
-const lostTask = (found: Seen) =>
-  found.phase === "created" || (found.phase === "exited" && found.finishedAt === undefined);
 
 const noHooks: WorkerHooks<never, never> = {};
 
@@ -467,29 +445,28 @@ const make = Effect.gen(function* () {
     hooks: WorkerHooks<E, R>,
   ) {
     const { containerId } = from;
-    if (from.phase === "created") {
-      const found = yield* seen(containerId);
-      if (found.phase === "created") return yield* launch(request, containerId, hooks);
-      // A paused backup starts its copy outside the runner, while its writers are frozen.
-      const deadlineAt =
-        (found.startedAt ?? (yield* Clock.currentTimeMillis)) + deadlineMsOf(request);
-      return yield* follow(containerId, deadlineAt, hooks, found);
+    let found: Seen;
+    if (from.phase === "started") {
+      const observed = yield* observe(containerId, from.deadlineAt);
+      if (observed === null)
+        return yield* finishTimeout(
+          containerId,
+          from.deadlineAt,
+          from.deadlineAt - deadlineMsOf(request),
+          hooks,
+        );
+      found = observed;
+    } else {
+      found = yield* seen(containerId);
     }
-    const { deadlineAt } = from;
-    const found = yield* observe(containerId, deadlineAt);
-    if (found === null)
-      return yield* finishTimeout(
-        containerId,
-        deadlineAt,
-        deadlineAt - deadlineMsOf(request),
-        hooks,
-      );
-    // A reboot erases the shim, including its exit status, even if Start already ran.
-    if (lostTask(found)) {
-      if (!neverDispatched(found) && !repeatable.has(request.kind))
-        return yield* vanished(containerId)();
-      return yield* launch(request, containerId, hooks);
-    }
+    const action = recoveryOf(from.phase, request.kind, found);
+    if (action === "vanished") return yield* vanished(containerId)();
+    if (action === "launch") return yield* launch(request, containerId, hooks);
+    // A paused backup starts its copy outside the runner, while its writers are frozen.
+    const deadlineAt =
+      from.phase === "started"
+        ? from.deadlineAt
+        : (found.startedAt ?? (yield* Clock.currentTimeMillis)) + deadlineMsOf(request);
     return yield* follow(containerId, deadlineAt, hooks, found);
   });
 

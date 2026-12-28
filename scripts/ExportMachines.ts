@@ -14,13 +14,24 @@ const quote = (text: string) =>
     .replaceAll('"', '\\"')
     .replaceAll(/\r\n?|\n/gu, "\\n")}"`;
 
-export const dot = (machine: Machine.Untyped) => {
-  const { id, version, initial, states, transitions } = Machine.describe(machine);
-  const lines = [
-    `digraph ${quote(id)} {`,
-    "  rankdir=LR;",
-    `  label=${quote(`${id} v${version}`)};`,
-  ];
+type Exportable = Machine.Untyped | Machine.Reconciliation;
+
+const rulesDot = (machine: Machine.Reconciliation) => {
+  const { id, rules } = Machine.describe(machine);
+  const lines = [`digraph ${quote(id)} {`, '  label="First match wins";'];
+  for (const { name, priority, fallback } of rules) {
+    const label = quote(`${priority} ${name}${fallback ? " (fallback)" : ""}`);
+    lines.push(`  r${priority} [label=${label}, shape=${fallback ? "box" : "diamond"}];`);
+    if (!fallback) lines.push(`  r${priority} -> r${priority + 1} [label="no match"];`);
+  }
+  return [...lines, "}"].join("\n");
+};
+
+export const dot = (machine: Exportable) => {
+  if ("rules" in machine) return rulesDot(machine);
+  const description = Machine.describe(machine);
+  const { id, initial, states, transitions } = description;
+  const lines = [`digraph ${quote(id)} {`, "  rankdir=LR;", `  label=${quote(id)};`];
   for (const { name, kind, about } of states) {
     const shape = kind === "final" ? "doublecircle" : kind === "waits" ? "box" : "ellipse";
     const start = name === initial ? ", penwidth=3" : "";
@@ -37,13 +48,22 @@ export const dot = (machine: Machine.Untyped) => {
   return [...lines, "}"].join("\n");
 };
 
-const isMachine = (value: unknown): value is Machine.Untyped =>
-  typeof value === "object" && value !== null && "table" in value && "plan" in value;
+const isMachine = (value: unknown): value is Exportable =>
+  typeof value === "object" &&
+  value !== null &&
+  "id" in value &&
+  typeof value.id === "string" &&
+  (("table" in value && "plan" in value) ||
+    ("rules" in value &&
+      Array.isArray(value.rules) &&
+      value.rules.every((name: unknown) => typeof name === "string") &&
+      "decide" in value &&
+      typeof value.decide === "function"));
 
 const main = Effect.gen(function* () {
   const args = process.argv.slice(2);
   const [file, name, extra] = args.filter((arg) => arg !== "--dot");
-  let machine: Machine.Untyped = Latch;
+  let machine: Exportable = Latch;
   if (file !== undefined) {
     if (name === undefined || extra !== undefined)
       return yield* Effect.fail("Usage: bun run gen:machines [module export] [--dot]");

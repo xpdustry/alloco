@@ -10,10 +10,9 @@ export const Latch = Machine.define({
   initial: "Trying",
   states: {
     Trying: {
-      data: { tries: Schema.Int, until: Schema.Int },
+      data: { tries: Schema.Int },
       about: "the door is being tried",
       asks: door,
-      until: "until",
     },
     Waiting: { data: { why: Schema.String }, about: "someone must come", waits: "a person" },
     Opened: { data: { tries: Schema.Int }, about: "the door was seen open", final: true },
@@ -29,12 +28,11 @@ export const Latch = Machine.define({
           if: "tried three times",
           when: (state) => state.tries >= 2,
           to: "Waiting",
-          data: (_, event) => ({ why: `shut by ${event.by}` }),
+          data: (state, event) => ({ ...state, why: `shut by ${event.by}` }),
         },
         { to: "Trying", data: (state) => ({ ...state, tries: state.tries + 1 }) },
       ],
       Unknown: { stay: "one look that went unanswered says nothing about the door" },
-      Deadline: { to: "Waiting", data: (state) => ({ ...state, why: "nobody answered in time" }) },
     },
     Waiting: {
       Knock: [
@@ -42,7 +40,7 @@ export const Latch = Machine.define({
           if: "knocked hard",
           when: (_, event) => event.times > 2,
           to: "Trying",
-          data: (_, event) => ({ tries: 1, until: event.at + 10 }),
+          data: () => ({ tries: 1 }),
         },
         { stay: "too soft to hear" },
       ],

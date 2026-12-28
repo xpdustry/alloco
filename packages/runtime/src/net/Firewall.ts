@@ -4,6 +4,7 @@ import * as Equal from "effect/Equal";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Result from "effect/Result";
 
+import { script, verifiedScript } from "./FirewallGeneration.ts";
 import * as Ipam from "./Ipam.ts";
 import * as Names from "./NetworkInterfaceNames.ts";
 import { ROUTABLE_MARK } from "./PolicyRouting.ts";
@@ -338,8 +339,6 @@ const inetOf = (installation: string) => `inet ${Names.tableOf(installation)}`;
 const netdevOf = (installation: string) => `netdev ${Names.tableOf(installation)}`;
 export const tablesOf = (installation: string) => [inetOf(installation), netdevOf(installation)];
 
-const script = (lines: ReadonlyArray<string>) => `${Arr.join(lines, "\n")}\n`;
-
 export interface Applied {
   readonly topology: Topology.Topology;
   readonly options: RulesetOptions;
@@ -381,10 +380,10 @@ export const render = (to: Applied, from?: Applied) => {
   return { text, markers: [rules.marker, sources.marker] };
 };
 
-export const verified = (markers: ReadonlyArray<string>, listings: ReadonlyArray<string>) =>
-  markers.every((marker, i) => listings[i]?.includes(marker) === true)
-    ? Crypto.sha256Hex(script(listings))
-    : undefined;
+export const verified = (markers: ReadonlyArray<string>, listings: ReadonlyArray<string>) => {
+  const text = verifiedScript(markers, listings);
+  return text === undefined ? undefined : Crypto.sha256Hex(text);
+};
 
 /**
  * Accept rules for the iptables `filter` table that ufw and Docker leave with a `drop` policy: a

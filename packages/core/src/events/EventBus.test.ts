@@ -315,7 +315,36 @@ describe("core/events/EventBus", () => {
       assert.deepInclude(reset, { _tag: "reset" });
       assert.deepStrictEqual(rest, [signal]);
       assert.deepStrictEqual(opened, [signal]);
+      const retry: EventBus.UpdatingEvent = { type: "node.updating", data: { kind: "restart" } };
+      yield* events.announceUpdating(retry);
+      const again = yield* drain(before);
+      const reconnected = yield* Effect.flatMap(events.subscribe({}), drain);
+      assert.deepStrictEqual(again, [{ _tag: "updating", event: retry }]);
+      assert.deepStrictEqual(reconnected, again);
     }).pipe(bus()),
+  );
+
+  it.effect("reserves both the update notice and the overflow reset for a full subscriber", () =>
+    Effect.gen(function* () {
+      const events = yield* EventBus.EventBus;
+      const updating: EventBus.UpdatingEvent = {
+        type: "node.updating",
+        data: { kind: "restart" },
+      };
+      const slow = yield* events.subscribe({});
+      yield* events.publish(range(1, 1));
+      yield* events.announceUpdating(updating);
+      yield* events.announceUpdating(updating);
+      yield* events.publish(range(2, 2));
+      const heard = yield* drain(slow);
+      const count = yield* events.subscriberCount;
+      assert.deepStrictEqual(heard, [
+        1,
+        { _tag: "updating", event: updating },
+        { _tag: "overflow", resumeSeq: 2 },
+      ]);
+      assert.strictEqual(count, 0);
+    }).pipe(bus({ subscriberBuffer: 1 })),
   );
 
   it.effect("stops delivering to a subscriber whose scope closed", () =>

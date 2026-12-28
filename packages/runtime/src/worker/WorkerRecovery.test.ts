@@ -17,7 +17,7 @@ const offline = EngineOffline.make({ operation: "test", cause: "lost reply" });
 
 /** Run the actual runner, keeping only the checkpoint and the engine across a restart. */
 const trace = Effect.fnUntraced(function* (
-  kind: "file-helper" | "permissions",
+  kind: "file-helper" | "permissions" | "backup-copy",
   cut: "reply" | "lost" | "restart" | "reboot" | "deadline" | "blocked" | "before" | "unsent",
   unavailable: boolean,
 ) {
@@ -28,7 +28,10 @@ const trace = Effect.fnUntraced(function* (
     image: "worker",
     command: ["work"],
     deadlineMs: 1000,
-    user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+    user:
+      kind === "backup-copy"
+        ? undefined
+        : { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
     mounts: [{ type: "folder", source: "/data", target: "/v" }],
   };
   const engine = yield* Engine;
@@ -85,6 +88,11 @@ const trace = Effect.fnUntraced(function* (
   });
   const boot = Effect.gen(function* () {
     const runner = yield* Worker.WorkerRunner;
+    if (kind === "backup-copy" && checkpoint.phase === "fresh") {
+      const containerId = yield* runner.create(request);
+      checkpoint = { phase: "created", containerId };
+      return yield* runner.start(containerId);
+    }
     return yield* runner.resume(request, checkpoint, {
       onCreated: (containerId) =>
         Effect.sync(() => {
@@ -106,9 +114,12 @@ const trace = Effect.fnUntraced(function* (
   const running = yield* Effect.forkChild(Effect.result(boot));
   yield* TestClock.adjust("3 seconds");
   const result = yield* Fiber.join(running);
-  assert.strictEqual(history[0], "record", history.join(" -> "));
-  const refuse = cut === "reboot" && kind === "file-helper";
-  assert.strictEqual(starts, cut === "blocked" ? 0 : cut === "reboot" && !refuse ? 2 : 1);
+  assert.strictEqual(
+    history[0],
+    kind === "backup-copy" ? "dispatch" : "record",
+    history.join(" -> "),
+  );
+  const refuse = cut === "reboot" && kind !== "permissions";
   assert.strictEqual(
     result._tag === "Failure" ? result.failure._tag : "success",
     refuse
@@ -118,6 +129,7 @@ const trace = Effect.fnUntraced(function* (
         : "success",
     `${kind} ${cut} unavailable=${unavailable}`,
   );
+  assert.strictEqual(starts, cut === "blocked" ? 0 : cut === "reboot" && !refuse ? 2 : 1);
 });
 
 it.effect("exhausts worker start replies, restarts, reboots and unreadable deadline checks", () =>
@@ -141,6 +153,10 @@ it.effect("exhausts worker start replies, restarts, reboots and unreadable deadl
       }
     }
   }),
+);
+
+it.effect("never repeats a lost copy after its writers have thawed", () =>
+  trace("backup-copy", "reboot", false).pipe(Effect.provide(Fake.layer({ installation: "test" }))),
 );
 
 it.effect("bounds a stuck shim during shutdown and harvest but waits for containerd", () =>

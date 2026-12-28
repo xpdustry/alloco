@@ -6,11 +6,39 @@ import * as Schema from "effect/Schema";
 import * as Machine from "./Machine.ts";
 import { Latch, restore } from "./TestMachines.ts";
 
-const trying: Machine.State<typeof Latch> = { _tag: "Trying", tries: 0, until: 100 };
+const trying: Machine.State<typeof Latch> = { _tag: "Trying", tries: 0 };
 const reasonOf = (exit: Exit.Exit<unknown>) =>
   Exit.isFailure(exit) ? String(exit.cause) : "no defect";
 
 describe("Machine", () => {
+  it("reports the first matching rule and only falls back when none match", () => {
+    const machine = Machine.reconcile({
+      id: "Gate",
+      rules: [
+        ["held", (count) => (count < 0 ? 0 : null)],
+        ["waiting", (count) => (count < 1 ? 1 : null)],
+      ],
+      otherwise: ["ready", (count: number) => count],
+    });
+    assert.deepStrictEqual(machine.decide(-1), { rule: "held", value: 0 });
+    assert.deepStrictEqual(machine.decide(0), { rule: "waiting", value: 1 });
+    assert.deepStrictEqual(machine.decide(2), { rule: "ready", value: 2 });
+    assert.deepStrictEqual(Machine.describe(machine).rules, [
+      { name: "held", priority: 1, fallback: false },
+      { name: "waiting", priority: 2, fallback: false },
+      { name: "ready", priority: 3, fallback: true },
+    ]);
+    assert.throws(
+      () =>
+        Machine.reconcile({
+          id: "Gate",
+          rules: [["ready", () => null]],
+          otherwise: ["ready", () => 1],
+        }),
+      /Duplicate rule/,
+    );
+  });
+
   it("applies in-memory signals with the same guards and defects", () => {
     const knock = { _tag: "Knock", times: 1, at: 1 } as const;
     const waiting = { _tag: "Waiting", why: "shut" } as const;
@@ -18,7 +46,6 @@ describe("Machine", () => {
     assert.deepStrictEqual(Latch.transition(waiting, { ...knock, times: 3 }), {
       _tag: "Trying",
       tries: 1,
-      until: 11,
     });
     assert.throws(() => Latch.transition({ _tag: "Opened", tries: 1 }, knock), /nobody knocks/);
   });
@@ -29,7 +56,7 @@ describe("Machine", () => {
       const once = yield* Latch.plan(trying, shut);
       assert.deepStrictEqual(once, {
         _tag: "Moved",
-        next: { _tag: "Trying", tries: 1, until: 100 },
+        next: { _tag: "Trying", tries: 1 },
         branch: "Trying/door.Shut/1",
       });
       const third = yield* Latch.plan({ ...trying, tries: 2 }, shut);
@@ -47,18 +74,12 @@ describe("Machine", () => {
     }),
   );
 
-  it.effect("gives a move what storage would: only the fields of the state it enters", () =>
+  it.effect("rejects a move that builds invalid state data", () =>
     Effect.gen(function* () {
-      const late = yield* Latch.plan(trying, { _tag: "Deadline", at: 200 });
-      assert.deepStrictEqual(late._tag === "Moved" && late.next, {
-        _tag: "Waiting",
-        why: "nobody answered in time",
-      });
       const half = yield* Effect.exit(
         Latch.plan({ ...trying, tries: 0.5 }, { _tag: "Open", at: 1 }),
       );
       assert.include(reasonOf(half), "the move to Opened builds data that state refuses");
-      assert.include(reasonOf(half), "tries");
     }),
   );
 
@@ -77,34 +98,17 @@ describe("Machine", () => {
     }),
   );
 
-  it.effect("stores a state as plain JSON, and refuses one that is none of its own", () =>
-    Effect.gen(function* () {
-      const encoded = yield* Latch.encode(trying);
-      assert.deepStrictEqual(encoded, { format: 1, _tag: "Trying", tries: 0, until: 100 });
-      const decoded = yield* Latch.decode(encoded);
-      assert.deepStrictEqual(decoded, trying);
-      const other = yield* Effect.exit(Latch.decode({ _tag: "Ajar" }));
-      assert.isTrue(Exit.isFailure(other));
-    }),
-  );
-
   it("describes itself as data", () => {
     const described = Machine.describe(Latch);
     assert.deepStrictEqual(described.questions, [
       { name: "door", answers: ["Open", "Shut", "Unknown"] },
     ]);
     assert.deepStrictEqual(
-      described.states.map(({ name, kind, asks, waits, until }) => [
-        name,
-        kind,
-        asks,
-        waits,
-        until,
-      ]),
+      described.states.map(({ name, kind, asks, waits }) => [name, kind, asks, waits]),
       [
-        ["Trying", "asks", "door", null, "until"],
-        ["Waiting", "waits", null, "a person", null],
-        ["Opened", "final", null, null, null],
+        ["Trying", "asks", "door", null],
+        ["Waiting", "waits", null, "a person"],
+        ["Opened", "final", null, null],
       ],
     );
     assert.deepInclude(described.transitions, {
@@ -139,15 +143,14 @@ describe("Machine", () => {
 
 const door = Machine.question("door", { Open: {}, Shut: {} });
 const states = {
-  Trying: { data: { until: Machine.at }, about: "tried", asks: door, until: "until" },
+  Trying: { data: { until: Machine.at }, about: "tried", asks: door },
   Opened: { data: {}, about: "open", final: true },
 } as const;
 const table = { id: "A", initial: "Trying", states, signals: { Knock: {} } } as const;
 const stay = { stay: "nothing changes" } as const;
-const row = { Knock: stay, Open: stay, Shut: stay, Unknown: stay, Deadline: stay };
+const row = { Knock: stay, Open: stay, Shut: stay, Unknown: stay };
 const opened = { Knock: stay };
 const { Unknown: _unknown, ...noUnknown } = row;
-const { Deadline: _deadline, ...noDeadline } = row;
 const { Shut: _answer, ...noAnswer } = row;
 const { Knock: _signal, ...noSignal } = row;
 
@@ -164,15 +167,12 @@ describe("a table that forgets something does not compile", () => {
     refused(build, "Knock cannot declare at because the driver supplies it.");
   });
 
-  it("an answer of the question, Unknown, Deadline or a signal", () => {
+  it("an answer of the question, Unknown or a signal", () => {
     const on = { Opened: opened };
     Machine.define({ ...table, on: { ...on, Trying: row } });
     // @ts-expect-error Trying does not say what Unknown does
     const unknown = () => Machine.define({ ...table, on: { ...on, Trying: noUnknown } });
     refused(unknown, "Trying on Unknown has no cell.");
-    // @ts-expect-error Trying has a deadline and does not say what it does
-    const deadline = () => Machine.define({ ...table, on: { ...on, Trying: noDeadline } });
-    refused(deadline, "Trying on Deadline has no cell.");
     // @ts-expect-error Trying does not say what Shut does
     const answer = () => Machine.define({ ...table, on: { ...on, Trying: noAnswer } });
     refused(answer, "Trying on Shut has no cell.");
@@ -219,22 +219,12 @@ describe("a table that forgets something does not compile", () => {
     refused(guarded, "Trying on Knock needs guards on all but its last branch.");
   });
 
-  it("a state of two kinds, or a deadline in a field that holds no time", () => {
+  it("a state of two kinds", () => {
     const on = { Trying: row, Opened: opened };
     const both = { ...states, Trying: { ...states.Trying, waits: "a person" } } as const;
     // @ts-expect-error a state asks or waits, not both
     const kinds = () => Machine.define({ ...table, states: both, on });
     refused(kinds, "Trying asks, waits or is final: exactly one of them.");
-    const typo = { ...states, Trying: { ...states.Trying, until: "untill" } } as const;
-    // @ts-expect-error untill is not a field of Trying
-    const missing = () => Machine.define({ ...table, states: typo, on });
-    refused(missing, "Trying has no field untill for its deadline.");
-    const text = { data: { until: Schema.String }, about: "tried", asks: door, until: "until" };
-    const typed = () => {
-      // @ts-expect-error until holds a text, not a time
-      Machine.define({ ...table, states: { ...states, Trying: text }, on });
-    };
-    assert.isFunction(typed);
   });
 
   it("a name taken twice: by a signal and an answer, or from the driver", () => {
@@ -249,58 +239,7 @@ describe("a table that forgets something does not compile", () => {
     refused(driver, "Unknown is a name of the driver.");
     // @ts-expect-error Unknown cannot be declared
     Machine.question("door", { Unknown: {} });
-    // @ts-expect-error Deadline cannot be declared
-    Machine.question("door", { Deadline: {} });
   });
-});
-
-describe("the format of a stored state", () => {
-  const Box = (version: number, upgrades?: Machine.Untyped["table"]["upgrades"]) =>
-    Machine.define({
-      id: "Box",
-      version,
-      ...(upgrades === undefined ? {} : { upgrades }),
-      initial: "Open",
-      signals: {},
-      states: { Open: { about: "it is open", final: true, data: { size: Schema.Int } } },
-      on: { Open: {} },
-    });
-  const old = { format: 1, _tag: "Open", width: 4 };
-
-  it("rejects versions that cannot round-trip through storage", () => {
-    for (const version of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-      assert.throws(() => Box(version), "version must be a positive safe integer");
-    }
-  });
-
-  it.effect("is stored with it, and takes every step from an older one", () =>
-    Effect.gen(function* () {
-      const box = Box(3, {
-        1: ({ width, ...state }) => ({ ...state, length: width }),
-        2: ({ length, ...state }) => ({ ...state, size: length }),
-      });
-      const state = yield* Machine.decode(box, old);
-      assert.deepStrictEqual(state, { _tag: "Open", size: 4 });
-      const stored = yield* box.encode(state);
-      assert.deepStrictEqual(stored, { format: 3, _tag: "Open", size: 4 });
-    }),
-  );
-
-  it.effect("is refused when it is newer, has no step, or is not there", () =>
-    Effect.gen(function* () {
-      const says = [
-        [Box(1), { ...old, format: 2 }, "has format 2, of a later release"],
-        [Box(3, { 2: (state) => state }), old, "format 1, which this release cannot bring to 3"],
-        [Box(1), { _tag: "Open", size: 4 }, "does not say which format"],
-      ] as const;
-      for (const [box, stored, why] of says) {
-        assert.isFalse(box.reads(stored));
-        const refused = yield* Effect.flip(box.decode(stored));
-        assert.instanceOf(refused, Machine.OtherFormat);
-        assert.include(refused.message, why);
-      }
-    }),
-  );
 });
 
 it("rejects incomplete or unsafe sequence modes at construction", () => {
