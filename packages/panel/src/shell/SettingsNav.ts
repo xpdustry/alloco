@@ -51,13 +51,16 @@ export const SettingsNav = Html.component({
   queries: {
     access: {
       query: CheckAccess,
-      args: ({ props: { me, orgId } }) => ({ checks: checksIn(settingsGroups(me, orgId)) }),
+      args: ({ props: { me, orgId }, model }) =>
+        inSettings(model.route) ? { checks: checksIn(settingsGroups(me, orgId)) } : undefined,
     },
   },
 }).make({
   init: ($) => ({ route: $.props.route }),
-  onPropsChange: ({ route }, previous) =>
-    route !== previous.route && inSettings(route) ? SettingsNavMessage.Moved({ route }) : undefined,
+  onPropsChange: ({ route, orgId }, previous) =>
+    orgId !== previous.orgId || (route !== previous.route && inSettings(route))
+      ? SettingsNavMessage.Moved({ route })
+      : undefined,
   update: {
     Moved: ($, { route }) => $.set({ route }),
     ClickedLeave: ($) =>
@@ -122,6 +125,12 @@ export const SettingsNav = Html.component({
             .class("flex flex-col")
             .attr("aria-label", "Settings")
             .children(
+              groups === null && inSettings(h.props.route)
+                ? h.div
+                    .class("mx-2 my-1 text-sm text-muted-foreground")
+                    .attr("role", "status")
+                    .children("Loading settings…")
+                : null,
               (groups ?? []).map(({ scope, pages }) =>
                 h.section
                   .key(scope)

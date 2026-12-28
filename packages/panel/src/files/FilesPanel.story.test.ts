@@ -39,7 +39,6 @@ const panel = (search = "") =>
         })),
       })
       .keepPending("me")
-      .keepPending("pins")
       .loaded("roots", {
         mounts: [
           {

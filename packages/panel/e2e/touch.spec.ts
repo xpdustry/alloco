@@ -134,8 +134,8 @@ test(
   async ({ page, node }) => {
     await manageKeys(page);
     // A pin too, so the explorer's filters take a row of their own.
-    await patchJson<{ files: Array<unknown> }>(page, "**/v1/me/pins", (json) => {
-      json.files = [{ unitId: node.paper, path: "/data/eula.txt" }];
+    await patchJson<{ pins: { files: Array<unknown> } }>(page, "**/v1/me", (json) => {
+      json.pins.files = [{ unitId: node.paper, path: "/data/eula.txt" }];
     });
     await checkScreens(page, [["folder", `${node.paperPath}/files?path=%2Fdata%2Flogs`]]);
     await openChangedFile(page, node);

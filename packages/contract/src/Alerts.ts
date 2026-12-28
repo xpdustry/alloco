@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
-import { AlertKind, Cursor } from "./Events.ts";
+import { AlertKind, Cursor, EventScope } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import { Place } from "./Runtime.ts";
 import { listingChoices } from "./Scalars.ts";
@@ -67,12 +67,22 @@ export const AlertList = Schema.Struct({
 });
 export type AlertList = typeof AlertList.Type;
 
+export const NotificationOperation = Schema.Struct({
+  id: Ids.OperationId,
+  kind: Schema.String,
+  scope: EventScope,
+  createdAt: Schema.DateTimeUtcFromString,
+}).annotate({ identifier: "NotificationOperation" });
+export type NotificationOperation = typeof NotificationOperation.Type;
+
 export const Notifications = Schema.Struct({
   cursor: Cursor,
   alerts: Schema.Array(Alert),
+  operations: Schema.Array(NotificationOperation),
+  unseen: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 }).annotate({
   identifier: "Notifications",
   description:
-    "Open alerts across organisations for the signed-in account and node. Up to 25 per scope, always including an outstanding master key reminder for administrators who can save it.",
+    "Up to 25 open alerts each for the account, node and selected organisation, plus up to 25 organisation operations needing attention. Unseen counts all unacknowledged alerts and operations needing attention, including those outside these limits. An outstanding master key reminder is always included for administrators who can save it.",
 });
 export type Notifications = typeof Notifications.Type;

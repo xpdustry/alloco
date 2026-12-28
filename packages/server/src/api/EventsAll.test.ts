@@ -183,7 +183,7 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
   );
 
   it.effect(
-    "tells of the node itself only to whoever may read it",
+    "tells all members when the node is renamed, only node readers when its health changes",
     withAdmin(function* ({ send, cookie }, { org }) {
       yield* inviteBob(send, cookie, Access.orgScope(org));
       const bob = yield* signIn(send, "bob");
@@ -202,8 +202,11 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
       yield* commits.commit(Effect.succeed({ result: undefined, events: [checked] }));
       yield* until(admins, "resource.changed", "node_health");
 
-      const near = yield* makeProject(send, cookie, org, "near");
-      const seen = yield* until(bobs, "resource.changed", near.id);
+      yield* answers(
+        send.patch("/v1/system/settings", cookie, { revision: 1, nodeName: "eu-2" }),
+        200,
+      );
+      const seen = yield* until(bobs, "resource.changed", "node_identity");
       assert.isFalse(Arr.some(seen, Str.includes("node_health")));
     }),
   );

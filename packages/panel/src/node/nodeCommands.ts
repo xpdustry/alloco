@@ -91,7 +91,13 @@ export class UpdateNodeSettings extends UiHttpApi.CommandService<UpdateNodeSetti
     ...contract,
     group: "system",
     endpoint: "updateNodeSettings",
-    invalidates: () => [GetNodeSettings, GetNodeIdentity, GetOffsiteBackups],
+    invalidates: ({ payload }) => [
+      GetNodeSettings,
+      ...(payload.nodeName === undefined ? [] : [GetNodeIdentity]),
+      ...(payload.systemBackupS3 === undefined && payload.keepSystemBackups === undefined
+        ? []
+        : [GetOffsiteBackups]),
+    ],
   },
 ) {
   static readonly layerLasting = lasting(UpdateNodeSettings, () => ({
@@ -225,7 +231,7 @@ export class CheckSystemUpdate extends UiHttpApi.CommandService<CheckSystemUpdat
     ...contract,
     group: "system",
     endpoint: "checkSystemUpdate",
-    invalidates: () => [GetSystemUpdate],
+    invalidates: () => [GetSystemUpdate, GetNodeIdentity],
   },
 ) {
   static readonly layerLasting = lasting(CheckSystemUpdate, () => ({
@@ -239,7 +245,7 @@ export class StartSystemUpdate extends UiHttpApi.CommandService<StartSystemUpdat
     ...contract,
     group: "system",
     endpoint: "startSystemUpdate",
-    invalidates: () => [GetSystemUpdate],
+    invalidates: () => [GetSystemUpdate, GetNodeIdentity],
   },
 ) {
   static readonly layerLasting = lasting(StartSystemUpdate, () => ({
@@ -252,7 +258,7 @@ export class RestartNode extends UiHttpApi.CommandService<RestartNode>()("panel/
   ...contract,
   group: "system",
   endpoint: "restartSystem",
-  invalidates: () => [GetSystemUpdate, GetNodeSettings],
+  invalidates: () => [GetSystemUpdate, GetNodeSettings, GetNodeIdentity],
 }) {
   static readonly layerLasting = lasting(RestartNode, () => ({
     done: "Restart started",

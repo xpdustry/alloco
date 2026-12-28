@@ -1,26 +1,23 @@
-import { Access, Ids } from "@alloco/contract";
+import { Ids, SessionEndpoints } from "@alloco/contract";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Command, Component, Head, type Query, Subscription, UiSchema } from "effect/ui";
+import { Command, Component, Head, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ScrollArea } from "effect/ui/kit";
 
 import { UpdatePin } from "../account/accountCommands.ts";
 import {
   AccountOrgNodeClient,
-  GetLiveness,
   GetSystemUpdate,
-  ListPins,
   ListTokens,
 } from "../account/shared/accountOrgNodeApi.ts";
 import { ViewAsBanner } from "../account/ViewAsBanner.ts";
 import { AlertBanner } from "../alerts/AlertBanner.ts";
 import { CONNECTING, Liveness, LiveEvents } from "../api/LiveEvents.ts";
-import { GetUnit, ListOrganisations, QueriesLive } from "../api/queries.ts";
+import { GetUnit, QueriesLive } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ServerClient } from "../api/ServerApi.ts";
 import { DeleteUnit, PowerUnit, RenameUnit } from "../api/serverCommands.ts";
@@ -135,14 +132,6 @@ const DesktopKeys = Html.component({
   view: (h) => h.div.attr("hidden", ""),
 });
 
-const releaseOf = (update: Query.Result<typeof GetSystemUpdate>) => {
-  if (!AsyncResult.isSuccess(update)) return null;
-  const { supported, inProgress, needsRecovery, available } = update.value;
-  return supported && !inProgress && !needsRecovery && available !== null && !available.upToDate
-    ? available.version
-    : null;
-};
-
 const projectIdOf = (route: Route) =>
   route._tag === "Project" || route._tag === "NewServer" ? route.projectId : null;
 
@@ -153,11 +142,11 @@ const samePlace = (a: Place, b: Place) =>
 
 /** The organisation that a place outside any stands in for. */
 const homeOf = (
-  organisations: ReadonlyArray<{ readonly id: Ids.OrgId }> | undefined,
-  last: Ids.OrgId | null,
+  organisations: ReadonlyArray<{ readonly id: Ids.OrgId }>,
+  last: Ids.OrgId | null | undefined,
 ) =>
-  organisations === undefined
-    ? last
+  last === undefined && organisations.length > 1
+    ? null
     : ((organisations.find(({ id }) => id === last) ?? organisations[0])?.id ?? null);
 
 const SkipLink = (h: Html.H<typeof ShellMessage.Type>) =>
@@ -172,7 +161,7 @@ const SkipLink = (h: Html.H<typeof ShellMessage.Type>) =>
 
 const ShellNoDeps = Html.component({
   name: "Shell",
-  props: Schema.Struct({ place: Place, me: Access.Me, mac: Schema.Boolean }),
+  props: Schema.Struct({ place: Place, me: SessionEndpoints.MeSnapshot, mac: Schema.Boolean }),
   model: Schema.Struct({
     /** The place on screen: the one before the address until that one is ready. */
     shown: Place,
@@ -192,7 +181,6 @@ const ShellNoDeps = Html.component({
   message: ShellMessage,
   reads: { viewport: Viewport },
   queries: {
-    organisations: { query: ListOrganisations, args: () => ({}) },
     unit: {
       query: GetUnit,
       args: ({ model }) => {
@@ -222,12 +210,7 @@ const ShellNoDeps = Html.component({
       query: ListTokens,
       args: ({ model }) => (routeOf(model.shown)._tag === "AgentToken" ? {} : undefined),
     },
-    health: { query: GetLiveness, args: () => ({}) },
     identity: { query: GetNodeIdentity, args: () => ({}) },
-    update: {
-      query: GetSystemUpdate,
-      args: ({ props }) => (props.me.node.includes("node.settings") ? {} : undefined),
-    },
   },
 }).make({
   init: ($) => {
@@ -315,16 +298,14 @@ const ShellNoDeps = Html.component({
     const shownRoute = routeOf(shown);
     const leaving = shown.path !== place.path;
 
-    const organisations = retainedQueryValue(queries.organisations)?.organisations;
-    const waiting =
-      model.lastOrg === undefined ||
-      (organisations === undefined && !AsyncResult.isFailure(queries.organisations));
+    const { organisations } = me;
+    const waiting = model.lastOrg === undefined;
     const project = retainedQueryValue(queries.project)?.project ?? null;
-    const home = homeOf(organisations, model.lastOrg ?? null);
+    const home = homeOf(organisations, model.lastOrg);
     const inProject = route._tag === "Server" || projectIdOf(route) !== null;
     const orgId = orgOf(route) ?? (inProject ? project?.organisationId : null) ?? home;
     const shownOrgId =
-      orgOf(shownRoute) ?? project?.organisationId ?? homeOf(organisations, model.shownOrg ?? null);
+      orgOf(shownRoute) ?? project?.organisationId ?? homeOf(organisations, model.shownOrg);
 
     const names = {
       project,
@@ -342,15 +323,14 @@ const ShellNoDeps = Html.component({
       !("orgId" in shownRoute) ||
       (shownRoute._tag === "Fleet" && shownRoute.orgId === null)
         ? null
-        : (organisations?.find(({ id }) => id === shownOrgId) ?? null);
+        : (organisations.find(({ id }) => id === shownOrgId) ?? null);
 
     const identity = retainedQueryValue(queries.identity);
     const status: ShellStatus = {
       live,
-      reachable: !AsyncResult.isFailure(queries.health),
       node: identity?.node.name ?? null,
-      version: retainedQueryValue(queries.health)?.version ?? null,
-      update: releaseOf(queries.update),
+      version: identity?.node.version ?? null,
+      update: identity?.node.availableVersion ?? null,
     };
 
     const screen = h.div
@@ -407,8 +387,10 @@ const ShellNoDeps = Html.component({
                 .onMount(EscapeLayers({}))
                 .children(
                   me.viewing === null ? null : ViewAsBanner(h, { key: "view-as" }),
-                  me.viewing === null && me.node.includes("node.settings")
-                    ? AlertBanner(h, { key: "alert-banner" })
+                  me.viewing === null &&
+                    me.node.includes("node.settings") &&
+                    (orgId !== null || !waiting)
+                    ? AlertBanner(h, { key: "alert-banner", props: { orgId } })
                     : null,
                   phone
                     ? noticed
@@ -561,9 +543,7 @@ export const Shell = ShellNoDeps.pipe(
       GetProject.layerLive,
       GetRecipe.layerLive,
       ResolveLink.layerShared,
-      GetLiveness.layerPolled,
       GetSystemUpdate.layerLive,
-      ListPins.layerLive,
       ListTokens.layerLive,
       UpdatePin.layer,
       GoTo.layer,

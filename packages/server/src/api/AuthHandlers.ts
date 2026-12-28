@@ -1,11 +1,4 @@
-import {
-  Access,
-  Api,
-  CurrentPrincipal,
-  Errors,
-  type Principal,
-  SESSION_COOKIE,
-} from "@alloco/contract";
+import { Api, CurrentPrincipal, Errors, type Principal, SESSION_COOKIE } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -16,8 +9,9 @@ import * as Schema from "effect/Schema";
 import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer } from "#access/Authorizer.ts";
 import { Memberships } from "#access/MembershipService.ts";
+import { visibleOrganisations } from "#access/OrganisationService.ts";
 import * as Users from "#access/PeopleService.ts";
-import { Pins } from "#access/PinService.ts";
+import { hasPins, Pins, pinsOf } from "#access/PinService.ts";
 import { Tokens } from "#access/TokenService.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import { Domains } from "#domains/DomainService.ts";
@@ -177,45 +171,43 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
             const principal = yield* CurrentPrincipal;
             const seen = yield* problems(
               authorizer.read(principal, (viewer) =>
-                ReadSql.use((sql) =>
-                  sql`
-                  SELECT p.id AS person_id, p.username, coalesce(t.follows_owner, 0) AS follows_owner,
-                    v.username AS viewer_username
-                  FROM person p
-                  LEFT JOIN person v ON v.id = ${viewer.viewing?.by ?? null}
-                  LEFT JOIN token t ON t.id = ${principal.kind === "token" ? principal.id : null}
-                  WHERE p.id = ${viewer.actor.personId}
-                `.pipe(
+                Effect.gen(function* () {
+                  const sql = yield* ReadSql;
+                  const row = yield* sql`
+                    SELECT p.id AS person_id, p.username, coalesce(t.follows_owner, 0) AS follows_owner,
+                      v.username AS viewer_username
+                    FROM person p
+                    LEFT JOIN person v ON v.id = ${viewer.viewing?.by ?? null}
+                    LEFT JOIN token t ON t.id = ${principal.kind === "token" ? principal.id : null}
+                    WHERE p.id = ${viewer.actor.personId}
+                  `.pipe(
                     Rows.all(MeRow),
                     Effect.flatMap(
                       Rows.firstOr(() => NotFound.make({ resource: viewer.actor.personId })),
                     ),
-                    Effect.map((row) => ({
-                      person: Users.summaryOf(row),
-                      node: viewer.node,
-                      followsOwner: row.follows_owner === 1,
-                      viewing:
-                        viewer.viewing === null || row.viewer_username === null
-                          ? null
-                          : {
-                              by: { id: viewer.viewing.by, username: row.viewer_username },
-                              until: DateTime.makeUnsafe(viewer.viewing.until),
-                            },
-                    })),
-                  ),
-                ),
+                  );
+                  return {
+                    person: Users.summaryOf(row),
+                    sessionId: principal.kind === "session" ? principal.id : null,
+                    tokenId: principal.kind === "token" ? principal.id : null,
+                    followsOwner: row.follows_owner === 1,
+                    node: viewer.node,
+                    viewing:
+                      viewer.viewing === null || row.viewer_username === null
+                        ? null
+                        : {
+                            by: { id: viewer.viewing.by, username: row.viewer_username },
+                            until: DateTime.makeUnsafe(viewer.viewing.until),
+                          },
+                    organisations: yield* visibleOrganisations(viewer),
+                    pins: hasPins(viewer.actor)
+                      ? yield* pinsOf(viewer.actor)
+                      : { projects: [], files: [] },
+                  };
+                }),
               ),
             );
-            const me: typeof Access.Me.Type = {
-              cursor: seen.cursor,
-              person: seen.value.person,
-              sessionId: principal.kind === "session" ? principal.id : null,
-              tokenId: principal.kind === "token" ? principal.id : null,
-              followsOwner: seen.value.followsOwner,
-              node: seen.value.node,
-              viewing: seen.value.viewing,
-            };
-            return me;
+            return { cursor: seen.cursor, ...seen.value };
           }),
         )
         .handle("stopViewing", () =>

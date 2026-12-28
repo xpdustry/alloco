@@ -12,7 +12,7 @@ import { Face } from "../account/shared/Face.ts";
 import { ListGroup } from "../account/shared/ListGroup.ts";
 import { ReadState } from "../account/shared/ReadState.ts";
 import { TitledGroup } from "../account/shared/TitledGroup.ts";
-import { ListOrganisations, ListProjects, ListUnits } from "../api/queries.ts";
+import { ListProjects, ListUnits } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
@@ -237,7 +237,6 @@ const PeopleWithAccessNoDeps = Html.component({
   events: PeopleWithAccessEvents,
   queries: {
     me: { query: GetMe, args: () => ({}) },
-    orgs: { query: ListOrganisations, args: () => ({}) },
     list: {
       query: ListMemberships,
       args: ({ props: { target } }) => ({ query: { scope: scopeOfPlace(target) } }),
@@ -329,8 +328,7 @@ const PeopleWithAccessNoDeps = Html.component({
     const nearest = sections.find((section) => section.people.length > 0)?.id;
     const folds = filtering ? model.filtered : model.resting;
     const recipesOnly =
-      retainedQueryValue(queries.orgs)?.organisations.find(({ id }) => id === target.org)
-        ?.recipePolicy.recipesOnly === true;
+      me?.organisations.find(({ id }) => id === target.org)?.recipePolicy.recipesOnly === true;
     const groups = sections
       .map((section) => ({
         section,

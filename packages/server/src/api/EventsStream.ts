@@ -185,6 +185,7 @@ const CHANGED_FAMILIES: Readonly<Record<Events.ResourceKind, Family | null>> = {
   variables: "variables",
   recipe: null,
   node_health: null,
+  node_identity: null,
   master_key: null,
   volume: "volumes",
   integration: "network",
@@ -860,6 +861,14 @@ export const layer = HttpRouter.use(
         if (isPersonal(event.scope)) {
           return standing.scopes.has(event.scope) ? personalNow(event) : Effect.succeed(SILENT);
         }
+        // Every signed-in caller sees /node, even without access to node health.
+        if (
+          scope.kind === "all" &&
+          event.scope === "node" &&
+          event.type === "resource.changed" &&
+          event.data.kind === "node_identity"
+        )
+          return send(event);
         const created = scope.kind === "all" ? createdOrganisation(event) : undefined;
         if (created !== undefined) return adoptChild(event, created);
         const recipe = scope.kind === "all" ? recipeOf(event) : undefined;

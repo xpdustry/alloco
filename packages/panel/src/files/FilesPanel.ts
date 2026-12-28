@@ -15,7 +15,6 @@ import {
   gateOf,
   type AccessAnswers,
 } from "../account/shared/accessGates.ts";
-import { ListPins } from "../account/shared/accountOrgNodeApi.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
@@ -87,20 +86,17 @@ interface Reads {
     { readonly patches: Parameters<typeof notablesOf>[1] },
     unknown
   >;
-  readonly pins: AsyncResult.AsyncResult<
-    { readonly files: ReadonlyArray<{ readonly unitId: string; readonly path: string }> },
-    unknown
-  >;
+  readonly me: Query.Result<typeof GetMe>;
 }
 
 const mountsIn = ({ access, roots }: Pick<Reads, "access" | "roots">, unitId: Ids.UnitId) =>
   asksFor(gateOf(access, checksFor(unitId).read)) ? (retainedQueryValue(roots)?.mounts ?? []) : [];
 
-const notablesIn = ({ managed, patches, pins }: Reads, unitId: Ids.UnitId) =>
+const notablesIn = ({ managed, patches, me }: Reads, unitId: Ids.UnitId) =>
   notablesOf(
     retainedQueryValue(managed)?.files ?? [],
     retainedQueryValue(patches)?.patches ?? [],
-    (retainedQueryValue(pins)?.files ?? [])
+    (retainedQueryValue(me)?.pins.files ?? [])
       .filter((pin) => pin.unitId === unitId)
       .map(({ path }) => path),
   );
@@ -126,7 +122,7 @@ const foundIn = (listing: Listing, { file, folder }: FilesPlace): FilesModel["kn
 
 /** Text that was never saved outlives its file, so it opens again without one. */
 const seekDraft = (
-  reads: Reads & { readonly me: Query.Result<typeof GetMe>; readonly beside: Listing },
+  reads: Reads & { readonly beside: Listing },
   { known }: FilesModel,
   props: FilesProps,
 ) => {
@@ -376,7 +372,6 @@ export const FilesPanelNoDeps = Html.component({
           ? { params: { unitId } }
           : undefined,
     },
-    pins: { query: ListPins, args: () => ({}) },
     beside: {
       query: ListFiles,
       args: ({ props, queries }) => {
@@ -570,8 +565,8 @@ export const FilesPanelNoDeps = Html.component({
     ClosedManaged: ($) => $.evolve({ asked: false }),
     ToggledPin: ($, { path }) => {
       const { unitId } = $.props;
-      const pins = retainedQueryValue($.queries.pins);
-      if (pins === null) return $.model;
+      const pins = retainedQueryValue($.queries.me)?.pins;
+      if (pins === undefined) return $.model;
       const pinned = pins.files.some((pin) => pin.unitId === unitId && pin.path === path);
       return $.run(
         UpdatePin.make({ payload: { pin: { unitId, path }, pinned: !pinned } }).pipe(

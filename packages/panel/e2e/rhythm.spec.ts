@@ -155,8 +155,8 @@ test(
       await patchJson<Record<string, unknown>>(page, `**/v1/units/*/${list}`, (json) => {
         json[key] = [];
       });
-    await patchJson<{ files: Array<unknown> }>(page, "**/v1/me/pins", (json) => {
-      json.files = [];
+    await patchJson<{ pins: { files: Array<unknown> } }>(page, "**/v1/me", (json) => {
+      json.pins.files = [];
     });
     const { width = 0, height = 0 } = page.viewportSize() ?? {};
     const widths = width < 768 ? [width, 360, 320] : [1920, 1024, 800];
@@ -635,7 +635,7 @@ test("opens the workspaces on the sheet's margins", { tag: "@phone" }, async ({ 
 });
 
 test("scrolls the workspaces with a finger", { tag: "@phone" }, async ({ page, node }) => {
-  await patchJson<{ organisations: Array<{ readonly id: string }> }>(page, "**/v1/orgs", (json) => {
+  await patchJson<{ organisations: Array<{ readonly id: string }> }>(page, "**/v1/me", (json) => {
     const [first] = json.organisations;
     if (first === undefined) throw new Error("no organisation");
     for (let index = 10; index < 40; index += 1)

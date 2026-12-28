@@ -40,11 +40,18 @@ export class GetNotifications extends UiHttpApi.QueryService<GetNotifications>()
 ) {
   static readonly layerLive = tracked(GetNotifications, {
     shape: "list",
-    topics: ["alert"],
-    ids: ({ alerts }) => alerts.map(({ id }) => id),
+    topics: ["alert", "operation"],
+    ids: ({ alerts, operations }) => [...alerts, ...operations].map(({ id }) => id),
     cursor: ({ cursor }) => cursor,
   }).pipe(Layer.provide(GetNotifications.layer));
 }
+
+export const notificationsQuery = {
+  query: GetNotifications,
+  args: ({ props: { orgId } }: { readonly props: { readonly orgId: Ids.OrgId | null } }) => ({
+    query: orgId === null ? {} : { orgId },
+  }),
+} as const;
 
 export class ListAlerts extends Query.InfiniteService<ListAlerts>()("panel/ListAlerts", {
   args: { scope: Schema.NullOr(Alerts.AlertScope), state: Alerts.AlertState },

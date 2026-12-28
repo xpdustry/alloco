@@ -10,6 +10,7 @@
  */
 import { FileMode, Ids, type System as Wire, VERSION } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
+import { nodeIdentityChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
@@ -34,6 +35,7 @@ import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorize
 import { appendNodeHistory } from "#access/PeopleService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { OperationBusy } from "#ops/OperationErrors.ts";
+import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import { Conflict, type NotFound, type StoreFailure } from "#store/StoreErrors.ts";
@@ -73,13 +75,18 @@ export const UNREADABLE_RECORD =
   "The update record cannot be read. Run `alloco update status` on the host.";
 
 interface Shape {
+  /** The version offered by the last check, without probing the disk or containerd. */
+  readonly availableVersion: Effect.Effect<string | null>;
   readonly status: (
     principal: Principal,
   ) => Effect.Effect<Wire.SystemUpdateStatus, ReadFailure<Forbidden | NotFound>>;
   /** Fetches the release feed and remembers the latest release until the node restarts. */
   readonly check: (
     principal: Principal,
-  ) => Effect.Effect<Wire.SystemUpdateStatus, ReadFailure<Forbidden | NotFound> | Failure>;
+  ) => Effect.Effect<
+    Wire.SystemUpdateStatus,
+    ReadFailure<Forbidden | NotFound> | Failure | CommitFailure
+  >;
   /** Starts the updater beside the node and returns once it runs; the node stops soon after. */
   readonly start: (
     principal: Principal,
@@ -209,7 +216,13 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   const logger = yield* Logger;
   const bus = yield* EventBus;
   const context = yield* Spans.services<HttpClient.HttpClient>();
-  const checked = yield* Ref.make(Option.none<Checked>());
+  const commits = yield* CommitCoordinator;
+  const checked = yield* Ref.make<{
+    readonly release: Option.Option<Checked>;
+    readonly availableVersion: string | null;
+  }>({ release: Option.none(), availableVersion: null });
+  const availableVersion = Effect.map(Ref.get(checked), (last) => last.availableVersion);
+  const startedUpdating = Ref.update(checked, (last) => ({ ...last, availableVersion: null }));
   const starting = yield* Lease.mutex(LockOrder.Locks.selfUpdate);
   const { dataDir } = options;
   const manifestUrl = options.manifestUrl ?? Releases.DEFAULT_MANIFEST_URL;
@@ -258,7 +271,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     ),
   );
 
-  const statusNow = Effect.gen(function* () {
+  const statusNow = Effect.fn("SelfUpdate.statusNow")(function* (release: Option.Option<Checked>) {
     const settings = yield* launch;
     const read =
       dataDir === undefined
@@ -278,7 +291,6 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     }).pipe(Effect.catch((error) => Effect.succeed(`containerd is unreachable: ${error.message}`)));
     const sibling = yield* updater.pipe(Effect.orElseSucceed(Option.none));
     const siblingRunning = Option.exists(sibling, (found) => found.running);
-    const release = yield* Ref.get(checked);
     const status: Wire.SystemUpdateStatus = {
       version: VERSION,
       supported: reason === null,
@@ -307,14 +319,30 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   const readable = (principal: Principal) =>
     authorizer.read(principal, (viewer) => viewer.require("system.read", {}));
 
-  const status: Shape["status"] = (principal) => Effect.andThen(readable(principal), statusNow);
+  const status: Shape["status"] = (principal) =>
+    Effect.andThen(
+      readable(principal),
+      Effect.flatMap(Ref.get(checked), ({ release }) => statusNow(release)),
+    );
 
   const check: Shape["check"] = Effect.fn("SelfUpdate.check")(function* (principal) {
     yield* readable(principal);
     const release = yield* Releases.fetchLatest(manifestUrl).pipe(Effect.provideContext(context));
     const checkedAt = yield* Clock.currentTimeMillis;
-    yield* Ref.set(checked, Option.some({ ...release, checkedAt }));
-    return yield* statusNow;
+    const next = Option.some({ ...release, checkedAt });
+    const result = yield* statusNow(next);
+    const { supported, inProgress, needsRecovery, available } = result;
+    const version =
+      supported && !inProgress && !needsRecovery && available !== null && !available.upToDate
+        ? available.version
+        : null;
+    return yield* commits.commit(
+      Effect.map(availableVersion, (previous) => ({
+        result,
+        hotUpdates: [Ref.set(checked, { release: next, availableVersion: version })],
+        events: previous === version ? [] : [nodeIdentityChanged(checkedAt)],
+      })),
+    );
   });
 
   const conflict =
@@ -491,6 +519,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     if (Option.exists(Option.flatten(found), ({ running }) => running)) return;
     const begun = Option.filter(Option.flatten(last), (update) => update.updateId === updateId);
     if (Option.exists(begun, ({ next }) => next === "none")) return;
+    if (Option.isSome(begun)) yield* startedUpdating;
     const isKnown = Option.isSome(found) && Option.isSome(last) && Option.isNone(begun);
     return yield* UpdaterUnavailable.make({
       detail: isKnown
@@ -510,7 +539,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
             typeof settings === "string" ? settings : UNMANAGED,
           );
         }
-        const release = yield* Ref.get(checked);
+        const { release } = yield* Ref.get(checked);
         if (Option.isNone(release)) {
           return yield* conflict("update_unavailable")("Check for updates first.");
         }
@@ -548,6 +577,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           )
           .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
         yield* launchUpdater(dataDir, containerId, started.updateId);
+        yield* startedUpdating;
         yield* logger.emit("update.launched", {
           updateId: started.updateId,
           version: started.targetVersion,
@@ -605,6 +635,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           )
           .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
         yield* launchUpdater(dataDir, containerId, restartId);
+        yield* startedUpdating;
         yield* logger.emit("restart.launched", { restartId, containerId });
         yield* bus.announceUpdating({ type: "node.updating", data: { kind: "restart" } });
         return started;
@@ -612,7 +643,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     );
   });
 
-  return SelfUpdate.of({ status, check, start, settling, restartable, restart });
+  return SelfUpdate.of({ availableVersion, status, check, start, settling, restartable, restart });
 });
 
 /**

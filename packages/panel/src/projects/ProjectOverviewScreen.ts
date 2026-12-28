@@ -4,10 +4,10 @@ import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ListPins } from "../account/shared/accountOrgNodeApi.ts";
 import { ListUnits } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import {
   CheckAccess,
   decisionsOf,
@@ -117,6 +117,7 @@ export const ProjectOverviewScreen = Html.component({
   message: ProjectOverviewMessage,
   reads: { viewport: Viewport },
   queries: {
+    me: { query: GetMe, args: () => ({}) },
     project: {
       query: GetProject,
       args: ({ props }) => ({ params: { projectId: props.projectId } }),
@@ -132,7 +133,6 @@ export const ProjectOverviewScreen = Html.component({
       query: ListUnits,
       args: ({ props }) => ({ params: { projectId: props.projectId } }),
     },
-    pins: { query: ListPins, args: () => ({}) },
     access: {
       query: CheckAccess,
       args: ({ props }) => checksOf(projectChecks(props.projectId)),
@@ -189,7 +189,7 @@ export const ProjectOverviewScreen = Html.component({
     }
     const orgId = project.organisationId;
     const units = retainedQueryValue(h.queries.units)?.units ?? null;
-    const pinned = retainedQueryValue(h.queries.pins)?.projects.includes(projectId) === true;
+    const pinned = retainedQueryValue(h.queries.me)?.pins.projects.includes(projectId) === true;
     const gate = (index: number) => accessGate(h.queries.access, index);
     const mayCreate = gate(CREATE).allowed;
     const mayCustomize = gate(UPDATE).allowed;

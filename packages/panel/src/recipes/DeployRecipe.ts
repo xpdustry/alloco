@@ -5,9 +5,10 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { ALLOWED, deniedBecause } from "../account/shared/accessGates.ts";
-import { ListOrganisations, ListProjects, ListRecipes } from "../api/queries.ts";
+import { ListProjects, ListRecipes } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { paths, ServerOrigin } from "../navigation/routes.ts";
@@ -33,7 +34,7 @@ const checksFor = (projects: ReadonlyArray<{ readonly id: Ids.ProjectId }>) => (
 
 /** The recipes and projects of the organisation, and which of those projects take a new server. */
 const where = {
-  organisations: { query: ListOrganisations, args: () => ({}) },
+  organisations: { query: GetMe, args: () => ({}) },
   offered: {
     query: ListRecipes,
     args: ({ props }: { readonly props: { readonly orgId: Ids.OrgId | null } }) =>

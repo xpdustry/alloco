@@ -152,7 +152,7 @@ const IdRow = Schema.Struct({ id: Ids.OperationId });
 const CursorRow = Schema.Struct({ at: Schema.Int, tie: Schema.Union([Schema.Int, Schema.String]) });
 
 /** Enumerates all scopes (including deleted projects and units) under `place` so queries stay bounded by catalog size. */
-const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
+export const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
   place: Runtime.Place | undefined,
 ): Effect.fn.Return<ReadonlyArray<string>, SqlError.SqlError, ReadSql> {
   const sql = yield* ReadSql;

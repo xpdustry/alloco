@@ -23,8 +23,9 @@ import { Problem, problemOf } from "../ui/problem.ts";
 import { commonCursor } from "./CursorGate.ts";
 import { CursorSync } from "./CursorSync.ts";
 import { lasting } from "./Mutations.ts";
-import { ListOrganisations, ListRecipes } from "./queries.ts";
+import { ListRecipes } from "./queries.ts";
 import { retainedQueryValue } from "./retainedQueryValue.ts";
+import { GetMe } from "./session.ts";
 import { live, tracked } from "./tracked.ts";
 
 class SharedApi extends HttpApi.make("alloco")
@@ -186,7 +187,7 @@ export class GetNodeIdentity extends UiHttpApi.QueryService<GetNodeIdentity>()(
 ) {
   static readonly layerLive = tracked(GetNodeIdentity, {
     shape: "list",
-    topics: ["node_health"],
+    topics: ["node_identity"],
     ids: () => [],
     cursor: ({ cursor }) => cursor,
   }).pipe(Layer.provide(GetNodeIdentity.layer), Layer.provide(SharedClient.layer));
@@ -356,11 +357,7 @@ export class SetRecipePolicy extends UiHttpApi.CommandService<SetRecipePolicy>()
     ...contract,
     group: "access",
     endpoint: "setRecipePolicy",
-    invalidates: ({ params }) => [
-      ListOrganisations,
-      ListRecipes,
-      GetOrganisation.entry({ params }),
-    ],
+    invalidates: ({ params }) => [GetMe, ListRecipes, GetOrganisation.entry({ params })],
   },
 ) {
   static readonly layerLasting = lasting(SetRecipePolicy, () => ({

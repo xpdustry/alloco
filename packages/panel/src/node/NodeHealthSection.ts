@@ -10,9 +10,9 @@ import { gateOf } from "../account/shared/accessGates.ts";
 import { GetNodeHealth, GetSystemUpdate } from "../account/shared/accountOrgNodeApi.ts";
 import { queryStream } from "../account/shared/pageAddress.ts";
 import { ReadState } from "../account/shared/ReadState.ts";
-import { ListOrganisations } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ReplaceView } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
@@ -268,7 +268,7 @@ export const NodeHealthSection = Html.component({
     health: { query: GetNodeHealth, args: () => ({}) },
     update: { query: GetSystemUpdate, args: () => ({}) },
     gates: { query: CheckAccess, args: () => ({ checks: [RECHECK] }) },
-    organisations: { query: ListOrganisations, args: () => ({}) },
+    organisations: { query: GetMe, args: () => ({}) },
   },
 }).make({
   init: () => ({ checking: false, asked: null }),

@@ -1,4 +1,4 @@
-import { Access, Catalog, Ids, Pins } from "@alloco/contract";
+import { Access, Catalog, Ids, SessionEndpoints } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -87,10 +87,19 @@ const allowed = { status: "allow", reason: null, missing: [], extendUrl: null } 
 
 export const answerReads = Effect.gen(function* () {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/me", bodyOf(Access.Me, testMe()));
   yield* node.answer(
-    "GET /v1/orgs",
-    bodyOf(Access.OrganisationList, { cursor, organisations: [testOrg] }),
+    "GET /v1/me",
+    bodyOf(SessionEndpoints.MeSnapshot, {
+      ...testMe(),
+      organisations: [testOrg],
+      pins: {
+        projects: [projectId],
+        files: [
+          { unitId: unitWith().id, path: "/data/a.txt" },
+          { unitId: unitWith().id, path: "/data/b.txt" },
+        ],
+      },
+    }),
   );
   yield* node.answer(
     `GET /v1/orgs/${orgId}/projects`,
@@ -120,17 +129,7 @@ export const answerReads = Effect.gen(function* () {
     }),
   );
   yield* node.answer("GET /v1/me/sessions", bodyOf(Access.SessionList, { cursor, sessions: [] }));
-  yield* node.answer(
-    "GET /v1/me/pins",
-    bodyOf(Pins.PinList, {
-      cursor,
-      projects: [projectId],
-      files: [
-        { unitId: unitWith().id, path: "/data/a.txt" },
-        { unitId: unitWith().id, path: "/data/b.txt" },
-      ],
-    }),
-  );
+
   return node;
 });
 

@@ -54,20 +54,6 @@ const idsOf = (resources: ReadonlyArray<{ readonly id: string }>) => resources.m
 export const AccessHome = Schema.Union([Schema.Literal(Access.NODE_SCOPE), Ids.OrgId]);
 export type AccessHome = typeof AccessHome.Type;
 
-export class ListPins extends UiHttpApi.QueryService<ListPins>()("panel/ListPins", {
-  ...contract,
-  group: "auth",
-  endpoint: "listPins",
-  ...live,
-}) {
-  static readonly layerLive = tracked(ListPins, {
-    shape: "list",
-    topics: ["pins"],
-    ids: ({ projects }) => projects,
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListPins.layer));
-}
-
 export class ListSessions extends UiHttpApi.QueryService<ListSessions>()("panel/ListSessions", {
   ...contract,
   group: "auth",
@@ -183,16 +169,6 @@ export class GetNodeHealth extends UiHttpApi.QueryService<GetNodeHealth>()("pane
   static readonly layerLive = tracked(GetNodeHealth, NODE_SNAPSHOT).pipe(
     Layer.provide(GetNodeHealth.layer),
   );
-}
-
-export class GetLiveness extends UiHttpApi.QueryService<GetLiveness>()("panel/GetLiveness", {
-  ...contract,
-  group: "health",
-  endpoint: "live",
-  ...live,
-  refetchInterval: "30 seconds",
-}) {
-  static readonly layerPolled = GetLiveness.layer.pipe(Layer.provide(AccountOrgNodeClient.layer));
 }
 
 export class GetNodeStatus extends UiHttpApi.QueryService<GetNodeStatus>()("panel/GetNodeStatus", {

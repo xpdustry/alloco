@@ -16,18 +16,6 @@ const IN_UNIT: ReadonlyArray<Topic> = ["unit", "operation", "port", "variables",
 
 const idsOf = (resources: ReadonlyArray<{ readonly id: string }>) => resources.map(({ id }) => id);
 
-export class ListOrganisations extends UiHttpApi.QueryService<ListOrganisations>()(
-  "panel/ListOrganisations",
-  { ...contract, group: "access", endpoint: "listOrganisations" },
-) {
-  static readonly layerLive = tracked(ListOrganisations, {
-    shape: "list",
-    topics: ["organisation"],
-    ids: ({ organisations }) => idsOf(organisations),
-    cursor: ({ cursor }) => cursor,
-  }).pipe(Layer.provide(ListOrganisations.layer));
-}
-
 export class GetFleet extends UiHttpApi.QueryService<GetFleet>()("panel/GetFleet", {
   ...contract,
   group: "catalog",
@@ -108,7 +96,6 @@ export class ListRecipes extends UiHttpApi.QueryService<ListRecipes>()("panel/Li
 
 export const QueriesLive = Layer.mergeAll(
   GetFleet.layerLive,
-  ListOrganisations.layerLive,
   ListProjects.layerLive,
   ListUnits.layerLive,
   GetUnit.layerLive,

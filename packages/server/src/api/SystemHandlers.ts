@@ -1,4 +1,5 @@
 import { Api, type Principal, type System as Wire, VERSION } from "@alloco/contract";
+import { nodeIdentityChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import { MiB } from "@alloco/core/http/BoundedBody.ts";
 import * as Clock from "effect/Clock";
@@ -130,7 +131,9 @@ export const layer = HttpApiBuilder.group(
               saved.changed.includes("keepSystemBackups");
             return {
               result: saved.result,
-              events: [appended],
+              events: saved.changed.includes("nodeName")
+                ? [appended, nodeIdentityChanged(now)]
+                : [appended],
               hotUpdates: [...saved.hotUpdates, ...(reachesOffsite ? [backups.offsite.wake] : [])],
             };
           }),

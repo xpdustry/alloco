@@ -3,7 +3,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import type { Component, Query } from "effect/ui";
 
-import type { ListOrganisations, ListProjects, ListUnits } from "../../api/queries.ts";
+import type { ListProjects, ListUnits } from "../../api/queries.ts";
 import { retainedQueryValue } from "../../api/retainedQueryValue.ts";
 import type { GetMe } from "../../api/session.ts";
 import { type CheckAccess } from "../../api/sharedQueries.ts";
@@ -50,15 +50,14 @@ export const GrantDirectory = Schema.Struct({
 });
 export type GrantDirectory = typeof GrantDirectory.Type;
 
-type Orgs = Query.Result<typeof ListOrganisations>;
+type Me = Query.Result<typeof GetMe>;
 type Projects = Component.KeyedResults<typeof ListProjects>;
 type Units = Component.KeyedResults<typeof ListUnits>;
 type Roles = Component.KeyedResults<typeof ListRoles>;
 
-const orgsOf = (orgs: Orgs) => retainedQueryValue(orgs)?.organisations ?? [];
+const orgsOf = (me: Me) => retainedQueryValue(me)?.organisations ?? [];
 
-export const projectArgsOf = (orgs: Orgs) =>
-  orgsOf(orgs).map(({ id }) => ({ params: { orgId: id } }));
+export const projectArgsOf = (me: Me) => orgsOf(me).map(({ id }) => ({ params: { orgId: id } }));
 
 export const unitArgsOf = (projects: Projects) =>
   projects.flatMap(({ result }) =>
@@ -70,22 +69,18 @@ const roleListCheck = (home: AccessHome): Access.Check => ({
   targets: home === NODE_HOME ? { scope: NODE_HOME } : { org: home },
 });
 
-const homesOf = (me: Query.Result<typeof GetMe>, orgs: Orgs): ReadonlyArray<AccessHome> => [
+const homesOf = (me: Me): ReadonlyArray<AccessHome> => [
   ...((retainedQueryValue(me)?.node.length ?? 0) > 0 ? [NODE_HOME] : []),
-  ...orgsOf(orgs).map(({ id }) => id),
+  ...orgsOf(me).map(({ id }) => id),
 ];
 
-export const roleCheckArgsOf = (me: Query.Result<typeof GetMe>, orgs: Orgs) => {
-  const checks = homesOf(me, orgs).map(roleListCheck);
+export const roleCheckArgsOf = (me: Me) => {
+  const checks = homesOf(me).map(roleListCheck);
   return checks.length === 0 ? undefined : { checks };
 };
 
-export const roleArgsOf = (
-  me: Query.Result<typeof GetMe>,
-  orgs: Orgs,
-  answers: Query.Result<typeof CheckAccess>,
-) =>
-  homesOf(me, orgs)
+export const roleArgsOf = (me: Me, answers: Query.Result<typeof CheckAccess>) =>
+  homesOf(me)
     .filter((home) => gateOf(answers, roleListCheck(home)).allowed)
     .map((home) => ({ home }));
 
@@ -93,17 +88,16 @@ const pending = (result: AsyncResult.AsyncResult<unknown, unknown>) =>
   AsyncResult.isInitial(result);
 
 export const grantDirectoryOf = (reads: {
-  readonly me: Query.Result<typeof GetMe>;
-  readonly orgs: Orgs;
+  readonly me: Me;
   readonly projects: Projects;
   readonly units: Units;
   readonly roleGates: AccessAnswers;
   readonly roles: Roles;
 }): GrantDirectory => {
-  const { me, orgs, projects, units, roleGates, roles } = reads;
-  const homes = homesOf(me, orgs);
+  const { me, projects, units, roleGates, roles } = reads;
+  const homes = homesOf(me);
   const lists: ReadonlyArray<AsyncResult.AsyncResult<unknown, unknown>> = [
-    orgs,
+    me,
     ...[...projects, ...units].map(({ result }) => result),
   ];
   const failed = lists.find((result) => {
@@ -114,7 +108,7 @@ export const grantDirectoryOf = (reads: {
     !pending(result) && !result.waiting;
   return {
     places: placesOf(
-      orgsOf(orgs),
+      orgsOf(me),
       (org) =>
         projects.flatMap(({ args, result }) =>
           args.params.orgId === org ? (retainedQueryValue(result)?.projects ?? []) : [],

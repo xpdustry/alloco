@@ -128,7 +128,8 @@ const showTrouble = async (page: Page) => {
       for (const unit of units) unit.observedState = "halted";
     },
   );
-  await patchJson<Schemas["AlertList"]>(page, "**/v1/alerts?*", (json) => {
+  await patchJson<Schemas["Notifications"]>(page, "**/v1/notifications?*", (json) => {
+    json.unseen = 2;
     json.alerts = ["1", "2"].map((n) => ({
       id: `alr_01m83gn9e8ef7bz15dxksj99s${n}`,
       kind: "backup_failed",

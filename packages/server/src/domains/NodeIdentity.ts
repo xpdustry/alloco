@@ -1,4 +1,4 @@
-import type { Catalog } from "@alloco/contract";
+import { type Catalog, VERSION } from "@alloco/contract";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -10,7 +10,10 @@ interface Shape {
   /** The node's public addresses, as configured: what provisioned DNS records point at. */
   readonly addresses: ReadonlyArray<string>;
   /** Readable by any authenticated session or token so callers can reach published ports. */
-  readonly read: (principal: Principal) => Effect.Effect<Seen<Catalog.NodeIdentity>, ReadFailure>;
+  readonly read: (
+    principal: Principal,
+    offer: Effect.Effect<string | null>,
+  ) => Effect.Effect<Seen<Catalog.NodeIdentity>, ReadFailure>;
 }
 
 export class NodeIdentity extends Context.Service<NodeIdentity, Shape>()(
@@ -28,12 +31,22 @@ const make = Effect.fn("NodeIdentity.make")(function* (options: Options) {
   const name = typeof options.name === "string" ? Effect.succeed(options.name) : options.name;
   return NodeIdentity.of({
     addresses: options.addresses,
-    read: (principal) =>
-      authorizer.read(principal, () =>
-        Effect.map(name, (named): Catalog.NodeIdentity => ({
-          name: named,
-          addresses: options.addresses,
-        })),
+    read: (principal, offer) =>
+      authorizer.read(principal, (viewer) =>
+        Effect.gen(function* () {
+          const version = yield* offer;
+          const availableVersion =
+            version !== null &&
+            (yield* viewer.decide({ action: "system.update", targets: {} })).status === "allow"
+              ? version
+              : null;
+          return {
+            name: yield* name,
+            addresses: options.addresses,
+            version: VERSION,
+            availableVersion,
+          };
+        }),
       ),
   });
 });

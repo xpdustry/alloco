@@ -6,8 +6,9 @@ import { ToastProvider } from "effect/ui/kit";
 
 import { ALLOWED, bothOf, gateOf } from "../account/shared/accessGates.ts";
 import { FormDialog } from "../account/shared/FormDialog.ts";
-import { ListOrganisations, ListProjects, ListUnits } from "../api/queries.ts";
+import { ListProjects, ListUnits } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { FormField } from "../ui/FormField.ts";
@@ -92,7 +93,7 @@ export const ShareServerDialog = Html.component({
   events: Events,
   queries: {
     organisations: {
-      query: ListOrganisations,
+      query: GetMe,
       args: ({ model }) => (model.asked ? {} : undefined),
     },
     projects: {

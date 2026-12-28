@@ -1,19 +1,18 @@
-import type { Access, Catalog, Runtime } from "@alloco/contract";
+import type { Catalog, Runtime, SessionEndpoints } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 
-import { GetFleet, ListOrganisations } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 
 type Read<A> = AsyncResult.AsyncResult<A, unknown>;
-type OrganisationsRead = Read<{ readonly organisations: ReadonlyArray<Access.Organisation> }>;
+type SessionRead = Read<typeof SessionEndpoints.MeSnapshot.Type>;
 export const placeQueries = {
   me: { query: GetMe, args: () => ({}) },
-  orgs: { query: ListOrganisations, args: () => ({}) },
   fleets: {
     queryMany: GetFleet,
-    args: ({ queries }: { readonly queries: { readonly orgs: OrganisationsRead } }) =>
-      retainedQueryValue(queries.orgs)?.organisations.map(({ id }) => ({
+    args: ({ queries }: { readonly queries: { readonly me: SessionRead } }) =>
+      retainedQueryValue(queries.me)?.organisations.map(({ id }) => ({
         params: { orgId: id },
       })) ?? [],
   },
@@ -35,11 +34,10 @@ export interface Places {
 }
 
 export const placesOf = (reads: {
-  readonly me: Read<Pick<typeof Access.Me.Type, "node">>;
-  readonly orgs: OrganisationsRead;
+  readonly me: SessionRead;
   readonly fleets: ReadonlyArray<{ readonly result: Read<Catalog.Fleet> }>;
 }): Places => {
-  const orgs = (retainedQueryValue(reads.orgs)?.organisations ?? []).map(
+  const orgs = (retainedQueryValue(reads.me)?.organisations ?? []).map(
     ({ id, name }): KnownPlace => ({
       place: `org:${id}`,
       kind: "Organisation",
@@ -70,7 +68,7 @@ export const placesOf = (reads: {
   ]);
   return {
     node: (retainedQueryValue(reads.me)?.node.length ?? 0) > 0,
-    organisationsAnswered: !AsyncResult.isInitial(reads.orgs),
+    organisationsAnswered: !AsyncResult.isInitial(reads.me),
     known: [...orgs, ...known],
   };
 };

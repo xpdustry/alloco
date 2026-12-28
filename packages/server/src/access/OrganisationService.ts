@@ -25,6 +25,7 @@ import {
   type ReadFailure,
   type RunFailure,
   type Seen,
+  type Viewer,
   rightsChanged,
 } from "./Authorizer.ts";
 import { actorKey, type Principal } from "./PrincipalLoader.ts";
@@ -269,6 +270,9 @@ const fetch = Effect.fn("Organisations.fetch")(function* (ids: "all" | ReadonlyA
     createdAt: DateTime.makeUnsafe(row.created_at),
   }));
 });
+
+export const visibleOrganisations = ({ organisationsSeen }: Viewer) =>
+  fetch(organisationsSeen === "all" ? "all" : Arr.fromIterable(organisationsSeen));
 
 const fetchOne = (org: Ids.OrgId) =>
   Effect.flatMap(
@@ -724,12 +728,7 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const list: Shape["list"] = (principal) =>
-    authorizer.read(principal, (viewer) =>
-      fetch(
-        viewer.organisationsSeen === "all" ? "all" : Arr.fromIterable(viewer.organisationsSeen),
-      ),
-    );
+  const list: Shape["list"] = (principal) => authorizer.read(principal, visibleOrganisations);
 
   const get: Shape["get"] = (principal, org) =>
     authorizer.read(principal, (viewer) =>

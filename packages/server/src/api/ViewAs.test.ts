@@ -1,5 +1,5 @@
 /** A session that sees the node as someone else: who may, what it shows, and how it ends. */
-import { Access, Catalog, History, System } from "@alloco/contract";
+import { Access, Catalog, History, SessionEndpoints, System } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
@@ -29,7 +29,8 @@ import {
 
 const Refused = Schema.Struct({ detail: Schema.String });
 
-const meOf = (send: Send, cookie: string) => send.get("/v1/me", cookie).pipe(bodyAs(Access.Me));
+const meOf = (send: Send, cookie: string) =>
+  send.get("/v1/me", cookie).pipe(bodyAs(SessionEndpoints.MeSnapshot));
 
 /** Who a session sees the node as, and whose it is. */
 const eyesOf = (send: Send, cookie: string) =>
@@ -81,6 +82,7 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       const me = yield* meOf(send, cookie);
       assert.strictEqual(me.person.username, "bob");
       assert.deepStrictEqual(me.node, []);
+      assert.deepStrictEqual(me.organisations, (yield* meOf(send, bob)).organisations);
       assert.deepStrictEqual(yield* orgsOf(send, cookie), yield* orgsOf(send, bob));
       assert.isBelow((yield* orgsOf(send, cookie)).length, mine.length);
       yield* answersProblem(send.get("/v1/people", cookie), 403);

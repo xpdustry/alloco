@@ -4,9 +4,9 @@ import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ListOrganisations } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
 import { checking, gatesOf } from "../operations/accessChecks.ts";
 import { CheckField } from "../operations/CheckField.ts";
@@ -486,7 +486,7 @@ export const AuditHistoryScreen = Html.component({
   model: Schema.Struct({}),
   message: UiSchema.TaggedEnum({}),
   reads: { viewport: Viewport },
-  queries: { organisations: { query: ListOrganisations, args: () => ({}) } },
+  queries: { organisations: { query: GetMe, args: () => ({}) } },
 }).make({
   init: () => ({}),
   update: {},

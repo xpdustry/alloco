@@ -1,7 +1,7 @@
 import * as Layer from "effect/Layer";
 
 import { UpdatePin } from "../account/accountCommands.ts";
-import { AccountOrgNodeClient, ListPins } from "../account/shared/accountOrgNodeApi.ts";
+import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
 import { ServerClient } from "../api/ServerApi.ts";
 import { GetVolumeUsage, ListVolumes } from "../api/sharedQueries.ts";
 import { AskToLeave, LookAt } from "../navigation/Navigation.ts";
@@ -46,9 +46,7 @@ const Reads = Layer.mergeAll(
   Layer.mergeAll(ListUnitVariables.layerLive, ListProjectVariables.layerLive).pipe(
     Layer.provide(UnitSectionsClient.layer),
   ),
-  Layer.mergeAll(ListPins.layerLive, UpdatePin.layerLasting).pipe(
-    Layer.provide(AccountOrgNodeClient.layer),
-  ),
+  UpdatePin.layerLasting.pipe(Layer.provide(AccountOrgNodeClient.layer)),
 );
 
 const Changes = Layer.mergeAll(

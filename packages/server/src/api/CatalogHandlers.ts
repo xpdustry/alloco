@@ -18,6 +18,7 @@ import * as RecipeDrafts from "#recipes/RecipeDrafts.ts";
 import { checked, Recipes } from "#recipes/RecipeService.ts";
 import { gatewayOverlay } from "#system/GatewayChecks.ts";
 import { NodeHealth, printable } from "#system/NodeHealth.ts";
+import { SelfUpdate } from "#system/SelfUpdate.ts";
 import { UnitChanges } from "#units/UnitChanges.ts";
 import * as Readiness from "#units/UnitReadinessTracker.ts";
 import { checkProjectEdits, checkRecipeEdits, generatedLength } from "#units/UnitSpecs.ts";
@@ -53,6 +54,7 @@ export const layer = HttpApiBuilder.group(
     }).pipe(Effect.provideContext(readiness));
     const liveIds = new Set(["readiness", "gateway-overlay"]);
     const node = yield* NodeIdentity;
+    const updates = yield* SelfUpdate;
     const authorizer = yield* Authorizer;
     const changes = yield* UnitChanges;
     const engine = yield* EngineGate.make;
@@ -223,7 +225,7 @@ export const layer = HttpApiBuilder.group(
           authorizer.read(principal, (viewer) => parentOf(viewer, params.resourceId)),
         ).pipe(Effect.map(({ value }) => value)),
       )
-      .handle("getNode", () => snapshot("node", node.read))
+      .handle("getNode", () => snapshot("node", node.read, updates.availableVersion))
       .handle("getNodeHealth", () =>
         call(health.read).pipe(
           Effect.zipWith(live, ({ cursor, value }, fresh) => ({

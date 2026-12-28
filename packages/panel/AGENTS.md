@@ -39,7 +39,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 
 ## Easy to get wrong
 
-- **Reads:** Fleet uses a plain Effect UI query. `LiveEvents` invalidates its tag when the stream opens or the fleet changes. For other live reads, give each query a `layerLive` made with `tracked`. It reads again when an event arrives, so never poll or invalidate by hand. `cursor` returns `null` when the snapshot has none.
+- **Reads:** Fleet uses a plain Effect UI query. `LiveEvents` invalidates its tag when the stream reconnects or the fleet changes. For other live reads, give each query a `layerLive` made with `tracked`. It reads again when an event arrives, so never poll or invalidate by hand. `cursor` returns `null` when the snapshot has none.
 - **Failed reads:** failed or loading is not empty. Keep the last value with `retainedQueryValue`, and show failures with `ProblemBanner`.
 - **Going places:** the shell keeps the last screen for up to 500 ms, until the next one can show its heading. List what a heading reads in `src/shell/arrivals.ts`, and provide those reads in `src/shell/Shell.ts`, not in the screen.
 - **Phone or desktop:** `public/boot.js` picks the shell. Use `phone:` and `desk:` for the frame, never `md:`. Use `sm:`, `lg:` and container queries for how dense the content is. Keep one component tree, so a draft survives a rotation.

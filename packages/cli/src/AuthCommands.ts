@@ -1,4 +1,11 @@
-import { Access, Ids, MissingRights, Refusals, SESSION_COOKIE } from "@alloco/contract";
+import {
+  Access,
+  Ids,
+  MissingRights,
+  Refusals,
+  SESSION_COOKIE,
+  SessionEndpoints,
+} from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
 import * as Config from "effect/Config";
@@ -30,7 +37,7 @@ const viaOf = (me: typeof Access.Me.Type) => {
   return me.followsOwner ? `token ${me.tokenId} (same as your account)` : `token ${me.tokenId}`;
 };
 
-const showMe = Render.answer(Access.Me, (me) => [
+const showMe = Render.answer(SessionEndpoints.MeSnapshot, (me) => [
   ...Render.fields([
     ["person", `${me.person.username} (${me.person.id})`],
     ["node", nodePermissions(me.node)],

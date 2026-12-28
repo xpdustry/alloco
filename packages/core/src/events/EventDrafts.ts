@@ -16,6 +16,9 @@ export const resourceChanged = (event: {
   data: { kind: event.kind },
 });
 
+export const nodeIdentityChanged = (now: number) =>
+  resourceChanged({ scope: "node", resourceId: null, revision: null, kind: "node_identity", now });
+
 export const resourceDeleted = (event: {
   readonly scope: Events.EventScope;
   readonly resourceId: Ids.AnyId;

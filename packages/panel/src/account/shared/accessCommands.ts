@@ -5,7 +5,6 @@ import * as Schema from "effect/Schema";
 import { Command, UiHttpApi } from "effect/ui";
 
 import { lasting } from "../../api/Mutations.ts";
-import { ListOrganisations } from "../../api/queries.ts";
 import { GetMe } from "../../api/session.ts";
 import { CheckAccess, ListMemberships } from "../../api/sharedQueries.ts";
 import { Problem, problemOf } from "../../ui/problem.ts";
@@ -21,7 +20,7 @@ import {
 
 const RIGHTS = [ListMemberships, ListRoles, CheckAccess, GetMe] as const;
 
-const MEMBERSHIPS = [...RIGHTS, ListPeople, ListOrganisations] as const;
+const MEMBERSHIPS = [...RIGHTS, ListPeople] as const;
 
 export class GrantMembership extends UiHttpApi.CommandService<GrantMembership>()(
   "panel/GrantMembership",

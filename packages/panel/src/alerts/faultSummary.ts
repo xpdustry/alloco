@@ -1,4 +1,4 @@
-import type { Alerts, Runtime } from "@alloco/contract";
+import type { Alerts } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 
 import { humanize } from "../operations/operationWording.ts";
@@ -54,7 +54,7 @@ export interface Fault {
   readonly at: DateTime.Utc;
   readonly severity: Alerts.AlertSeverity;
   readonly alert: Alert | null;
-  readonly operation: Runtime.Operation | null;
+  readonly operation: Alerts.NotificationOperation | null;
 }
 
 const after = (prefix: string, value: string) =>
@@ -144,7 +144,7 @@ export const alertFault = (alert: Alert, places: Places): Fault => ({
   operation: null,
 });
 
-export const operationFault = (operation: Runtime.Operation, places: Places): Fault => {
+export const operationFault = (operation: Alerts.NotificationOperation, places: Places): Fault => {
   const unit = after("unit:", operation.scope);
   const server = unit === null ? null : placeById(places, unit);
   const kind = humanize(operation.kind);
@@ -170,16 +170,17 @@ export const grouped = (faults: ReadonlyArray<Fault>) =>
     return rows.length === 0 ? [] : [{ group, rows }];
   });
 
-const isUnseen = ({ alert }: Fault) => alert === null || alert.acknowledgedAt === null;
-
-const isUrgent = (fault: Fault) => fault.severity === "critical" && isUnseen(fault);
-
-/** `urgentKey` changes for every new critical notification, so an animation keyed by it plays again. */
-export const faultSummaryOf = (faults: ReadonlyArray<Fault>) => ({
-  unseen: faults.filter(isUnseen).length,
-  urgentKey: faults
-    .filter(isUrgent)
-    .map(({ key }) => key)
+/** A new unacknowledged critical notification replays the bell animation. */
+export const urgentKeyOf = ({
+  alerts,
+  operations,
+}: Pick<Alerts.Notifications, "alerts" | "operations">) =>
+  [
+    ...alerts.filter(
+      ({ severity, acknowledgedAt }) => severity === "critical" && acknowledgedAt === null,
+    ),
+    ...operations,
+  ]
+    .map(({ id }) => id)
     .toSorted()
-    .join(","),
-});
+    .join(",");

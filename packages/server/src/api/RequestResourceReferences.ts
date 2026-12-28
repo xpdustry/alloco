@@ -88,6 +88,7 @@ export const REQUEST_ID_POLICIES = {
     "query.person": "filter",
     "query.before": "cursor",
   },
+  "alerts.getNotifications": { "query.orgId": "filter" },
   "alerts.listAlerts": { "query.scope": "filter", "query.before": "cursor" },
   "gateway.claimDomain": {
     "body.portId": DOMAIN,
