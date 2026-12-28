@@ -24,8 +24,14 @@ const LANGUAGES: ReadonlyArray<CodeLanguage> = [
     ),
   },
   {
+    name: "Caddyfile",
+    extensions: ["caddyfile"],
+    filename: /^Caddyfile(?:\..+)?$/iu,
+    load: legacy(() => import("./caddyfile.ts").then(({ caddyfile }) => caddyfile)),
+  },
+  {
     name: "Nginx",
-    filename: /^Caddyfile(?:\..+)?$|nginx.*\.conf$/iu,
+    filename: /nginx.*\.conf$/iu,
     load: legacy(() => import("@codemirror/legacy-modes/mode/nginx").then(({ nginx }) => nginx)),
   },
   {
