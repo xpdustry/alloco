@@ -1,15 +1,13 @@
 /** `alloco overview`: what alloco_overview answers, so finding an ID takes one command, not three. */
 import { OverviewQuery } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import { Command } from "effect/cli";
 
-import * as Calls from "./ApiCalls.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 
 type Overview = typeof OverviewQuery.Overview.Type;
 type Unit = Overview["organisations"][number]["projects"][number]["units"][number];
 
-/** Where a server is, and where it was asked to be when that differs, with why. */
 const stateOf = (unit: Unit) => {
   const state = Render.orDash(unit.observedState);
   const wanted =
@@ -22,12 +20,11 @@ const operationsLine = (label: string, operations: Overview["running"]) =>
     ? []
     : [
         `${label}: ${Arr.join(
-          Arr.map(operations, (operation) => `${operation.id} (${operation.kind})`),
+          Arr.map(operations, (op) => `${op.id} (${op.kind})`),
           ", ",
         )}`,
       ];
 
-/** One line per organisation, project and server, indented under each other: grep a name, read its ID. */
 const showOverview = Render.answer(OverviewQuery.Overview, (overview) => [
   ...Arr.flatMap(overview.organisations, (org) => [
     `${org.id}  ${org.name}${org.recipePolicy.recipesOnly ? "  (recipes only)" : ""}`,
@@ -53,10 +50,10 @@ const showOverview = Render.answer(OverviewQuery.Overview, (overview) => [
       ]),
 ]);
 
-export const overview = Command.make("overview", {}, () =>
-  Calls.read((api) => OverviewQuery.overview(api), showOverview),
-).pipe(
-  Command.withDescription(
-    "List every organisation, project and server you can see with their IDs and states, then operations that run or need attention and open alerts",
-  ),
+export const overview = Res.readCmd(
+  "overview",
+  "List every organisation, project and server you can see with their IDs and states, then operations that run or need attention and open alerts",
+  {},
+  (api) => OverviewQuery.overview(api),
+  showOverview,
 );

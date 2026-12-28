@@ -12,70 +12,99 @@ import * as Transfers from "./ArchiveTransferClient.ts";
 import * as Args from "./CliArgs.ts";
 import { EXIT, stop, usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 import * as Parents from "./ResourceParentClient.ts";
 
 const sizeText = (bytes: number | null) => (bytes === null ? "-" : Bytes.format(bytes));
-
 const noteOf = ({ saveUnconfirmed }: Backups.Backup) =>
   saveUnconfirmed ? "The server did not confirm that it saved" : "-";
-
-const showBackups = Render.answer(Backups.BackupList, (list) =>
-  Render.table(
-    ["BACKUP", "KIND", "STATE", "VOLUME", "SIZE", "MANAGED FILES", "CREATED", "EXPIRES", "NOTE"],
-    Arr.map(list.backups, (backup) => [
-      backup.id,
-      backup.kind,
-      backup.state,
-      backup.volume.name,
-      sizeText(backup.sizeBytes),
-      backup.includesManagedFiles ? "included" : "-",
-      Render.when(backup.createdAt),
-      Render.when(backup.expiresAt),
-      noteOf(backup),
-    ]),
-  ),
-);
 
 const destinationText = (destination: Backups.BackupDestination) =>
   destination.kind === "local"
     ? "local"
     : `s3://${destination.bucket}/${destination.prefix} (${destination.region}, ${destination.integrationId})`;
 
-const showBackup = Render.answer(Backups.BackupSnapshot, ({ backup }) =>
-  Render.fields([
-    ["id", backup.id],
-    ["project", backup.projectId],
-    ["volume", `${backup.volume.name} (${backup.volume.id})`],
-    ["kind", backup.kind],
-    ["state", backup.state],
-    ["policy", Render.orDash(backup.policyId)],
-    ["destination", destinationText(backup.destination)],
-    ["size", sizeText(backup.sizeBytes)],
-    ["format", Render.orDash(backup.format)],
-    ["sha-256", Render.orDash(backup.sha256)],
-    ["managed files", backup.includesManagedFiles ? "included" : "excluded"],
-    ["created", Render.when(backup.createdAt)],
-    ["finished", Render.when(backup.finishedAt)],
-    ["expires", Render.when(backup.expiresAt)],
-    ["note", noteOf(backup)],
-  ]),
-);
+const backups = Render.presenter({
+  item: Backups.Backup,
+  list: Backups.BackupList,
+  snapshot: { schema: Backups.BackupSnapshot, get: (s) => s.backup },
+  items: (l) => l.backups,
+  headers: [
+    "BACKUP",
+    "KIND",
+    "STATE",
+    "VOLUME",
+    "SIZE",
+    "MANAGED FILES",
+    "CREATED",
+    "EXPIRES",
+    "NOTE",
+  ],
+  row: (b) => [
+    b.id,
+    b.kind,
+    b.state,
+    b.volume.name,
+    sizeText(b.sizeBytes),
+    b.includesManagedFiles ? "included" : "-",
+    Render.when(b.createdAt),
+    Render.when(b.expiresAt),
+    noteOf(b),
+  ],
+  fields: (b) => [
+    ["id", b.id],
+    ["project", b.projectId],
+    ["volume", `${b.volume.name} (${b.volume.id})`],
+    ["kind", b.kind],
+    ["state", b.state],
+    ["policy", Render.orDash(b.policyId)],
+    ["destination", destinationText(b.destination)],
+    ["size", sizeText(b.sizeBytes)],
+    ["format", Render.orDash(b.format)],
+    ["sha-256", Render.orDash(b.sha256)],
+    ["managed files", b.includesManagedFiles ? "included" : "excluded"],
+    ["created", Render.when(b.createdAt)],
+    ["finished", Render.when(b.finishedAt)],
+    ["expires", Render.when(b.expiresAt)],
+    ["note", noteOf(b)],
+  ],
+});
 
 const backupId = Args.argument("backup", Ids.BackupId, "Backup ID (bak_...)");
-
-const backupList = Command.make("list", { project: Args.projectFlag }, ({ project }) =>
-  Calls.read((api) => api.backups.listBackups({ params: { projectId: project } }), showBackups),
-).pipe(Command.withDescription("List volume backups in a project"));
-
-const backupGet = Command.make("get", { backup: backupId }, ({ backup }) =>
-  Calls.read((api) => api.backups.getBackup({ params: { backupId: backup } }), showBackup),
-).pipe(Command.withDescription("Show a backup's state, size, checksum, and destination"));
 
 const showBackedUp = Calls.outcome(Backups.BackupAccepted, ({ operationId, backupId }, ended) => [
   ended === null
     ? `backing up as ${backupId}; ${Calls.startedLine(operationId)}`
     : `backed up as ${backupId} (${operationId})`,
 ]);
+
+const showRestored = (backup: Ids.BackupId) =>
+  Calls.outcome(Backups.OperationAccepted, ({ operationId }, ended) => [
+    ended === null
+      ? `restoring ${backup}; ${Calls.startedLine(operationId)}`
+      : `restored ${backup} (${operationId})`,
+  ]);
+
+const decodeDownload = HttpApiClient.decodeResponse(Api, {
+  group: "backups",
+  endpoint: "downloadBackup",
+});
+
+const backupList = Res.readCmd(
+  "list",
+  "List volume backups in a project",
+  { project: Args.projectFlag },
+  (api, { project }) => api.backups.listBackups({ params: { projectId: project } }),
+  backups.list,
+);
+
+const backupGet = Res.readCmd(
+  "get",
+  "Show a backup's state, size, checksum, and destination",
+  { backup: backupId },
+  (api, { backup }) => api.backups.getBackup({ params: { backupId: backup } }),
+  backups.snapshot,
+);
 
 const backupCreate = Command.make("create", { volume: Args.volume }, ({ volume }) =>
   Calls.sendFollowed((api) =>
@@ -87,31 +116,26 @@ const backupCreate = Command.make("create", { volume: Args.volume }, ({ volume }
   ),
 );
 
-const showRestored = (backup: Ids.BackupId) =>
-  Calls.outcome(Backups.OperationAccepted, ({ operationId }, ended) => [
-    ended === null
-      ? `restoring ${backup}; ${Calls.startedLine(operationId)}`
-      : `restored ${backup} (${operationId})`,
-  ]);
-
-const backupDelete = Command.make("delete", { backup: backupId }, ({ backup }) =>
-  Calls.send((api) => api.backups.deleteBackup({ params: { backupId: backup } })).pipe(
-    Effect.andThen(Render.done(`deleted ${backup}`, { backupId: backup })),
-  ),
-).pipe(Command.withDescription("Delete a volume backup"));
+const backupDelete = Res.deleteCmd(
+  "delete",
+  "Delete a volume backup",
+  { backup: backupId },
+  (api, { backup }) => api.backups.deleteBackup({ params: { backupId: backup } }),
+  ({ backup }) => [`deleted ${backup}`, { backupId: backup }],
+);
 
 const backupRestore = Command.make(
   "restore",
   {
     backup: backupId,
-    into: Args.flag(
+    into: Args.optFlag(
       "into",
       Ids.VolumeId,
       "Volume (vol_...) of the backup's project to restore into (default: the backed-up volume)",
-    ).pipe(Flag.optional),
-    keepStopped: Flag.Boolean("keep-stopped").pipe(
-      Flag.withDescription("Leave the servers mounting the volume stopped afterwards"),
-      Flag.withDefault(false),
+    ),
+    keepStopped: Args.boolFlag(
+      "keep-stopped",
+      "Leave the servers mounting the volume stopped afterwards",
     ),
   },
   ({ backup, into, keepStopped }) =>
@@ -127,25 +151,6 @@ const backupRestore = Command.make(
   ),
 );
 
-const decodeDownload = HttpApiClient.decodeResponse(Api, {
-  group: "backups",
-  endpoint: "downloadBackup",
-});
-
-/** Streams the archive to `out` (`-` for stdout) chunk by chunk, never holding all of it. */
-const download = Effect.fn("Backups.download")(function* (backup: Ids.BackupId, out: string) {
-  const api = yield* Client.connect;
-  const response = yield* Calls.call(
-    api.backups.downloadBackup({ params: { backupId: backup }, responseMode: "response-only" }),
-  );
-  yield* Transfers.save(response, out, {
-    decode: decodeDownload,
-    what: backup,
-    shown: "downloading",
-    details: { backupId: backup, path: out },
-  });
-});
-
 const backupDownload = Command.make(
   "download",
   {
@@ -157,7 +162,19 @@ const backupDownload = Command.make(
       ),
     ),
   },
-  ({ backup, out }) => download(backup, out),
+  ({ backup, out }) =>
+    Effect.gen(function* () {
+      const api = yield* Client.connect;
+      const response = yield* Calls.call(
+        api.backups.downloadBackup({ params: { backupId: backup }, responseMode: "response-only" }),
+      );
+      yield* Transfers.save(response, out, {
+        decode: decodeDownload,
+        what: backup,
+        shown: "downloading",
+        details: { backupId: backup, path: out },
+      });
+    }),
 ).pipe(
   Command.withDescription(
     "Download a finished backup's archive. S3 backups were verified by size and ETag when uploaded, not read back. One that includes managed files requires secrets.manage on the project",
@@ -170,21 +187,13 @@ const tierText = (tiers: Backups.BackupTiers) =>
     ", ",
   ) || "-";
 
-const policyRow = (policy: Backups.BackupPolicy) => [
-  policy.id,
-  policy.name,
-  tierText(policy.tiers),
-  destinationText(policy.destination),
-];
-
-const POLICY_HEADERS = ["POLICY", "NAME", "KEEPS", "DESTINATION"];
-
-const showPolicies = Render.answer(Backups.BackupPolicyList, (list) =>
-  Render.table(POLICY_HEADERS, Arr.map(list.policies, policyRow)),
-);
-const showPolicy = Render.answer(Backups.BackupPolicy, (policy) =>
-  Render.table(POLICY_HEADERS, [policyRow(policy)]),
-);
+const policies = Render.presenter({
+  item: Backups.BackupPolicy,
+  list: Backups.BackupPolicyList,
+  items: (l) => l.policies,
+  headers: ["POLICY", "NAME", "KEEPS", "DESTINATION"],
+  row: (p) => [p.id, p.name, tierText(p.tiers), destinationText(p.destination)],
+});
 
 const policyId = Args.argument("policy", Ids.BackupPolicyId, "Backup policy ID (bpl_...)");
 
@@ -199,27 +208,15 @@ const tiers = Args.pairs(
 const S3 = Backups.BackupDestination.members[1];
 
 const destinationFlags = {
-  local: Flag.Boolean("local").pipe(
-    Flag.withDescription("Keep backups in the node's own backup directory"),
-    Flag.withDefault(false),
-  ),
-  s3: Args.flag(
-    "s3",
-    Ids.IntegrationId,
-    "Keep backups in a bucket through this S3 integration",
-  ).pipe(Flag.optional),
-  bucket: Args.flag("bucket", S3.fields.bucket, "S3 bucket name").pipe(Flag.optional),
-  region: Args.flag("region", S3.fields.region, "S3 region").pipe(Flag.optional),
-  prefix: Args.flag(
-    "prefix",
-    S3.fields.prefix,
-    "Key prefix inside the bucket (default: none)",
-  ).pipe(Flag.optional),
+  local: Args.boolFlag("local", "Keep backups in the node's own backup directory"),
+  s3: Args.optFlag("s3", Ids.IntegrationId, "Keep backups in a bucket through this S3 integration"),
+  bucket: Args.optFlag("bucket", S3.fields.bucket, "S3 bucket name"),
+  region: Args.optFlag("region", S3.fields.region, "S3 region"),
+  prefix: Args.optFlag("prefix", S3.fields.prefix, "Key prefix inside the bucket (default: none)"),
 };
 
 type DestinationFlags = Command.Command.Config.Infer<typeof destinationFlags>;
 
-/** The destination the flags name, if any. */
 const destinationOf = Effect.fn("Backups.destinationOf")(function* (given: DestinationFlags) {
   const detailed =
     Option.isSome(given.bucket) || Option.isSome(given.region) || Option.isSome(given.prefix);
@@ -244,69 +241,6 @@ const destinationOf = Effect.fn("Backups.destinationOf")(function* (given: Desti
   });
 });
 
-const policyList = Command.make("list", { org: Args.orgFlag }, ({ org }) =>
-  Calls.read((api) => api.backups.listBackupPolicies({ params: { orgId: org } }), showPolicies),
-).pipe(Command.withDescription("List backup policies in an organisation"));
-
-const policyCreate = Command.make(
-  "create",
-  {
-    org: Args.orgFlag,
-    name: Args.name("Policy name"),
-    tiers,
-    ...destinationFlags,
-  },
-  ({ org, name, tiers: kept, ...destination }) =>
-    Effect.gen(function* () {
-      const where = yield* destinationOf(destination);
-      const created = yield* Calls.send((api) =>
-        api.backups.createBackupPolicy({
-          params: { orgId: org },
-          payload: {
-            name,
-            tiers: Option.getOrElse(kept, () => ({})),
-            destination: Option.getOrElse(where, () => ({ kind: "local" as const })),
-          },
-        }),
-      );
-      yield* showPolicy(created);
-    }),
-).pipe(Command.withDescription("Create a backup policy (local unless --s3)"));
-
-const policyUpdate = Command.make(
-  "update",
-  {
-    policy: policyId,
-    name: Args.name("New policy name").pipe(Flag.optional),
-    tiers,
-    ...destinationFlags,
-    revision: Args.revision,
-  },
-  ({ policy, name, tiers: kept, revision, ...destination }) =>
-    Effect.gen(function* () {
-      const where = yield* destinationOf(destination);
-      if (Option.isNone(name) && Option.isNone(kept) && Option.isNone(where)) {
-        return yield* usage("pass --name, --keep, --local, or --s3 to change");
-      }
-      const updated = yield* Calls.revise(
-        revision,
-        (api) =>
-          Effect.flatMap(Parents.orgOf(api, policy), (org) => listedRevision(api, org, policy)),
-        (api, based) =>
-          api.backups.updateBackupPolicy({
-            params: { policyId: policy },
-            payload: {
-              ...Args.some("name", name),
-              ...Args.some("tiers", kept),
-              ...Args.some("destination", where),
-              revision: based,
-            },
-          }),
-      );
-      yield* showPolicy(updated);
-    }),
-).pipe(Command.withDescription("Rename a backup policy, or replace its tiers or destination"));
-
 const listedRevision = (api: Client.V1, org: Ids.OrgId, policy: Ids.BackupPolicyId) =>
   api.backups.listBackupPolicies({ params: { orgId: org } }).pipe(
     Effect.flatMap((list) =>
@@ -320,41 +254,94 @@ const listedRevision = (api: Client.V1, org: Ids.OrgId, policy: Ids.BackupPolicy
     ),
   );
 
-const policyDelete = Command.make(
-  "delete",
-  {
-    policy: policyId,
-    replacement: Args.flag(
-      "replacement",
-      Ids.BackupPolicyId,
-      "Policy (bpl_...) the volumes using this one move to (default: none)",
-    ).pipe(Flag.optional),
-  },
-  ({ policy, replacement }) =>
-    Calls.send((api) =>
-      api.backups.deleteBackupPolicy({
-        params: { policyId: policy },
-        query: Args.some("replacement", replacement),
-      }),
-    ).pipe(Effect.andThen(Render.done(`deleted ${policy}`, { policyId: policy }))),
-).pipe(
-  Command.withDescription("Delete a backup policy; its volumes move to --replacement, or to none"),
+const policyCommand = Res.group(
+  "policy",
+  "Manage an organisation's backup policies (org.manage to change them)",
+  [
+    Res.readCmd(
+      "list",
+      "List backup policies in an organisation",
+      { org: Args.orgFlag },
+      (api, { org }) => api.backups.listBackupPolicies({ params: { orgId: org } }),
+      policies.list,
+    ),
+    Command.make(
+      "create",
+      { org: Args.orgFlag, name: Args.name("Policy name"), tiers, ...destinationFlags },
+      ({ org, name, tiers: kept, ...destination }) =>
+        Effect.gen(function* () {
+          const where = yield* destinationOf(destination);
+          const created = yield* Calls.send((api) =>
+            api.backups.createBackupPolicy({
+              params: { orgId: org },
+              payload: {
+                name,
+                tiers: Option.getOrElse(kept, () => ({})),
+                destination: Option.getOrElse(where, () => ({ kind: "local" as const })),
+              },
+            }),
+          );
+          yield* policies.one(created);
+        }),
+    ).pipe(Command.withDescription("Create a backup policy (local unless --s3)")),
+    Command.make(
+      "update",
+      {
+        policy: policyId,
+        name: Args.name("New policy name").pipe(Flag.optional),
+        tiers,
+        ...destinationFlags,
+        revision: Args.revision,
+      },
+      ({ policy, name, tiers: kept, revision, ...destination }) =>
+        Effect.gen(function* () {
+          const where = yield* destinationOf(destination);
+          if (Option.isNone(name) && Option.isNone(kept) && Option.isNone(where)) {
+            return yield* usage("pass --name, --keep, --local, or --s3 to change");
+          }
+          const updated = yield* Calls.revise(
+            revision,
+            (api) =>
+              Effect.flatMap(Parents.orgOf(api, policy), (org) => listedRevision(api, org, policy)),
+            (api, based) =>
+              api.backups.updateBackupPolicy({
+                params: { policyId: policy },
+                payload: {
+                  ...Args.pickSome({ name, tiers: kept, destination: where }),
+                  revision: based,
+                },
+              }),
+          );
+          yield* policies.one(updated);
+        }),
+    ).pipe(Command.withDescription("Rename a backup policy, or replace its tiers or destination")),
+    Res.deleteCmd(
+      "delete",
+      "Delete a backup policy; its volumes move to --replacement, or to none",
+      {
+        policy: policyId,
+        replacement: Args.optFlag(
+          "replacement",
+          Ids.BackupPolicyId,
+          "Policy (bpl_...) the volumes using this one move to (default: none)",
+        ),
+      },
+      (api, { policy, replacement }) =>
+        api.backups.deleteBackupPolicy({
+          params: { policyId: policy },
+          query: Args.some("replacement", replacement),
+        }),
+      ({ policy }) => [`deleted ${policy}`, { policyId: policy }],
+    ),
+  ],
 );
 
-const policyCommand = Command.make("policy").pipe(
-  Command.withDescription("Manage an organisation's backup policies (org.manage to change them)"),
-  Command.withSubcommands([policyList, policyCreate, policyUpdate, policyDelete]),
-);
-
-export const backup = Command.make("backup").pipe(
-  Command.withDescription("Manage volume backups, restores, and backup policies"),
-  Command.withSubcommands([
-    backupList,
-    backupGet,
-    backupCreate,
-    backupRestore,
-    backupDownload,
-    backupDelete,
-    policyCommand,
-  ]),
-);
+export const backup = Res.group("backup", "Manage volume backups, restores, and backup policies", [
+  backupList,
+  backupGet,
+  backupCreate,
+  backupRestore,
+  backupDownload,
+  backupDelete,
+  policyCommand,
+]);

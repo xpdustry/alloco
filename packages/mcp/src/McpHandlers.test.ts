@@ -14,6 +14,22 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as Handlers from "./McpHandlers.ts";
 import {
+  AT,
+  BUILD_SETTINGS,
+  BUILT,
+  IDS,
+  ORIGIN,
+  REPOSITORY,
+  SOURCE,
+  START_SETTINGS,
+  UNLIMITED,
+  PAPER_WAITING,
+  UNIT_WIRE,
+  alertJson,
+  domainJson,
+  nodeSettingsJson,
+} from "./McpTestFixtures.ts";
+import {
   BUILD_PAGE,
   CHECK_BOUNDS,
   MAX_LOG_LINES,
@@ -22,58 +38,25 @@ import {
   tools,
 } from "./McpToolkit.ts";
 
-const ORIGIN = "http://127.0.0.1:4180";
-const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
-const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
-const BUILD = "bld_01m83gn9e8ef7bz15dxksj99sv";
-const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
-const TOKEN = "tok_01m83gn9e8ef7bz15dxksj99sv";
-const REPOSITORY = "https://github.com/acme/app";
-const SOURCE = { repository: REPOSITORY, ref: "main" };
-
-const BUILT = {
-  id: BUILD,
-  projectId: PROJECT,
-  repository: REPOSITORY,
-  ref: "main",
-  context: ".",
-  dockerfile: "Dockerfile",
-  integrationId: null,
-  args: {},
-  commit: "a".repeat(40),
-  imageId: `sha256:${"b".repeat(64)}`,
-  imageBytes: 2048,
-  imageAvailable: true,
-  state: "succeeded",
-  error: null,
-  operationId: OPERATION,
-  actor: "system",
-  createdAt: "2026-11-23T10:00:00.000Z",
-  finishedAt: "2026-11-23T10:05:00.000Z",
-};
-
-const AT = "2026-11-23T10:00:00.000Z";
-const UNLIMITED = { cpuMillis: null, memoryMiB: null, diskMiB: null };
-const BUILD_SETTINGS = {
-  cpuMillis: 2000,
-  memoryBytes: 4_294_967_296,
-  diskBytes: 21_474_836_480,
-  timeoutMinutes: 30,
-  revision: 1,
-};
-const START_SETTINGS = { maxConcurrentStarts: 4, readyTimeoutSeconds: 300, revision: 2 };
-const ALERT = "alr_01m83gn9e8ef7bz15dxksj99sv";
-const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
-const VOLUME = "vol_01m83gn9e8ef7bz15dxksj99sv";
-const PORT = "prt_01m83gn9e8ef7bz15dxksj99sv";
-const DOMAIN = "dom_01m83gn9e8ef7bz15dxksj99sv";
-const INTEGRATION = "int_01m83gn9e8ef7bz15dxksj99sv";
-const BACKUP = "bak_01m83gn9e8ef7bz15dxksj99sv";
-const RUN = "run_01m83gn9e8ef7bz15dxksj99sv";
-const RECIPE = "rcp_01m83gn9e8ef7bz15dxksj99sv";
-const REVISION = "rcv_01m83gn9e8ef7bz15dxksj99sv";
-const MANAGED_FILE = "mfl_01m83gn9e8ef7bz15dxksj99sv";
-const OTHER_MANAGED_FILE = "mfl_01m83gn9e8ef7bz15dxksj99sw";
+const {
+  project: PROJECT,
+  unit: UNIT,
+  build: BUILD,
+  operation: OPERATION,
+  token: TOKEN,
+  alert: ALERT,
+  org: ORG,
+  volume: VOLUME,
+  port: PORT,
+  domain: DOMAIN,
+  integration: INTEGRATION,
+  backup: BACKUP,
+  run: RUN,
+  recipe: RECIPE,
+  revision: REVISION,
+  managedFile: MANAGED_FILE,
+  otherManagedFile: OTHER_MANAGED_FILE,
+} = IDS;
 const FILE_HEADERS = { etag: '"v2"', "x-alloco-file-mode": "0644" };
 
 const recipe = (yaml: string) => ({
@@ -209,42 +192,6 @@ const POWER_CONTROL = {
 const NODE_READ = { kind: "permission", permission: "node.read", scope: "node" } as const;
 const NODE_ORGS = { kind: "permission", permission: "node.orgs", scope: "node" } as const;
 const EXTEND_URL = `${ORIGIN}/account/tokens/${TOKEN}?add=power.control%3A${UNIT}`;
-
-/** A running server whose saved variables wait for a restart. */
-const PAPER_WAITING = {
-  id: UNIT,
-  projectId: PROJECT,
-  name: "paper",
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.80.0.2",
-  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    cause: null,
-    runId: null,
-    startedAt: null,
-    observedAt: null,
-    ready: true,
-    readyAt: null,
-    readyLate: false,
-    readinessProbe: null,
-    deployId: null,
-  },
-  setup: null,
-  startsAfter: [],
-  revision: 4,
-  createdAt: "2026-12-06T12:00:00.000Z",
-  config: {
-    process: null,
-    pinnedRecipeRevisionId: null,
-    mounts: [],
-    pendingRestart: true,
-    pendingRestartReasons: ["variables"],
-    restartNotes: [],
-  },
-};
 
 describe("mcp/Handlers", () => {
   describe("access", () => {
@@ -1608,76 +1555,7 @@ describe("mcp/Handlers", () => {
       Schema.Struct({ domains: Schema.Array(decodeChecks) }),
     );
 
-    const UNIT_WIRE = {
-      id: UNIT,
-      projectId: PROJECT,
-      name: "web",
-      kind: "app",
-      recipeId: null,
-      bridgeIp: "10.80.0.2",
-      limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-      wantedState: "stopped",
-      observedState: null,
-      runtime: {
-        cause: null,
-        runId: null,
-        startedAt: null,
-        observedAt: null,
-        ready: false,
-        readyAt: null,
-        readyLate: false,
-        readinessProbe: null,
-        deployId: null,
-      },
-      setup: null,
-      config: null,
-      startsAfter: [],
-      revision: 4,
-      createdAt: AT,
-    };
-
-    const waiting = (checks: ReadonlyArray<unknown>) => ({
-      id: DOMAIN,
-      unitId: UNIT,
-      portId: PORT,
-      hostname: "play.example.com",
-      kind: "http",
-      acmeState: "waiting_for_dns",
-      dnsIntegrationId: null,
-      originLock: true,
-      provisionDns: false,
-      proxied: false,
-      dns: null,
-      routeRevision: 1,
-      primary: true,
-      redirect: null,
-      routes: [],
-      verification: {
-        name: "_alloco-verify.play.example.com",
-        value: "token-1",
-        verifiedAt: null,
-        method: null,
-        zone: null,
-        by: null,
-        zoneRecord: { name: "_alloco-verify.example.com", value: "zone-1" },
-      },
-      certificate: {
-        state: "pending",
-        reason: null,
-        notAfter: null,
-        issuer: null,
-        checkedAt: null,
-      },
-      dnsWarning: null,
-      lastCheck: {
-        checkedAt: AT,
-        summary: "play.example.com still points at 198.51.100.4.",
-        checks,
-        warnings: [{ code: "origin_lock_unproxied", source: "dns", detail: "Proxy the record." }],
-      },
-      createdAt: AT,
-      updatedAt: AT,
-    });
+    const waiting = (checks: ReadonlyArray<unknown>) => domainJson(checks);
 
     it.effect("retries with the check it ran, and says what an unverified domain waits for", () =>
       Effect.gen(function* () {
@@ -2061,22 +1939,7 @@ describe("mcp/Handlers", () => {
   });
 
   describe("alerts, readiness and start settings", () => {
-    const alert = (overrides: Readonly<Record<string, unknown>> = {}) => ({
-      id: ALERT,
-      kind: "crash_loop_halted",
-      severity: "critical",
-      scope: `unit:${UNIT}`,
-      subject: `unit:${UNIT}`,
-      summary: "web crashed 5 times and was halted",
-      detail: { crashes: 5 },
-      occurrences: 1,
-      raisedAt: AT,
-      lastRaisedAt: AT,
-      acknowledgedAt: null,
-      acknowledgedBy: null,
-      resolvedAt: null,
-      ...overrides,
-    });
+    const alert = alertJson;
     const listing = (alerts: ReadonlyArray<unknown>, nextBefore: string | null = null) => ({
       cursor: "boot1:7",
       alerts,
@@ -2190,21 +2053,7 @@ describe("mcp/Handlers", () => {
     it.effect("changes the node settings, pointing at the restart that applies the rest", () =>
       Effect.gen(function* () {
         const secret = "s3cr3t-collector-token";
-        const SETTINGS = {
-          logLevel: "info",
-          keepSystemBackups: 7,
-          systemBackupS3: null,
-          nodeName: null,
-          hostName: "host-1",
-          otlpEndpoint: null,
-          hasOtlpHeaders: false,
-          gatewayCpuMillis: 2000,
-          gatewayMemoryMib: 1024,
-          pendingRestart: [],
-          restart: { supported: true, unsupportedReason: null },
-          host: null,
-          revision: 2,
-        };
+        const SETTINGS = nodeSettingsJson();
         const saved = {
           ...SETTINGS,
           hasOtlpHeaders: true,

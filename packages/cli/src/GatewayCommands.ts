@@ -1,5 +1,4 @@
 import { Catalog, Gateway, Ids } from "@alloco/contract";
-import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -9,39 +8,47 @@ import * as Calls from "./ApiCalls.ts";
 import * as Args from "./CliArgs.ts";
 import { usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 import { dnsOrNone, domainSettings, originLock } from "./DomainCommands.ts";
 import * as Parents from "./ResourceParentClient.ts";
 import * as Restarts from "./RestartWaiter.ts";
 
-const showGateway = Render.answer(Gateway.GatewayStatus, (status) =>
-  Render.fields([
-    ["state", status.state],
-    ["desired", Render.orDash(status.desiredRevision)],
-    ["applied", Render.orDash(status.appliedRevision)],
-    ["checked at", Render.when(status.checkedAt)],
-    ["applied at", Render.when(status.lastAppliedAt)],
-    ["unreachable since", Render.when(status.unreachableSince)],
-    ["failures", String(status.failures)],
-    [
-      "last error",
-      status.lastError === null ? "-" : `${status.lastError.tag}: ${status.lastError.detail}`,
-    ],
-    ["panel hostname", Render.orDash(status.panelHostname)],
-    ["panel dns", Render.orDash(status.panelDnsIntegrationId)],
-    ["panel origin lock", status.panelOriginLock ? "on" : "off"],
-  ]),
+const showGateway = Render.fieldsAnswer(Gateway.GatewayStatus, (status) => [
+  ["state", status.state],
+  ["desired", Render.orDash(status.desiredRevision)],
+  ["applied", Render.orDash(status.appliedRevision)],
+  ["checked at", Render.when(status.checkedAt)],
+  ["applied at", Render.when(status.lastAppliedAt)],
+  ["unreachable since", Render.when(status.unreachableSince)],
+  ["failures", String(status.failures)],
+  [
+    "last error",
+    status.lastError === null ? "-" : `${status.lastError.tag}: ${status.lastError.detail}`,
+  ],
+  ["panel hostname", Render.orDash(status.panelHostname)],
+  ["panel dns", Render.orDash(status.panelDnsIntegrationId)],
+  ["panel origin lock", status.panelOriginLock ? "on" : "off"],
+]);
+
+const gatewayStatus = Res.readCmd(
+  "status",
+  "Show gateway route status and last error (node.settings)",
+  {},
+  (api) => api.gateway.getGateway(),
+  showGateway,
 );
 
-const gatewayStatus = Command.make("status", {}, () =>
-  Calls.read((api) => api.gateway.getGateway(), showGateway),
-).pipe(Command.withDescription("Show gateway route status and last error (node.settings)"));
+const gatewayReconcile = Res.sendCmd(
+  "reconcile",
+  "Re-push gateway routes now (node.settings)",
+  {},
+  (api) => api.gateway.reconcileGateway(),
+  showGateway,
+);
 
-const gatewayReconcile = Command.make("reconcile", {}, () =>
-  Calls.send((api) => api.gateway.reconcileGateway()).pipe(Effect.flatMap(showGateway)),
-).pipe(Command.withDescription("Re-push gateway routes now (node.settings)"));
-
-const gatewayPanelHostname = Command.make(
+const gatewayPanelHostname = Res.sendCmd(
   "panel-hostname",
+  "Set the hostname the panel is served at, and how its certificate is issued; no unit may claim it (node.settings)",
   {
     hostname: Argument.String("hostname").pipe(
       Argument.withDescription(
@@ -56,47 +63,33 @@ const gatewayPanelHostname = Command.make(
     ),
     originLock: originLock.pipe(Flag.optional),
   },
-  ({ hostname, dns, originLock: lock }) =>
-    Calls.send((api) =>
-      api.gateway.setPanelHostname({
-        payload: {
-          hostname,
-          ...Args.some("dnsIntegrationId", dns),
-          ...Args.some("originLock", lock),
-        },
-      }),
-    ).pipe(Effect.flatMap(showGateway)),
-).pipe(
-  Command.withDescription(
-    "Set the hostname the panel is served at, and how its certificate is issued; no unit may claim it (node.settings)",
-  ),
+  (api, { hostname, dns, originLock: lock }) =>
+    api.gateway.setPanelHostname({
+      payload: { hostname, ...Args.pickSome({ dnsIntegrationId: dns, originLock: lock }) },
+    }),
+  showGateway,
 );
 
-export const gateway = Command.make("gateway").pipe(
-  Command.withDescription(
-    "Inspect and reconcile the node gateway, and set how it verifies domains",
-  ),
-  Command.withSubcommands([gatewayStatus, gatewayReconcile, gatewayPanelHostname, domainSettings]),
+export const gateway = Res.group(
+  "gateway",
+  "Inspect and reconcile the node gateway, and set how it verifies domains",
+  [gatewayStatus, gatewayReconcile, gatewayPanelHostname, domainSettings],
 );
 
-const portRow = (port: Catalog.UnitPort) => [
-  port.id,
-  `${port.containerPort}/${port.protocol}`,
-  port.http ? "yes" : "-",
-  port.hostPort === null ? "-" : String(port.hostPort),
-];
-
-const PORT_HEADERS = ["PORT", "CONTAINER", "HTTP", "PUBLISHED"];
-
-const showPorts = Render.answer(Catalog.PortList, (list) =>
-  Render.table(PORT_HEADERS, Arr.map(list.ports, portRow)),
-);
-const showPort = Render.answer(Catalog.UnitPort, (port) =>
-  Render.table(PORT_HEADERS, [portRow(port)]),
-);
+const ports = Render.presenter({
+  item: Catalog.UnitPort,
+  list: Catalog.PortList,
+  items: (list) => list.ports,
+  headers: ["PORT", "CONTAINER", "HTTP", "PUBLISHED"],
+  row: (p) => [
+    p.id,
+    `${p.containerPort}/${p.protocol}`,
+    p.http ? "yes" : "-",
+    p.hostPort === null ? "-" : String(p.hostPort),
+  ],
+});
 
 const portId = Args.argument("port", Ids.PortId, "Port ID (prt_...)");
-
 const PortNumber = Schema.FiniteFromString.pipe(
   Schema.decodeTo(Catalog.PortCreate.fields.containerPort),
 );
@@ -110,12 +103,20 @@ const hostPort = Flag.String("host-port").pipe(
   Flag.optional,
 );
 
-const portList = Command.make("list", { unit: Args.unitFlag }, ({ unit }) =>
-  Calls.read((api) => api.catalog.listPorts({ params: { unitId: unit } }), showPorts),
-).pipe(Command.withDescription("List a unit's container ports and where each is published"));
+const portList = Res.readCmd(
+  "list",
+  "List a unit's container ports and where each is published",
+  { unit: Args.unitFlag },
+  (api, { unit }) => api.catalog.listPorts({ params: { unitId: unit } }),
+  ports.list,
+);
 
-const portAdd = Command.make(
+const showPortAndRestart = (p: Catalog.UnitPort) =>
+  ports.one(p).pipe(Effect.andThen(Restarts.note({ unitId: p.unitId }, "ports")));
+
+const portAdd = Res.sendCmd(
   "add",
+  "Open a container port; a running unit publishes it on its next start",
   {
     containerPort: Args.argument("container-port", PortNumber, "Port the container listens on"),
     unit: Args.unitFlag,
@@ -129,23 +130,12 @@ const portAdd = Command.make(
     ),
     hostPort,
   },
-  ({ unit, containerPort, protocol, http, hostPort: published }) =>
-    Calls.send((api) =>
-      api.catalog.addPort({
-        params: { unitId: unit },
-        payload: {
-          containerPort,
-          protocol,
-          ...Args.some("http", http),
-          ...Args.some("hostPort", published),
-        },
-      }),
-    ).pipe(
-      Effect.tap(showPort),
-      Effect.flatMap(({ unitId }) => Restarts.note({ unitId }, "ports")),
-    ),
-).pipe(
-  Command.withDescription("Open a container port; a running unit publishes it on its next start"),
+  (api, { unit, containerPort, protocol, http, hostPort: published }) =>
+    api.catalog.addPort({
+      params: { unitId: unit },
+      payload: { containerPort, protocol, ...Args.pickSome({ http, hostPort: published }) },
+    }),
+  showPortAndRestart,
 );
 
 const portEdit = Command.make("edit", { port: portId, hostPort }, ({ port, hostPort: published }) =>
@@ -154,15 +144,9 @@ const portEdit = Command.make("edit", { port: portId, hostPort }, ({ port, hostP
     onSome: (at) =>
       Calls.send((api) =>
         Effect.flatMap(Parents.unitOf(api, port), (unitId) =>
-          api.catalog.updatePort({
-            params: { unitId, portId: port },
-            payload: { hostPort: at },
-          }),
+          api.catalog.updatePort({ params: { unitId, portId: port }, payload: { hostPort: at } }),
         ),
-      ).pipe(
-        Effect.tap(showPort),
-        Effect.flatMap(({ unitId }) => Restarts.note({ unitId }, "ports")),
-      ),
+      ).pipe(Effect.flatMap(showPortAndRestart)),
   }),
 ).pipe(
   Command.withDescription(
@@ -181,7 +165,8 @@ const portRemove = Command.make("remove", { port: portId }, ({ port }) =>
   ),
 ).pipe(Command.withDescription("Remove a container port"));
 
-export const port = Command.make("port").pipe(
-  Command.withDescription("Manage a unit's container ports and their published node ports"),
-  Command.withSubcommands([portList, portAdd, portEdit, portRemove]),
+export const port = Res.group(
+  "port",
+  "Manage a unit's container ports and their published node ports",
+  [portList, portAdd, portEdit, portRemove],
 );

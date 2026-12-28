@@ -9,27 +9,25 @@ import * as Schema from "effect/Schema";
 import * as Calls from "./ApiCalls.ts";
 import * as Args from "./CliArgs.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 import * as Input from "./FileInput.ts";
 
-const showAccount = Render.answer(System.DockerHubCredential, (account) =>
-  Render.fields([
-    ["username", Render.orDash(account.username)],
-    ["token", account.hasCredential ? "set" : "-"],
-    ["revision", String(account.revision)],
-  ]),
-);
+const showAccount = Render.fieldsAnswer(System.DockerHubCredential, (account) => [
+  ["username", Render.orDash(account.username)],
+  ["token", account.hasCredential ? "set" : "-"],
+  ["revision", String(account.revision)],
+]);
 
 const Username = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
 
-const accountGet = Command.make("get", {}, () =>
-  Calls.read((api) => api.system.getDockerHubCredential(), showAccount),
-).pipe(
-  Command.withDescription(
-    "Show the node's Docker Hub account; the token never shows (node.settings)",
-  ),
+const accountGet = Res.readCmd(
+  "get",
+  "Show the node's Docker Hub account; the token never shows (node.settings)",
+  {},
+  (api) => api.system.getDockerHubCredential(),
+  showAccount,
 );
 
-/** Saves `username` (null clears) on the revision given, or the one read right before. */
 const save = (
   username: string | null,
   token: Option.Option<Redacted.Redacted<string>>,
@@ -69,9 +67,8 @@ const accountClear = Command.make("clear", { revision: Args.revision }, ({ revis
   save(null, Option.none(), revision),
 ).pipe(Command.withDescription("Pull from Docker Hub anonymously again (node.settings)"));
 
-export const dockerHub = Command.make("docker-hub").pipe(
-  Command.withDescription(
-    "The node's Docker Hub account, sparing anonymous pull limits (node.settings)",
-  ),
-  Command.withSubcommands([accountGet, accountSet, accountClear]),
+export const dockerHub = Res.group(
+  "docker-hub",
+  "The node's Docker Hub account, sparing anonymous pull limits (node.settings)",
+  [accountGet, accountSet, accountClear],
 );

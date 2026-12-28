@@ -2,42 +2,36 @@ import { System } from "@alloco/contract";
 import { Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 
 import * as Calls from "./ApiCalls.ts";
 import * as Client from "./ApiClient.ts";
 import * as Args from "./CliArgs.ts";
 import { usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 import * as Seconds from "./DurationFlags.ts";
 
-const showSettings = Render.answer(System.RevisedStartSettings, (settings) =>
-  Render.fields([
-    ["max concurrent starts", String(settings.maxConcurrentStarts)],
-    ["ready timeout", Seconds.format(settings.readyTimeoutSeconds)],
-    ["revision", String(settings.revision)],
-  ]),
-);
+const showSettings = Render.fieldsAnswer(System.RevisedStartSettings, (settings) => [
+  ["max concurrent starts", String(settings.maxConcurrentStarts)],
+  ["ready timeout", Seconds.format(settings.readyTimeoutSeconds)],
+  ["revision", String(settings.revision)],
+]);
 
-const startsGet = Command.make("get", {}, () =>
-  Calls.read((api) => api.system.getStartSettings(), showSettings),
-).pipe(
-  Command.withDescription(
-    "Show how alloco paces the starts it makes on its own: after a reboot, a crash, or finding a server stopped that should run (node.settings)",
-  ),
+const startsGet = Res.readCmd(
+  "get",
+  "Show how alloco paces the starts it makes on its own: after a reboot, a crash, or finding a server stopped that should run (node.settings)",
+  {},
+  (api) => api.system.getStartSettings(),
+  showSettings,
 );
-
-const MaxStarts = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }));
 
 const startsSet = Command.make(
   "set",
   {
-    maxConcurrentStarts: Flag.Int("max-concurrent-starts").pipe(
-      Flag.withDescription(
-        "How many servers start on their own at once, 1 to 64; each holds its turn until it is ready (starts a person asks for never wait)",
-      ),
-      Flag.mapEffect(Args.parse(MaxStarts)),
-      Flag.optional,
+    maxConcurrentStarts: Args.intRange(
+      "max-concurrent-starts",
+      { minimum: 1, maximum: 64 },
+      "How many servers start on their own at once, 1 to 64; each holds its turn until it is ready (starts a person asks for never wait)",
     ),
     readyTimeout: Seconds.flag(
       "ready-timeout",
@@ -73,7 +67,8 @@ const startsSet = Command.make(
   ),
 );
 
-export const starts = Command.make("starts").pipe(
-  Command.withDescription("Read and change how many servers alloco starts at once (node.settings)"),
-  Command.withSubcommands([startsGet, startsSet]),
+export const starts = Res.group(
+  "starts",
+  "Read and change how many servers alloco starts at once (node.settings)",
+  [startsGet, startsSet],
 );

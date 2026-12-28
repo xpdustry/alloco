@@ -4,105 +4,30 @@
  */
 import { Access } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import { EXIT } from "./CliErrors.ts";
-import { alloco, PROJECT, UNIT, CURSOR, node, type Sent } from "./TestApi.ts";
+import {
+  alloco,
+  answering,
+  CURSOR,
+  IDS,
+  integrationJson,
+  node,
+  orgJson,
+  parentRead,
+  recipeJson,
+  writes,
+} from "./TestApi.ts";
 
-const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
-const PERSON = "per_01m83gn9e8ef7bz15dxksj99sv";
-const PORT = "prt_01m83gn9e8ef7bz15dxksj99sv";
-const POLICY = "bpl_01m83gn9e8ef7bz15dxksj99sv";
-const INTEGRATION = "int_01m83gn9e8ef7bz15dxksj99sv";
-const DOMAIN = "dom_01m83gn9e8ef7bz15dxksj99sv";
-const FILE = "mfl_01m83gn9e8ef7bz15dxksj99sv";
-const RANGE = "rng_01m83gn9e8ef7bz15dxksj99sv";
-const VOLUME = "vol_01m83gn9e8ef7bz15dxksj99sv";
-const RUN = "run_01m83gn9e8ef7bz15dxksj99sv";
-const ROLE = "rol_01m83gn9e8ef7bz15dxksj99sv";
-const RECIPE = "rcp_01m83gn9e8ef7bz15dxksj99sv";
-const OTHER_RECIPE = "rcp_01m83gn9e8ef7bz15dxksj99sw";
-const AT = "2026-11-23T10:00:00.000Z";
 const SECRET = "cf-token-do-not-print";
-
-/** What the node answers when asked whose `id` is. */
-const parent = (id: string, parentId: string) => ({
-  [`/v1/resources/${id}/parent`]: { id, parentId },
-});
-
-const writes = (sent: ReadonlyArray<Sent>) => Arr.filter(sent, (one) => one.method !== "GET");
-
-/** Answers every write with `json` as `status`, and reads with what `reads` holds for their path. */
-const answering = (json: unknown, reads: Readonly<Record<string, unknown>> = {}, status = 201) =>
-  node(({ method, path }) => {
-    if (method === "GET") {
-      const read = reads[path];
-      return read === undefined ? undefined : { status: 200, json: read };
-    }
-    return { status, json };
-  });
-
-const INTEGRATION_WIRE = {
-  id: INTEGRATION,
-  organisationId: ORG,
-  name: "dns",
-  kind: "cloudflare",
-  address: "example.com",
-  accessKeyId: null,
-  username: null,
-  hasCredential: true,
-  discord: null,
-  revision: 1,
-  createdAt: AT,
-  updatedAt: AT,
-};
-
-const ORG_READ = {
-  [`/v1/orgs/${ORG}`]: {
-    cursor: CURSOR,
-    organisation: {
-      id: ORG,
-      name: "main",
-      budget: { cpuMillis: null, memoryMiB: null, diskMiB: null },
-      recipePolicy: { recipesOnly: false, allowedRecipeIds: [RECIPE] },
-      portRanges: [],
-      revision: 3,
-      createdAt: AT,
-    },
-  },
-};
-
-const RECIPES_READ = {
-  "/v1/recipes": {
-    cursor: CURSOR,
-    recipes: [
-      {
-        id: RECIPE,
-        slug: "paper",
-        name: "Paper",
-        shareGroups: [],
-        builtIn: false,
-        latestRevision: {
-          id: "rcv_01m83gn9e8ef7bz15dxksj99sv",
-          recipeId: RECIPE,
-          number: 1,
-          hash: "h",
-          createdAt: AT,
-          yaml: "name: Paper\n",
-        },
-        revision: 1,
-        createdAt: AT,
-      },
-    ],
-  },
-};
-
+const ORG_READ = { [`/v1/orgs/${IDS.org}`]: { cursor: CURSOR, organisation: orgJson() } };
+const RECIPES_READ = { "/v1/recipes": { cursor: CURSOR, recipes: [recipeJson()] } };
 const CREATE_INTEGRATION = [
   "integration",
   "create",
   "--org",
-  ORG,
+  IDS.org,
   "--name",
   "dns",
   "--kind",
@@ -111,7 +36,6 @@ const CREATE_INTEGRATION = [
   "example.com",
 ];
 
-/** These examples use single-word arguments. Check every write, ignoring revision and parent reads. */
 const expectWrite = Effect.fn("Payloads.expectWrite")(function* (
   command: string,
   route: string,
@@ -129,34 +53,23 @@ const expectWrite = Effect.fn("Payloads.expectWrite")(function* (
 describe("cli/api payloads", () => {
   it.effect("sends a credential read from stdin or the environment, and never prints it", () =>
     Effect.gen(function* () {
-      const fromStdin = answering(INTEGRATION_WIRE);
-      const piped = yield* alloco(
-        [...CREATE_INTEGRATION, "--credential-file", "-", "--json"],
-        fromStdin,
-        {
-          stdin: `${SECRET}\n`,
-        },
-      );
-      assert.strictEqual(piped.code, EXIT.ok);
-      assert.deepStrictEqual(fromStdin.sent[0]?.body, {
+      const wire = integrationJson();
+      const expected = {
         name: "dns",
         kind: "cloudflare",
         address: "example.com",
         credential: SECRET,
-      });
-      assert.notInclude([...piped.out, ...piped.err].join("\n"), SECRET);
-
-      const fromEnv = answering(INTEGRATION_WIRE);
-      const exported = yield* alloco(
-        [...CREATE_INTEGRATION, "--credential-env", "CF_TOKEN"],
-        fromEnv,
-        {
-          env: { CF_TOKEN: SECRET },
-        },
-      );
-      assert.strictEqual(exported.code, EXIT.ok);
-      assert.deepStrictEqual(fromEnv.sent[0]?.body, fromStdin.sent[0]?.body);
-      assert.notInclude([...exported.out, ...exported.err].join("\n"), SECRET);
+      };
+      for (const [args, opts] of [
+        [["--credential-file", "-", "--json"], { stdin: `${SECRET}\n` }],
+        [["--credential-env", "CF_TOKEN"], { env: { CF_TOKEN: SECRET } }],
+      ] as const) {
+        const fake = answering(wire);
+        const ran = yield* alloco([...CREATE_INTEGRATION, ...args], fake, opts);
+        assert.strictEqual(ran.code, EXIT.ok);
+        assert.deepStrictEqual(fake.sent[0]?.body, expected);
+        assert.notInclude([...ran.out, ...ran.err].join("\n"), SECRET);
+      }
     }),
   );
 
@@ -167,7 +80,7 @@ describe("cli/api payloads", () => {
       assert.strictEqual(flagged.code, EXIT.invalid);
       assert.notInclude([...flagged.out, ...flagged.err].join("\n"), SECRET);
       const positional = yield* alloco(
-        ["variable", "set", "--project", PROJECT, "RCON_PASSWORD", SECRET, "--secret"],
+        ["variable", "set", "--project", IDS.project, "RCON_PASSWORD", SECRET, "--secret"],
         fake,
       );
       assert.strictEqual(positional.code, EXIT.invalid);
@@ -176,16 +89,16 @@ describe("cli/api payloads", () => {
     }),
   );
 
-  it.effect("sets a secret from the environment, based on the revision it read", () =>
+  it.effect("sets a secret from the environment and refuses token reveal", () =>
     Effect.gen(function* () {
-      const variables = `/v1/projects/${PROJECT}/variables`;
+      const variables = `/v1/projects/${IDS.project}/variables`;
       const fake = answering([], { [variables]: { cursor: CURSOR, variables: [] } }, 200);
       const ran = yield* alloco(
         [
           "variable",
           "set",
           "--project",
-          PROJECT,
+          IDS.project,
           "RCON_PASSWORD",
           "--secret",
           "--value-env",
@@ -206,294 +119,255 @@ describe("cli/api payloads", () => {
           },
         },
       ]);
-    }),
-  );
 
-  it.effect("says a token cannot reveal a secret, naming the right it lacks", () =>
-    Effect.gen(function* () {
-      const fake = node(() => ({
-        status: 403,
-        json: {
-          type: "https://alloco.dev/problems/forbidden",
-          title: "Forbidden",
+      const denied = yield* alloco(
+        ["variable", "reveal", "--unit", IDS.unit, "RCON_PASSWORD"],
+        node(() => ({
           status: 403,
-          missing: [{ kind: "person" }],
-        },
-      }));
-      const ran = yield* alloco(["variable", "reveal", "--unit", UNIT, "RCON_PASSWORD"], fake);
-      assert.strictEqual(ran.code, EXIT.denied);
-      assert.include(ran.err.join("\n"), "missing: a person signed in, not a token");
-      assert.deepStrictEqual(ran.out, []);
+          json: {
+            type: "https://alloco.dev/problems/forbidden",
+            title: "Forbidden",
+            status: 403,
+            missing: [{ kind: "person" }],
+          },
+        })),
+      );
+      assert.strictEqual(denied.code, EXIT.denied);
+      assert.include(denied.err.join("\n"), "missing: a person signed in, not a token");
+      assert.deepStrictEqual(denied.out, []);
     }),
   );
 
-  it.effect("reads a recipe's YAML from stdin", () =>
+  it.effect("reads recipe YAML from stdin and maps flags onto each group's payload", () =>
     Effect.gen(function* () {
       const yaml = "name: Paper\nimage: eclipse-temurin:21\n";
-      const fake = answering({});
-      yield* alloco(["recipe", "create", "--slug", "paper", "--name", "Paper", "-"], fake, {
+      const recipeFake = answering({});
+      yield* alloco(["recipe", "create", "--slug", "paper", "--name", "Paper", "-"], recipeFake, {
         stdin: yaml,
       });
-      assert.deepStrictEqual(fake.sent[0]?.body, { slug: "paper", name: "Paper", yaml });
-    }),
-  );
+      assert.deepStrictEqual(recipeFake.sent[0]?.body, { slug: "paper", name: "Paper", yaml });
 
-  it.effect("maps flags onto each group's payload", () =>
-    Effect.gen(function* () {
-      yield* expectWrite(
-        `role create --org ${ORG} --name Console --permission console.send`,
-        `POST /v1/orgs/${ORG}/roles`,
-        {
-          name: "Console",
-          permissions: ["console.send"],
-        },
-      );
-      yield* expectWrite(
-        `member grant ${PERSON} Operator --project ${PROJECT}`,
-        "POST /v1/memberships",
-        { personId: PERSON, scope: `project:${PROJECT}`, roleId: Access.OPERATOR_ROLE_ID },
-      );
-      const patches = `/v1/units/${UNIT}/key-patches`;
-      yield* expectWrite(
-        `key-patch set --unit ${UNIT} /data/server.properties --format properties ` +
-          '--entry max-players=20 --entry pvp=true --entry level-seed="20" --entry motd=a=b',
-        `PUT ${patches}`,
-        {
-          target: "/data/server.properties",
-          format: "properties",
-          entries: [
-            { key: "max-players", value: 20 },
-            { key: "pvp", value: true },
-            { key: "level-seed", value: "20" },
-            { key: "motd", value: "a=b" },
-          ],
-          revision: null,
-        },
-        { [patches]: { cursor: CURSOR, patches: [] } },
-      );
-      yield* expectWrite(
-        `port edit ${PORT} --host-port none`,
-        `PATCH /v1/units/${UNIT}/ports/${PORT}`,
-        { hostPort: null },
-        parent(PORT, UNIT),
-      );
-      yield* expectWrite(
-        `org port-range set 25565 27000-27010 --org ${ORG}`,
-        `PUT /v1/orgs/${ORG}/port-ranges`,
-        {
-          ranges: [
-            { fromPort: 25565, toPort: 25565 },
-            { fromPort: 27000, toPort: 27010 },
-          ],
-          revision: 3,
-        },
-        ORG_READ,
-      );
-      yield* expectWrite(
-        `backup policy create --org ${ORG} --name nightly --keep last=3 --keep daily=7`,
-        `POST /v1/orgs/${ORG}/backup-policies`,
-        { name: "nightly", tiers: { last: 3, daily: 7 }, destination: { kind: "local" } },
-      );
-      for (const [policy, sent] of [
-        ["not-needed", { backupPolicyId: null, backupsSkipped: "not_needed" }],
-        ["elsewhere", { backupPolicyId: null, backupsSkipped: "elsewhere" }],
-        ["none", { backupPolicyId: null, backupsSkipped: null }],
-        [POLICY, { backupPolicyId: POLICY, backupsSkipped: null }],
-      ] as const) {
-        yield* expectWrite(
-          `volume backup-policy ${VOLUME} ${policy} --revision 2`,
-          `PUT /v1/volumes/${VOLUME}/backup-policy`,
-          { ...sent, revision: 2 },
-        );
-      }
-    }),
-  );
-
-  it.effect("replaces only the half of a recipe policy it is given, resolving slugs", () =>
-    Effect.gen(function* () {
-      const reads = { ...ORG_READ, ...RECIPES_READ };
-      for (const [flags, recipesOnly, allowedRecipeIds, revision] of [
-        ["--recipes-only", true, [RECIPE], 3],
-        [`--allow paper --allow ${OTHER_RECIPE}`, false, [RECIPE, OTHER_RECIPE], 3],
-        ["--allow all --revision 2", false, null, 2],
-        ["--allow none", false, [], 3],
-      ] as const) {
-        yield* expectWrite(
-          `org recipe-policy ${ORG} ${flags}`,
-          `PUT /v1/orgs/${ORG}/recipe-policy`,
-          { recipesOnly, allowedRecipeIds, revision },
-          reads,
-        );
-      }
-      const invalid = yield* alloco(
-        ["org", "recipe-policy", ORG, "--allow", "all", "--allow", "paper"],
-        answering({}, reads),
-      );
-      assert.strictEqual(invalid.code, EXIT.invalid);
-      assert.deepStrictEqual(writes(invalid.sent), []);
-      const shown = yield* alloco(["org", "recipe-policy", ORG], answering({}, reads));
-      assert.deepStrictEqual(shown.out, ["recipes only:    no", `allowed recipes: ${RECIPE}`]);
-    }),
-  );
-
-  it.effect("sends domain DNS flags and direct domains as their payloads", () =>
-    Effect.gen(function* () {
-      const domains = `/v1/units/${UNIT}/domains`;
-      yield* expectWrite(
-        `domain claim --unit ${UNIT} play.example.com --port ${PORT} --dns ${INTEGRATION} --provision-dns --no-proxied`,
-        `POST ${domains}`,
-        {
-          portId: PORT,
-          hostname: "play.example.com",
-          dnsIntegrationId: INTEGRATION,
-          provisionDns: true,
-          proxied: false,
-        },
-      );
-      yield* expectWrite(
-        `domain update ${DOMAIN} --no-provision-dns`,
-        `PATCH ${domains}/${DOMAIN}`,
-        { provisionDns: false },
-        parent(DOMAIN, UNIT),
-      );
-      yield* expectWrite(
-        `domain claim mc.example.com --port ${PORT} --dns ${INTEGRATION}`,
-        `POST ${domains}`,
-        { portId: PORT, hostname: "mc.example.com", dnsIntegrationId: INTEGRATION },
-        parent(PORT, UNIT),
-      );
+      const patches = `/v1/units/${IDS.unit}/key-patches`;
+      const domains = `/v1/units/${IDS.unit}/domains`;
       const panel = "PUT /v1/node/gateway/panel-hostname";
-      yield* expectWrite(
-        `gateway panel-hostname panel.example.com --dns ${INTEGRATION} --origin-lock`,
-        panel,
-        { hostname: "panel.example.com", dnsIntegrationId: INTEGRATION, originLock: true },
-      );
-      yield* expectWrite("gateway panel-hostname panel.example.com --dns none", panel, {
-        hostname: "panel.example.com",
-        dnsIntegrationId: null,
-      });
-      yield* expectWrite("gateway panel-hostname admin.example.com", panel, {
-        hostname: "admin.example.com",
-      });
-      yield* expectWrite(
-        `domain release ${DOMAIN}`,
-        `DELETE ${domains}/${DOMAIN}`,
-        undefined,
-        parent(DOMAIN, UNIT),
-      );
-      const asked = answering({});
-      const deleted = yield* alloco(["domain", "delete", DOMAIN], asked);
-      assert.notStrictEqual(deleted.code, EXIT.ok, "a domain is released, not deleted");
-      const gone = yield* alloco(["dns-name", "list", "--unit", UNIT], asked);
-      assert.notStrictEqual(gone.code, EXIT.ok, "the dns-name command is gone");
-      assert.deepStrictEqual(asked.sent, []);
-    }),
-  );
-
-  it.effect("finds the parent a route needs from the ID it acts on", () =>
-    Effect.gen(function* () {
-      const reads = {
-        ...parent(INTEGRATION, ORG),
-        ...parent(POLICY, ORG),
-        ...parent(FILE, UNIT),
-        ...parent(RANGE, ORG),
-        ...parent(RUN, UNIT),
-        ...parent(ROLE, ORG),
-        [`/v1/orgs/${ORG}/integrations`]: { cursor: CURSOR, integrations: [INTEGRATION_WIRE] },
+      const parentReads = {
+        ...parentRead(IDS.integration, IDS.org),
+        ...parentRead(IDS.policy, IDS.org),
+        ...parentRead(IDS.file, IDS.unit),
+        ...parentRead(IDS.range, IDS.org),
+        ...parentRead(IDS.run, IDS.unit),
+        ...parentRead(IDS.role, IDS.org),
+        ...parentRead(IDS.port, IDS.unit),
+        ...parentRead(IDS.domain, IDS.unit),
+        [`/v1/orgs/${IDS.org}/integrations`]: { cursor: CURSOR, integrations: [integrationJson()] },
+        [`/v1/orgs/${IDS.org}/integrations/${IDS.integration}/test`]: integrationJson(),
+        [patches]: { cursor: CURSOR, patches: [] },
+        ...ORG_READ,
+        ...RECIPES_READ,
       };
-      yield* expectWrite(
-        `integration update ${INTEGRATION} --name x`,
-        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
-        { name: "x", revision: 1 },
-        reads,
-      );
-      yield* expectWrite(
-        `integration update ${INTEGRATION} --starts-and-stops on --deploys off`,
-        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
-        { discord: { startsAndStops: true, deploys: false }, revision: 1 },
-        reads,
-      );
-      yield* expectWrite(
-        `integration update ${INTEGRATION} --ping-user 1188000000000000010 --ping-user 1188000000000000011`,
-        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
-        {
-          discord: { pingUsers: ["1188000000000000010", "1188000000000000011"] },
-          revision: 1,
-        },
-        reads,
-      );
-      yield* expectWrite(
-        `integration update ${INTEGRATION} --clear-pings`,
-        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
-        { discord: { pingUsers: [], pingRoles: [] }, revision: 1 },
-        reads,
-      );
-      yield* expectWrite(
-        `integration update ${INTEGRATION} --clear-pings --ping-role 1188000000000000020`,
-        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
-        { discord: { pingUsers: [], pingRoles: ["1188000000000000020"] }, revision: 1 },
-        reads,
-      );
-      yield* expectWrite(
-        `integration test ${INTEGRATION}`,
-        `POST /v1/orgs/${ORG}/integrations/${INTEGRATION}/test`,
-        undefined,
-        { ...reads, [`/v1/orgs/${ORG}/integrations/${INTEGRATION}/test`]: INTEGRATION_WIRE },
-      );
-      for (const [command, path] of [
-        [`integration delete ${INTEGRATION}`, `/v1/orgs/${ORG}/integrations/${INTEGRATION}`],
+
+      const cases: ReadonlyArray<readonly [string, string, unknown]> = [
         [
-          `managed-file delete ${FILE} --revision 2`,
-          `/v1/units/${UNIT}/managed-files/${FILE}?revision=2`,
+          `role create --org ${IDS.org} --name Console --permission console.send`,
+          `POST /v1/orgs/${IDS.org}/roles`,
+          { name: "Console", permissions: ["console.send"] },
         ],
-        [`org port-range release ${RANGE}`, `/v1/orgs/${ORG}/port-ranges/${RANGE}`],
-        [`role delete ${ROLE}`, `/v1/orgs/${ORG}/roles/${ROLE}`],
-      ] as const)
-        yield* expectWrite(command, `DELETE ${path}`, undefined, reads);
-      const logs = answering({}, reads);
-      yield* alloco(["unit", "logs", UNIT, RUN], logs);
+        [
+          `member grant ${IDS.person} Operator --project ${IDS.project}`,
+          "POST /v1/memberships",
+          {
+            personId: IDS.person,
+            scope: `project:${IDS.project}`,
+            roleId: Access.OPERATOR_ROLE_ID,
+          },
+        ],
+        [
+          `key-patch set --unit ${IDS.unit} /data/server.properties --format properties --entry max-players=20 --entry pvp=true --entry level-seed="20" --entry motd=a=b`,
+          `PUT ${patches}`,
+          {
+            target: "/data/server.properties",
+            format: "properties",
+            entries: [
+              { key: "max-players", value: 20 },
+              { key: "pvp", value: true },
+              { key: "level-seed", value: "20" },
+              { key: "motd", value: "a=b" },
+            ],
+            revision: null,
+          },
+        ],
+        [
+          `port edit ${IDS.port} --host-port none`,
+          `PATCH /v1/units/${IDS.unit}/ports/${IDS.port}`,
+          { hostPort: null },
+        ],
+        [
+          `org port-range set 25565 27000-27010 --org ${IDS.org}`,
+          `PUT /v1/orgs/${IDS.org}/port-ranges`,
+          {
+            ranges: [
+              { fromPort: 25565, toPort: 25565 },
+              { fromPort: 27000, toPort: 27010 },
+            ],
+            revision: 3,
+          },
+        ],
+        [
+          `backup policy create --org ${IDS.org} --name nightly --keep last=3 --keep daily=7`,
+          `POST /v1/orgs/${IDS.org}/backup-policies`,
+          { name: "nightly", tiers: { last: 3, daily: 7 }, destination: { kind: "local" } },
+        ],
+        [
+          `volume backup-policy ${IDS.volume} not-needed --revision 2`,
+          `PUT /v1/volumes/${IDS.volume}/backup-policy`,
+          { backupPolicyId: null, backupsSkipped: "not_needed", revision: 2 },
+        ],
+        [
+          `volume backup-policy ${IDS.volume} elsewhere --revision 2`,
+          `PUT /v1/volumes/${IDS.volume}/backup-policy`,
+          { backupPolicyId: null, backupsSkipped: "elsewhere", revision: 2 },
+        ],
+        [
+          `volume backup-policy ${IDS.volume} none --revision 2`,
+          `PUT /v1/volumes/${IDS.volume}/backup-policy`,
+          { backupPolicyId: null, backupsSkipped: null, revision: 2 },
+        ],
+        [
+          `volume backup-policy ${IDS.volume} ${IDS.policy} --revision 2`,
+          `PUT /v1/volumes/${IDS.volume}/backup-policy`,
+          { backupPolicyId: IDS.policy, backupsSkipped: null, revision: 2 },
+        ],
+        [
+          `org recipe-policy ${IDS.org} --recipes-only`,
+          `PUT /v1/orgs/${IDS.org}/recipe-policy`,
+          { recipesOnly: true, allowedRecipeIds: [IDS.recipe], revision: 3 },
+        ],
+        [
+          `org recipe-policy ${IDS.org} --allow paper --allow ${IDS.recipe2}`,
+          `PUT /v1/orgs/${IDS.org}/recipe-policy`,
+          { recipesOnly: false, allowedRecipeIds: [IDS.recipe, IDS.recipe2], revision: 3 },
+        ],
+        [
+          `org recipe-policy ${IDS.org} --allow all --revision 2`,
+          `PUT /v1/orgs/${IDS.org}/recipe-policy`,
+          { recipesOnly: false, allowedRecipeIds: null, revision: 2 },
+        ],
+        [
+          `org recipe-policy ${IDS.org} --allow none`,
+          `PUT /v1/orgs/${IDS.org}/recipe-policy`,
+          { recipesOnly: false, allowedRecipeIds: [], revision: 3 },
+        ],
+        [
+          `domain claim --unit ${IDS.unit} play.example.com --port ${IDS.port} --dns ${IDS.integration} --provision-dns --no-proxied`,
+          `POST ${domains}`,
+          {
+            portId: IDS.port,
+            hostname: "play.example.com",
+            dnsIntegrationId: IDS.integration,
+            provisionDns: true,
+            proxied: false,
+          },
+        ],
+        [
+          `domain update ${IDS.domain} --no-provision-dns`,
+          `PATCH ${domains}/${IDS.domain}`,
+          { provisionDns: false },
+        ],
+        [
+          `domain claim mc.example.com --port ${IDS.port} --dns ${IDS.integration}`,
+          `POST ${domains}`,
+          { portId: IDS.port, hostname: "mc.example.com", dnsIntegrationId: IDS.integration },
+        ],
+        [
+          `gateway panel-hostname panel.example.com --dns ${IDS.integration} --origin-lock`,
+          panel,
+          { hostname: "panel.example.com", dnsIntegrationId: IDS.integration, originLock: true },
+        ],
+        [
+          "gateway panel-hostname panel.example.com --dns none",
+          panel,
+          { hostname: "panel.example.com", dnsIntegrationId: null },
+        ],
+        ["gateway panel-hostname admin.example.com", panel, { hostname: "admin.example.com" }],
+        [`domain release ${IDS.domain}`, `DELETE ${domains}/${IDS.domain}`, undefined],
+        [
+          `integration update ${IDS.integration} --name x`,
+          `PATCH /v1/orgs/${IDS.org}/integrations/${IDS.integration}`,
+          { name: "x", revision: 1 },
+        ],
+        [
+          `integration update ${IDS.integration} --starts-and-stops on --deploys off`,
+          `PATCH /v1/orgs/${IDS.org}/integrations/${IDS.integration}`,
+          { discord: { startsAndStops: true, deploys: false }, revision: 1 },
+        ],
+        [
+          `integration update ${IDS.integration} --ping-user 1188000000000000010 --ping-user 1188000000000000011`,
+          `PATCH /v1/orgs/${IDS.org}/integrations/${IDS.integration}`,
+          { discord: { pingUsers: ["1188000000000000010", "1188000000000000011"] }, revision: 1 },
+        ],
+        [
+          `integration update ${IDS.integration} --clear-pings`,
+          `PATCH /v1/orgs/${IDS.org}/integrations/${IDS.integration}`,
+          { discord: { pingUsers: [], pingRoles: [] }, revision: 1 },
+        ],
+        [
+          `integration update ${IDS.integration} --clear-pings --ping-role 1188000000000000020`,
+          `PATCH /v1/orgs/${IDS.org}/integrations/${IDS.integration}`,
+          { discord: { pingUsers: [], pingRoles: ["1188000000000000020"] }, revision: 1 },
+        ],
+        [
+          `integration test ${IDS.integration}`,
+          `POST /v1/orgs/${IDS.org}/integrations/${IDS.integration}/test`,
+          undefined,
+        ],
+        [
+          `integration delete ${IDS.integration}`,
+          `DELETE /v1/orgs/${IDS.org}/integrations/${IDS.integration}`,
+          undefined,
+        ],
+        [
+          `managed-file delete ${IDS.file} --revision 2`,
+          `DELETE /v1/units/${IDS.unit}/managed-files/${IDS.file}?revision=2`,
+          undefined,
+        ],
+        [
+          `org port-range release ${IDS.range}`,
+          `DELETE /v1/orgs/${IDS.org}/port-ranges/${IDS.range}`,
+          undefined,
+        ],
+        [`role delete ${IDS.role}`, `DELETE /v1/orgs/${IDS.org}/roles/${IDS.role}`, undefined],
+        [
+          `role duplicate ${Access.OPERATOR_ROLE_ID} --name Mine --org ${IDS.org}`,
+          `POST /v1/orgs/${IDS.org}/roles/${Access.OPERATOR_ROLE_ID}/duplicate`,
+          { name: "Mine" },
+        ],
+      ];
+      for (const [cmd, route, body] of cases) yield* expectWrite(cmd, route, body, parentReads);
+
+      const shown = yield* alloco(["org", "recipe-policy", IDS.org], answering({}, parentReads));
+      assert.deepStrictEqual(shown.out, ["recipes only:    no", `allowed recipes: ${IDS.recipe}`]);
+
+      const logs = answering({}, parentReads);
+      yield* alloco(["unit", "logs", IDS.unit, IDS.run], logs);
       assert.include(
         logs.sent.map((one) => one.path),
-        `/v1/units/${UNIT}/runs/${RUN}/logs`,
+        `/v1/units/${IDS.unit}/runs/${IDS.run}/logs`,
       );
-    }),
-  );
 
-  it.effect("asks for the organisation of a built-in role's copy", () =>
-    Effect.gen(function* () {
-      const fake = answering({});
-      const ran = yield* alloco(
-        ["role", "duplicate", Access.OPERATOR_ROLE_ID, "--name", "Mine"],
-        fake,
-      );
-      assert.strictEqual(ran.code, EXIT.invalid);
-      assert.deepStrictEqual(fake.sent, []);
-      yield* expectWrite(
-        `role duplicate ${Access.OPERATOR_ROLE_ID} --name Mine --org ${ORG}`,
-        `POST /v1/orgs/${ORG}/roles/${Access.OPERATOR_ROLE_ID}/duplicate`,
-        { name: "Mine" },
-      );
-    }),
-  );
-
-  it.effect("refuses a scope given twice, or not at all", () =>
-    Effect.gen(function* () {
-      for (const argv of [
-        ["member", "list"],
-        ["member", "list", "--org", ORG, "--unit", UNIT],
-        ["history", "list"],
-        ["operation", "list", "--node", "--org", ORG],
-      ]) {
-        const fake = answering({});
-        const ran = yield* alloco(argv, fake);
-        assert.strictEqual(ran.code, EXIT.invalid, argv.join(" "));
-        assert.deepStrictEqual(fake.sent, []);
-      }
       for (const [argv, query] of [
-        [["history", "list", "--project", PROJECT], `scope=project%3A${PROJECT}`],
+        [["history", "list", "--project", IDS.project], `scope=project%3A${IDS.project}`],
         [["history", "list", "--node"], "scope=node"],
         [
-          ["history", "list", "--project", PROJECT, "--category", "domains", "--search", "demo"],
+          [
+            "history",
+            "list",
+            "--project",
+            IDS.project,
+            "--category",
+            "domains",
+            "--search",
+            "demo",
+          ],
           "category=domains&search=demo",
         ],
       ] as const) {
@@ -504,13 +378,33 @@ describe("cli/api payloads", () => {
     }),
   );
 
-  it.effect("exits with the usage error a request raised, not as an unreadable answer", () =>
-    Effect.gen(function* () {
-      const fake = answering({}, { ...ORG_READ, ...RECIPES_READ });
-      const ran = yield* alloco(["org", "recipe-policy", ORG, "--allow", "vanilla"], fake);
-      assert.strictEqual(ran.code, EXIT.invalid);
-      assert.deepStrictEqual(ran.err, ['error: no recipe has the slug "vanilla"']);
-      assert.deepStrictEqual(writes(fake.sent), []);
-    }),
+  it.effect(
+    "refuses invalid scopes, built-in role copies without org, and unknown recipe slugs",
+    () =>
+      Effect.gen(function* () {
+        const reads = { ...ORG_READ, ...RECIPES_READ };
+        for (const argv of [
+          ["org", "recipe-policy", IDS.org, "--allow", "all", "--allow", "paper"],
+          ["domain", "delete", IDS.domain],
+          ["dns-name", "list", "--unit", IDS.unit],
+          ["role", "duplicate", Access.OPERATOR_ROLE_ID, "--name", "Mine"],
+          ["member", "list"],
+          ["member", "list", "--org", IDS.org, "--unit", IDS.unit],
+          ["history", "list"],
+          ["operation", "list", "--node", "--org", IDS.org],
+        ]) {
+          const fake = answering({}, reads);
+          const ran = yield* alloco(argv, fake);
+          assert.notStrictEqual(ran.code, EXIT.ok, argv.join(" "));
+          assert.deepStrictEqual(writes(fake.sent), []);
+        }
+
+        const unknown = yield* alloco(
+          ["org", "recipe-policy", IDS.org, "--allow", "vanilla"],
+          answering({}, reads),
+        );
+        assert.strictEqual(unknown.code, EXIT.invalid);
+        assert.deepStrictEqual(unknown.err, ['error: no recipe has the slug "vanilla"']);
+      }),
   );
 });

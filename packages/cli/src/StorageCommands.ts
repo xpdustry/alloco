@@ -5,10 +5,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as Calls from "./ApiCalls.ts";
-import * as Client from "./ApiClient.ts";
+import type * as Client from "./ApiClient.ts";
 import * as Args from "./CliArgs.ts";
 import { usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
+import * as Res from "./CliResource.ts";
 import { transfers } from "./VolumeTransfers.ts";
 
 const ownerText = (volume: Runtime.Volume) =>
@@ -16,52 +17,47 @@ const ownerText = (volume: Runtime.Volume) =>
     ? "auto"
     : `${volume.ownerUid}:${volume.ownerGid}`;
 
-const showVolumes = Render.answer(Runtime.VolumeList, (list) =>
-  Render.table(
-    ["VOLUME", "NAME", "CAP", "OWNER", "MOUNTED BY"],
-    Arr.map(list.volumes, (volume) => [
-      volume.id,
-      volume.name,
-      Bytes.format(volume.capBytes),
-      ownerText(volume),
-      Arr.join(
-        Arr.map(volume.mounters, (mounter) => mounter.unitName),
-        ", ",
-      ) || "-",
-    ]),
-  ),
-);
-
-const volumeLines = (volume: Runtime.Volume) =>
-  Render.fields([
-    ["id", volume.id],
-    ["name", volume.name],
-    ["project", volume.projectId],
-    ["cap", Bytes.format(volume.capBytes)],
-    ["owner", ownerText(volume)],
-    ["quota", Render.orDash(volume.allocation?.quota)],
+const volumes = Render.presenter({
+  item: Runtime.Volume,
+  list: Runtime.VolumeList,
+  snapshot: { schema: Runtime.VolumeSnapshot, get: (s) => s.volume },
+  items: (l) => l.volumes,
+  headers: ["VOLUME", "NAME", "CAP", "OWNER", "MOUNTED BY"],
+  row: (v) => [
+    v.id,
+    v.name,
+    Bytes.format(v.capBytes),
+    ownerText(v),
+    Arr.join(
+      Arr.map(v.mounters, (m) => m.unitName),
+      ", ",
+    ) || "-",
+  ],
+  fields: (v) => [
+    ["id", v.id],
+    ["name", v.name],
+    ["project", v.projectId],
+    ["cap", Bytes.format(v.capBytes)],
+    ["owner", ownerText(v)],
+    ["quota", Render.orDash(v.allocation?.quota)],
     [
       "backup policy",
-      volume.backupsSkipped === null
-        ? Render.orDash(volume.backupPolicyId)
-        : { not_needed: "not needed", elsewhere: "backed up elsewhere" }[volume.backupsSkipped],
+      v.backupsSkipped === null
+        ? Render.orDash(v.backupPolicyId)
+        : { not_needed: "not needed", elsewhere: "backed up elsewhere" }[v.backupsSkipped],
     ],
-    ["managed files", volume.includeManagedFiles ? "included in backups" : "excluded from backups"],
+    ["managed files", v.includeManagedFiles ? "included in backups" : "excluded from backups"],
     [
       "mounted by",
       Arr.join(
-        Arr.map(volume.mounters, (mounter) => `${mounter.unitName} at ${mounter.target}`),
+        Arr.map(v.mounters, (m) => `${m.unitName} at ${m.target}`),
         ", ",
       ) || "-",
     ],
-    ["revision", String(volume.revision)],
-    ["files", volume.incomplete !== undefined ? Runtime.interruptedFiles(volume) : "ready"],
-  ]);
-
-const showVolume = Render.answer(Runtime.VolumeSnapshot, (snapshot) =>
-  volumeLines(snapshot.volume),
-);
-const showVolumeChanged = Render.answer(Runtime.Volume, volumeLines);
+    ["revision", String(v.revision)],
+    ["files", v.incomplete !== undefined ? Runtime.interruptedFiles(v) : "ready"],
+  ],
+});
 
 const showUsage = Render.answer(Runtime.VolumeUsageSnapshot, ({ usage: used }) => [
   `${Bytes.format(used.bytesUsed)} of ${Bytes.format(used.capBytes)} (${used.inodesUsed} inodes, by ${used.source})`,
@@ -69,19 +65,30 @@ const showUsage = Render.answer(Runtime.VolumeUsageSnapshot, ({ usage: used }) =
 
 const capMiB = Args.count("cap-mib", "Maximum volume size in MiB");
 
+const volumeRevision = (api: Client.V1, { volume }: { readonly volume: Ids.VolumeId }) =>
+  Effect.map(api.storage.getVolume({ params: { volumeId: volume } }), (r) => r.volume.revision);
+
 const volumeList = Command.make("list", Args.projectEither, (given) =>
   Effect.flatMap(Args.theProject(given), (projectId) =>
-    Calls.read((api) => api.storage.listVolumes({ params: { projectId } }), showVolumes),
+    Calls.read((api) => api.storage.listVolumes({ params: { projectId } }), volumes.list),
   ),
 ).pipe(Command.withDescription("List volumes in a project"));
 
-const volumeGet = Command.make("get", { volume: Args.volume }, ({ volume }) =>
-  Calls.read((api) => api.storage.getVolume({ params: { volumeId: volume } }), showVolume),
-).pipe(Command.withDescription("Show volume size cap, owner, and mounts"));
+const volumeGet = Res.readCmd(
+  "get",
+  "Show volume size cap, owner, and mounts",
+  { volume: Args.volume },
+  (api, { volume }) => api.storage.getVolume({ params: { volumeId: volume } }),
+  volumes.snapshot,
+);
 
-const volumeUsage = Command.make("usage", { volume: Args.volume }, ({ volume }) =>
-  Calls.read((api) => api.storage.getVolumeUsage({ params: { volumeId: volume } }), showUsage),
-).pipe(Command.withDescription("Show current disk and inode usage for a volume"));
+const volumeUsage = Res.readCmd(
+  "usage",
+  "Show current disk and inode usage for a volume",
+  { volume: Args.volume },
+  (api, { volume }) => api.storage.getVolumeUsage({ params: { volumeId: volume } }),
+  showUsage,
+);
 
 const owner = (name: string) =>
   Flag.Int(name).pipe(
@@ -114,30 +121,22 @@ const volumeCreate = Command.make(
           params: { projectId: project },
           payload: { name, capBytes: cap * Bytes.MiB, ...owned },
         }),
-      ).pipe(Effect.flatMap(showVolumeChanged));
+      ).pipe(Effect.flatMap(volumes.one));
     }),
 ).pipe(Command.withDescription("Create a persistent volume against the disk budget"));
 
-const volumeRevision = (api: Client.V1, volume: Ids.VolumeId) =>
-  Effect.map(
-    api.storage.getVolume({ params: { volumeId: volume } }),
-    (read) => read.volume.revision,
-  );
-
-const volumeCap = Command.make(
+const volumeCap = Res.revisedCmd(
   "cap",
-  { volume: Args.volume, capMiB, revision: Args.revision },
-  ({ volume, capMiB: cap, revision }) =>
-    Calls.revise(
-      revision,
-      (api) => volumeRevision(api, volume),
-      (api, based) =>
-        api.storage.updateVolumeCap({
-          params: { volumeId: volume },
-          payload: { capBytes: cap * Bytes.MiB, revision: based },
-        }),
-    ).pipe(Effect.flatMap(showVolumeChanged)),
-).pipe(Command.withDescription("Resize a volume's storage cap"));
+  "Resize a volume's storage cap",
+  { volume: Args.volume, capMiB },
+  volumeRevision,
+  (api, { volume, capMiB: cap }, revision) =>
+    api.storage.updateVolumeCap({
+      params: { volumeId: volume },
+      payload: { capBytes: cap * Bytes.MiB, revision },
+    }),
+  volumes.one,
+);
 
 const acceptFiles = Command.make(
   "accept-files",
@@ -154,8 +153,9 @@ const acceptFiles = Command.make(
         const { volume: current } = yield* Calls.send((api) =>
           api.storage.previewVolumeFiles({ params }),
         );
-        if (current.incomplete === undefined)
+        if (current.incomplete === undefined) {
           return yield* usage("This volume has no interrupted write.");
+        }
         const count = current.incomplete.files === undefined ? " File count unavailable." : "";
         const names = current.incomplete.starts ?? [];
         const starts =
@@ -174,7 +174,7 @@ const acceptFiles = Command.make(
       }
       return yield* Calls.send((api) =>
         api.storage.acceptVolumeFiles({ params, payload: { revision: confirm.value } }),
-      ).pipe(Effect.flatMap(showVolumeChanged));
+      ).pipe(Effect.flatMap(volumes.one));
     }),
 ).pipe(
   Command.withDescription(
@@ -182,23 +182,23 @@ const acceptFiles = Command.make(
   ),
 );
 
-const volumeDelete = Command.make(
+const volumeDelete = Res.deleteCmd(
   "delete",
+  "Delete an unmounted volume, and its backups if asked to",
   {
     volume: Args.volume,
-    deleteBackups: Flag.Boolean("delete-backups").pipe(
-      Flag.withDescription("Delete every backup of the volume with it, archives included"),
-      Flag.withDefault(false),
+    deleteBackups: Args.boolFlag(
+      "delete-backups",
+      "Delete every backup of the volume with it, archives included",
     ),
   },
-  ({ volume, deleteBackups }) =>
-    Calls.send((api) =>
-      api.storage.deleteVolume({
-        params: { volumeId: volume },
-        query: deleteBackups ? { deleteBackups } : {},
-      }),
-    ).pipe(Effect.andThen(Render.done(`deleted ${volume}`, { volumeId: volume }))),
-).pipe(Command.withDescription("Delete an unmounted volume, and its backups if asked to"));
+  (api, { volume, deleteBackups }) =>
+    api.storage.deleteVolume({
+      params: { volumeId: volume },
+      query: deleteBackups ? { deleteBackups } : {},
+    }),
+  ({ volume }) => [`deleted ${volume}`, { volumeId: volume }],
+);
 
 const policyId = Args.orNone(Ids.BackupPolicyId, "<policy>");
 
@@ -226,46 +226,31 @@ const managedFiles = Flag.ChoiceWithValue("managed-files", [
   Flag.optional,
 );
 
-const volumeBackupPolicy = Command.make(
+const volumeBackupPolicy = Res.revisedCmd(
   "backup-policy",
-  {
-    volume: Args.volume,
-    policy: policyChoice,
-    managedFiles,
-    revision: Args.revision,
-  },
-  ({ volume, policy, managedFiles, revision }) =>
-    Calls.revise(
-      revision,
-      (api) => volumeRevision(api, volume),
-      (api, based) =>
-        api.storage.setVolumeBackupPolicy({
-          params: { volumeId: volume },
-          payload: {
-            ...policy,
-            ...Option.match(managedFiles, {
-              onNone: () => ({}),
-              onSome: (includeManagedFiles) => ({ includeManagedFiles }),
-            }),
-            revision: based,
-          },
-        }),
-    ).pipe(Effect.flatMap(showVolumeChanged)),
-).pipe(
-  Command.withDescription("Set a volume's backup policy and whether backups include managed files"),
+  "Set a volume's backup policy and whether backups include managed files",
+  { volume: Args.volume, policy: policyChoice, managedFiles },
+  volumeRevision,
+  (api, { volume, policy, managedFiles }, revision) =>
+    api.storage.setVolumeBackupPolicy({
+      params: { volumeId: volume },
+      payload: {
+        ...policy,
+        ...Args.some("includeManagedFiles", managedFiles),
+        revision,
+      },
+    }),
+  volumes.one,
 );
 
-export const volume = Command.make("volume").pipe(
-  Command.withDescription("Manage persistent project volumes"),
-  Command.withSubcommands([
-    volumeList,
-    volumeGet,
-    volumeCreate,
-    volumeCap,
-    volumeUsage,
-    acceptFiles,
-    volumeDelete,
-    volumeBackupPolicy,
-    ...transfers,
-  ]),
-);
+export const volume = Res.group("volume", "Manage persistent project volumes", [
+  volumeList,
+  volumeGet,
+  volumeCreate,
+  volumeCap,
+  volumeUsage,
+  acceptFiles,
+  volumeDelete,
+  volumeBackupPolicy,
+  ...transfers,
+]);
