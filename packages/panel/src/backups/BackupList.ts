@@ -6,12 +6,19 @@ import type { Gate } from "../operations/accessChecks.ts";
 import { Badge } from "../ui/Badge.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { DataSize } from "../ui/DataSize.ts";
-import { Icon } from "../ui/Icons.ts";
+import { Icon, type IconName } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import { formatExact, RelativeTime } from "../ui/RelativeTime.ts";
 import { withSecrets } from "./backupAccess.ts";
-import { destinationLabel, isExpired, KINDS, statusOf, unfinishedReason } from "./backupWording.ts";
+import {
+  destinationLabel,
+  isExpired,
+  KINDS,
+  nounOf,
+  statusOf,
+  unfinishedReason,
+} from "./backupWording.ts";
 
 type Backup = Backups.Backup;
 
@@ -59,24 +66,26 @@ const actionsOf = (backup: Backup, rights: BackupRights, now: number): ReadonlyA
   ];
 };
 
-const Warnings = <M>(h: Html.H<M>, { id, includesManagedFiles, saveUnconfirmed }: Backup) => {
-  const warnings = [
-    saveUnconfirmed ? "The server did not confirm that it saved" : null,
-    includesManagedFiles ? "With managed files, which may contain secret values" : null,
-  ].filter((warning) => warning !== null);
-  if (warnings.length === 0) return null;
-  return InfoPopover(h, {
-    key: `warnings:${id}`,
+/** An icon that says what it stands for on hover, and on a tap. */
+const IconNote = <M>(
+  h: Html.H<M>,
+  options: {
+    readonly key: string;
+    readonly icon: IconName;
+    readonly look: string;
+    readonly size?: string;
+    readonly lines: ReadonlyArray<string>;
+  },
+) =>
+  InfoPopover(h, {
+    key: options.key,
     view: (popover) =>
       h.span.class("contents").children(
         popover
-          .trigger({
-            element: PlainButton(h).class(
-              "touch-target relative rounded-sm text-warning-foreground focus-ring",
-            ),
-          })
-          .attr("aria-label", warnings.join(". "))
-          .children(Icon(h, "alert", "size-3.5")),
+          .trigger({ element: PlainButton(h), openOnHover: true, delay: 250 })
+          .class("touch-target relative shrink-0 cursor-help rounded-sm focus-ring", options.look)
+          .attr("aria-label", options.lines.join(". "))
+          .children(Icon(h, options.icon, options.size)),
         popover
           .portal(h.div)
           ?.children(
@@ -85,12 +94,17 @@ const Warnings = <M>(h: Html.H<M>, { id, includesManagedFiles, saveUnconfirmed }
               .children(
                 popover
                   .popup(h.div.class(INFO_POPUP.note))
-                  .children(warnings.map((warning) => h.p.key(warning).children(warning))),
+                  .children(options.lines.map((line) => h.p.key(line).children(line))),
               ),
           ) ?? null,
       ),
   });
-};
+
+const warningsOf = ({ includesManagedFiles, saveUnconfirmed }: Backup) =>
+  [
+    saveUnconfirmed ? "The server did not confirm that it saved" : null,
+    includesManagedFiles ? "With managed files, which may contain secret values" : null,
+  ].filter((warning) => warning !== null);
 
 const BackupRow = <M>(
   h: Html.H<M>,
@@ -104,9 +118,9 @@ const BackupRow = <M>(
   const { id, kind, volume, createdAt, sizeBytes, expiresAt } = backup;
   const now = DateTime.toEpochMillis(options.now);
   const status = statusOf(backup, now);
+  const warnings = warningsOf(backup);
   const facts = [
     RelativeTime(h, { key: `created:${id}`, props: { at: createdAt } }),
-    KINDS[kind].label,
     backup.destination.kind === "local" ? null : destinationLabel(backup.destination),
     sizeBytes === null ? null : DataSize(h, { key: `size:${id}`, bytes: sizeBytes }),
   ].filter((fact) => fact !== null);
@@ -114,24 +128,33 @@ const BackupRow = <M>(
     .key(id)
     .class("flex items-center gap-3 px-4 py-2.5")
     .children(
-      Icon(h, KINDS[kind].icon, "shrink-0 text-muted-foreground"),
-      h.div
-        .class("min-w-0 flex-1 text-xs wrap-anywhere text-muted-foreground")
-        .children(
-          h.div
-            .class("flex items-center gap-2 text-sm text-foreground")
-            .children(
-              h.span.class("font-medium").children(volume.name),
-              status.label === "Ready"
-                ? null
-                : Badge(h, { variant: status.variant }).children(status.label),
-              Warnings(h, backup),
-            ),
-          h.p(...facts.flatMap((fact, at) => (at === 0 ? [fact] : [", ", fact]))),
-          expiresAt === null || backup.state !== "done" || isExpired(backup, now)
+      IconNote(h, {
+        key: `kind:${id}`,
+        icon: KINDS[kind].icon,
+        look: "text-muted-foreground",
+        lines: [nounOf(backup) === "backup" ? `${KINDS[kind].label} backup` : KINDS[kind].label],
+      }),
+      h.div.class("min-w-0 flex-1 text-xs wrap-anywhere text-muted-foreground").children(
+        h.div.class("flex items-center gap-2 text-sm text-foreground").children(
+          h.span.class("font-medium").children(volume.name),
+          status.label === "Ready"
             ? null
-            : h.p("Expires ", RelativeTime(h, { key: `expires:${id}`, props: { at: expiresAt } })),
+            : Badge(h, { variant: status.variant }).children(status.label),
+          warnings.length === 0
+            ? null
+            : IconNote(h, {
+                key: `warnings:${id}`,
+                icon: "alert",
+                look: "text-warning-foreground",
+                size: "size-3.5",
+                lines: warnings,
+              }),
         ),
+        h.p(...facts.flatMap((fact, at) => (at === 0 ? [fact] : [", ", fact]))),
+        expiresAt === null || backup.state !== "done" || isExpired(backup, now)
+          ? null
+          : h.p("Expires ", RelativeTime(h, { key: `expires:${id}`, props: { at: expiresAt } })),
+      ),
       Menu(h, {
         key: `menu:${id}`,
         props: {
