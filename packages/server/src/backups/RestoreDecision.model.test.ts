@@ -1,5 +1,10 @@
+import { Ids } from "@alloco/contract";
 import { explore } from "@alloco/core/machines/TestStateSpace.ts";
 import { assert, it } from "@effect/vitest";
+
+import { heldForPass } from "#units/reconciler/ReconcileRows.ts";
+import * as Supervision from "#units/reconciler/Supervision.ts";
+import { initial, observe, pass } from "#units/reconciler/TestReconciler.ts";
 
 import { type Ending, placementOf, recorded } from "./RestoreDecision.ts";
 
@@ -83,11 +88,70 @@ const release = (state: State, abandoned: boolean): State => {
   return { ...released, wanted: true, observed: action === "startPaused" ? "paused" : "running" };
 };
 
+const restore = Ids.OperationId.make("op_00000000000000000000000001");
+
+const observation = { running: "live", paused: "paused", stopped: "missing" } as const;
+
+const sceneOf = (state: State, holder: Ids.OperationId | null) => {
+  const wanted = state.wanted ? "running" : "stopped";
+  const seed = initial({
+    kind: "running",
+    wanted,
+    held: heldForPass(holder, state.blocked, wanted),
+    stop: "none",
+    configPending: false,
+    blocker: "none",
+    streak: 0,
+    open: state.observed === "stopped" ? "none" : "ready",
+    recovering: false,
+  });
+  return observe(seed, observation[state.observed]);
+};
+
+const checkHeld = (state: State, holder: Ids.OperationId | null) => {
+  const scene = sceneOf(state, holder);
+  const check = (memory: Supervision.Memory) => {
+    const plan = pass({ ...scene, memory });
+    assert.strictEqual(plan.row, "held");
+    assert.strictEqual(plan.action._tag, "none");
+    if (state.observed === "stopped") assert.strictEqual(plan.memory.slot._tag, "none");
+  };
+  check(scene.memory);
+  if (!state.wanted || state.observed !== "stopped") return;
+  check(Supervision.admitted(scene.memory, scene.at));
+  const queued = pass(sceneOf({ ...state, blocked: false }, null));
+  assert.strictEqual(queued.row, "queued");
+  check(Supervision.granted(queued.memory, scene.at));
+};
+
+const reconcile = (state: State): Server => {
+  const scene = sceneOf(state, null);
+  const plan = pass(scene);
+  const action =
+    plan.row === "queued"
+      ? pass({ ...scene, memory: Supervision.granted(plan.memory, scene.at) }).action
+      : plan.action;
+  switch (action._tag) {
+    case "start":
+    case "unpause":
+      return "running";
+    case "stop":
+      return "stopped";
+    case "probe":
+      return assert.fail("Running readiness does not issue a probe");
+    case "none":
+      return state.observed;
+  }
+};
+
 it("keeps partial data offline and restores server intent across retries and abandonment", () => {
   const visited = explore<State>({
     initial: stoppedServers(),
     maxStates: 500,
     *steps(state) {
+      if (state.at !== "released" && state.at !== "settled" && state.at !== "accepted") {
+        checkHeld(state, restore);
+      }
       switch (state.at) {
         case "replace":
           yield ["abandon before fetch", release(state, true)];
@@ -125,16 +189,16 @@ it("keeps partial data offline and restores server intent across retries and aba
           yield ["abandon", release(state, true)];
           return;
         case "released":
-          yield [
-            "reconcile",
-            { ...state, observed: state.wanted ? "running" : "stopped", at: "settled" },
-          ];
+          yield ["reconcile", { ...state, observed: reconcile(state), at: "settled" }];
           return;
         case "settled":
-          if (state.blocked)
+          if (state.blocked) {
+            checkHeld({ ...state, wanted: true }, null);
             yield ["accept partial files", { ...state, blocked: false, at: "accepted" }];
+          }
           return;
         case "accepted":
+          assert.strictEqual(reconcile({ ...state, wanted: true }), "running");
           return;
       }
     },
@@ -152,8 +216,9 @@ it("keeps partial data offline and restores server intent across retries and aba
         s.observed === (s.original === "stopped" ? "stopped" : "running"),
       "reconciliation respects the requested final state": (s) =>
         s.at !== "settled" ||
-        s.wanted ===
-          (s.requested && s.data !== "partial" && !(s.data === "restored" && s.keepStopped)),
+        (s.observed === (s.wanted ? "running" : "stopped") &&
+          s.wanted ===
+            (s.requested && s.data !== "partial" && !(s.data === "restored" && s.keepStopped))),
     },
   });
   assert.strictEqual(visited, 204);
