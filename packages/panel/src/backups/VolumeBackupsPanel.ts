@@ -490,7 +490,8 @@ const BackUpNow = (
       props: {
         label: "Back up now",
         icon: "archive",
-        className: "@max-sm/group:[&_svg:not([data-slot=spinner])]:hidden",
+        className: "@max-sm/group:@min-xs/group:[&_svg:not([data-slot=spinner])]:hidden",
+        labelClass: "@max-xs/group:sr-only",
         gate: own.allowed ? ALLOWED : deniedBecause(own.reason ?? "Permission denied."),
         loading: starting,
       },
@@ -509,8 +510,8 @@ const BackUpNow = (
     onEmit: { Picked: ({ value }) => VolumeBackupsMessage.ClickedBackUp({ volumeId: value }) },
     slots: {
       trigger: [
-        starting ? Spinner(h) : Icon(h, "archive", "@max-sm/group:hidden"),
-        "Back up now",
+        starting ? Spinner(h) : Icon(h, "archive", "@max-sm/group:@min-xs/group:hidden"),
+        h.span.class("@max-xs/group:sr-only").children("Back up now"),
         Icon(h, "chevronDown"),
       ],
       footer: null,

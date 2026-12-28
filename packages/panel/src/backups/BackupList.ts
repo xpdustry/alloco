@@ -72,7 +72,7 @@ const Warnings = <M>(h: Html.H<M>, { id, includesManagedFiles, saveUnconfirmed }
         popover
           .trigger({
             element: PlainButton(h).class(
-              "relative rounded-sm text-warning-foreground focus-ring after:absolute after:-inset-2 pointer-coarse:after:-inset-3.5",
+              "touch-target relative rounded-sm text-warning-foreground focus-ring",
             ),
           })
           .attr("aria-label", warnings.join(". "))
