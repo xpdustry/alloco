@@ -17,7 +17,7 @@ import { followChoice, KeepChoice } from "../browser/localChoices.ts";
 import { LookAt } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
-import { Pane, PaneBar } from "../ui/Card.ts";
+import { Card, Pane, PaneBar } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
@@ -654,11 +654,11 @@ export const FilesPanelNoDeps = Html.component({
                   actions: [PlaceMenu(h, mounts, usages, notables, { file: shown, folder })],
                 }),
               ),
-        Pane(
+        (shown === null ? Card : Pane)(
           h,
           cn(
             "flex h-0 min-h-0 grow flex-col overflow-hidden own-scroller desk:min-h-96",
-            phone && shown !== null && "border-b-0!",
+            shown === null ? "phone:mx-3.75 phone:mb-4" : "phone:border-b-0!",
           ),
         )
           .key("workspace")
