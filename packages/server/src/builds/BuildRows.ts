@@ -166,7 +166,7 @@ export const finish = Effect.fn("BuildRows.finish")(function* (
   proposed: BuildLifecycle.Outcome,
   now: number,
 ) {
-  const ended = BuildLifecycle.settle(row, proposed, now);
+  const ended = BuildLifecycle.settle(row, proposed);
   if (ended === null) return [];
   const sql = yield* WriteSql;
   const rows =

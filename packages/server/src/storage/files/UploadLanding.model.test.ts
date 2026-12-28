@@ -23,7 +23,7 @@ const inspect = (upload: Upload): Upload => {
   assert.strictEqual(phase, intent ? "landing" : "staged");
   const decision = Landing.transition(
     { _tag: phase },
-    { _tag: destination === "original" ? "Allowed" : "Conflict", at: 0 },
+    { _tag: destination === "original" ? "Allowed" : "Conflict" },
   );
   if (destination === "original") {
     assert.strictEqual(decision._tag, "landing");
@@ -33,7 +33,6 @@ const inspect = (upload: Upload): Upload => {
     decision._tag === "compare"
       ? Landing.transition(decision, {
           _tag: destination === "uploaded" ? "Same" : "Different",
-          at: 0,
         })
       : decision;
   assert.strictEqual(result._tag, intent && destination === "uploaded" ? "landed" : "refused");
@@ -59,7 +58,7 @@ it("resumes a renamed upload without claiming an unrelated destination or losing
         if (upload.destination === "original") {
           yield ["rename", { ...upload, destination: "uploaded" }];
         } else {
-          assert.strictEqual(completed("landing", 1), "landed");
+          assert.strictEqual(completed("landing"), "landed");
           yield ["commit", { ...upload, writing: false, committed: true, checkpoint: true }];
         }
         return;

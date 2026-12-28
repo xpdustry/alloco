@@ -225,16 +225,16 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
   ) {
     const held = yield* Ref.get(released);
     if (Option.isNone(held)) return Result.succeed(undefined);
-    const rollback = Release.next(Release.saved(held.value), { _tag: "Refused", at: 0 });
+    const rollback = Release.next(Release.saved(held.value), { _tag: "Refused" });
     if (rollback._tag !== "rollback") return Result.succeed(undefined);
     const result = yield* send(held.value.config);
     const after = Result.isSuccess(result)
-      ? Release.next(rollback, { _tag: "Restored", at: 0 })
+      ? Release.next(rollback, { _tag: "Restored" })
       : yield* Effect.result(observe).pipe(
           Effect.map((seen) =>
             Result.isFailure(seen)
               ? rollback
-              : Release.next(rollback, { _tag: "Seen", running: seen.success, at: 0 }),
+              : Release.next(rollback, { _tag: "Seen", running: seen.success }),
           ),
         );
     if (Result.isFailure(result) && after._tag !== "clear") {
@@ -265,7 +265,7 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
       Option.filter(
         was,
         (release) =>
-          Release.next(Release.saved(release), { _tag: "Seen", running, at: 0 })._tag === "saved",
+          Release.next(Release.saved(release), { _tag: "Seen", running })._tag === "saved",
       ),
     );
   });

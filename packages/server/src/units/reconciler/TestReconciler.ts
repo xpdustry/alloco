@@ -371,9 +371,7 @@ const openRun = (
     probe: null,
   };
   const started =
-    adopt === null
-      ? Supervision.seen(Supervision.ran(memory, at), containerId, startedAt, at)
-      : memory;
+    adopt === null ? Supervision.seen(Supervision.ran(memory), containerId, startedAt, at) : memory;
   return {
     at,
     rows: {
@@ -406,7 +404,7 @@ const resumed = (state: State, pausedAt: number): State => {
       openRun: open === null || open.readyAt !== null ? open : { ...open, readyBy },
     },
     seen: seen === null ? null : { ...seen, paused: false },
-    memory: Supervision.extended(memory, pausedMs, at),
+    memory: Supervision.extended(memory, pausedMs),
     pausedAt: null,
     resumedAt: at,
   };

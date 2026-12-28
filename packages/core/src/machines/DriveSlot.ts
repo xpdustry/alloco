@@ -30,7 +30,7 @@ export const after = <Token>(current: Slot<Token> | undefined, signal: Signal, t
   if (signal !== "Claim" && current !== undefined && current.token !== token) {
     return { slot: current, drive: false };
   }
-  const { _tag } = DriveSlot.transition(current ?? { _tag: "idle" }, { _tag: signal, at: 0 });
+  const { _tag } = DriveSlot.transition(current ?? { _tag: "idle" }, { _tag: signal });
   return {
     slot: _tag === "idle" ? undefined : { _tag, token: current?.token ?? token },
     drive: _tag === "running",

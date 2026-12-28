@@ -46,7 +46,7 @@ it("charges only claimed restarts and suspends the fourth attempt", () => {
       yield [
         "sync and claim",
         {
-          budget: next(budget, { _tag: "Sync", at: 0 }),
+          budget: next(budget, { _tag: "Sync" }),
           claims: budget._tag === "held" ? 1 : 0,
         },
       ];

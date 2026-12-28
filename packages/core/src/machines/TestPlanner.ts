@@ -1,6 +1,6 @@
 /**
  * Checks a machine's table without running anything outside it. It plans every event in every
- * state it can reach, with the machine's own `plan`: every state is reached, every branch of
+ * state it can reach, with the machine's own `decide`: every state is reached, every branch of
  * every cell is taken, no move builds data its state refuses or loses a fact, and no state is
  * without a way to a final or a waiting one.
  */
@@ -17,7 +17,7 @@ const MAX_STATES = 50_000;
 const keyOf = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const isDefect = Schema.is(Machine.Defect);
 
-type Fields = Machine.Untyped["events"][string];
+type Fields = Machine.Untyped["table"]["signals"][string];
 
 const draw = (fields: Fields, count: number, seed: number) =>
   Arbitrary.sampleEffect(Arbitrary.schema(Schema.Struct(fields)), { count, seed });
@@ -41,23 +41,24 @@ interface Options {
   /** The data the machine starts with. Without it, one is drawn from its schema. */
   readonly initial?: object;
   /**
-   * More events to try in every state, named as `describe` names them. Two of each are drawn from
-   * its schema already, which misses a branch that needs another value.
+   * Extra samples for branches the generated inputs miss. Use the signal name or `state.answer`.
    */
-  readonly events?: ReadonlyArray<Machine.Happened>;
+  readonly events?: ReadonlyArray<Machine.Tagged>;
 }
 
-/**
- * The events to try, by name. Those drawn all come at the same time: a time of its own for each
- * would make every state with a deadline a new one, and the search would not end.
- */
 const samples = Effect.fnUntraced(function* (machine: Machine.Untyped, options: Options) {
+  const fieldsByName: Record<string, Fields> = { ...machine.table.signals };
+  for (const [from, state] of Object.entries(machine.table.states)) {
+    if (state.asks === undefined) continue;
+    const answers = { ...state.asks, Unknown: { why: Schema.String } };
+    for (const [name, fields] of Object.entries(answers)) fieldsByName[`${from}.${name}`] = fields;
+  }
   const byName = new Map<string, Array<Machine.Tagged>>();
-  for (const [index, [name, fields]] of Object.entries(machine.events).entries()) {
+  for (const [index, [name, fields]] of Object.entries(fieldsByName).entries()) {
     const drawn = yield* draw(fields, 2, index);
     byName.set(
       name,
-      drawn.map((payload) => ({ ...payload, _tag: name, at: 0 })),
+      drawn.map((payload) => ({ ...payload, _tag: name })),
     );
   }
   for (const event of options.events ?? []) byName.get(event._tag)?.push(event);
@@ -87,10 +88,10 @@ const offers = (
   from: string,
 ) =>
   Object.keys(machine.table.on[from] ?? {}).flatMap((key) => {
-    const name = Machine.eventName(machine.table.states[from], key, machine.table.signals);
+    const name = Object.hasOwn(machine.table.signals, key) ? key : `${from}.${key}`;
     return (events.get(name) ?? []).map((sample) => ({
       name,
-      event: { at: 0, ...sample, _tag: key },
+      event: { ...sample, _tag: key },
     }));
   });
 
@@ -98,9 +99,9 @@ const offers = (
 const attempt = Effect.fnUntraced(function* (
   machine: Machine.Untyped,
   state: Machine.Tagged,
-  event: Machine.Happened,
+  event: Machine.Tagged,
 ) {
-  const exit = yield* Effect.exit(machine.plan(state, event));
+  const exit = yield* Effect.exit(Effect.sync(() => machine.decide(state, event)));
   if (Exit.isSuccess(exit)) return exit.value;
   const [died] = exit.cause.reasons.filter(Cause.isDieReason);
   const defect = isDefect(died?.defect) ? died.defect : undefined;

@@ -55,7 +55,7 @@ it("respects the readiness deadline through recovery, pauses and reassignment", 
         yield ["reassign at original deadline", { ...state, slot: after, at: 3 }];
       }
       if (!paused && at <= 3) {
-        const after = StartSlot.transition(slot, { _tag: "Resumed", pausedMs: 1, at: at + 1 });
+        const after = StartSlot.transition(slot, { _tag: "Resumed", pausedMs: 1 });
         assert.strictEqual(after._tag, slot._tag, "resuming cannot reclaim a slot");
         assert.strictEqual(after.readyBy, slot.readyBy === null ? null : 4);
         yield ["resume after 1 ms", { ...state, slot: after, at: at + 1, paused: true }];
@@ -65,8 +65,8 @@ it("respects the readiness deadline through recovery, pauses and reassignment", 
       }
     },
     rules: {
-      "readiness releases the slot and stops probing": ({ slot, at }) => {
-        const result = ready(slot, at);
+      "readiness releases the slot and stops probing": ({ slot }) => {
+        const result = ready(slot);
         return result.slot._tag === "none" && result.probedAt === null && result.probeSeq === null;
       },
     },

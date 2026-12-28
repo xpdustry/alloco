@@ -439,7 +439,7 @@ describe("units/reconciler/Decisions start queue", () => {
   });
 
   it("queued: a start asked of a unit that runs is used up, so its crash restart queues", () => {
-    const asked = Supervision.admitted(Supervision.EMPTY, NOW.mono);
+    const asked = Supervision.admitted(Supervision.EMPTY);
     const steady = decide(rows(), runningSeen(), asked);
     assert.strictEqual(steady.row, "steady");
     assert.isFalse(steady.memory.manual, "nothing was left to start");
@@ -488,7 +488,7 @@ describe("units/reconciler/Decisions start queue", () => {
   it("a pass committing after a grant or expiry leaves the queue's change in place", () => {
     const held = Supervision.granted({ ...Supervision.EMPTY, slot: QUEUED }, NOW.mono).slot;
     assert.deepStrictEqual(afterPass(QUEUED, QUEUED, held), held);
-    const expired = released(held, NOW.mono + READY_WAIT_MS);
+    const expired = released(held);
     assert.deepStrictEqual(afterPass(held, held, expired), free(NOW.mono + READY_WAIT_MS));
     assert.deepStrictEqual(
       afterPass(QUEUED, free(), held),
@@ -835,7 +835,7 @@ describe("units/reconciler/Supervision", () => {
         retries: 3,
       },
     };
-    const admitted = Supervision.admitted(counted, NOW.mono);
+    const admitted = Supervision.admitted(counted);
     assert.deepStrictEqual(
       [
         admitted.restart.crashes,
@@ -849,7 +849,7 @@ describe("units/reconciler/Supervision", () => {
 
   it("gives back the slot of an automatic start that a person's start takes over", () => {
     for (const slot of [QUEUED, GRANTED.slot]) {
-      const admitted = Supervision.admitted({ ...Supervision.EMPTY, slot }, NOW.mono);
+      const admitted = Supervision.admitted({ ...Supervision.EMPTY, slot });
       assert.strictEqual(admitted.slot._tag, "none");
       assert.isFalse(Supervision.holdsSlot(admitted, 0));
       assert.strictEqual(

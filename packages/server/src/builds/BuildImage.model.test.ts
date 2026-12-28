@@ -54,7 +54,7 @@ it("reuses a prepared cache but never rereads a consumed pipe after a restart", 
       }
       for (const digest of ["a", "b"]) {
         const loaded = verify(pipe === "consumed" ? 1 : 0, "a", digest);
-        const result = settle({ outcome, cancel_requested_at: cancelled ? 1 : null }, loaded, 2);
+        const result = settle({ outcome, cancel_requested_at: cancelled ? 1 : null }, loaded);
         const verified = pipe === "consumed" && digest === "a";
         assert.isNotNull(result);
         assert.strictEqual(

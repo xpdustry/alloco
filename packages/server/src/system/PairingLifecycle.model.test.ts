@@ -19,7 +19,7 @@ it("reserves a pairing through minting and delivers the token only once", () => 
     *steps(history) {
       const { code, reserved, minted, delivered } = history;
       for (const decision of ["Approve", "Deny"] as const) {
-        const result = next(code, { _tag: decision, at: 0 });
+        const result = next(code, { _tag: decision });
         if (code._tag !== "pending") assert.strictEqual(result, code);
         else assert.strictEqual(result._tag, decision === "Approve" ? "minting" : "denied");
         yield [
@@ -39,7 +39,7 @@ it("reserves a pairing through minting and delivers the token only once", () => 
       else assert.strictEqual(expired._tag, "closed");
       yield ["deadline reached", { ...history, code: expired }];
 
-      const poll = next(code, { _tag: "Poll", at: 1 });
+      const poll = next(code, { _tag: "Poll" });
       const collecting = code._tag === "approved";
       if (collecting) assert.isTrue(minted && !delivered);
       if (collecting || code._tag === "denied") assert.strictEqual(poll._tag, "closed");
@@ -47,11 +47,11 @@ it("reserves a pairing through minting and delivers the token only once", () => 
       yield ["poll", { ...history, code: poll, delivered: delivered || collecting }];
 
       if (!reserved) return;
-      for (const at of [1, 600_000, 700_000]) {
-        const failed = next(code, { _tag: "Failed", at });
-        assert.deepStrictEqual(failed, pending, "failed mint restores the original deadline");
-        yield [`mint failed at ${at}`, { ...history, code: failed, reserved: false }];
+      const failed = next(code, { _tag: "Failed" });
+      assert.deepStrictEqual(failed, pending, "failed mint restores the original deadline");
+      yield ["mint failed", { ...history, code: failed, reserved: false }];
 
+      for (const at of [1, 600_000, 700_000]) {
         const approved = next(code, { _tag: "Minted", at });
         assert.isFalse(minted, "a second token was minted");
         assert.strictEqual(approved._tag, "approved");

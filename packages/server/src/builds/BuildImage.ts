@@ -52,11 +52,11 @@ const Receipt = Machine.define({
 
 export const begin = (saved: typeof Checkpoint.Type | undefined, attempt: number) =>
   saved?.attempt === attempt
-    ? Receipt.transition({ _tag: saved.image }, { _tag: "Resume", at: 0 })._tag
+    ? Receipt.transition({ _tag: saved.image }, { _tag: "Resume" })._tag
     : "prepare";
 
 export const firstByte = (attempt: number): typeof Checkpoint.Type => {
-  const image = Receipt.transition({ _tag: "expected" }, { _tag: "FirstByte", at: 0 })._tag;
+  const image = Receipt.transition({ _tag: "expected" }, { _tag: "FirstByte" })._tag;
   if (image !== "arriving") throw new Error("Missing first-byte checkpoint");
   return { attempt, image };
 };
@@ -64,7 +64,7 @@ export const firstByte = (attempt: number): typeof Checkpoint.Type => {
 export const verify = (bytes: number, exported: string, loaded: string): Outcome => {
   const phase = Receipt.transition(
     { _tag: bytes === 0 ? "expected" : "arriving" },
-    { _tag: "Loaded", at: 0, exported, loaded },
+    { _tag: "Loaded", exported, loaded },
   )._tag;
   if (phase === "verified") return { outcome: "succeeded", imageId: loaded, imageBytes: bytes };
   return {

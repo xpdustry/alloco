@@ -261,12 +261,12 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
       }),
     ).pipe(Effect.ensuring(setStarting(false)));
     const started = Supervision.seen(
-      Supervision.ran(memoryOf(unitId), clock.mono),
+      Supervision.ran(memoryOf(unitId)),
       launched.containerId,
       launched.engineStartedAt,
       clock.mono,
     );
-    memories.set(unitId, ready ? { ...started, ...readySlot(started.slot, clock.mono) } : started);
+    memories.set(unitId, ready ? { ...started, ...readySlot(started.slot) } : started);
     yield* wakeWaiting;
     if (request.reuse || request.applies === true) {
       yield* tell({ _tag: "restarted", unitId, outcome: "started" });

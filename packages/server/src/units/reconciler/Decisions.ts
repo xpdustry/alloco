@@ -314,11 +314,7 @@ const afterEnd = (
       lastRun,
       state: "stopped",
       cause: planned ? rows.intent.reason : ENDED_CAUSE[verdict.cause],
-      memory: Supervision.quietlyEnded(
-        Supervision.judged(memory),
-        verdict.cause === "unknown",
-        now.mono,
-      ),
+      memory: Supervision.quietlyEnded(Supervision.judged(memory), verdict.cause === "unknown"),
     };
   }
   const lasted = { containerId: run.containerId, startedAt: run.engineStartedAt };
@@ -410,7 +406,7 @@ const readying = (
   const memory = lasting.memory;
   const { mono } = pass.now;
   const settled = () => ({
-    memory: { ...memory, ...ready(memory.slot, mono) },
+    memory: { ...memory, ...ready(memory.slot) },
     healthy: lasting.healthy,
     wakeAt: lasting.at,
   });
@@ -474,7 +470,7 @@ const adopt = (pass: Pass, running: ObservedContainer): Partial<Changes> => {
   const { kind, timeoutMs } = pass.rows.readiness;
   const ready = kind === "running";
   const memory = Supervision.seen(
-    Supervision.ran(pass.after.memory, pass.now.mono),
+    Supervision.ran(pass.after.memory),
     running.containerId,
     startedAt,
     pass.now.mono,
@@ -712,7 +708,6 @@ export const Reconciler = Machine.reconcile({
             waitingSince: waitOf(pass).since,
             slot: StartSlot.transition(memory.slot, {
               _tag: "Queue",
-              at: pass.now.mono,
               withinMs: startWaitMs(pass),
             }),
           },

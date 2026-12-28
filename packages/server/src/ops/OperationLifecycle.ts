@@ -185,7 +185,7 @@ export const recoveryOf = (operation: Journal.OperationRecord) => {
   return (["retry", "abandon"] as const).filter(
     (decision) =>
       (decision !== "retry" || retryable) &&
-      Operation.decide(phase, { _tag: decision === "retry" ? "Retry" : "Abandon", at: 0 })._tag ===
+      Operation.decide(phase, { _tag: decision === "retry" ? "Retry" : "Abandon" })._tag ===
         "Moved",
   );
 };
@@ -193,13 +193,9 @@ export const recoveryOf = (operation: Journal.OperationRecord) => {
 export const next = (operation: Journal.OperationRecord, progress: Machine.Progress) =>
   Operation.next(operation.phase, operation.steps, progress);
 
-const isState = (state: Machine.Tagged): state is State =>
-  Object.hasOwn(Operation.table.states, state._tag);
-
 export const plan = Effect.fn("Operation.plan")(function* (
   operation: Journal.OperationRecord,
   event: Event,
-  at: number,
 ) {
   const from = operation.phase;
   yield* Effect.annotateCurrentSpan({
@@ -208,13 +204,12 @@ export const plan = Effect.fn("Operation.plan")(function* (
     state: from._tag,
     event: event._tag,
   });
-  const move = yield* Operation.plan(from, { ...event, at });
+  const move = Operation.decide(from, event);
   yield* Effect.annotateCurrentSpan({
     outcome: move._tag,
     branch: move.branch,
     next: move._tag === "Moved" ? move.next._tag : from._tag,
   });
   if (move._tag === "Stayed") return move;
-  if (!isState(move.next)) return yield* Effect.die("Unknown operation state");
-  return { ...move, next: move.next, event: event._tag };
+  return { ...move, event: event._tag };
 });

@@ -90,5 +90,5 @@ export const after = (
 ): State =>
   Healthcheck.transition(
     state,
-    passed ? { _tag: "Passed", at: 0 } : { _tag: "Failed", at: 0, inStartPeriod, retries },
+    passed ? { _tag: "Passed" } : { _tag: "Failed", inStartPeriod, retries },
   );

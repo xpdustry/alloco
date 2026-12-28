@@ -116,16 +116,16 @@ export const makeGatewayStatus = Effect.gen(function* () {
   const rendered = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
 
   const pass = yield* Ref.make<Pass.Observation>({ _tag: "stale" });
-  const begin = Ref.update(pass, (before) => Pass.next(before, { _tag: "Begin", at: 0 }));
+  const begin = Ref.update(pass, (before) => Pass.next(before, { _tag: "Begin" }));
   const stale = Effect.map(Ref.get(pass), (current) => current._tag === "stale");
   const runPass = <A>(body: Effect.Effect<A>) =>
     begin.pipe(Effect.andThen(body), Loops.repeat({ while: () => stale }));
   const configOf = (current: Pass.Observation) =>
     current._tag === "observed" ? Option.some(current.config) : Option.none<string | null>();
   const lastRead = Effect.map(Ref.get(pass), configOf);
-  const takeRead = Ref.getAndUpdate(pass, (before) =>
-    Pass.next(before, { _tag: "Consumed", at: 0 }),
-  ).pipe(Effect.map(configOf));
+  const takeRead = Ref.getAndUpdate(pass, (before) => Pass.next(before, { _tag: "Consumed" })).pipe(
+    Effect.map(configOf),
+  );
   const replaced = () =>
     CaddyError.make({ operation: "read", detail: "the gateway restarted during the pass" });
 
@@ -134,7 +134,7 @@ export const makeGatewayStatus = Effect.gen(function* () {
     const result = yield* Effect.result(load);
     const refused = Result.isFailure(result) && result.failure._tag === "CaddyRejected";
     const after = yield* Ref.updateAndGet(pass, (before) =>
-      Pass.next(before, { _tag: "Load", refused, at: 0 }),
+      Pass.next(before, { _tag: "Load", refused }),
     );
     return after._tag === "stale" ? Result.fail(replaced()) : result;
   });
@@ -142,7 +142,7 @@ export const makeGatewayStatus = Effect.gen(function* () {
   const recordSeen = (config: string | null, hash: string | null | undefined) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
       Effect.sync(() => {
-        const after = Pass.next(Ref.getUnsafe(pass), { _tag: "Read", config, at: now });
+        const after = Pass.next(Ref.getUnsafe(pass), { _tag: "Read", config });
         if (after._tag === "stale") return false;
         MutableRef.set(pass.ref, after);
         if (hash === undefined) return true;
@@ -157,7 +157,7 @@ export const makeGatewayStatus = Effect.gen(function* () {
     );
 
   const invalidate = () => {
-    MutableRef.update(pass.ref, (before) => Pass.next(before, { _tag: "Restart", at: 0 }));
+    MutableRef.update(pass.ref, (before) => Pass.next(before, { _tag: "Restart" }));
     MutableRef.update(state.ref, (current) => ({
       ...current,
       appliedHash: null,

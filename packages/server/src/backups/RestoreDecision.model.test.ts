@@ -118,7 +118,7 @@ const checkHeld = (state: State, holder: Ids.OperationId | null) => {
   };
   check(scene.memory);
   if (!state.wanted || state.observed !== "stopped") return;
-  check(Supervision.admitted(scene.memory, scene.at));
+  check(Supervision.admitted(scene.memory));
   const queued = pass(sceneOf({ ...state, blocked: false }, null));
   assert.strictEqual(queued.row, "queued");
   check(Supervision.granted(queued.memory, scene.at));

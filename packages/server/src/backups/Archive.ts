@@ -61,17 +61,17 @@ const Archive = Machine.define({
 export type State = Machine.State<typeof Archive>["_tag"];
 
 export const finished = (stored: boolean) =>
-  Archive.transition({ _tag: "running" }, { _tag: "Finish", stored, at: 0 })._tag;
+  Archive.transition({ _tag: "running" }, { _tag: "Finish", stored })._tag;
 
 export const canDelete = (state: State, pinned: boolean) => {
-  const move = Archive.decide({ _tag: state }, { _tag: "Delete", pinned, at: 0 });
+  const move = Archive.decide({ _tag: state }, { _tag: "Delete", pinned });
   return move._tag === "Moved" && move.next._tag === "deleting";
 };
 
 export const listed = (state: State, present: boolean, reading: boolean) => {
   const next = Archive.transition(
     { _tag: state },
-    present ? { _tag: "Found", at: 0 } : { _tag: "Lost", reading, at: 0 },
+    present ? { _tag: "Found" } : { _tag: "Lost", reading },
   );
   return next._tag !== state && (next._tag === "done" || next._tag === "missing")
     ? next._tag

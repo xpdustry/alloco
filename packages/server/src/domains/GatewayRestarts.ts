@@ -30,8 +30,8 @@ const Restarts = Machine.define({
     },
   },
   signals: {
-    Silent: { since: Schema.Int, previous: Schema.NullOr(Schema.Int) },
-    Answered: { since: Schema.Int },
+    Silent: { at: Schema.Int, since: Schema.Int, previous: Schema.NullOr(Schema.Int) },
+    Answered: { at: Schema.Int, since: Schema.Int },
     Sync: {},
   },
   on: {

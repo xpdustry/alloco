@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 
 import * as Machine from "./Machine.ts";
 
-const door = Machine.question("door", { Open: {}, Shut: { by: Schema.String } });
+const door = { Open: {}, Shut: { by: Schema.String } };
 
 /** A door that is tried until it opens, three times at most, then waits for a hard knock. */
 export const Latch = Machine.define({
@@ -49,9 +49,9 @@ export const Latch = Machine.define({
   },
 });
 
-const fetch = Machine.question("fetch", { Fetched: {}, Missing: {} });
-const write = Machine.question("write", { Written: {}, Refused: { mutated: Schema.Boolean } });
-const look = Machine.question("look", { Whole: {}, Partial: {} });
+const fetch = { Fetched: {}, Missing: {} };
+const write = { Written: {}, Refused: { mutated: Schema.Boolean } };
+const look = { Whole: {}, Partial: {} };
 const going = { stay: "it has not failed" } as const;
 const ended = { stay: "there is nothing to retry" } as const;
 

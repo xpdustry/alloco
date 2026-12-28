@@ -30,7 +30,7 @@ it("preserves grants and releases racing a reconciler pass", () => {
     maxStates: 100,
     *steps({ slot, seen }) {
       yield ["grant", { slot: StartSlot.transition(slot, { _tag: "Grant", at: 1 }), seen }];
-      yield ["release", { slot: StartSlot.transition(slot, { _tag: "Release", at: 3 }), seen }];
+      yield ["release", { slot: StartSlot.transition(slot, { _tag: "Release" }), seen }];
       if (seen === null) {
         yield ["begin pass", { slot, seen: slot }];
         return;
@@ -39,10 +39,10 @@ it("preserves grants and releases racing a reconciler pass", () => {
       const stopped = committed(seen, free(), slot);
       assert.deepStrictEqual(stopped.slot, { _tag: "none", readyBy: null });
       yield ["stop", stopped];
-      for (const intent of ["Queue", "Start"] as const) {
-        const planned = StartSlot.transition(seen, { _tag: intent, withinMs: 2, at: 2 });
-        yield [intent, committed(seen, planned, slot)];
-      }
+      const queued = StartSlot.transition(seen, { _tag: "Queue", withinMs: 2 });
+      yield ["Queue", committed(seen, queued, slot)];
+      const started = StartSlot.transition(seen, { _tag: "Start", withinMs: 2, at: 2 });
+      yield ["Start", committed(seen, started, slot)];
     },
   });
 });

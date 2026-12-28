@@ -97,14 +97,14 @@ export const granted = (memory: Memory, now: number): Memory => ({
  */
 export const slotted = (memory: Memory, now: number, withinMs: number): Memory => ({
   ...idle(memory),
-  restart: Restart.transition(memory.restart, { _tag: "ClearDeadline", at: now }),
+  restart: Restart.transition(memory.restart, { _tag: "ClearDeadline" }),
   slot: StartSlot.transition(memory.slot, { _tag: "Start", at: now, withinMs }),
 });
 
 /** An unready run was paused for `pausedMs`: it gets that time back. */
-export const extended = (memory: Memory, pausedMs: number, at: number): Memory => ({
+export const extended = (memory: Memory, pausedMs: number): Memory => ({
   ...memory,
-  slot: StartSlot.transition(memory.slot, { _tag: "Resumed", pausedMs, at }),
+  slot: StartSlot.transition(memory.slot, { _tag: "Resumed", pausedMs }),
 });
 
 export const judged = (memory: Memory): Memory => ({ ...idle(memory), runSeen: null });
@@ -127,15 +127,15 @@ const running = (memory: Memory, restart: RestartState): Memory => ({
   admitted: false,
 });
 
-export const ran = (memory: Memory, at: number): Memory =>
-  running(memory, Restart.transition(memory.restart, { _tag: "Ran", at }));
+export const ran = (memory: Memory): Memory =>
+  running(memory, Restart.transition(memory.restart, { _tag: "Ran" }));
 
 /**
  * Somebody asked for the unit's start. It takes no start slot, so one the node's own start of the
  * unit waited for or held goes back to the queue.
  */
-export const admitted = (memory: Memory, at: number): Memory => ({
-  ...running(memory, Restart.transition(memory.restart, { _tag: "Admit", at })),
+export const admitted = (memory: Memory): Memory => ({
+  ...running(memory, Restart.transition(memory.restart, { _tag: "Admit" })),
   manual: true,
   slot: free(memory.slot.readyBy),
 });
@@ -162,9 +162,9 @@ export const crashed = (
   return { memory: { ...memory, restart }, halts: restart._tag === "halt" };
 };
 
-export const quietlyEnded = (memory: Memory, unknown: boolean, at: number): Memory => ({
+export const quietlyEnded = (memory: Memory, unknown: boolean): Memory => ({
   ...memory,
-  restart: Restart.transition(memory.restart, { _tag: unknown ? "LostRun" : "ClearDeadline", at }),
+  restart: Restart.transition(memory.restart, { _tag: unknown ? "LostRun" : "ClearDeadline" }),
 });
 
 export const startFailed = (memory: Memory, now: number): Memory => ({

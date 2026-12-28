@@ -35,10 +35,7 @@ it("protects secret bytes across failed writes, moved files and crashes", () => 
 
       yield ["crash", { ...render, phase: "idle" }];
       if (phase === "compare") {
-        const result = Protection.transition(
-          { _tag: phase },
-          { _tag: "Compared", at: 0, same: renamed },
-        );
+        const result = Protection.transition({ _tag: phase }, { _tag: "Compared", same: renamed });
         assert.strictEqual(result._tag, renamed ? "preserve" : "revert");
         yield [
           "read back",
@@ -47,7 +44,7 @@ it("protects secret bytes across failed writes, moved files and crashes", () => 
         return;
       }
 
-      const failure = Protection.transition({ _tag: phase }, { _tag: "Failed", at: 0 });
+      const failure = Protection.transition({ _tag: phase }, { _tag: "Failed" });
       assert.strictEqual(failure._tag, phase === "raised" ? "compare" : "preserve");
       yield ["write failed", { ...render, phase: failure._tag === "compare" ? "compare" : "idle" }];
       if (!renamed) {
@@ -55,7 +52,7 @@ it("protects secret bytes across failed writes, moved files and crashes", () => 
         return;
       }
       for (const here of [false, true]) {
-        const result = Protection.transition({ _tag: phase }, { _tag: "Written", at: 0, here });
+        const result = Protection.transition({ _tag: phase }, { _tag: "Written", here });
         assert.strictEqual(result._tag, here ? "commit" : "preserve");
         yield [
           here ? "commit write" : "destination moved",

@@ -29,7 +29,7 @@ export type Phase = Machine.State<typeof Availability>["_tag"];
 export type Event = Machine.Signal<typeof Availability>["_tag"];
 
 export const next = (phase: Phase, event: Event): Phase =>
-  Availability.transition({ _tag: phase }, { _tag: event, at: 0 })._tag;
+  Availability.transition({ _tag: phase }, { _tag: event })._tag;
 
 interface Shape {
   readonly current: Effect.Effect<Phase>;

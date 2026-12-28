@@ -3,30 +3,17 @@
  * waits for a signal, or is final. Its row must answer every signal, every answer of its question
  * including `Unknown`. A missing cell does not compile.
  */
-import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 /** The fields of a state or an event: schemas that need no service to decode. */
 type Fields = Readonly<Record<string, Schema.Codec<unknown, unknown>>>;
-type Events = Readonly<Record<string, Fields & { readonly at?: never }>>;
+type Events = Readonly<Record<string, Fields>>;
 type Data<F extends Fields> = Schema.Struct.Type<F>;
 
-/** A question always admits an inconclusive answer, `Unknown`. */
-export interface Question<Name extends string = string, Answers extends Events = Events> {
-  readonly name: Name;
-  readonly answers: Answers;
-}
-
-export const question = <const Name extends string, const Answers extends Events>(
-  name: Name,
-  answers: Answers & { readonly Unknown?: never },
-): Question<Name, Answers> => ({ name, answers });
-
-export type AnswerOf<Q> =
-  Q extends Question<string, infer A>
-    ? { readonly [N in keyof A]: { readonly _tag: N } & Data<A[N]> }[keyof A]
-    : never;
+type AnswerOf<T> = T extends { readonly asks: infer A extends Events }
+  ? SignalOf<A> | { readonly _tag: "Unknown"; readonly why: string }
+  : never;
 
 type StateSpec = {
   readonly data: Fields;
@@ -34,7 +21,7 @@ type StateSpec = {
   readonly about: string;
 } & (
   | {
-      readonly asks: Question;
+      readonly asks: Events & { readonly Unknown?: never };
       readonly waits?: never;
       readonly final?: never;
     }
@@ -48,25 +35,19 @@ type StateSpec = {
 );
 
 type States = Readonly<Record<string, StateSpec>>;
-type Signals = Events;
 
 type StateOf<S extends States, K extends keyof S = keyof S> = K extends keyof S & string
   ? { readonly _tag: K } & Data<S[K]["data"]>
   : never;
 
-type SignalOf<G extends Signals> = {
+type SignalOf<G extends Events> = {
   readonly [N in keyof G]: { readonly _tag: N } & Data<G[N]>;
 }[keyof G];
 
-/** When the event reached the driver, in epoch milliseconds. */
-interface At {
-  readonly at: number;
-}
-
 type Go<S extends States, From extends keyof S, E, To extends keyof S> = {
   readonly [T in To]: { readonly to: T } & (Record<never, never> extends Data<S[T]["data"]>
-    ? { readonly data?: (state: StateOf<S, From>, event: E & At) => Data<S[T]["data"]> }
-    : { readonly data: (state: StateOf<S, From>, event: E & At) => Data<S[T]["data"]> });
+    ? { readonly data?: (state: StateOf<S, From>, event: E) => Data<S[T]["data"]> }
+    : { readonly data: (state: StateOf<S, From>, event: E) => Data<S[T]["data"]> });
 }[To];
 
 type Leaf<S extends States, From extends keyof S, E, To extends keyof S> =
@@ -83,7 +64,7 @@ type Guarded<S extends States, From extends keyof S, E, To extends keyof S> = Le
   To
 > & {
   readonly if: string;
-  readonly when: (state: StateOf<S, From>, event: E & At) => boolean;
+  readonly when: (state: StateOf<S, From>, event: E) => boolean;
 };
 
 type Unguarded = { readonly if?: never; readonly when?: never };
@@ -98,9 +79,9 @@ type Open<S extends States> = {
   readonly [K in keyof S]: S[K] extends { readonly final: true } ? never : K;
 }[keyof S];
 
-type Row<S extends States, G extends Signals, From extends keyof S> = {
+type Row<S extends States, G extends Events, From extends keyof S> = {
   readonly [N in keyof G]: Cell<S, From, Data<G[N]>>;
-} & (S[From] extends { readonly asks: Question<string, infer A> }
+} & (S[From] extends { readonly asks: infer A extends Events }
   ? { readonly [N in keyof A]: Cell<S, From, Data<A[N]>> } & {
       readonly Unknown: Cell<S, From, { readonly why: string }, Open<S>>;
     } & {
@@ -108,7 +89,7 @@ type Row<S extends States, G extends Signals, From extends keyof S> = {
     }
   : unknown);
 
-interface Spec<S extends States, G extends Signals, I extends keyof S & string> {
+interface Spec<S extends States, G extends Events, I extends keyof S & string> {
   readonly id: string;
   readonly states: S;
   /** What may arrive from outside at any time: a person, the API, an event of the engine. */
@@ -138,14 +119,9 @@ export interface Tagged {
   readonly [field: string]: unknown;
 }
 
-/** An event as a row names it: a signal or an answer to the state's question. */
-export interface Happened extends Tagged {
-  readonly at: number;
-}
-
 /** `branch`: which answer of the cell applied, as `describe` names it. */
-type Planned =
-  | { readonly _tag: "Moved"; readonly next: Tagged; readonly branch: string }
+type Planned<Next = Tagged> =
+  | { readonly _tag: "Moved"; readonly next: Next; readonly branch: string }
   | { readonly _tag: "Stayed"; readonly reason: string; readonly branch: string };
 
 interface Branch {
@@ -157,71 +133,58 @@ interface Branch {
   readonly data?: (state: Tagged, event: Tagged) => object;
 }
 
-/** A table as the driver and the tools read it: by the names of its states and events. */
+/** A table indexed by state and event names. */
 interface Table {
   readonly id: string;
   readonly initial: string;
   readonly states: States;
-  readonly signals: Signals;
+  readonly signals: Events;
   readonly facts?: Readonly<Record<string, (state: Tagged) => boolean>>;
   readonly on: Readonly<Record<string, Readonly<Record<string, Branch | ReadonlyArray<Branch>>>>>;
 }
 
 type Mode = "run" | "unwind" | "wait";
 
-/** A machine without the types of its states: what runs. */
-export interface Untyped {
+interface Definition {
   readonly modes?: Readonly<Record<string, Mode>>;
   readonly id: string;
   readonly table: Table;
-  /** Every event by the name `describe` gives it, with the fields it carries. */
-  readonly events: Readonly<Record<string, Fields>>;
-  /** Apply one event synchronously. An impossible event throws a `Defect`. */
-  readonly decide: (state: Tagged, event: Happened) => Planned;
-  /** What `event` does in `state`. Dies with a `Defect` on an impossible one. */
-  readonly plan: (state: Tagged, event: Happened) => Effect.Effect<Planned>;
 }
 
-interface Machine<S extends States, G extends Signals, I extends keyof S & string> extends Untyped {
+export interface Untyped extends Definition {
+  /** Apply one event synchronously. An impossible event throws a `Defect`. */
+  decide(state: Tagged, event: Tagged): Planned;
+}
+
+interface Machine<
+  S extends States,
+  G extends Events,
+  I extends keyof S & string,
+> extends Definition {
+  decide<const From extends StateOf<S>>(
+    state: From,
+    event: SignalOf<G> | AnswerOf<S[NoInfer<From["_tag"]>]>,
+  ): Planned<StateOf<S>>;
   /** Apply a signal in memory. State fields must support synchronous validation. */
-  readonly transition: (state: StateOf<S>, signal: SignalOf<G> & At) => StateOf<S>;
+  readonly transition: (state: StateOf<S>, signal: SignalOf<G>) => StateOf<S>;
   readonly "~types"?: { readonly states: S; readonly signals: G; readonly initial: I };
 }
 
 type Types<M extends Untyped> = NonNullable<M extends { readonly "~types"?: infer T } ? T : never>;
-export type StatesOf<M extends Untyped> =
+type StatesOf<M extends Untyped> =
   Types<M> extends { readonly states: infer S extends States } ? S : never;
 export type State<M extends Untyped> = StateOf<StatesOf<M>>;
+export type Answer<M extends Untyped, S extends State<M>> = AnswerOf<StatesOf<M>[S["_tag"]]>;
 export type Signal<M extends Untyped> =
-  Types<M> extends { readonly signals: infer G extends Signals } ? SignalOf<G> : never;
+  Types<M> extends { readonly signals: infer G extends Events } ? SignalOf<G> : never;
 const isList = (cell: Branch | ReadonlyArray<Branch>): cell is ReadonlyArray<Branch> =>
   Array.isArray(cell);
 const branchesOf = (cell: Branch | ReadonlyArray<Branch>) => (isList(cell) ? cell : [cell]);
 
-/** The answers of a question carry its name: two states may ask questions with a `Ready`. */
-export const eventName = (state: StateSpec | undefined, key: string, signals: Signals) =>
-  state?.asks !== undefined && !(key in signals) ? `${state.asks.name}.${key}` : key;
-
-/** A time in epoch milliseconds: what every event carries. */
-export const at = Schema.Int;
-
-const eventsOf = (table: Table) => {
-  const events: Record<string, Fields> = {};
-  for (const [name, fields] of Object.entries(table.signals)) events[name] = { ...fields, at };
-  for (const state of Object.values(table.states)) {
-    if (state.asks === undefined) continue;
-    const answers = { ...state.asks.answers, Unknown: { why: Schema.String } };
-    for (const [name, fields] of Object.entries(answers)) {
-      events[`${state.asks.name}.${name}`] = { ...fields, at };
-    }
-  }
-  return events;
-};
-
 /** The events the row of `state` must answer. */
-const keysOf = (state: StateSpec, signals: Signals) => [
+const keysOf = (state: StateSpec, signals: Events) => [
   ...Object.keys(signals),
-  ...(state.asks === undefined ? [] : [...Object.keys(state.asks.answers), "Unknown"]),
+  ...(state.asks === undefined ? [] : [...Object.keys(state.asks), "Unknown"]),
 ];
 
 const wrongCell = (table: Table, from: string, key: string) => {
@@ -248,7 +211,7 @@ const wrongCell = (table: Table, from: string, key: string) => {
 const wrong = (table: Table) => {
   const events = [
     ...Object.entries(table.signals),
-    ...Object.values(table.states).flatMap((state) => Object.entries(state.asks?.answers ?? {})),
+    ...Object.values(table.states).flatMap((state) => Object.entries(state.asks ?? {})),
   ];
   const states = Object.entries(table.states).flatMap(([name, state]) => {
     const kinds = [state.asks, state.waits, state.final].filter((kind) => kind !== undefined);
@@ -264,16 +227,13 @@ const wrong = (table: Table) => {
   return [
     ...events
       .filter(([name]) => name === "Unknown")
-      .map(([name]) => `${name} is a name of the driver`),
-    ...events
-      .filter(([, fields]) => "at" in fields)
-      .map(([name]) => `${name} cannot declare at because the driver supplies it`),
+      .map(([name]) => `${name} is reserved for an inconclusive answer`),
     ...(table.initial in table.states ? [] : [`${table.initial} is not a state`]),
     ...states,
   ];
 };
 
-/** The name of one branch of a cell, the same for `plan` and `describe`. */
+/** The name of one branch of a cell, the same for `decide` and `describe`. */
 const branchName = (from: string, event: string, index: number) => `${from}/${event}/${index}`;
 
 const build = (table: Table) => {
@@ -291,10 +251,10 @@ const build = (table: Table) => {
       return [name, decode] as const;
     }),
   );
-  const defect = (state: Tagged, event: Happened, kind: Defect["kind"], reason: string): never => {
+  const defect = (state: Tagged, event: Tagged, kind: Defect["kind"], reason: string): never => {
     throw Defect.make({ machine: id, state: state._tag, event: event._tag, kind, reason });
   };
-  const decide = (state: Tagged, event: Happened): Planned => {
+  const decide = (state: Tagged, event: Tagged): Planned => {
     const cell = on[state._tag]?.[event._tag];
     if (cell === undefined)
       return defect(state, event, "table", "the state has no cell for this event");
@@ -303,11 +263,7 @@ const build = (table: Table) => {
     const found = branches[index];
     if (found === undefined) return defect(state, event, "table", "no branch applies");
     if (found.impossible !== undefined) return defect(state, event, "impossible", found.impossible);
-    const branch = branchName(
-      state._tag,
-      eventName(states[state._tag], event._tag, table.signals),
-      index,
-    );
+    const branch = branchName(state._tag, event._tag, index);
     if (found.to === undefined) return { _tag: "Stayed", reason: found.stay ?? "", branch };
     const decoded = validators.get(found.to)?.({ ...found.data?.(state, event), _tag: found.to });
     if (decoded === undefined || Option.isNone(decoded)) {
@@ -326,18 +282,17 @@ const build = (table: Table) => {
     }
     return { _tag: "Moved", next, branch };
   };
-  const transition = (state: Tagged, event: Happened) => {
+  const transition = (state: Tagged, event: Tagged) => {
     const move = decide(state, event);
     return move._tag === "Moved" ? move.next : state;
   };
-  const plan = (state: Tagged, event: Happened) => Effect.sync(() => decide(state, event));
-  return { id, table, events: eventsOf(table), decide, plan, transition };
+  return { id, table, decide, transition };
 };
 
 /** Throws when the table is wrong in a way its types did not catch. */
 export const define = <
   const S extends States,
-  const G extends Signals,
+  const G extends Events,
   const I extends keyof S & string,
 >(
   spec: Spec<S, G, I>,
@@ -409,46 +364,34 @@ const kindOf = (state: StateSpec) =>
   state.asks !== undefined ? "asks" : state.waits !== undefined ? "waits" : "final";
 
 /** A machine as plain data, for a tool that draws it. */
-const describeTable = ({ table, modes }: Untyped) => {
-  const questions = new Map<string, Question>();
-  for (const state of Object.values(table.states)) {
-    if (state.asks !== undefined) questions.set(state.asks.name, state.asks);
-  }
-  return {
-    id: table.id,
-    initial: table.initial,
-    signals: Object.keys(table.signals),
-    facts: Object.keys(table.facts ?? {}),
-    questions: [...questions.values()].map((asked) => ({
-      name: asked.name,
-      answers: [...Object.keys(asked.answers), "Unknown"],
-    })),
-    states: Object.entries(table.states).map(([name, state]) => ({
-      name,
-      about: state.about,
-      ...(modes === undefined ? {} : { mode: modes[name] ?? null }),
-      data: Object.keys(state.data),
-      kind: kindOf(state),
-      asks: state.asks?.name ?? null,
-      waits: state.waits ?? null,
-    })),
-    transitions: Object.entries(table.states).flatMap(([from, state]) =>
-      Object.entries(table.on[from] ?? {}).flatMap(([key, cell]) => {
-        const event = eventName(state, key, table.signals);
-        return branchesOf(cell).map((branch, index) => ({
-          id: branchName(from, event, index),
-          from,
-          event,
-          if: branch.if ?? null,
-          kind:
-            branch.to !== undefined ? "move" : branch.stay !== undefined ? "stay" : "impossible",
-          to: branch.to ?? null,
-          reason: branch.stay ?? branch.impossible ?? null,
-        }));
-      }),
+const describeTable = ({ table, modes }: Untyped) => ({
+  id: table.id,
+  initial: table.initial,
+  signals: Object.keys(table.signals),
+  facts: Object.keys(table.facts ?? {}),
+  states: Object.entries(table.states).map(([name, state]) => ({
+    name,
+    about: state.about,
+    ...(modes === undefined ? {} : { mode: modes[name] ?? null }),
+    data: Object.keys(state.data),
+    kind: kindOf(state),
+    answers: state.asks === undefined ? [] : [...Object.keys(state.asks), "Unknown"],
+    waits: state.waits ?? null,
+  })),
+  transitions: Object.keys(table.states).flatMap((from) =>
+    Object.entries(table.on[from] ?? {}).flatMap(([event, cell]) =>
+      branchesOf(cell).map((branch, index) => ({
+        id: branchName(from, event, index),
+        from,
+        event,
+        if: branch.if ?? null,
+        kind: branch.to !== undefined ? "move" : branch.stay !== undefined ? "stay" : "impossible",
+        to: branch.to ?? null,
+        reason: branch.stay ?? branch.impossible ?? null,
+      })),
     ),
-  };
-};
+  ),
+});
 
 export interface Reconciliation<Name extends string = string> {
   readonly id: string;

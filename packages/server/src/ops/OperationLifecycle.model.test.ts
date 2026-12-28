@@ -55,13 +55,13 @@ const drive = (snapshot: Snapshot): Snapshot => {
       assert.strictEqual(step, "done");
       return {
         ...snapshot,
-        phase: Operation.transition(phase, { _tag: "Completed", verified: step === "done", at: 0 }),
+        phase: Operation.transition(phase, { _tag: "Completed", verified: step === "done" }),
       };
     case "StopWorkers": {
       if (action.cancel.length === 0) return { ...snapshot, progress: "stopped" };
       assert.strictEqual(action.cancel[0]?.idx, 0);
       assert.strictEqual(phase._tag, "abandoning");
-      const next = Operation.transition(phase, { _tag: "WorkersStopped", at: 0 });
+      const next = Operation.transition(phase, { _tag: "WorkersStopped" });
       assert.strictEqual(next._tag, "ending");
       return { ...snapshot, step: "cancelled", phase: next, progress: "stopped" };
     }
@@ -75,7 +75,7 @@ const drive = (snapshot: Snapshot): Snapshot => {
       assert.strictEqual(progress, "cleaned");
       return {
         ...snapshot,
-        phase: Operation.transition(phase, { _tag: "Cleaned", vacant: false, at: 0 }),
+        phase: Operation.transition(phase, { _tag: "Cleaned", vacant: false }),
       };
   }
 };
@@ -84,17 +84,17 @@ const recovery = function* (fresh: Snapshot): Generator<readonly [string, Snapsh
   const { phase, step } = fresh;
   if (phase._tag === "attention" || phase._tag === "blocked") {
     for (const action of ["Retry", "Abandon"] as const) {
-      const next = Operation.transition(phase, { _tag: action, at: 0 });
+      const next = Operation.transition(phase, { _tag: action });
       yield [action, { ...fresh, phase: next, step: next._tag === "running" ? "running" : step }];
     }
   }
   if (phase._tag === "abandoning" || phase._tag === "ending") {
-    const next = Operation.transition(phase, { _tag: "Blocked", at: 0 });
+    const next = Operation.transition(phase, { _tag: "Blocked" });
     assert.strictEqual(next._tag, phase._tag === "abandoning" ? "attention" : "blocked");
     yield ["cleanup blocked", { ...fresh, phase: next }];
   }
   if (phase._tag === "blocked") {
-    const next = Operation.transition(phase, { _tag: "Resume", at: 0 });
+    const next = Operation.transition(phase, { _tag: "Resume" });
     assert.deepStrictEqual(next, { _tag: "ending", failed: phase.failed });
     yield ["resume cleanup", { ...fresh, phase: next }];
   }
@@ -129,7 +129,7 @@ const advance = function* (
   yield* recovery(fresh);
   if (phase._tag !== "running" || step !== "running") return;
   for (const destructive of [false, true]) {
-    const failed = Operation.transition(phase, { _tag: "Failed", destructive, at: 0 });
+    const failed = Operation.transition(phase, { _tag: "Failed", destructive });
     yield [
       destructive ? "fail during write" : "fail before write",
       { ...fresh, phase: failed, step: destructive ? "needs_attention" : "failed" },
@@ -138,7 +138,7 @@ const advance = function* (
   if (snapshot.protectedCopy) return;
   for (const copied of [false, true]) {
     const event = releaseRequest(`volume.${actor}`, Option.some(copyStep(step, copied)));
-    const move = Operation.decide(phase, { ...event, at: 0 });
+    const move = Operation.decide(phase, event);
     assert.strictEqual(move._tag === "Moved", actor === "backup" && copied);
     if (move._tag === "Moved") {
       assert.deepStrictEqual(move.next, phase);

@@ -1,6 +1,5 @@
 import { Ids } from "@alloco/contract";
 import * as Machine from "@alloco/core/machines/Machine.ts";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -60,17 +59,17 @@ export const Restore = Machine.define({
     fetching: {
       data: {},
       about: "the archive may need downloading",
-      asks: Machine.question("stage", { Ready: {}, Failed: failed }),
+      asks: { Ready: {}, Failed: failed },
     },
     fetched: {
       data: {},
       about: "the archive is staged and the volume is unchanged",
-      asks: Machine.question("prepare", { Created: attempt, Failed: failed }),
+      asks: { Created: attempt, Failed: failed },
     },
     writing: {
       data: attempt,
       about: "the first worker or a retry may have changed the volume",
-      asks: Machine.question("replace", { Created: attempt, Failed: failed, Verified: {} }),
+      asks: { Created: attempt, Failed: failed, Verified: {} },
     },
     refused: { data: {}, about: "no worker could have written", final: true },
     replaced: { data: {}, about: "the volume was verified and the upload expired", final: true },
@@ -105,19 +104,13 @@ export const Restore = Machine.define({
   },
 });
 
-type Answer<M extends Machine.Untyped, S extends Machine.State<M>> =
-  | Machine.AnswerOf<
-      Extract<Machine.StatesOf<M>[S["_tag"]], { readonly asks: Machine.Question }>["asks"]
-    >
-  | { readonly _tag: "Unknown"; readonly why: string };
-
 /** The operation runner already owns the step and commits its checkpoint with the domain rows. */
 export const into = Effect.fnUntraced(function* <
   M extends Machine.Untyped,
   const S extends Machine.State<M>,
   T extends Machine.State<M>["_tag"],
->(machine: M, state: S, answer: Answer<M, S>, ...tags: ReadonlyArray<T>) {
-  const move = yield* machine.plan(state, { ...answer, at: yield* Clock.currentTimeMillis });
+>(machine: M, state: S, answer: Machine.Answer<M, S>, ...tags: ReadonlyArray<T>) {
+  const move = machine.decide(state, answer);
   const next: Pick<Machine.Tagged, "_tag"> = move._tag === "Stayed" ? state : move.next;
   const expected = (value: typeof next): value is Extract<Machine.State<M>, { _tag: T }> =>
     tags.some((tag) => value._tag === tag);
@@ -140,28 +133,28 @@ export const Backup = Machine.define({
     saving: {
       data: saving,
       about: "writers that may still owe a save",
-      asks: Machine.question("save", { Surveyed: surveyed, Asked: saving, Measured: measured }),
+      asks: { Surveyed: surveyed, Asked: saving, Measured: measured },
     },
     measured: {
       data: measured,
       about: "the worker has its limits and exclusions",
-      asks: Machine.question("copy", { Surveyed: surveyed, Copied: copied }),
+      asks: { Surveyed: surveyed, Copied: copied },
     },
     copied: {
       data: copied,
       about: "the capture has its place in backup order",
-      asks: Machine.question("store", {
+      asks: {
         Inspect: {
           phase: Schema.NullOr(StorePhase),
           local: Schema.Boolean,
           retry: Schema.Boolean,
         },
-      }),
+      },
     },
     checking: {
       data: {},
       about: "a worker may have left an archive in scratch",
-      asks: Machine.question("inspect", { Present: {}, Missing: {} }),
+      asks: { Present: {}, Missing: {} },
     },
     packing: { data: {}, about: "finish compression before uploading", final: true },
     streaming: { data: {}, about: "upload while the first archive grows", final: true },

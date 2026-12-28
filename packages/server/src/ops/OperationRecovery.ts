@@ -178,11 +178,9 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
     if (!Lifecycle.recoveryOf(operation).includes(decision)) {
       return yield* OperationNotRecoverable.make({ operationId, state: operation.state });
     }
-    const move = yield* Lifecycle.plan(
-      operation,
-      { _tag: decision === "retry" ? "Retry" : "Abandon" },
-      now,
-    );
+    const move = yield* Lifecycle.plan(operation, {
+      _tag: decision === "retry" ? "Retry" : "Abandon",
+    });
     if (move._tag === "Stayed") {
       return yield* OperationNotRecoverable.make({ operationId, state: operation.state });
     }
