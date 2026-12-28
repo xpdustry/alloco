@@ -18,7 +18,7 @@ import * as Schema from "effect/Schema";
 import { Command } from "effect/ui";
 
 import { lasting } from "../api/Mutations.ts";
-import { GetUnit, ListUnits } from "../api/queries.ts";
+import { GetFleet, GetUnit, ListUnits } from "../api/queries.ts";
 import { CheckAccess, GetProject, ListShares } from "../api/sharedQueries.ts";
 import { followOperation } from "../files/fileOperationFollower.ts";
 import { Problem, problemOf, sentenceOf } from "../ui/problem.ts";
@@ -70,7 +70,7 @@ export const unitEntries = ({
 }: {
   readonly unitId: Ids.UnitId;
   readonly projectId: Ids.ProjectId;
-}) => [GetUnit.entry({ params: { unitId } }), ListUnits.entry({ params: { projectId } })];
+}) => [GetFleet, GetUnit.entry({ params: { unitId } }), ListUnits.entry({ params: { projectId } })];
 
 const UnitPatch = Schema.Struct({
   limits: Catalog.UnitUpdate.fields.limits,

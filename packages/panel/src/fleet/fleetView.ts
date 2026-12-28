@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 import { isRunning, needsAttention, viewOf } from "../server/unitView.ts";
 import type { Tone } from "../ui/Badge.ts";
 
-type Unit = Catalog.Unit;
+type Unit = Catalog.Unit | Catalog.FleetUnit;
 
 export const StateFilter = Schema.Literals(["all", "attention", "running", "stopped"]);
 export type StateFilter = typeof StateFilter.Type;
@@ -36,23 +36,16 @@ export const STATE_FILTERS: Readonly<
   stopped: { label: "Stopped", none: "No servers are stopped", matches: stoppedOnPurpose },
 };
 
-export interface Summary {
-  readonly project: Catalog.Project;
-  readonly units: ReadonlyArray<Unit>;
-  readonly read: "loading" | "failed" | "loaded";
-  readonly error: unknown;
-  readonly retrying: boolean;
-}
+export type Summary = Catalog.Fleet["projects"][number];
 
 export interface Shown {
   readonly summary: Summary;
   /** The servers a search or a state filter matched. Null shows the project whole. */
-  readonly only: ReadonlyArray<Unit> | null;
+  readonly only: ReadonlyArray<Catalog.FleetUnit> | null;
 }
 
 const has = (text: string, needle: string) => text.toLowerCase().includes(needle);
 
-/** Keeps a project whose servers are still unread, because they may match. */
 export const narrow = (
   summaries: ReadonlyArray<Summary>,
   needle: string,
@@ -63,7 +56,6 @@ export const narrow = (
     const found = named ? summary.units : summary.units.filter(({ name }) => has(name, needle));
     if (!named && found.length === 0) return [];
     if (state === "all") return [{ summary, only: named ? null : found }];
-    if (summary.read !== "loaded") return [{ summary, only: named ? null : found }];
     const only = found.filter(STATE_FILTERS[state].matches);
     return only.length === 0 ? [] : [{ summary, only }];
   });

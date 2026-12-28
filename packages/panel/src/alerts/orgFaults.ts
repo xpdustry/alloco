@@ -1,6 +1,7 @@
 import type { Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ListOperations } from "../operations/operationsApi.ts";
 import { type Places, placeQueries, placesOf } from "../operations/placeChoices.ts";
@@ -13,7 +14,13 @@ interface Within {
 
 /** An organisation's open alerts and stuck operations, and the alerts on the reader's own account. */
 export const orgFaultQueries = {
-  ...placeQueries,
+  me: placeQueries.me,
+  orgs: placeQueries.orgs,
+  fleets: {
+    queryMany: GetFleet,
+    args: ({ props, model }: Within & { readonly model: { readonly shown: boolean } }) =>
+      model.shown ? [{ params: { orgId: props.orgId } }] : [],
+  },
   alerts: {
     query: ListAlerts,
     args: ({ props }: Within) => ({ scope: `org:${props.orgId}`, state: "open" }) as const,

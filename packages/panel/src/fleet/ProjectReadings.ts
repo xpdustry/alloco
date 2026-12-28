@@ -14,7 +14,7 @@ const reporting = ({ reporting: read, active }: Pulse) =>
 
 const Tone = Schema.NullOr(Schema.Literals(["danger", "warn"]));
 
-const units = Schema.Array(Schema.toType(Catalog.Unit));
+const units = Schema.Array(Schema.toType(Catalog.FleetUnit));
 
 const TileReadings = <M>(h: Html.H<M>, pulse: Pulse) =>
   pulse.active > 0 && pulse.reporting === 0

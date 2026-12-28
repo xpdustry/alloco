@@ -55,6 +55,7 @@ const Stage = Html.component({
               RequestedOpen: () => StageMessage.Asked({ open: true }),
               RequestedClose: () => StageMessage.Asked({ open: false }),
               Picked: ({ id }) => StageMessage.Picked({ id }),
+              Closed: () => undefined,
               Retried: () => undefined,
             },
           }),

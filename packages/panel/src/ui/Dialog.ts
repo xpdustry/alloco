@@ -30,7 +30,7 @@ const SurfaceMessage = UiSchema.TaggedEnum({
   Drawn: {},
   PressedBack: {},
   RequestedClose: {},
-  Settled: {},
+  Closed: {},
 });
 
 /** Turning a phone over a search leaves the button that opened it behind, with the other shell. */
@@ -48,7 +48,7 @@ const FocusSearch = Command.make("FocusSearch", {}, () =>
   }),
 );
 
-const SurfaceEvents = UiSchema.TaggedEnum({ RequestedClose: {} });
+const SurfaceEvents = UiSchema.TaggedEnum({ RequestedClose: {}, Closed: {} });
 
 const Surface = Html.component({
   name: "Surface",
@@ -71,8 +71,11 @@ const Surface = Html.component({
     Drawn: ($) => $.evolve({ phone: (phone) => phone ?? $.reads.viewport.shell === "phone" }),
     PressedBack: ($) => ($.props.dismissible ? $.emit(SurfaceEvents.RequestedClose()) : $.model),
     RequestedClose: ($) => ($.props.dismissible ? $.emit(SurfaceEvents.RequestedClose()) : $.model),
-    Settled: ($) =>
-      $.props.open || !$.props.search ? $.model : $.run(FocusSearch.make().pipe(Command.asNoop)),
+    Closed: ($) => {
+      if ($.props.open) return $.model;
+      const closed = $.emit(SurfaceEvents.Closed());
+      return $.props.search ? closed.run(FocusSearch.make().pipe(Command.asNoop)) : closed;
+    },
   },
   subscriptions: ({ props }) =>
     props.open
@@ -93,7 +96,7 @@ const Surface = Html.component({
       onEmit: {
         RequestedOpen: () => undefined,
         RequestedClose: () => SurfaceMessage.RequestedClose(),
-        Settled: () => SurfaceMessage.Settled(),
+        Settled: ({ open }) => (open ? undefined : SurfaceMessage.Closed()),
         Snapped: () => undefined,
       },
       parts: (drawer) => ({
@@ -177,6 +180,7 @@ export const Dialog = <
     /** Names the only way out of a sheet, whose footer leaves its cancel button out. */
     readonly closeLabel?: "Cancel";
     readonly onClose: M;
+    readonly onClosed?: M;
     readonly body: (dialog: DialogParts) => B;
     readonly footer?: (dialog: DialogParts) => F;
   },
@@ -419,7 +423,7 @@ export const Dialog = <
   return Surface(h, {
     key: options.key,
     props: { open: options.open, dismissible, search },
-    onEmit: { RequestedClose: () => options.onClose },
+    onEmit: { RequestedClose: () => options.onClose, Closed: () => options.onClosed },
     view: (dialog) =>
       h.div.class("contents").children(dialog.portal(h.div)?.children(shown(dialog))),
   });

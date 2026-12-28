@@ -18,6 +18,12 @@ export const listOrganisations = HttpApiEndpoint.get("listOrganisations", "/orgs
   error: SharedRefusals,
 });
 
+export const getFleet = HttpApiEndpoint.get("getFleet", "/orgs/:orgId/fleet", {
+  params: OrgParams,
+  success: Catalog.Fleet,
+  error: SharedRefusals,
+});
+
 export const listProjects = HttpApiEndpoint.get("listProjects", "/orgs/:orgId/projects", {
   params: OrgParams,
   success: Catalog.ProjectList,

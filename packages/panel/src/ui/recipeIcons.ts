@@ -1,4 +1,4 @@
-import type { Catalog } from "@alloco/contract";
+import { Catalog } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
 import grafana from "../recipes/marks/grafana.svg";
@@ -87,9 +87,9 @@ const KindGlyph = <M>(h: Html.H<M>, kind: keyof typeof KINDS) =>
 const DATABASE = /postgres|mysql|mariadb|redis|valkey|mongo|clickhouse|sqlite/u;
 const WEB = /nginx|caddy|httpd|apache|node|next|nuxt|php|web|static/u;
 
-const glyphOf = (unit: Catalog.Unit): Glyph => {
+const glyphOf = (unit: Catalog.Unit | Catalog.FleetUnit): Glyph => {
   if (unit.kind === "game") return ["gamepad", "game"];
-  const image = unit.config?.process?.image.toLowerCase() ?? "";
+  const image = "config" in unit ? (unit.config?.process?.image.toLowerCase() ?? "") : "";
   if (DATABASE.test(image)) return ["database", "database"];
   return WEB.test(image) ? ["globe", "web"] : ["server", "service"];
 };
@@ -130,8 +130,7 @@ const IconTile = <M>(
     );
 };
 
-export const iconOf = (recipe: Catalog.Recipe) =>
-  /^icon:\s*["']?([\w-]+)/mu.exec(recipe.latestRevision.yaml)?.[1] ?? null;
+export const iconOf = (recipe: Catalog.Recipe) => Catalog.recipeIcon(recipe.latestRevision.yaml);
 
 /** The icon of the recipe a server runs, among the recipes read so far. */
 export const iconsOf = (recipes: ReadonlyArray<Catalog.Recipe> = []) => {
@@ -142,7 +141,7 @@ export const iconsOf = (recipes: ReadonlyArray<Catalog.Recipe> = []) => {
 
 export const UnitTile = <M>(
   h: Html.H<M>,
-  unit: Catalog.Unit,
+  unit: Catalog.Unit | Catalog.FleetUnit,
   icon: string | null,
   className = "size-8",
 ) => {

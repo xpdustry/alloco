@@ -6,27 +6,19 @@ import { ProjectTile } from "../projects/projectGlyphs.ts";
 import { ProjectMenu } from "../projects/ProjectMenu.ts";
 import { viewOf } from "../server/unitView.ts";
 import type { Tone } from "../ui/Badge.ts";
-import { ProblemBanner } from "../ui/Callout.ts";
 import { Card } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";
 import { HintLink } from "../ui/HintLink.ts";
-import { Icon, Spinner } from "../ui/Icons.ts";
+import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
-import { attentionTone, type Shown, type Summary } from "./fleetView.ts";
+import { attentionTone, type Shown } from "./fleetView.ts";
 import { ProjectCount, ProjectReadings } from "./ProjectReadings.ts";
 
-export interface Rights {
-  readonly canCreate: boolean;
-  readonly canCustomize: boolean;
-}
-
-export interface ProjectOptions<M> {
+export interface ProjectOptions {
   readonly shown: Shown;
   readonly orgId: Ids.OrgId;
   readonly needle: string;
   readonly pinned: boolean;
-  readonly rights: Rights;
-  readonly onRetry: M;
 }
 
 export const Highlight = <M>(h: Html.H<M>, text: string, needle: string) => {
@@ -50,10 +42,10 @@ export const SEGMENT: Readonly<Record<Tone, string>> = {
   warn: "bg-warning",
 };
 
-export const isDimmed = ({ only }: Shown, unit: Catalog.Unit) =>
+export const isDimmed = ({ only }: Shown, unit: Catalog.FleetUnit) =>
   only !== null && !only.some(({ id }) => id === unit.id);
 
-const HealthBar = <M>(h: Html.H<M>, { shown, orgId }: ProjectOptions<M>) =>
+const HealthBar = <M>(h: Html.H<M>, { shown, orgId }: ProjectOptions) =>
   h.div
     .key("health")
     .class("grid grid-health gap-x-0.5")
@@ -100,38 +92,25 @@ export const PinnedIcon = <M>(h: Html.H<M>, className = "size-3.5") =>
     "aria-hidden": undefined,
   });
 
-export const ProjectFailure = <M>(h: Html.H<M>, summary: Summary, onRetry: M) =>
-  summary.read === "failed"
-    ? ProblemBanner(h, {
-        title: "Could not load servers",
-        raised: false,
-        error: summary.error,
-        retry: { onPress: onRetry, pending: summary.retrying },
-      })
-    : null;
-
 export const ProjectActions = <M>(
   h: Html.H<M>,
-  { shown, pinned, rights }: ProjectOptions<M>,
+  {
+    shown: {
+      summary: { project, canCreate, canCustomize },
+    },
+    pinned,
+  }: ProjectOptions,
   look: "tile" | "phone",
 ) =>
   ProjectMenu(h, {
-    key: `actions-${shown.summary.project.id}`,
-    props: { project: shown.summary.project, pinned, ...rights, look },
+    key: `actions-${project.id}`,
+    props: { project, pinned, canCreate, canCustomize, look },
   });
 
 const TILE_ICON = "size-8 rounded-lg ring-1 ring-current/15 ring-inset";
 
-const tileBody = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
+const tileBody = <M>(h: Html.H<M>, options: ProjectOptions) => {
   const { summary } = options.shown;
-  if (summary.read === "failed")
-    return [
-      h.div
-        .key("problem")
-        .class("relative z-10")
-        .children(ProjectFailure(h, summary, options.onRetry)),
-    ];
-  if (summary.read === "loading") return [Spinner(h, "m-auto")];
   if (summary.units.length === 0)
     return [h.p.class("text-xs text-muted-foreground").children("No servers")];
   return [
@@ -140,7 +119,7 @@ const tileBody = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
   ];
 };
 
-export const ProjectCard = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
+export const ProjectCard = <M>(h: Html.H<M>, options: ProjectOptions) => {
   const { shown, orgId, needle, pinned } = options;
   const { project, units } = shown.summary;
   const tone = attentionTone(units);
@@ -175,10 +154,10 @@ export const ProjectCard = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
     );
 };
 
-const ProjectRow = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
-  const { shown, orgId, needle, pinned, onRetry } = options;
+const ProjectRow = <M>(h: Html.H<M>, options: ProjectOptions) => {
+  const { shown, orgId, needle, pinned } = options;
   const { summary } = shown;
-  const { project, units, read } = summary;
+  const { project, units } = summary;
   const tone = attentionTone(units);
   return h.div
     .key(project.id)
@@ -205,13 +184,9 @@ const ProjectRow = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
         h.div
           .class("relative z-10 hidden w-40 shrink-0 @xl:block @3xl:w-56")
           .children(
-            read === "failed"
-              ? null
-              : read === "loading"
-                ? Spinner(h, "mx-auto size-4")
-                : units.length === 0
-                  ? h.span.class("text-xs text-muted-foreground").children("No servers")
-                  : HealthBar(h, options),
+            units.length === 0
+              ? h.span.class("text-xs text-muted-foreground").children("No servers")
+              : HealthBar(h, options),
           ),
         h.div.class("w-16 shrink-0 text-right").children(
           ProjectCount(h, {
@@ -229,16 +204,10 @@ const ProjectRow = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
           : ProjectReadings(h, { key: "readings", props: { units, look: "row" } }),
         ProjectActions(h, options, "tile"),
       ),
-      read === "failed"
-        ? h.div
-            .key("problem")
-            .class("px-4 pb-3")
-            .children(ProjectFailure(h, summary, onRetry))
-        : null,
     );
 };
 
-export const ProjectList = <M>(h: Html.H<M>, projects: ReadonlyArray<ProjectOptions<M>>) =>
+export const ProjectList = <M>(h: Html.H<M>, projects: ReadonlyArray<ProjectOptions>) =>
   Card(h, "divide-y")
     .key("list")
     .children(

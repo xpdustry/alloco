@@ -1,19 +1,15 @@
-import { type Access, type Catalog, Ids } from "@alloco/contract";
-import * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
+import { Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { Command, Component, Subscription, UiSchema } from "effect/ui";
+import { Command, Component, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { ListPins } from "../account/shared/accountOrgNodeApi.ts";
 import { AlertsBell } from "../alerts/AlertsBell.ts";
 import { pinnedFirst } from "../api/pinnedPlaces.ts";
-import { ListOrganisations, ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
+import { GetFleet, ListOrganisations } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { CheckAccess, decisionsOf, GetOrganisation } from "../api/sharedQueries.ts";
 import { KeepChoice, ReadChoice } from "../browser/localChoices.ts";
 import { GoTo } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
@@ -25,13 +21,11 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { Card } from "../ui/Card.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField, FocusOnClick } from "../ui/FilterField.ts";
-import { plural } from "../ui/format.ts";
 import { GroupHead } from "../ui/Group.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { Menu } from "../ui/Menu.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
 import { Page } from "../ui/Page.ts";
-import { iconOf } from "../ui/recipeIcons.ts";
 import { ViewPicker } from "../ui/ViewPicker.ts";
 import { type ShellKind, Viewport } from "../ui/Viewport.ts";
 import { countStates, narrow, STATE_FILTERS, StateFilter, type Summary } from "./fleetView.ts";
@@ -43,9 +37,6 @@ const LAYOUT = "alloco_desktop_fleet_view";
 const Layout = Schema.Literals(["cards", "list"]);
 const isLayout = Schema.is(Layout);
 
-/** How long a phone waits for the last servers before it shows what it has. */
-const PATIENCE = Duration.millis(2500);
-
 const FleetMessage = UiSchema.TaggedEnum({
   UpdatedSearch: { search: Schema.String },
   PickedState: { state: StateFilter },
@@ -53,7 +44,6 @@ const FleetMessage = UiSchema.TaggedEnum({
   ReadLayout: { value: Schema.NullOr(Schema.String) },
   PressedEnter: {},
   ToggledIncidents: { open: Schema.Boolean },
-  WaitedEnough: {},
   ClickedClear: {},
   ClickedNewProject: { forServer: Schema.Boolean },
   PickedProject: { projectId: Ids.ProjectId },
@@ -61,55 +51,15 @@ const FleetMessage = UiSchema.TaggedEnum({
 });
 type FleetMessage = typeof FleetMessage.Type;
 
-const CREATE_PROJECT = 0;
-const CHECKS_PER_PROJECT = 2;
-
-const checksOf = (
-  org: Ids.OrgId,
-  projects: ReadonlyArray<Catalog.Project>,
-): ReadonlyArray<Access.Check> => [
-  { action: "project.create", targets: { org } },
-  ...projects.flatMap(({ id }) => [
-    { action: "unit.create", targets: { project: id } } as const,
-    { action: "project.update", targets: { project: id } } as const,
-  ]),
-];
-
-type UnitsRead = AsyncResult.AsyncResult<{ readonly units: ReadonlyArray<Catalog.Unit> }, unknown>;
-
-const summaryOf = (project: Catalog.Project, read: UnitsRead | undefined): Summary => {
-  const units = read === undefined ? null : (retainedQueryValue(read)?.units ?? null);
-  const failed = read !== undefined && AsyncResult.isFailure(read) && units === null;
-  return {
-    project,
-    units: units ?? [],
-    read: failed ? "failed" : units === null ? "loading" : "loaded",
-    error: failed ? read.cause : null,
-    retrying: read?.waiting === true,
-  };
-};
-
 const summariesOf = (queries: {
-  readonly projects: AsyncResult.AsyncResult<
-    { readonly projects: ReadonlyArray<Catalog.Project> },
-    unknown
-  >;
-  readonly units: ReadonlyArray<{
-    readonly args: { readonly params: { readonly projectId: Ids.ProjectId } };
-    readonly result: UnitsRead;
-  }>;
-  readonly pins: AsyncResult.AsyncResult<
-    { readonly projects: ReadonlyArray<Ids.ProjectId> },
-    unknown
-  >;
-}) => {
-  const reads = new Map(queries.units.map(({ args, result }) => [args.params.projectId, result]));
-  return pinnedFirst(
-    retainedQueryValue(queries.projects)?.projects ?? [],
+  readonly fleet: Query.Result<typeof GetFleet>;
+  readonly pins: Query.Result<typeof ListPins>;
+}) =>
+  pinnedFirst(
+    retainedQueryValue(queries.fleet)?.projects ?? [],
     retainedQueryValue(queries.pins)?.projects ?? [],
-    ({ id }) => id,
-  ).map((project) => summaryOf(project, reads.get(project.id)));
-};
+    ({ project }) => project.id,
+  );
 
 const NoOrganisation = <M>(h: Html.H<M>) =>
   EmptyState(h, {
@@ -124,37 +74,9 @@ const FleetModel = Schema.Struct({
   state: StateFilter,
   layout: Layout,
   incidentsOpen: Schema.Boolean,
-  waited: Schema.Boolean,
 });
 type FleetModel = typeof FleetModel.Type;
 type H = Html.H<FleetMessage>;
-
-interface Rights {
-  readonly canCreateProject: boolean;
-  readonly of: (projectId: Ids.ProjectId) => {
-    readonly canCreate: boolean;
-    readonly canCustomize: boolean;
-  };
-}
-
-const NO_RIGHTS = { canCreate: false, canCustomize: false };
-
-const rightsIn = (
-  decisions: ReturnType<typeof decisionsOf>,
-  projects: ReadonlyArray<Catalog.Project>,
-): Rights => {
-  const allows = (index: number) => decisions?.[index]?.status === "allow";
-  const byProject = new Map(
-    projects.map(({ id }, index) => {
-      const at = CREATE_PROJECT + 1 + index * CHECKS_PER_PROJECT;
-      return [id, { canCreate: allows(at), canCustomize: allows(at + 1) }] as const;
-    }),
-  );
-  return {
-    canCreateProject: allows(CREATE_PROJECT),
-    of: (projectId) => byProject.get(projectId) ?? NO_RIGHTS,
-  };
-};
 
 const NewProject = (h: H, phone: boolean) =>
   Button(h, {
@@ -167,7 +89,7 @@ const NewProject = (h: H, phone: boolean) =>
 const NewServer = (
   h: H,
   summaries: ReadonlyArray<Summary>,
-  { canCreateProject, of }: Rights,
+  canCreateProject: boolean,
   phone: boolean,
 ) => {
   const children = [Icon(h, "plus"), "New server"];
@@ -180,7 +102,7 @@ const NewServer = (
         })
       : null;
   const variant = phone ? "outline" : "default";
-  const allowed = summaries.filter(({ project }) => of(project.id).canCreate);
+  const allowed = summaries.filter(({ canCreate }) => canCreate);
   const [only] = allowed;
   if (only === undefined) return null;
   if (allowed.length === 1)
@@ -269,11 +191,7 @@ const Toolbar = (h: H, { search, state, layout }: FleetModel, phone: boolean, em
       }),
 ];
 
-const Entries = (
-  h: H,
-  entries: ReadonlyArray<ProjectOptions<FleetMessage>>,
-  layout: FleetModel["layout"],
-) =>
+const Entries = (h: H, entries: ReadonlyArray<ProjectOptions>, layout: FleetModel["layout"]) =>
   layout === "list"
     ? ProjectList(h, entries)
     : h.div
@@ -285,24 +203,15 @@ const countWords = (label: string, count: number) =>
   `${count} ${label === "Unexpected stop" && count > 1 ? "unexpected stops" : label.toLowerCase()}`;
 
 const ServerCounts = (h: H, summaries: ReadonlyArray<Summary> | null) => {
-  if (summaries === null || summaries.some(({ read }) => read === "loading"))
-    return ["Loading servers…"];
-  const unread = summaries.filter(({ read }) => read === "failed").length;
+  if (summaries === null) return ["Loading servers…"];
   const counts = countStates(summaries.flatMap(({ units }) => units));
-  if (counts.length === 0 && unread === 0) return ["No servers yet"];
-  return [
-    unread === 0
-      ? null
-      : h.span
-          .class("text-warning-foreground")
-          .children(`${plural(unread, "project")} failed to load`),
-    ...counts.map(({ label, tone, count }) =>
-      h.span
-        .key(label)
-        .class("inline-flex items-center gap-1.5")
-        .children(StatusDot(h, tone, "size-1.5"), countWords(label, count)),
-    ),
-  ];
+  if (counts.length === 0) return ["No servers yet"];
+  return counts.map(({ label, tone, count }) =>
+    h.span
+      .key(label)
+      .class("inline-flex items-center gap-1.5")
+      .children(StatusDot(h, tone, "size-1.5"), countWords(label, count)),
+  );
 };
 
 const OrganisationsFailed = (
@@ -323,7 +232,7 @@ const NoOrgFleet = (h: H, shell: ShellKind, orgs: OrgsRead, waiting: boolean) =>
   const content = () => {
     if (AsyncResult.isFailure(orgs)) return OrganisationsFailed(h, orgs);
     if (!waiting) return NoOrganisation(h);
-    return phone ? FleetPlaceholder(h, null) : null;
+    return phone ? FleetPlaceholder(h) : null;
   };
   return Page(h, {
     shell,
@@ -337,37 +246,29 @@ const NoOrgFleet = (h: H, shell: ShellKind, orgs: OrgsRead, waiting: boolean) =>
 
 interface Section {
   readonly model: FleetModel;
-  readonly read: AsyncResult.AsyncResult<
-    { readonly projects: ReadonlyArray<Catalog.Project> },
-    unknown
-  >;
+  readonly read: Query.Result<typeof GetFleet>;
   readonly summaries: ReadonlyArray<Summary>;
-  readonly entries: ReadonlyArray<ProjectOptions<FleetMessage>>;
-  readonly rights: Rights;
+  readonly entries: ReadonlyArray<ProjectOptions>;
   readonly phone: boolean;
-  readonly recipes: ReadonlyArray<Catalog.Recipe>;
 }
 
-const Projects = (h: H, { model, read, summaries, entries, rights, phone, recipes }: Section) => {
+const Projects = (h: H, { model, read, summaries, entries, phone }: Section) => {
   const { search, state } = model;
-  const listed = retainedQueryValue(read)?.projects ?? null;
+  const fleet = retainedQueryValue(read);
   const failed = AsyncResult.isFailure(read);
   const empty = summaries.length === 0;
-  const icons = new Map(recipes.map((recipe) => [recipe.id, iconOf(recipe)] as const));
   const projects = () => {
-    if (listed === null)
+    if (fleet === null)
       return failed
         ? null
         : h.div
             .key("loading")
             .class("grid place-items-center py-24")
             .children(Spinner(h, "text-muted-foreground"));
-    if (empty) return NoProjects(h, rights.canCreateProject);
+    if (empty) return NoProjects(h, fleet.canCreateProject);
     if (entries.length === 0) return NoProjectMatch(h, model);
     if (!phone) return Entries(h, entries, model.layout);
-    return PhoneProjects(h, entries, ({ recipeId }) =>
-      recipeId === null ? null : (icons.get(recipeId) ?? null),
-    );
+    return PhoneProjects(h, entries);
   };
   return h.section
     .key("projects")
@@ -382,8 +283,8 @@ const Projects = (h: H, { model, read, summaries, entries, rights, phone, recipe
         ...(empty ? {} : { count: { shown: entries.length, total: summaries.length } }),
         ...(empty && phone ? {} : { toolbar: Toolbar(h, model, phone, empty) }),
         actions: [
-          rights.canCreateProject ? NewProject(h, phone) : null,
-          listed === null ? null : NewServer(h, summaries, rights, phone),
+          fleet?.canCreateProject === true ? NewProject(h, phone) : null,
+          fleet === null ? null : NewServer(h, summaries, fleet.canCreateProject, phone),
         ],
       }),
       h.span
@@ -397,7 +298,7 @@ const Projects = (h: H, { model, read, summaries, entries, rights, phone, recipe
       failed
         ? h.div.key("problem").children(
             ProblemBanner(h, {
-              title: listed === null ? "Could not load projects" : "Could not refresh projects",
+              title: fleet === null ? "Could not load projects" : "Could not refresh projects",
               error: read.cause,
               retry: { onPress: FleetMessage.ClickedRetry(), pending: read.waiting },
             }),
@@ -415,31 +316,10 @@ export const FleetNoDeps = Html.component({
   reads: { viewport: Viewport },
   queries: {
     orgs: { query: ListOrganisations, args: () => ({}) },
-    organisation: {
-      query: GetOrganisation,
-      args: ({ props }) => (props.orgId === null ? undefined : { params: { orgId: props.orgId } }),
-    },
-    recipes: { query: ListRecipes, args: () => ({ query: {} }) },
     pins: { query: ListPins, args: () => ({}) },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ props }) => (props.orgId === null ? undefined : { params: { orgId: props.orgId } }),
-    },
-    units: {
-      queryMany: ListUnits,
-      args: ({ queries }) =>
-        retainedQueryValue(queries.projects)?.projects.map(({ id }) => ({
-          params: { projectId: id },
-        })) ?? [],
-    },
-    access: {
-      query: CheckAccess,
-      args: ({ props, queries }) => {
-        const projects = retainedQueryValue(queries.projects)?.projects;
-        return props.orgId === null || projects === undefined
-          ? undefined
-          : { checks: checksOf(props.orgId, projects) };
-      },
     },
   },
 }).make({
@@ -449,7 +329,6 @@ export const FleetNoDeps = Html.component({
       state: "all",
       layout: "cards",
       incidentsOpen: false,
-      waited: false,
     }).run(
       ReadChoice.make({ key: LAYOUT }).pipe(
         Command.map((value) => FleetMessage.ReadLayout({ value })),
@@ -466,9 +345,7 @@ export const FleetNoDeps = Html.component({
     PressedEnter: ($) => {
       const needle = $.model.search.trim().toLowerCase();
       const { orgId } = $.props;
-      const first = narrow(summariesOf($.queries), needle, $.model.state).find(
-        ({ summary }) => $.model.state === "all" || summary.read === "loaded",
-      );
+      const [first] = narrow(summariesOf($.queries), needle, $.model.state);
       if (needle === "" || first === undefined) return $.model;
       const unit = first.only?.[0];
       const to =
@@ -478,7 +355,6 @@ export const FleetNoDeps = Html.component({
       return $.run(GoTo.make({ to }).pipe(Command.asNoop));
     },
     ToggledIncidents: ($, { open }) => $.evolve({ incidentsOpen: open }),
-    WaitedEnough: ($) => $.evolve({ waited: true }),
     ClickedClear: ($) => $.evolve({ search: "", state: "all" }),
     ClickedNewProject: ($, { forServer }) =>
       $.props.orgId === null
@@ -492,57 +368,34 @@ export const FleetNoDeps = Html.component({
       ),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
-  subscriptions: ({ model, queries }) =>
-    model.waited || retainedQueryValue(queries.projects) === null
-      ? []
-      : [
-          Subscription.make(
-            "patience",
-            Stream.fromEffect(Effect.as(Effect.sleep(PATIENCE), FleetMessage.WaitedEnough())),
-          ),
-        ],
   view: (h, model) => {
     const { orgId, waiting } = h.props;
     const { shell } = h.reads.viewport;
     const phone = shell === "phone";
-    const { orgs, projects: read, access } = h.queries;
+    const { orgs, fleet: read } = h.queries;
     if (orgId === null) return NoOrgFleet(h, shell, orgs, waiting);
-    const name =
-      retainedQueryValue(h.queries.organisation)?.organisation.name ??
-      retainedQueryValue(orgs)?.organisations.find(({ id }) => id === orgId)?.name;
-    const listed = retainedQueryValue(read)?.projects ?? null;
+    const name = retainedQueryValue(orgs)?.organisations.find(({ id }) => id === orgId)?.name;
+    const fleet = retainedQueryValue(read);
     const failed = AsyncResult.isFailure(read);
     const summaries = summariesOf(h.queries);
-    const rights = rightsIn(decisionsOf(access), listed ?? []);
     const needle = model.search.trim().toLowerCase();
     const pins = retainedQueryValue(h.queries.pins)?.projects ?? [];
-    const entries = narrow(summaries, needle, model.state).map(
-      (shown): ProjectOptions<FleetMessage> => ({
-        shown,
-        orgId,
-        needle,
-        pinned: pins.includes(shown.summary.project.id),
-        rights: rights.of(shown.summary.project.id),
-        onRetry: FleetMessage.ClickedRetry(),
-      }),
-    );
-    const settled =
-      listed !== null &&
-      summaries.every((summary) => summary.read !== "loading") &&
-      !AsyncResult.isInitial(access);
-    const revealed = settled || (listed !== null && model.waited);
+    const entries = narrow(summaries, needle, model.state).map((shown): ProjectOptions => ({
+      shown,
+      orgId,
+      needle,
+      pinned: pins.includes(shown.summary.project.id),
+    }));
     const section = Projects(h, {
       model,
       read,
       summaries,
       entries,
-      rights,
       phone,
-      recipes: retainedQueryValue(h.queries.recipes)?.recipes ?? [],
     });
     const content = () => {
       if (!phone) return section;
-      if (!revealed && !failed) return FleetPlaceholder(h, listed?.length ?? null);
+      if (fleet === null && !failed) return FleetPlaceholder(h);
       return h.div.key("phone").children(
         IncidentStrip(h, {
           orgId,
@@ -568,11 +421,11 @@ export const FleetNoDeps = Html.component({
               }),
             ],
           }),
-      ...(failed && listed === null
+      ...(failed && fleet === null
         ? {}
         : {
-            meta: ServerCounts(h, listed === null ? null : summaries),
-            phoneMeta: PhoneCounts(h, revealed ? summaries : null),
+            meta: ServerCounts(h, fleet === null ? null : summaries),
+            phoneMeta: PhoneCounts(h, fleet === null ? null : summaries),
           }),
       phoneActions: [AlertsBell(h, { key: "alerts", props: { orgId, round: true } })],
       children: [content()],

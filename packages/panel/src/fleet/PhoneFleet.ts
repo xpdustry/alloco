@@ -22,7 +22,6 @@ import {
   isDimmed,
   PinnedIcon,
   ProjectActions,
-  ProjectFailure,
   type ProjectOptions,
   SEGMENT,
 } from "./ProjectEntry.ts";
@@ -40,39 +39,25 @@ const Count = <M>(h: Html.H<M>, tone: Tone, text: string) =>
 /** The line under the organisation's name, or its place while the servers load. */
 export const PhoneCounts = <M>(h: Html.H<M>, summaries: ReadonlyArray<Summary> | null) => {
   if (summaries === null) return [h.span.class(skeleton("h-3 w-28 bg-foreground/15"))];
-  const failed = summaries.filter(({ read }) => read === "failed").length;
-  const loading = summaries.filter(({ read }) => read === "loading").length;
   const units = summaries.flatMap((summary) => summary.units);
-  if (units.length + failed + loading === 0) return ["No servers yet"];
+  if (units.length === 0) return ["No servers yet"];
   const running = units.filter(isRunning).length;
   const issues = units.filter(needsAttention);
   const stopped = units.filter(stoppedOnPurpose).length;
   const counted = running + (issues.length > 0 ? issues.length : stopped);
   const of = counted < units.length ? ` of ${units.length}` : "";
   return [
-    units.length > 0 ? Count(h, running > 0 ? "ok" : "idle", `${running}${of} running`) : null,
+    Count(h, running > 0 ? "ok" : "idle", `${running}${of} running`),
     issues.length > 0
       ? Count(h, attentionTone(issues) ?? "warn", plural(issues.length, "issue"))
       : stopped > 0
         ? Count(h, "idle", `${stopped} stopped`)
         : null,
-    loading > 0
-      ? h.span
-          .key("loading")
-          .class("text-foreground/75")
-          .children(`${plural(loading, "project")} still loading`)
-      : null,
-    failed > 0
-      ? h.span
-          .key("failed")
-          .class("text-warning-foreground")
-          .children(`${plural(failed, "project")} failed to load`)
-      : null,
   ];
 };
 
 interface Incident {
-  readonly unit: Catalog.Unit;
+  readonly unit: Catalog.FleetUnit;
   readonly project: Catalog.Project;
   readonly danger: boolean;
   readonly detail: string;
@@ -175,16 +160,8 @@ export const IncidentStrip = <M>(
         );
 };
 
-const Health = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
-  const { units, read } = options.shown.summary;
-  if (read === "failed") return null;
-  if (read === "loading")
-    return h.div
-      .class("flex h-4 items-center")
-      .children(
-        h.span.class("sr-only").children("Loading servers"),
-        h.span.class(skeleton("h-1.5 w-22 rounded-full")),
-      );
+const Health = <M>(h: Html.H<M>, options: ProjectOptions) => {
+  const { units } = options.shown.summary;
   if (units.length === 0)
     return h.div.class("text-2xs text-muted-foreground").children("No servers");
   const issues = units.filter(needsAttention).length;
@@ -217,9 +194,8 @@ const Health = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
 
 const FoundServer = <M>(
   h: Html.H<M>,
-  unit: Catalog.Unit,
-  icon: string | null,
-  { orgId, needle }: ProjectOptions<M>,
+  unit: Catalog.FleetUnit,
+  { orgId, needle }: ProjectOptions,
 ) => {
   const { tone, highlight } = cardOf(unit);
   const cause = needsAttention(unit) || tone === "busy" ? (unit.runtime.cause?.trim() ?? "") : "";
@@ -235,7 +211,7 @@ const FoundServer = <M>(
         UnitTile(
           h,
           unit,
-          icon,
+          unit.icon,
           cn("mx-0.75 size-7.5 rounded-lg", tone === "idle" && "opacity-60 grayscale"),
         ),
         h.div
@@ -256,21 +232,17 @@ const FoundServer = <M>(
 };
 
 /** The filter's servers, or the search's own when it named the project too. */
-const foundIn = <M>({ shown: { summary, only }, needle }: ProjectOptions<M>) =>
+const foundIn = ({ shown: { summary, only }, needle }: ProjectOptions) =>
   only ??
   (needle === "" ? [] : summary.units.filter(({ name }) => name.toLowerCase().includes(needle)));
 
-export const PhoneProjects = <M>(
-  h: Html.H<M>,
-  projects: ReadonlyArray<ProjectOptions<M>>,
-  iconFor: (unit: Catalog.Unit) => string | null,
-) =>
+export const PhoneProjects = <M>(h: Html.H<M>, projects: ReadonlyArray<ProjectOptions>) =>
   Card(h).children(
     h.ul.class("divide-y divide-border/64").children(
       projects.map((options) => {
-        const { shown, orgId, needle, pinned, onRetry } = options;
+        const { shown, orgId, needle, pinned } = options;
         const { summary } = shown;
-        const { project, units, read } = summary;
+        const { project, units } = summary;
         const found = foundIn(options);
         return h.li
           .key(project.id)
@@ -300,72 +272,62 @@ export const PhoneProjects = <M>(
                         ),
                       Health(h, options),
                     ),
-                  read === "loading"
-                    ? h.span.class(skeleton("h-8 w-25 shrink-0"))
-                    : units.length === 0
-                      ? null
-                      : ProjectReadings(h, {
-                          key: `readings-${summary.project.id}`,
-                          props: { units, look: "phone" },
-                        }),
+                  units.length === 0
+                    ? null
+                    : ProjectReadings(h, {
+                        key: `readings-${summary.project.id}`,
+                        props: { units, look: "phone" },
+                      }),
                 ),
               ProjectActions(h, options, "phone"),
             ),
-            read === "failed"
-              ? h.div
-                  .key("problem")
-                  .class("px-4 pb-3")
-                  .children(ProjectFailure(h, summary, onRetry))
-              : null,
             found.length === 0
               ? null
               : h.ul
                   .key("found")
                   .class("divide-y divide-border/64 border-t border-border/64")
                   .attr("aria-label", `Matches in ${project.name}`)
-                  .children(found.map((unit) => FoundServer(h, unit, iconFor(unit), options))),
+                  .children(found.map((unit) => FoundServer(h, unit, options))),
           );
       }),
     ),
   );
 
-const ROWS_GUESSED = 3;
+const ROWS = 3;
 
 /**
  * Nothing to read or press shows before incidents are known, because they push the rest down.
- * Its lines stand where `Projects` puts them, on as many rows as there are projects once known.
+ * Its lines stand where `Projects` puts them.
  */
-export const FleetPlaceholder = <M>(h: Html.H<M>, projects: number | null) =>
+export const FleetPlaceholder = <M>(h: Html.H<M>) =>
   h.div
     .key("placeholder")
     .class("flex flex-col gap-3")
     .attr("role", "status")
     .children(
       h.span.class("sr-only").children("Loading servers…"),
-      projects === 0
-        ? null
-        : h.div
-            .class("flex flex-col gap-2")
-            .attr("data-slot", "skeleton")
+      h.div
+        .class("flex flex-col gap-2")
+        .attr("data-slot", "skeleton")
+        .children(
+          h.div
+            .class("flex h-9 items-center gap-3")
             .children(
-              h.div
-                .class("flex h-9 items-center gap-3")
-                .children(
-                  h.div.class(skeleton("size-8 rounded-lg")),
-                  h.div.class(skeleton("h-4 w-20")),
-                ),
-              h.div
-                .class("flex gap-2")
-                .children(
-                  h.div.class(skeleton("h-9 flex-1 rounded-lg")),
-                  h.div.class(skeleton("size-9 rounded-lg")),
-                ),
+              h.div.class(skeleton("size-8 rounded-lg")),
+              h.div.class(skeleton("h-4 w-20")),
             ),
+          h.div
+            .class("flex gap-2")
+            .children(
+              h.div.class(skeleton("h-9 flex-1 rounded-lg")),
+              h.div.class(skeleton("size-9 rounded-lg")),
+            ),
+        ),
       Card(h).children(
         h.div
           .class("divide-y divide-border/64")
           .children(
-            Array.from({ length: projects ?? ROWS_GUESSED }, (_, row) =>
+            Array.from({ length: ROWS }, (_, row) =>
               h.div
                 .key(`${row}`)
                 .children(

@@ -26,7 +26,7 @@ import { Command, Query, UiHttpApi } from "effect/ui";
 
 import { CursorSync } from "../api/CursorSync.ts";
 import { lasting } from "../api/Mutations.ts";
-import { ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
+import { GetFleet, ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
 import {
   CheckAccess,
   GetOperation,
@@ -200,13 +200,13 @@ export class CreateProject extends UiHttpApi.CommandService<CreateProject>()(
     ...contract,
     group: "catalog",
     endpoint: "createProject",
-    invalidates: ({ params }) => [ListProjects.entry({ params })],
+    invalidates: ({ params }) => [GetFleet.entry({ params }), ListProjects.entry({ params })],
   },
 ) {
   static readonly layerLasting = lasting(CreateProject, ({ params, payload }) => ({
     done: `${payload.name} created`,
     refused: `Could not create ${payload.name}`,
-    invalidates: [ListProjects.entry({ params })],
+    invalidates: [GetFleet.entry({ params }), ListProjects.entry({ params })],
   })).pipe(Layer.provide(CreateProject.layer));
 }
 
@@ -230,6 +230,7 @@ export class UpdateProject extends UiHttpApi.CommandService<UpdateProject>()(
     }),
     invalidates: ({ projectId, orgId }) => [
       GetProject.entry({ params: { projectId } }),
+      GetFleet.entry({ params: { orgId } }),
       ListProjects.entry({ params: { orgId } }),
     ],
   },
@@ -239,6 +240,7 @@ export class UpdateProject extends UiHttpApi.CommandService<UpdateProject>()(
     refused: `Could not save ${name}`,
     invalidates: [
       GetProject.entry({ params: { projectId } }),
+      GetFleet.entry({ params: { orgId } }),
       ListProjects.entry({ params: { orgId } }),
     ],
   })).pipe(Layer.provide(UpdateProject.layer));
@@ -250,12 +252,15 @@ class DeleteProject extends UiHttpApi.CommandService<DeleteProject>()("panel/Del
   endpoint: "deleteProject",
   args: { ...ProjectRef, name: Schema.String },
   request: ({ projectId }) => ({ params: { projectId } }),
-  invalidates: ({ orgId }) => [ListProjects.entry({ params: { orgId } })],
+  invalidates: ({ orgId }) => [
+    GetFleet.entry({ params: { orgId } }),
+    ListProjects.entry({ params: { orgId } }),
+  ],
 }) {
   static readonly layerLasting = lasting(DeleteProject, ({ name, orgId }) => ({
     done: `${name} deleted`,
     refused: `Could not delete ${name}`,
-    invalidates: [ListProjects.entry({ params: { orgId } })],
+    invalidates: [GetFleet.entry({ params: { orgId } }), ListProjects.entry({ params: { orgId } })],
   })).pipe(Layer.provide(DeleteProject.layer));
 }
 
@@ -281,7 +286,7 @@ export class CreateServer extends Command.Service<CreateServer>()("panel/CreateS
   static readonly layerLasting = lasting(CreateServer, ({ name, projectId }) => ({
     done: `${name} created`,
     refused: `Could not create ${name}`,
-    invalidates: [ListUnits.entry({ params: { projectId } })],
+    invalidates: [GetFleet, ListUnits.entry({ params: { projectId } })],
   })).pipe(Layer.provide(CreateServer.layer));
 }
 

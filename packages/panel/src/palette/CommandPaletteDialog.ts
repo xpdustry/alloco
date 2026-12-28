@@ -20,11 +20,13 @@ const DialogMessage = UiSchema.TaggedEnum({
   PointedAt: { id: Schema.String },
   Picked: { id: Schema.String },
   RequestedClose: {},
+  Closed: {},
   ClickedRetry: {},
 });
 
 const DialogEvents = UiSchema.TaggedEnum({
   RequestedClose: {},
+  Closed: {},
   Picked: { id: Schema.String },
   Retried: {},
 });
@@ -48,7 +50,7 @@ const scrollTo = (id: string) =>
 const MarkOf = <M>(h: Html.H<M>, { mark, icon }: CommandPaletteItem) => {
   if (mark === undefined) return icon === undefined ? null : Icon(h, icon);
   return "unit" in mark
-    ? UnitTile(h, mark.unit, mark.icon, "size-6 [&_svg]:size-4")
+    ? UnitTile(h, mark.unit, mark.unit.icon, "size-6 [&_svg]:size-4")
     : ProjectGlyph(h, mark.project, "size-4");
 };
 
@@ -120,6 +122,7 @@ export const CommandPaletteDialog = Html.component({
     PointedAt: ($, { id }) => $.evolve({ active: id }),
     Picked: ($, { id }) => $.emit(DialogEvents.Picked({ id })),
     RequestedClose: ($) => $.emit(DialogEvents.RequestedClose()),
+    Closed: ($) => $.emit(DialogEvents.Closed()),
     ClickedRetry: ($) => $.emit(DialogEvents.Retried()),
   },
   view: (h, model) => {
@@ -139,6 +142,7 @@ export const CommandPaletteDialog = Html.component({
       title: h.props.title ?? "Search",
       description: h.props.description ?? "Search servers, projects, recipes, and pages",
       onClose: DialogMessage.RequestedClose(),
+      onClosed: DialogMessage.Closed(),
       body: (dialog) => [
         h.div
           .class(

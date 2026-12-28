@@ -1320,7 +1320,10 @@ describe("mcp/Handlers", () => {
     const overview = (integrations: Answer) =>
       over({
         "GET /v1/orgs": [200, { cursor: "boot1:7", organisations: [org] }],
-        [`GET /v1/orgs/${ORG}/projects`]: [200, { cursor: "boot1:7", projects: [] }],
+        [`GET /v1/orgs/${ORG}/fleet`]: [
+          200,
+          { cursor: "boot1:7", canCreateProject: false, projects: [] },
+        ],
         [`GET /v1/orgs/${ORG}/integrations`]: integrations,
         "GET /v1/operations?state=needs_attention": [200, none],
         "GET /v1/operations?state=running": [200, none],

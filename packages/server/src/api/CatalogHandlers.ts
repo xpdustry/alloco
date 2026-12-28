@@ -92,6 +92,12 @@ export const layer = HttpApiBuilder.group(
     const revealSecret = (owner: Owner, key: string) => call(variables.reveal, owner, key);
 
     return handlers
+      .handle("getFleet", ({ params }) =>
+        Effect.map(call(projects.fleet, params.orgId), ({ cursor, value }) => ({
+          cursor,
+          ...value,
+        })),
+      )
       .handle("listProjects", ({ params }) => snapshot("projects", projects.list, params.orgId))
       .handle("createProject", ({ params, payload }) =>
         call(projects.create, params.orgId, payload),

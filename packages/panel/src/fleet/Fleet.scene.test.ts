@@ -30,11 +30,10 @@ const fleetOf = (orgId: Ids.OrgId | null) =>
   Effect.map(HtmlScene.make(FleetNoDeps, { orgId, waiting: false }), (scene) => {
     scene
       .shared(Viewport, { shell: "desktop", keyboard: false })
-      .loaded("recipes", { cursor, recipes: [] })
       .loaded("orgs", { cursor, organisations: [org] })
       .loaded("pins", { cursor, projects: [], files: [] })
       .resolve(ReadChoice, null);
-    return orgId === null ? scene : scene.loaded("organisation", { cursor, organisation: org });
+    return scene;
   });
 
 const loading = Locator.text("Loading servers…");
@@ -48,8 +47,7 @@ describe("Fleet", () => {
         .toHaveCount(1)
         .expect(loading)
         .toHaveCount(1)
-        .loaded("projects", { cursor, projects: [] })
-        .loaded("access", { cursor, answers: [] })
+        .loaded("fleet", { cursor, projects: [], canCreateProject: false })
         .expectMount(FilterKeys())
         .expect(loading)
         .toBeAbsent()
@@ -69,7 +67,7 @@ describe("Fleet", () => {
     Effect.gen(function* () {
       const scene = yield* fleetOf(org.id);
       scene
-        .loadFailed("projects", unreachable)
+        .loadFailed("fleet", unreachable)
         .expectMount(FilterKeys())
         .expect(HtmlLocator.role("alert"))
         .toHaveText(/Could not load projects/u)

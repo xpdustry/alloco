@@ -7,6 +7,7 @@ const AccessGroup = HttpApiGroup.make("access")
 
 const CatalogGroup = HttpApiGroup.make("catalog")
   .add(
+    SharedEndpoints.getFleet,
     SharedEndpoints.listProjects,
     SharedEndpoints.listUnits,
     SharedEndpoints.getUnit,

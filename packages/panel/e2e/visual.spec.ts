@@ -575,11 +575,11 @@ test("keeps what was typed when the organisation is confirmed late @phone", asyn
   page,
   node,
 }) => {
-  const confirm = await holdRoute(page, "**/v1/orgs");
   // A page in the organisation remembers it, so "/" opens it before the list has answered.
   await page.goto(node.orgPath);
   await waitUntilSettled(page);
   await expect(page.getByRole("heading", { name: node.orgName, level: 1 })).toBeVisible();
+  const confirm = await holdRoute(page, "**/v1/orgs");
   await page.goto("/");
   const filter = page.getByRole("textbox", { name: "Filter projects and servers" });
   await filter.fill("pap");

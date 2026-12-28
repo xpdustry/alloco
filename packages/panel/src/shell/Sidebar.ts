@@ -3,13 +3,13 @@ import * as Effect from "effect/Effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Command, Subscription, UiSchema, type View } from "effect/ui";
+import { Command, type Query, Subscription, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { ListPins } from "../account/shared/accountOrgNodeApi.ts";
 import { pinnedFirst } from "../api/pinnedPlaces.ts";
-import { ListOrganisations, ListProjects } from "../api/queries.ts";
+import { GetFleet, ListOrganisations, ListProjects } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { SignOut } from "../api/session.ts";
@@ -42,6 +42,7 @@ const SidebarMessage = UiSchema.TaggedEnum({
   PickedAccount: { value: Schema.String },
   ClickedNewProject: {},
   ClickedRetry: {},
+  LeftFleet: {},
   FoundInstall: { way: Schema.NullOr(InstallWay) },
   SettledSignOut: {},
   FailedSignOut: { problem: Problem },
@@ -273,6 +274,32 @@ const collapsing = (open: boolean, settings: boolean) => {
   return settings ? "offcanvas" : "icon";
 };
 
+const sidebarProjects = (reads: {
+  readonly fleet: Query.Result<typeof GetFleet>;
+  readonly projects: Query.Result<typeof ListProjects>;
+  readonly access: Query.Result<typeof CheckAccess>;
+  readonly pins: Query.Result<typeof ListPins>;
+}) => {
+  const fleet = retainedQueryValue(reads.fleet);
+  const decisions = decisionsOf(reads.access);
+  const listed = retainedQueryValue(reads.projects)?.projects;
+  const rows =
+    fleet?.projects ??
+    listed?.map((project, i) => ({
+      project,
+      canCreate: decisions?.[1 + i * 2]?.status === "allow",
+      canCustomize: decisions?.[2 + i * 2]?.status === "allow",
+    }));
+  const pins = retainedQueryValue(reads.pins)?.projects ?? [];
+  return {
+    canCreateProject: fleet?.canCreateProject ?? decisions?.[0]?.status === "allow",
+    projects: pinnedFirst(rows ?? [], pins, ({ project }) => project.id),
+    pins,
+    empty: rows?.length === 0,
+    failed: AsyncResult.isFailure(reads.fleet) || AsyncResult.isFailure(reads.projects),
+  };
+};
+
 export const Sidebar = Html.component({
   name: "Sidebar",
   props: Schema.Struct({
@@ -285,37 +312,64 @@ export const Sidebar = Html.component({
   model: Schema.Struct({
     install: Schema.NullOr(InstallWay),
     leaving: Schema.Boolean,
+    /** Share the initial Fleet read until another page has loaded just the project list. */
+    startedOnFleet: Schema.Boolean,
+    leftFleet: Schema.Boolean,
   }),
   message: SidebarMessage,
   queries: {
     organisations: { query: ListOrganisations, args: () => ({}) },
     projects: {
       query: ListProjects,
-      args: ({ props: { orgId } }) => (orgId === null ? undefined : { params: { orgId } }),
+      args: ({ props: { orgId, route }, model }) =>
+        orgId !== null && (route._tag !== "Fleet" || model.leftFleet || !model.startedOnFleet)
+          ? { params: { orgId } }
+          : undefined,
     },
-    pins: { query: ListPins, args: () => ({}) },
     access: {
       query: CheckAccess,
-      args: ({ props: { orgId }, queries }) => ({
-        checks: [
-          { action: "org.create", targets: {} } as const,
-          ...(orgId === null
-            ? []
-            : [{ action: "project.create", targets: { org: orgId } } as const]),
-          ...(retainedQueryValue(queries.projects)?.projects.flatMap(
-            ({ id }) =>
-              [
-                { action: "unit.create", targets: { project: id } },
-                { action: "project.update", targets: { project: id } },
-              ] as const,
-          ) ?? []),
-        ],
-      }),
+      args: ({ props: { orgId }, queries }) => {
+        const listed = retainedQueryValue(queries.projects)?.projects;
+        if (orgId === null || listed === undefined) return undefined;
+        return {
+          checks: [
+            { action: "project.create", targets: { org: orgId } } as const,
+            ...listed.flatMap(
+              ({ id }) =>
+                [
+                  { action: "unit.create", targets: { project: id } },
+                  { action: "project.update", targets: { project: id } },
+                ] as const,
+            ),
+          ],
+        };
+      },
     },
+    fleet: {
+      query: GetFleet,
+      args: ({ props: { orgId }, queries, model }) =>
+        orgId !== null &&
+        model.startedOnFleet &&
+        AsyncResult.isInitial(queries.access) &&
+        !AsyncResult.isFailure(queries.projects)
+          ? { params: { orgId } }
+          : undefined,
+    },
+    pins: { query: ListPins, args: () => ({}) },
   },
 }).make({
-  init: () => ({ install: null, leaving: false }),
+  init: ($) => ({
+    install: null,
+    leaving: false,
+    startedOnFleet: $.props.route._tag === "Fleet",
+    leftFleet: false,
+  }),
+  onPropsChange: (props, previous) =>
+    previous.route._tag === "Fleet" && props.route._tag !== "Fleet"
+      ? SidebarMessage.LeftFleet()
+      : undefined,
   update: {
+    LeftFleet: ($) => $.evolve({ leftFleet: true }),
     FoundInstall: ($, { way }) => $.evolve({ install: way }),
     PickedOrganisation: ($, { value }) => {
       const picked = pickedOrganisation(value);
@@ -366,12 +420,7 @@ export const Sidebar = Html.component({
     const collapsed = !open;
     const organisations = retainedQueryValue(h.queries.organisations)?.organisations ?? null;
     const organisation = organisations?.find(({ id }) => id === orgId);
-    const decisions = decisionsOf(h.queries.access);
-    const allows = (at: number) => decisions?.[at]?.status === "allow";
-    const pins = retainedQueryValue(h.queries.pins)?.projects ?? [];
-    const listed = retainedQueryValue(h.queries.projects)?.projects;
-    const projects = pinnedFirst(listed ?? [], pins, ({ id }) => id);
-    const indexes = listed?.map(({ id }) => id) ?? [];
+    const { canCreateProject, projects, pins, empty, failed } = sidebarProjects(h.queries);
     const { username } = me.person;
 
     const name = organisation?.name ?? missingName(h.queries.organisations);
@@ -388,7 +437,11 @@ export const Sidebar = Html.component({
             key: "organisations",
             top: true,
             label: `Switch organisation, ${name}`,
-            entries: organisationEntries(organisations ?? [], orgId, allows(0)),
+            entries: organisationEntries(
+              organisations ?? [],
+              orgId,
+              me.viewing === null && me.node.includes("node.orgs"),
+            ),
             round: false,
             footer: [],
             onPick: (value) => SidebarMessage.PickedOrganisation({ value }),
@@ -445,23 +498,22 @@ export const Sidebar = Html.component({
                         "flex h-8 shrink-0 items-center justify-between rounded-md pr-0.5 pl-2 text-xs font-medium text-sidebar-foreground/70 transition-[height,opacity] duration-250 ease-panel group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:h-0 group-data-[collapsible=icon]:pl-6 group-data-[collapsible=icon]:opacity-0 motion-reduce:transition-none pointer-coarse:h-11 pointer-coarse:pr-1 desk:overflow-clip",
                       )
                       .attr("data-sidebar", "group-label")
-                      .children("Projects", allows(1) ? NewProject(h) : null),
+                      .children("Projects", canCreateProject ? NewProject(h) : null),
                     h.ul
                       .class("flex w-full min-w-0 flex-col gap-1 text-sm")
                       .attr("data-sidebar", "menu")
                       .children(
-                        projects.map((project) => {
-                          const at = 2 + 2 * indexes.indexOf(project.id);
-                          return ProjectRow(h, project, {
+                        projects.map(({ project, canCreate, canCustomize }) =>
+                          ProjectRow(h, project, {
                             orgId,
                             active: projectOf(route) === project.id,
                             pinned: pins.includes(project.id),
-                            canCreate: allows(at),
-                            canCustomize: allows(at + 1),
-                          });
-                        }),
-                        listed !== undefined && projects.length === 0 ? NoProjects(h) : null,
-                        AsyncResult.isFailure(h.queries.projects) ? ProjectsFailed(h) : null,
+                            canCreate,
+                            canCustomize,
+                          }),
+                        ),
+                        empty ? NoProjects(h) : null,
+                        failed ? ProjectsFailed(h) : null,
                       ),
                   ),
           ),

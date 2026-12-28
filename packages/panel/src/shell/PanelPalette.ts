@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ListOrganisations, ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
+import { GetFleet, ListOrganisations, ListRecipes } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
@@ -11,11 +11,11 @@ import { GoTo } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { CommandPalette } from "../palette/CommandPalette.ts";
 import type { CommandPaletteItem } from "../palette/CommandPaletteItem.ts";
-import { iconOf } from "../ui/recipeIcons.ts";
 import { checksIn, openGroups, type Scope, SCOPES, settingsGroups } from "./settingsPages.ts";
 
 const PaletteMessage = UiSchema.TaggedEnum({
   Opened: {},
+  Closed: {},
   RequestedOpen: { open: Schema.Boolean },
   Picked: { to: Schema.String },
   ClickedRetry: {},
@@ -45,51 +45,40 @@ export const PanelPalette = Html.component({
     me: Access.Me,
     orgId: Schema.NullOr(Ids.OrgId),
   }),
-  model: Schema.Struct({
-    /** Goes on reading what it shows while it closes. */
-    asked: Schema.Boolean,
-  }),
+  model: Schema.Struct({ shown: Schema.Boolean }),
   message: PaletteMessage,
   events: PaletteEvents,
   queries: {
     organisations: {
       query: ListOrganisations,
-      args: ({ model }) => (model.asked ? {} : undefined),
+      args: ({ model }) => (model.shown ? {} : undefined),
     },
-    projects: {
-      queryMany: ListProjects,
+    fleets: {
+      queryMany: GetFleet,
       args: ({ model, queries }) =>
-        model.asked
+        model.shown
           ? (retainedQueryValue(queries.organisations)?.organisations.map(({ id }) => ({
               params: { orgId: id },
             })) ?? [])
           : [],
     },
-    units: {
-      queryMany: ListUnits,
-      args: ({ queries }) =>
-        queries.projects.flatMap(
-          ({ result }) =>
-            retainedQueryValue(result)?.projects.map(({ id }) => ({ params: { projectId: id } })) ??
-            [],
-        ),
-    },
     recipes: {
       query: ListRecipes,
-      args: ({ model }) => (model.asked ? { query: {} } : undefined),
+      args: ({ model }) => (model.shown ? { query: {} } : undefined),
     },
     access: {
       query: CheckAccess,
       args: ({ props: { me, orgId }, model }) =>
-        model.asked ? { checks: checksIn(settingsGroups(me, orgId)) } : undefined,
+        model.shown ? { checks: checksIn(settingsGroups(me, orgId)) } : undefined,
     },
   },
 }).make({
-  init: ($) => ({ asked: $.props.open }),
+  init: ($) => ({ shown: $.props.open }),
   onPropsChange: ({ open }, previous) =>
     open && !previous.open ? PaletteMessage.Opened() : undefined,
   update: {
-    Opened: ($) => $.set({ asked: true }),
+    Opened: () => ({ shown: true }),
+    Closed: ($) => ({ shown: $.props.open }),
     RequestedOpen: ($, { open }) => $.emit(PaletteEvents.RequestedOpen({ open })),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
     Picked: ($, { to }) =>
@@ -97,35 +86,32 @@ export const PanelPalette = Html.component({
         .emit(PaletteEvents.RequestedOpen({ open: false }))
         .run(GoTo.make({ to }).pipe(Command.asNoop)),
   },
-  view: (h) => {
+  view: (h, { shown }) => {
     const { open, me, orgId } = h.props;
     const { queries } = h;
     const organisations = retainedQueryValue(queries.organisations)?.organisations ?? [];
     const many = organisations.length > 1;
     const names = new Map(organisations.map(({ id, name }) => [id, name]));
     const recipes = retainedQueryValue(queries.recipes)?.recipes ?? [];
-    const projects = queries.projects.flatMap(
+    const projects = queries.fleets.flatMap(
       ({ result }) => retainedQueryValue(result)?.projects ?? [],
     );
-    const byId = new Map(projects.map((project) => [project.id, project]));
     const items: ReadonlyArray<CommandPaletteItem> = [
-      ...queries.units
-        .flatMap(({ result }) => retainedQueryValue(result)?.units ?? [])
-        .map((unit): CommandPaletteItem => {
+      ...projects.flatMap(({ project, units }) =>
+        units.map((unit): CommandPaletteItem => {
           const { id, name } = unit;
-          const project = byId.get(unit.projectId);
-          const recipe = recipes.find((each) => each.id === unit.recipeId);
-          const owner = project && names.get(project.organisationId);
+          const owner = names.get(project.organisationId);
           return {
-            id: paths.server(id, "overview", project?.organisationId ?? null),
+            id: paths.server(id, "overview", project.organisationId),
             group: "Servers",
             label: name,
-            mark: { unit, icon: recipe === undefined ? null : iconOf(recipe) },
-            below: [...(many && owner !== undefined ? [owner] : []), project?.name ?? ""],
-            keywords: `${owner ?? ""} ${project?.name ?? ""} ${id}`,
+            mark: { unit },
+            below: [...(many && owner !== undefined ? [owner] : []), project.name],
+            keywords: `${owner ?? ""} ${project.name} ${id}`,
           };
         }),
-      ...projects.map((project): CommandPaletteItem => {
+      ),
+      ...projects.map(({ project }): CommandPaletteItem => {
         const owner = names.get(project.organisationId) ?? "";
         return {
           id: paths.project(project.id, "servers", project.organisationId),
@@ -212,11 +198,7 @@ export const PanelPalette = Html.component({
           }))
         : []),
     ];
-    const reads = [
-      queries.organisations,
-      ...queries.projects.map(({ result }) => result),
-      ...queries.units.map(({ result }) => result),
-    ];
+    const reads = [queries.organisations, ...queries.fleets.map(({ result }) => result)];
     const lost = reads.flatMap((read) => (read._tag === "Failure" ? [read] : []))[0];
     const failure = lost ?? (queries.recipes._tag === "Failure" ? queries.recipes : undefined);
     return CommandPalette(h, {
@@ -224,7 +206,7 @@ export const PanelPalette = Html.component({
       props: {
         open,
         items,
-        loading: open && [...reads, queries.recipes].some((read) => read._tag === "Initial"),
+        loading: shown && [...reads, queries.recipes].some((read) => read._tag === "Initial"),
         ...(failure === undefined
           ? {}
           : {
@@ -241,6 +223,7 @@ export const PanelPalette = Html.component({
       onEmit: {
         RequestedOpen: () => PaletteMessage.RequestedOpen({ open: true }),
         RequestedClose: () => PaletteMessage.RequestedOpen({ open: false }),
+        Closed: () => PaletteMessage.Closed(),
         Retried: () => PaletteMessage.ClickedRetry(),
         Picked: ({ id }) => PaletteMessage.Picked({ to: id.replace(/\?$/u, "") }),
       },

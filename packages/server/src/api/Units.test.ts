@@ -412,6 +412,31 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           Arr.map(units.units, (unit) => unit.id),
           [first.id],
         );
+        const fleet = (who: string) =>
+          send.get(`/v1/orgs/${org}/fleet`, who).pipe(bodyAs(Catalog.Fleet));
+        const limited = yield* fleet(bob);
+        assert.isFalse(limited.canCreateProject);
+        assert.lengthOf(limited.projects, 1);
+        const [visible] = limited.projects;
+        assert.strictEqual(visible?.project.id, project.id);
+        assert.isFalse(visible?.canCreate);
+        assert.isFalse(visible?.canCustomize);
+        assert.deepStrictEqual(
+          visible?.units.map(({ id }) => id),
+          [first.id],
+        );
+        assert.strictEqual(visible?.units[0]?.runtime.runId, units.units[0]?.runtime.runId);
+        assert.strictEqual(visible?.units[0]?.observedState, "running");
+        const admin = yield* fleet(cookie);
+        assert.isTrue(admin.canCreateProject);
+        assert.lengthOf(admin.projects, 2);
+        assert.isTrue(
+          admin.projects.every(({ canCreate, canCustomize }) => canCreate && canCustomize),
+        );
+        assert.deepStrictEqual(
+          admin.projects.find(({ project }) => project.id === other.id)?.units,
+          [],
+        );
         const volumes = yield* send
           .get(`/v1/projects/${project.id}/volumes`, bob)
           .pipe(bodyAs(Runtime.VolumeList));

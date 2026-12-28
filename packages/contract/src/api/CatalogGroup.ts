@@ -23,6 +23,7 @@ const KeyParams = { key: Catalog.VariableKey };
 
 export class CatalogGroup extends HttpApiGroup.make("catalog")
   .add(
+    Shared.getFleet,
     Shared.listProjects,
     HttpApiEndpoint.post("createProject", "/orgs/:orgId/projects", {
       params: OrgParams,

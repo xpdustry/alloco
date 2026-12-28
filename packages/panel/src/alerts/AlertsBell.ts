@@ -21,6 +21,7 @@ import { orgFaultQueries, orgFaultsOf } from "./orgFaults.ts";
 
 const AlertsBellMessage = UiSchema.TaggedEnum({
   RequestedOpen: { open: Schema.Boolean },
+  Closed: {},
   ToggledFault: { key: Schema.String, open: Schema.Boolean },
   ClickedRetry: {},
 });
@@ -39,14 +40,19 @@ const Count = <M>(h: Html.H<M>, count: number, className?: string) =>
 export const AlertsBell = Html.component({
   name: "AlertsBell",
   props: Schema.Struct({ orgId: Ids.OrgId, round: Schema.Boolean }),
-  model: Schema.Struct({ open: Schema.Boolean, opened: Schema.Array(Schema.String) }),
+  model: Schema.Struct({
+    open: Schema.Boolean,
+    shown: Schema.Boolean,
+    opened: Schema.Array(Schema.String),
+  }),
   message: AlertsBellMessage,
   reads: { viewport: Viewport },
   queries: orgFaultQueries,
 }).make({
-  init: () => ({ open: false, opened: [] }),
+  init: () => ({ open: false, shown: false, opened: [] }),
   update: {
-    RequestedOpen: ($, { open }) => $.evolve({ open }),
+    RequestedOpen: ($, { open }) => $.evolve({ open, shown: open || $.model.shown }),
+    Closed: ($) => $.evolve({ shown: $.model.open }),
     ToggledFault: ($, { key, open }) =>
       $.evolve({
         opened: (opened) => (open ? [...opened, key] : opened.filter((each) => each !== key)),
@@ -151,6 +157,7 @@ export const AlertsBell = Html.component({
           open,
           title: "Alerts",
           onClose: AlertsBellMessage.RequestedOpen({ open: false }),
+          onClosed: AlertsBellMessage.Closed(),
           body: () => [h.div.class("-mx-4 border-t").children(list)],
         }),
       );
@@ -159,7 +166,7 @@ export const AlertsBell = Html.component({
       onEmit: {
         RequestedOpen: () => AlertsBellMessage.RequestedOpen({ open: true }),
         RequestedClose: () => AlertsBellMessage.RequestedOpen({ open: false }),
-        Settled: () => undefined,
+        Settled: ({ open }) => (open ? undefined : AlertsBellMessage.Closed()),
       },
       view: (popover) =>
         h.div.class("contents").children(

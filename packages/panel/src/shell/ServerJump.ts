@@ -1,10 +1,10 @@
-import { Ids } from "@alloco/contract";
+import { type Catalog, Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GoTo } from "../navigation/Navigation.ts";
@@ -16,7 +16,7 @@ import { Dialog } from "../ui/Dialog.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
-import { iconsOf, UnitTile } from "../ui/recipeIcons.ts";
+import { UnitTile } from "../ui/recipeIcons.ts";
 import { StatePill } from "../ui/UnitState.ts";
 import { ShellDialogs, ShellDialogsMessage } from "./ShellDialogs.ts";
 
@@ -27,6 +27,7 @@ const ServerJumpMessage = UiSchema.TaggedEnum({
   ClickedServer: {},
   ClickedSearchAll: {},
   ClickedRetry: {},
+  RequestedClose: {},
   Closed: {},
 });
 
@@ -38,34 +39,22 @@ export const ServerJump = Html.component({
   props: Schema.Struct({ open: Schema.Boolean, orgId: Ids.OrgId, route: Route }),
   model: Schema.Struct({
     query: Schema.String,
-    /** Goes on reading what it shows while it closes. */
-    asked: Schema.Boolean,
+    shown: Schema.Boolean,
   }),
   message: ServerJumpMessage,
   events: ServerJumpEvents,
   queries: {
-    projects: {
-      query: ListProjects,
-      args: ({ props: { orgId }, model }) => (model.asked ? { params: { orgId } } : undefined),
-    },
-    recipes: {
-      query: ListRecipes,
-      args: ({ model }) => (model.asked ? { query: {} } : undefined),
-    },
-    units: {
-      queryMany: ListUnits,
-      args: ({ queries }) =>
-        retainedQueryValue(queries.projects)?.projects.map(({ id }) => ({
-          params: { projectId: id },
-        })) ?? [],
+    fleet: {
+      query: GetFleet,
+      args: ({ props: { orgId }, model }) => (model.shown ? { params: { orgId } } : undefined),
     },
   },
 }).make({
-  init: ($) => ({ query: "", asked: $.props.open }),
+  init: ($) => ({ query: "", shown: $.props.open }),
   onPropsChange: ({ open }, previous) =>
     open && !previous.open ? ServerJumpMessage.Opened() : undefined,
   update: {
-    Opened: () => ({ query: "", asked: true }),
+    Opened: () => ({ query: "", shown: true }),
     UpdatedQuery: ($, { query }) => $.evolve({ query }),
     PressedEnter: ($) => {
       const { route, orgId } = $.props;
@@ -93,26 +82,24 @@ export const ServerJump = Html.component({
         .emit(ServerJumpEvents.SearchedAll())
         .send(ShellDialogs, ShellDialogsMessage.Closed()),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
-    Closed: ($) =>
+    Closed: ($) => $.evolve({ shown: $.props.open }),
+    RequestedClose: ($) =>
       $.emit(ServerJumpEvents.Closed()).send(ShellDialogs, ShellDialogsMessage.Closed()),
   },
   view: (h, { query }) => {
     const { open, orgId, route } = h.props;
-    const { projects, units } = h.queries;
-    const failed = AsyncResult.isFailure(projects)
-      ? projects
-      : units.map(({ result }) => result).find(AsyncResult.isFailure);
-    const loading =
-      AsyncResult.isInitial(projects) || units.some(({ result }) => AsyncResult.isInitial(result));
+    const { fleet } = h.queries;
+    const failed = AsyncResult.isFailure(fleet) ? fleet : undefined;
+    const loading = AsyncResult.isInitial(fleet);
     const rows = rowsOf(h.queries, query);
-    const icons = iconsOf(retainedQueryValue(h.queries.recipes)?.recipes);
     const section = route._tag === "Server" ? route.tab : "overview";
     return Dialog(h, {
       key: "jump",
       open,
       search: true,
       title: "Jump to server",
-      onClose: ServerJumpMessage.Closed(),
+      onClose: ServerJumpMessage.RequestedClose(),
+      onClosed: ServerJumpMessage.Closed(),
       body: (dialog) => [
         h.div.class("shrink-0 px-4 pt-1 pb-3").children(
           FilterField(h, {
@@ -131,7 +118,7 @@ export const ServerJump = Html.component({
               ? null
               : h.div.class("m-3").children(
                   ProblemBanner(h, {
-                    title: "Some servers could not be loaded",
+                    title: "Could not load servers",
                     error: failed.cause,
                     retry: { onPress: ServerJumpMessage.ClickedRetry(), pending: failed.waiting },
                   }),
@@ -147,7 +134,7 @@ export const ServerJump = Html.component({
                     .attr("aria-current", current ? "page" : undefined)
                     .on("click", ServerJumpMessage.ClickedServer())
                     .children(
-                      UnitTile(h, unit, icons(unit), "size-8 rounded-md"),
+                      UnitTile(h, unit, unit.icon, "size-8 rounded-md"),
                       h.div
                         .class("min-w-0 flex-1 wrap-anywhere")
                         .children(
@@ -190,29 +177,13 @@ export const ServerJump = Html.component({
   },
 });
 
-type Read<A> = AsyncResult.AsyncResult<A, unknown>;
-
-const rowsOf = <
-  P extends { readonly id: Ids.ProjectId; readonly name: string },
-  U extends Parameters<typeof needsAttention>[0] & {
-    readonly id: Ids.UnitId;
-    readonly name: string;
-    readonly projectId: Ids.ProjectId;
-  },
->(
-  reads: {
-    readonly projects: Read<{ readonly projects: ReadonlyArray<P> }>;
-    readonly units: ReadonlyArray<{ readonly result: Read<{ readonly units: ReadonlyArray<U> }> }>;
-  },
+const rowsOf = (
+  reads: { readonly fleet: AsyncResult.AsyncResult<Catalog.Fleet, unknown> },
   query: string,
 ) => {
   const needle = query.trim().toLowerCase();
-  const names = new Map(
-    (retainedQueryValue(reads.projects)?.projects ?? []).map(({ id, name }) => [id, name]),
-  );
-  return reads.units
-    .flatMap(({ result }) => retainedQueryValue(result)?.units ?? [])
-    .map((unit) => ({ unit, project: names.get(unit.projectId) ?? "" }))
+  return (retainedQueryValue(reads.fleet)?.projects ?? [])
+    .flatMap(({ project, units }) => units.map((unit) => ({ unit, project: project.name })))
     .filter(
       ({ unit, project }) =>
         unit.name.toLowerCase().includes(needle) || project.toLowerCase().includes(needle),

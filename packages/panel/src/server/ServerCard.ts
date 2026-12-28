@@ -23,7 +23,7 @@ const HIGHLIGHT: Partial<Readonly<Record<Tone, string>>> = {
   warn: "bg-warning/6 hover:bg-warning/10",
 };
 
-export const cardOf = (unit: Unit) => {
+export const cardOf = (unit: Unit | Catalog.FleetUnit) => {
   const { tone } = viewOf(unit);
   return {
     tone,
