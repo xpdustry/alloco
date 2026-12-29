@@ -1,7 +1,6 @@
 import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
-import * as LogFile from "@alloco/runtime/host/LogFile.ts";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
@@ -12,9 +11,9 @@ import * as BackupStore from "#backups/store/BackupStore.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
-import type * as Manifest from "./Manifest.ts";
 import * as NodeBuild from "./NodeBuild.ts";
 import * as NodeSettings from "./NodeSettings.ts";
+import type * as Releases from "./Releases.ts";
 import * as SelfUpdate from "./SelfUpdate.ts";
 import * as SystemLayer from "./SystemLayer.ts";
 import * as TestUpdateRecord from "./TestUpdateRecord.ts";
@@ -27,7 +26,6 @@ export interface Options extends SystemLayer.Options {
   readonly releases?: Layer.Layer<HttpClient.HttpClient>;
   /** Where backups are stored; by default one that cannot reach a bucket. */
   readonly store?: Layer.Layer<BackupStore.BackupStore>;
-  /** What launch.json held when the node settings were first opened. */
   readonly settings?: NodeSettings.Options;
 }
 
@@ -65,6 +63,13 @@ export const leaveRoom = Effect.fn("TestSystem.leaveRoom")(function* (bytes: num
   );
 });
 
+/** How many scheduled system backups the node keeps, set before `layer` reads its settings. */
+export const keepBackups = (count: number) =>
+  WriteDb.use(
+    ({ sql }) =>
+      sql`UPDATE installation SET node_settings_json = json_object('keepSystemBackups', ${count})`,
+  );
+
 /** A release feed answering every request with `body` (by default a 200 JSON answer). */
 export const feed = (body: string, init: ResponseInit = {}) =>
   Layer.succeed(HttpClient.HttpClient, answering(body, init));
@@ -84,14 +89,15 @@ export const RELEASE = {
     gateway: `ghcr.io/xpdustry/alloco-gateway@sha256:${"b".repeat(64)}`,
     builder: `moby/buildkit@sha256:${"c".repeat(64)}`,
   },
-} satisfies Manifest.Manifest;
+} satisfies Releases.Manifest;
+
+/** Backups in directories only: it cannot reach a bucket. */
+export const store = BackupStore.layer.pipe(Layer.provide(noHttp));
 
 /** Also exposes `FakeSelfContainersControl`, where the updater would start. */
 export const layer = (options: Options = {}) =>
   Layer.mergeAll(
-    SystemLayer.layer(options).pipe(
-      Layer.provide(options.store ?? BackupStore.layer.pipe(Layer.provide(noHttp))),
-    ),
+    SystemLayer.layer(options).pipe(Layer.provide(options.store ?? store)),
     SelfUpdate.layer(options.update).pipe(Layer.provide(options.releases ?? releaseFeed(RELEASE))),
   ).pipe(
     Layer.provideMerge(
@@ -100,14 +106,6 @@ export const layer = (options: Options = {}) =>
     Layer.provideMerge(FakeSelfContainers.layer),
     Layer.provideMerge(NodeBuild.layer(options.build)),
   );
-
-export const keptLog = (dataDir: string, lines: ReadonlyArray<string>) =>
-  Effect.sync(() => {
-    const dir = `${dataDir}/${LogFile.DIRECTORY}`;
-    const writer = LogFile.writer(dir);
-    for (const line of lines) writer.write(line, 0);
-    return dir;
-  });
 
 /** The update that `dataDir` has on disk: an update or restart at `stage`, or, given `"unreadable"`, garbage. */
 export const recordUpdate = Effect.fn("TestSystem.recordUpdate")(function* (

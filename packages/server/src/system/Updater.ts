@@ -4,15 +4,15 @@
  * 1. The way back is made: a container of the old image, not started. containerd keeps what it
  *    needs while it exists, so going back does not need the image, nor the network.
  * 2. The marker is written (`UpdateRecord.ts`). From here on the node takes no changes.
- * 3. The old node is removed, and the database and `launch.json` are copied.
+ * 3. The old node is removed, and the database is copied.
  * 4. The new node starts, and has to stay ready for a while. Up to there, a failure goes back.
- * 5. The copy of the database goes, which accepts the new node, then the host gets its `alloco`,
- *    and the marker goes last.
+ * 5. The copy goes, which accepts the new node. Then `launch.json` gets the release's gateway and
+ *    builder images, the host gets its `alloco`, and the marker goes last.
  *
- * Going back removes the new node, puts the copies back, starts the container of step 1 and ends
- * as step 5 does. A run that broke off is not continued by itself: `resume` does, from the marker.
+ * Going back removes the new node, puts the copy back, starts the container of step 1 and ends
+ * as step 5 does. After a run that broke off, `resume` ends step 5, or else goes back.
  */
-import { FileMode, Ids } from "@alloco/contract";
+import { Ids } from "@alloco/contract";
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -26,36 +26,29 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
-import * as Schema from "effect/Schema";
 
 import * as OfflineStore from "#store/OfflineStore.ts";
 
 import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
+import * as Launch from "./Launch.ts";
 import { compareVersions } from "./Releases.ts";
+import { OfflineFailed } from "./SystemErrors.ts";
 import {
-  baseUrlOf,
+  awaitReady,
   copyDurably,
   DATABASE,
   DEFAULT_SETTLE_SECONDS,
   dropSidecars,
-  failedLogOf,
+  fallen,
   failedAs,
   holdUpdaterLock,
-  lacking,
-  LAUNCH_FILE,
-  monotonicMillis,
-  type NodeImage,
-  nodeSpec,
   otherNode,
-  probeReady,
-  type ReadyAnswer,
-  readSettings,
   refuse,
+  refuseUnfinished,
   removeContainer,
   type Timing,
   undecided,
-  UPDATE_LABEL,
   VERSION_LABEL,
   verifyCopy,
 } from "./UpdateParts.ts";
@@ -67,8 +60,6 @@ export interface Target {
   readonly digest: string;
   readonly gatewayImage?: string | undefined;
   readonly builderImage?: string | undefined;
-  /** Recreates the node with the image it runs: a restart, recorded as one. */
-  readonly restart?: boolean | undefined;
 }
 
 export interface Options {
@@ -84,29 +75,16 @@ export interface Options {
 }
 
 export interface RunOptions extends Options {
-  readonly target: Target;
+  /** Without one, the node is recreated with the image it runs: a restart, recorded as one. */
+  readonly target?: Target | undefined;
   readonly container: string;
-  /** The ID of the last update again answers with how that one ended. */
   readonly updateId?: string | undefined;
   /** The file `target` is from, for the command a person is shown. */
   readonly manifest?: string | undefined;
 }
 
-class UpdateRefused extends Schema.TaggedError<UpdateRefused>()("UpdateRefused", {
-  detail: Schema.String,
-  /** For a person to run on the host. `alloco` prints it on a line of its own. */
-  command: Schema.String.pipe(Schema.optionalKey),
-}) {
-  override get message() {
-    return this.detail;
-  }
-}
-
 const refuseRun = (detail: string, command?: string) =>
-  Effect.fail(UpdateRefused.make({ detail, ...(command === undefined ? {} : { command }) }));
-
-const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
-const encodeSettings = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
+  Effect.fail(OfflineFailed.make({ detail, ...(command === undefined ? {} : { command }) }));
 
 type Marker = Omit<UpdateRecord.Marker, "format">;
 
@@ -117,14 +95,17 @@ interface Run {
   readonly deadlineSeconds: number;
   readonly settleSeconds: number;
   readonly timing: Timing;
-  readonly settings: UpdateRecord.LaunchSettings;
+  readonly settings: Launch.Settings;
   readonly base: string;
 }
 
 const runOf = Effect.fn("Updater.runOf")(function* (options: Options) {
   const path = yield* Path.Path;
   const dataDir = path.resolve(options.dataDir);
-  const settings = yield* readSettings(path.join(dataDir, LAUNCH_FILE)).pipe(failedAs("settings"));
+  const found = yield* Launch.read(dataDir).pipe(failedAs("settings"));
+  if (Option.isNone(found))
+    return yield* refuse("settings", `${dataDir}/${Launch.FILE} is missing`);
+  const settings = found.value;
   const run: Run = {
     dataDir,
     binDir: InstallSettings.binDirOf(dataDir),
@@ -136,7 +117,7 @@ const runOf = Effect.fn("Updater.runOf")(function* (options: Options) {
       stopTimeoutSeconds: options.stopTimeoutSeconds ?? 30,
     },
     settings,
-    base: baseUrlOf(settings),
+    base: Launch.baseUrlOf(settings),
   };
   return run;
 });
@@ -161,24 +142,13 @@ const busyWith = Effect.fn("Updater.busyWith")(function* (dataDir: string) {
   return `${unfinished.length} unfinished operation(s): ${named.join(", ")}. Wait for them to finish or abandon them first.`;
 });
 
-const updaterLock = (dataDir: string) =>
-  holdUpdaterLock(dataDir).pipe(
-    Effect.catchTags({
-      LockHeld: () =>
-        UpdateRefused.make({
-          detail: `another updater or installer is running against ${dataDir}`,
-        }),
-    }),
-  );
-
-/** Many times what a node holds the store for when `BootGuard` refuses it. */
-const LOCK_WAIT = { times: 30, schedule: Schedule.spaced("1 second") };
-
 /** Waits for a node that containerd started again after it was stopped: `BootGuard` ends it. */
 const storeLock = (dataDir: string) =>
   Effect.flatMap(Effect.all([Host, Path.Path], { concurrency: 1 }), ([host, path]) =>
     Bounded.retry(host.acquireStoreLock(path.join(dataDir, "store.lock")), {
-      ...LOCK_WAIT,
+      // Many times what a node holds the store for when `BootGuard` refuses it.
+      times: 30,
+      schedule: Schedule.spaced("1 second"),
       while: ({ _tag }) => _tag === "LockHeld",
     }),
   );
@@ -190,7 +160,7 @@ const releaseImage = Effect.fn("Updater.releaseImage")(function* (ref: string) {
   if (Option.isSome(here)) return;
   yield* containers.pullImage(ref).pipe(
     Effect.catch((error) =>
-      UpdateRefused.make({
+      OfflineFailed.make({
         detail: `Cannot pull ${ref}: ${error.message}. Pull it on the host first.`,
       }),
     ),
@@ -223,7 +193,7 @@ const atName = Effect.fn("Updater.atName")(function* (run: Run) {
 const taken = (run: Run, id: ContainerId) =>
   refuse(
     "start",
-    `container name ${run.settings.name} is taken by ${id}, which this update did not make. Look at it first with \`alloco node logs ${run.settings.name}\`, then stop it with \`alloco node stop ${run.settings.name}\`. If you need it, run \`alloco node rename ${run.settings.name} NAME\`, else \`alloco node remove ${run.settings.name}\`. Then run \`alloco update resume\``,
+    `container name ${run.settings.name} is taken by ${id}, which this update did not make. Look at it first with \`alloco node logs ${run.settings.name}\`. Stop and remove it with \`alloco node stop ${run.settings.name}\` and \`alloco node remove ${run.settings.name}\`, then run \`alloco update resume\``,
   );
 
 const isMadeBy = (run: Run, { updateId }: Marker, role: UpdateRecord.Role) => {
@@ -231,23 +201,22 @@ const isMadeBy = (run: Run, { updateId }: Marker, role: UpdateRecord.Role) => {
   // Another installation on this containerd may have been given the same update ID.
   const dataDir = run.settings.env["ALLOCO_DATA_DIR"];
   return ({ labels, env }: SelfContainer) =>
-    labels[UPDATE_LABEL] === ticket && env["ALLOCO_DATA_DIR"] === dataDir;
+    labels[Launch.UPDATE_LABEL] === ticket && env["ALLOCO_DATA_DIR"] === dataDir;
 };
 
 /** Which releases may do this update. Says what to do instead. */
 const refuseVersions = (
-  { version, dataDir, container, manifest }: RunOptions,
-  target: Target,
+  { version, dataDir, container, manifest, target }: RunOptions,
   node: string | undefined,
 ) => {
   if (node !== version) {
-    const command = `${InstallSettings.hostCommandOf(dataDir)} update run --container ${container}${manifest === undefined ? "" : ` --manifest ${InstallSettings.shellQuote(manifest)}`}`;
+    const command = `${InstallSettings.hostCommandOf(dataDir)} ${manifest === undefined ? `node restart ${container}` : `update node --container ${container} --manifest ${InstallSettings.shellQuote(manifest)}`}`;
     return refuseRun(
       `This node runs alloco ${node ?? "of an unknown version"}, and this updater is ${version}. Only the node's own alloco can update it, and nothing changed. Run this on the host:`,
       command,
     );
   }
-  return (compareVersions(target.version, version) ?? 0) < 0
+  return target !== undefined && (compareVersions(target.version, version) ?? 0) < 0
     ? refuseRun(
         `${target.version} is older than ${version}, which this node runs. An update never goes to an older release, and nothing changed.`,
       )
@@ -270,7 +239,7 @@ const nodeToReplace = Effect.fn("Updater.nodeToReplace")(function* (run: Run, op
   const { ALLOCO_DATA_DIR: launchDir } = settings.env;
   if (settings.name !== old.name || launchDir !== dataDir) {
     return yield* refuseRun(
-      `${dataDir}/${LAUNCH_FILE} is for container ${settings.name} with the data directory ${launchDir ?? "(none)"}, not for ${old.name}.`,
+      `${dataDir}/${Launch.FILE} is for container ${settings.name} with the data directory ${launchDir ?? "(none)"}, not for ${old.name}.`,
     );
   }
   const image = yield* containers.inspectImage(old.imageId);
@@ -279,12 +248,14 @@ const nodeToReplace = Effect.fn("Updater.nodeToReplace")(function* (run: Run, op
       `The image ${old.imageId} of the running node is gone, so an update could not go back to it. Pull ${old.image} or import it with \`ctr -n alloco images import\` first.`,
     );
   }
-  yield* refuseVersions(options, options.target, image.value.labels[VERSION_LABEL]);
+  yield* refuseVersions(options, image.value.labels[VERSION_LABEL]);
   return { old, image: image.value };
 });
 
 /** The image to start, here and as `target` says. */
-const targetImage = Effect.fn("Updater.targetImage")(function* (target: Target) {
+export const targetImage = Effect.fn("Updater.targetImage")(function* (
+  target: Pick<Target, "image" | "version" | "digest">,
+) {
   const containers = yield* SelfContainers;
   yield* releaseImage(target.image);
   const image = yield* containers.inspectImage(target.image);
@@ -301,9 +272,6 @@ const targetImage = Effect.fn("Updater.targetImage")(function* (target: Target) 
   if (is !== target.version) {
     return yield* refuseRun(`${target.image} is alloco ${is}, not ${target.version}`);
   }
-  for (const ref of [target.gatewayImage, target.builderImage]) {
-    if (ref !== undefined) yield* releaseImage(ref);
-  }
   return image.value.id;
 });
 
@@ -315,47 +283,48 @@ const makePrevious = Effect.fn("Updater.makePrevious")(function* (
   run: Run,
   updateId: string,
   { env: ran, mounts, logPath }: SelfContainer,
-  image: NodeImage,
+  image: Launch.NodeImage,
 ) {
   const containers = yield* SelfContainers;
   const name = previousName(run);
   const left = yield* containers.inspect(name);
   if (Option.isSome(left)) {
     const { id, labels, env } = left.value;
-    if (labels[UPDATE_LABEL] === undefined || env["ALLOCO_DATA_DIR"] !== run.dataDir) {
+    if (labels[Launch.UPDATE_LABEL] === undefined || env["ALLOCO_DATA_DIR"] !== run.dataDir) {
       return yield* refuseRun(
-        `The container name ${name} is taken. Run \`alloco node rename ${name} NAME\` if you need it, else \`alloco node remove ${name}\`.`,
+        `The container name ${name} is taken. Remove that container with \`alloco node remove ${name}\`.`,
       );
     }
     yield* removeContainer(id, run.timing);
   }
   const logDir = (yield* Path.Path).dirname(logPath);
   const settings = { ...run.settings, env: ran, mounts, logDir };
-  const spec = nodeSpec(settings, image, { updateId, role: "previous" });
+  const spec = Launch.nodeSpec(settings, image, { updateId, role: "previous" });
   return yield* containers.create({ ...spec, name });
 });
 
 const begin = Effect.fn("Updater.begin")(function* (run: Run, options: RunOptions) {
-  const { target } = options;
   const { old, image } = yield* nodeToReplace(run, options);
-  const imageId = yield* targetImage(target);
-  // A restart that changed the image would be an update nobody checked, recorded as a restart.
-  if (target.restart === true && imageId !== image.id) {
-    return yield* refuseRun(
-      `${target.image} is ${imageId}, but a restart recreates the node with the image it runs (${image.id}). Update to change the image.`,
-    );
+  const digest = old.env["ALLOCO_IMAGE_DIGEST"];
+  const target: Target = options.target ?? {
+    image: old.image,
+    version: run.version,
+    digest: digest ?? image.id,
+  };
+  const imageId = options.target === undefined ? image.id : yield* targetImage(target);
+  for (const ref of [target.gatewayImage, target.builderImage]) {
+    if (ref !== undefined) yield* releaseImage(ref);
   }
   const busy = yield* busyWith(run.dataDir);
   if (busy !== undefined) return yield* refuseRun(busy);
   const updateId = options.updateId ?? (yield* Ids.unprefixed());
-  const digest = old.env["ALLOCO_IMAGE_DIGEST"];
   const fs = yield* FileSystem.FileSystem;
-  yield* Effect.ignore(fs.remove(failedLogOf(run.settings), { force: true }));
+  yield* Effect.ignore(fs.remove(Launch.failedLogOf(run.settings), { force: true }));
   const previousId = yield* makePrevious(run, updateId, old, { id: image.id, digest });
   return yield* mark(run, {
     release: run.version,
     updateId,
-    kind: target.restart === true ? "restart" : "update",
+    kind: options.target === undefined ? "restart" : "update",
     boots: "candidate",
     oldId: old.id,
     previousId,
@@ -382,11 +351,9 @@ const handOver = Effect.fn("Updater.handOver")(function* (run: Run, marker: Mark
       if (busy !== undefined) return yield* refuse("handover", busy);
       const path = yield* Path.Path;
       const database = path.join(run.dataDir, DATABASE);
-      const launch = path.join(run.dataDir, LAUNCH_FILE);
       yield* OfflineStore.checkpoint(database);
       const copies = {
         database: yield* copyDurably(database, run.dataDir, UpdateRecord.DATABASE_COPY),
-        settings: yield* copyDurably(launch, run.dataDir, UpdateRecord.SETTINGS_COPY),
       };
       return yield* mark(run, { ...marker, copies });
     }),
@@ -405,7 +372,8 @@ const startCandidate = Effect.fn("Updater.startCandidate")(
     }
     const { updateId, imageId, to } = marker;
     const image = { id: imageId, digest: to.digest };
-    const spec = nodeSpec(run.settings, image, { updateId, role: "candidate" });
+    const settings = InstallSettings.withReleaseImages(run.settings, to);
+    const spec = Launch.nodeSpec(settings, image, { updateId, role: "candidate" });
     const id = yield* containers.create(spec);
     yield* containers.start(id);
   },
@@ -413,89 +381,33 @@ const startCandidate = Effect.fn("Updater.startCandidate")(
 );
 
 /**
- * Why the started container is not the one to keep. A start resets `restartCount`, so any other
- * count means a boot failed. That ends the new node, but the previous one gets another: its boot
- * also fails when the new one, started again by containerd, has the store at that moment.
+ * A boot that failed ends the new node, but the previous one gets another: its boot also fails
+ * when the new one, started again by containerd, has the store at that moment.
  */
-const fallen = (found: Option.Option<SelfContainer>, role: UpdateRecord.Role) => {
-  if (Option.isNone(found)) return "its container is missing";
-  const { running, restarting, restartCount } = found.value;
-  if (role === "previous") return running || restarting ? undefined : "the container exited";
-  if (restartCount > 0) return `the container restarted ${restartCount} time(s)`;
-  return running && !restarting ? undefined : "the container exited";
-};
-
-const awaitReady = Effect.fn("Updater.awaitReady")(function* (
-  run: Run,
-  role: UpdateRecord.Role,
-  settleSeconds: number,
-  wrong: (answer: ReadyAnswer) => string | undefined,
-) {
-  const deadline = (yield* monotonicMillis) + run.deadlineSeconds * 1000;
-  const settle = settleSeconds * 1000;
-  const endOf = (readySince: number | undefined) =>
-    readySince === undefined ? deadline : Math.max(deadline, readySince + settle);
-  let seen = "it never answered";
-  let readySince: number | undefined;
-  // oxlint-disable-next-line alloco/no-span-around-loop -- ends at its deadline, a few minutes at most.
-  for (;;) {
-    const within = Math.max(endOf(readySince) - (yield* monotonicMillis), 1000);
-    const answer = yield* probeReady(run.base, Duration.millis(within));
-    const at = yield* monotonicMillis;
-    const missing = Option.match(answer, {
-      onNone: () => "it does not answer",
-      onSome: (found) => wrong(found) ?? (found.ready ? undefined : lacking(found)),
-    });
-    if (missing === undefined) {
-      readySince ??= at;
-      if (at - readySince >= settle) return undefined;
-    } else {
-      readySince = undefined;
-      seen = missing;
-      const containers = yield* SelfContainers;
-      const found = yield* Effect.option(containers.inspect(run.settings.name));
-      const gone = Option.isSome(found) ? fallen(found.value, role) : undefined;
-      if (gone !== undefined) return gone;
-    }
-    if (at >= endOf(readySince)) {
-      return readySince === undefined
-        ? `after ${run.deadlineSeconds}s, ${seen}`
-        : `it was ready, but not for ${settleSeconds}s in a row`;
-    }
-    yield* Effect.sleep(run.timing.pollEvery);
-  }
+const nodeOf = (run: Run, role: UpdateRecord.Role) => ({
+  ...run,
+  ...run.timing,
+  name: run.settings.name,
+  settleSeconds: role === "candidate" ? run.settleSeconds : 0,
+  mayRestart: role === "previous",
 });
 
 const check = Effect.fn("Updater.check")(function* (run: Run, marker: Marker) {
   const { kind, to } = marker;
-  const unready = yield* awaitReady(run, "candidate", run.settleSeconds, ({ version, buildId }) =>
+  const unready = yield* awaitReady(nodeOf(run, "candidate"), ({ version, buildId }) =>
     version === to.version && buildId === to.digest
       ? undefined
       : `the node answering runs ${version} (${buildId})`,
   );
   // It can fall and answer again between two looks, or exit right after the last one.
   const found = yield* atName(run);
-  const failed = unready ?? fallen(found, "candidate");
+  const failed = unready ?? fallen(found, false);
   if (failed === undefined) return;
   const what = kind === "restart" ? "The restarted node" : to.version;
   return yield* refuse(
     "check",
-    `${what} failed to start: ${failed}. Read its log: ${failedLogOf(run.settings)}`,
+    `${what} failed to start: ${failed}. Read its log: ${Launch.failedLogOf(run.settings)}`,
   );
-});
-
-/**
- * Sets the release's gateway and builder images in `launch.json` once its pre-update copy is
- * durable, so a rollback restores the previous images with the rest of the settings.
- */
-const releaseSettings = Effect.fn("Updater.releaseSettings")(function* (run: Run, marker: Marker) {
-  const settings = InstallSettings.withReleaseImages(run.settings, marker.to);
-  const host = yield* Host;
-  const text = yield* encodeSettings(settings);
-  yield* host.writeFileAt(run.dataDir, LAUNCH_FILE, new TextEncoder().encode(`${text}\n`), {
-    mode: PRIVATE_FILE,
-  });
-  return { ...run, settings };
 });
 
 /**
@@ -521,8 +433,12 @@ const end = Effect.fn("Updater.end")(function* (run: Run, marker: Marker) {
     yield* UpdateRecord.writeLast(run.dataDir, last);
     if (isNew) {
       yield* removeContainer(marker.previousId, run.timing);
-      if (kind === "update" && (yield* HostBinary.isPlaced(run.binDir))) {
-        yield* HostBinary.place(run.binDir, marker.imageId);
+      if (kind === "update") {
+        const settings = InstallSettings.withReleaseImages(run.settings, to);
+        yield* Launch.write(run.dataDir, settings);
+        if (yield* HostBinary.isPlaced(run.binDir)) {
+          yield* HostBinary.place(run.binDir, marker.imageId);
+        }
       }
     }
     yield* UpdateRecord.removeMarker(run.dataDir);
@@ -546,7 +462,7 @@ const removeCandidate = Effect.fn("Updater.removeCandidate")(function* (
   logPath: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const kept = failedLogOf(run.settings);
+  const kept = Launch.failedLogOf(run.settings);
   // One that is there is from a run that broke off: the container may have written little since.
   const isMoved = yield* fs.exists(kept).pipe(
     Effect.flatMap((isKept) => (isKept ? Effect.void : fs.rename(logPath, kept))),
@@ -561,7 +477,7 @@ const removeCandidate = Effect.fn("Updater.removeCandidate")(function* (
   yield* removeContainer(id, run.timing, { keepLog: !isMoved });
 });
 
-/** Puts the copies back. Whoever could write the database is gone by then, and the lock is held. */
+/** Puts the copy back. Whoever could write the database is gone by then, and the lock is held. */
 const restore = Effect.fn("Updater.restore")(function* (
   run: Run,
   copies: NonNullable<Marker["copies"]>,
@@ -569,12 +485,9 @@ const restore = Effect.fn("Updater.restore")(function* (
   const path = yield* Path.Path;
   yield* storeLock(run.dataDir);
   const database = path.join(run.dataDir, UpdateRecord.DATABASE_COPY);
-  const settings = path.join(run.dataDir, UpdateRecord.SETTINGS_COPY);
   yield* verifyCopy(database, copies.database);
-  yield* verifyCopy(settings, copies.settings);
   yield* dropSidecars(run.dataDir, DATABASE);
   yield* copyDurably(database, run.dataDir, DATABASE);
-  yield* copyDurably(settings, run.dataDir, LAUNCH_FILE);
 }, Effect.scoped);
 
 /** Back to the previous node, from whatever a run that broke off left of it. */
@@ -599,9 +512,9 @@ const goBack = Effect.fn("Updater.goBack")(function* (run: Run, marker: Marker) 
   yield* containers.start(previousId).pipe(persistently(run));
   // Where it ran before, whatever launch.json says by now.
   const { env } = yield* Effect.flatMap(atName(run), Effect.fromOption);
-  const back = { ...run, base: baseUrlOf({ ...run.settings, env }) };
+  const back = { ...run, base: Launch.baseUrlOf({ ...run.settings, env }) };
   const digest = marker.previousDigest;
-  const failed = yield* awaitReady(back, "previous", 0, ({ version, buildId }) =>
+  const failed = yield* awaitReady(nodeOf(back, "previous"), ({ version, buildId }) =>
     digest === null || buildId === digest
       ? undefined
       : `the node answering runs ${version} (${buildId}), not the previous build`,
@@ -615,14 +528,13 @@ const goBack = Effect.fn("Updater.goBack")(function* (run: Run, marker: Marker) 
   return yield* end(back, marker);
 }, failedAs("rollback"));
 
-/** Tries the candidate while rollback is still possible. */
-const goOn = Effect.fn("Updater.goOn")(function* (run: Run, marker: Marker) {
+/** Tries the candidate, and goes back when it fails. */
+const tryCandidate = Effect.fn("Updater.tryCandidate")(function* (run: Run, marker: Marker) {
   let current = marker;
   const failure = yield* Effect.gen(function* () {
-    if (current.copies === null) current = yield* handOver(run, current);
-    const settled = yield* releaseSettings(run, current).pipe(failedAs("settings"));
-    yield* startCandidate(settled, current).pipe(failedAs("start"));
-    return yield* check(settled, current);
+    current = yield* handOver(run, current);
+    yield* startCandidate(run, current).pipe(failedAs("start"));
+    return yield* check(run, current);
   }).pipe(
     failedAs("handover"),
     Effect.as(undefined),
@@ -638,50 +550,38 @@ const goOn = Effect.fn("Updater.goOn")(function* (run: Run, marker: Marker) {
 
 export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
   const current = yield* runOf(options);
-  yield* updaterLock(current.dataDir);
-  const found = yield* UpdateRecord.read(current.dataDir);
-  if (Option.isSome(found)) {
-    const last = found.value;
-    if (last.next !== "none") {
-      return yield* refuseRun(
-        `The update to ${last.to.version} is not finished. Run \`alloco update resume\` first.`,
-      );
-    }
-    if (options.updateId === last.updateId) return last;
-  }
+  yield* holdUpdaterLock(current.dataDir);
+  yield* refuseUnfinished(current.dataDir);
+  // Whoever lost the answer asks again with the same ID.
+  const last = yield* UpdateRecord.readLast(current.dataDir);
+  if (Option.isSome(last) && last.value.updateId === options.updateId) return last.value;
   const marker = yield* begin(current, options);
-  return yield* goOn(current, marker);
+  return yield* tryCandidate(current, marker);
 }, Effect.scoped);
 
-/** Ends the update that broke off: on to the new release, or `back` to the one before. */
-export const resume = Effect.fn("Updater.resume")(function* (
-  options: Options & { readonly back?: boolean | undefined },
-) {
+/** Ends the update that broke off: with the new release once it was accepted, else by going back. */
+export const resume = Effect.fn("Updater.resume")(function* (options: Options) {
   const dataDir = (yield* Path.Path).resolve(options.dataDir);
-  yield* updaterLock(dataDir);
-  const marker = yield* UpdateRecord.readMarker(dataDir);
-  if (Option.isNone(marker)) {
+  yield* holdUpdaterLock(dataDir);
+  const found = yield* UpdateRecord.readMarker(dataDir);
+  if (Option.isNone(found)) {
     yield* UpdateRecord.readLast(dataDir);
     return yield* refuseRun(`Nothing to resume: ${dataDir} has no update under way.`);
   }
-  const next = yield* UpdateRecord.direction(dataDir, marker.value, options.back === true);
-  if (options.back === true && next === "accepted") {
+  const marker = found.value;
+  const isDone = marker.boots === "candidate" && (yield* UpdateRecord.isAccepted(dataDir, marker));
+  const run = yield* runOf(options);
+  if (!isDone && marker.release !== run.version) {
     return yield* refuseRun(
-      `${marker.value.to.version} was accepted, so nothing can go back. Finish the update with \`alloco update resume\`.`,
+      `Alloco ${marker.release} began this update, and this alloco is ${run.version}. Only the alloco that began it can go back, and nothing changed. Run \`alloco update resume\` with that one.`,
     );
   }
-  const failure =
-    marker.value.failure ?? (next === "previous" ? "Someone went back by hand." : null);
   // Written anew in any case: the run that wrote it may have ended before the disk confirmed it.
-  const boots = next === "accepted" ? "candidate" : next;
-  const run = yield* runOf(options);
-  const again = yield* mark(run, { ...marker.value, boots, failure });
-  switch (next) {
-    case "previous":
-      return yield* goBack(run, again);
-    case "accepted":
-      return yield* end(run, again);
-    case "candidate":
-      return yield* goOn(run, again);
+  if (isDone) {
+    const again = yield* mark(run, marker);
+    return yield* end(run, again);
   }
+  const failure = marker.failure ?? "The updater stopped before the new version was accepted.";
+  const back = yield* mark(run, { ...marker, boots: "previous", failure });
+  return yield* goBack(run, back);
 }, Effect.scoped);

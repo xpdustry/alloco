@@ -1,4 +1,4 @@
-import { Access, Catalog, System } from "@alloco/contract";
+import { Access, Catalog } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -13,7 +13,6 @@ import * as TestStore from "#store/TestStore.ts";
 
 import {
   bodyAs,
-  Created,
   elsewhere,
   inviteBob,
   type Request,
@@ -21,6 +20,8 @@ import {
   type Send,
   signIn,
   withApi,
+  mint,
+  holding,
 } from "./TestHttp.ts";
 
 /** Recognisable, and shaped like an id so it reaches whatever collects the ids a request names. */
@@ -190,6 +191,27 @@ const ENTRIES: ReadonlyArray<Entry> = [
     ],
     status: 422,
   },
+  {
+    name: "the node's telemetry headers",
+    as: "admin",
+    call: () => [
+      "/v1/system/settings",
+      {
+        method: "PATCH",
+        json: { otlpHeaders: `Authorization=Bearer ${MARKER}`, revision: 1 },
+      },
+    ],
+    status: 200,
+  },
+  {
+    name: "telemetry headers with no name, refused",
+    as: "admin",
+    call: () => [
+      "/v1/system/settings",
+      { method: "PATCH", json: { otlpHeaders: MARKER, revision: 2 } },
+    ],
+    status: 422,
+  },
 ];
 
 const TableRow = Schema.Struct({ name: Schema.String });
@@ -251,13 +273,9 @@ layer(TestStore.platform, { buildPerTest: true })("api/SecretEntries", (it) => {
         })
         .pipe(bodyAs(Catalog.Recipe));
       const scene: Scene = { org, project: project.id, unit: first.id, recipe: recipe.id };
-      const agent = yield* send
-        .post("/v1/me/tokens", admin, {
-          expiresAt: null,
-          name: "agent",
-          grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
-        })
-        .pipe(bodyAs(Created));
+      const agent = yield* mint(send, admin, [
+        { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
+      ]);
       const bus = yield* EventBus;
       const events = yield* bus.subscribe({});
 
@@ -284,18 +302,13 @@ layer(TestStore.platform, { buildPerTest: true })("api/SecretEntries", (it) => {
       yield* inviteBob(send, admin, Access.orgScope(org));
       const viewer = yield* signIn(send, "bob");
       const other = yield* elsewhere(send, admin);
-      const carol = yield* send
-        .post("/v1/people", admin, {
-          username: "carol",
-          password: "correct horse battery staple",
-        })
-        .pipe(bodyAs(System.Person));
-      yield* send.post("/v1/memberships", admin, {
-        personId: carol.id,
-        scope: Access.orgScope(other.org.id),
-        roleId: Access.VIEWER_ROLE_ID,
-      });
-      const stranger = yield* signIn(send, "carol");
+      const { cookie: stranger } = yield* holding(
+        send,
+        admin,
+        "carol",
+        Access.orgScope(other.org.id),
+        Access.VIEWER_ROLE_ID,
+      );
 
       const surfaces = {
         answers: answered,

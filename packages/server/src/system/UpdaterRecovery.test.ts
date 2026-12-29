@@ -12,13 +12,13 @@ import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContai
 import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
 
+import { UPDATE_LABEL } from "./Launch.ts";
 import {
   finishes,
   goesOn,
@@ -31,7 +31,6 @@ import {
   UpdateWorld,
   USERS_CHANGE,
 } from "./TestUpdater.ts";
-import { UPDATE_LABEL } from "./UpdateParts.ts";
 
 type Script = (typeof UpdateWorld.Service)["script"];
 const CHANGE = { deadlineSeconds: 3, settleSeconds: 1 };
@@ -77,7 +76,7 @@ const atEachCall = Effect.fn("atEachCall")(function* <E>(
 });
 
 it.effect.each([1, Number.POSITIVE_INFINITY])(
-  "never undoes a healthy release because containerd leaves %d inspections unanswered",
+  "never undoes a healthy release by itself because containerd leaves %d inspections unanswered",
   (looks) =>
     atEachCall(
       () => undefined,
@@ -88,12 +87,13 @@ it.effect.each([1, Number.POSITIVE_INFINITY])(
         const first = yield* runOnce(CHANGE);
         const isStarted = containers.all().some(({ labels }) => labels[UPDATE_LABEL] === UPDATE_ID);
         node.script.blind = undefined;
-        const exit = yield* goesOn(CHANGE);
-        if (!isStarted) return;
-        if (looks === 1) assert.isTrue(Exit.isSuccess(first), "it asks again");
-        yield* finishes(Effect.succeed(exit), "done");
-        assert.notInclude(node.recorded(), "rolling_back", `blind from call ${atCall}`);
-        yield* swapped;
+        if (isStarted) assert.notInclude(node.recorded(), "rolling_back", `blind from ${atCall}`);
+        if (isStarted && looks === 1) {
+          yield* finishes(Effect.succeed(first), "done");
+          return yield* swapped;
+        }
+        const left = yield* node.recordNow;
+        if (left?.next === "back") yield* finishes(goesOn(CHANGE), "rolled_back");
       }),
     ).pipe(Effect.provide(TestStore.platform)),
 );

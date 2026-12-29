@@ -1,4 +1,4 @@
-import { Api, type Console } from "@alloco/contract";
+import { Api, type Console, type Ids, type Principal } from "@alloco/contract";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import type { ConsoleRingError } from "@alloco/runtime/console/ConsoleErrors.ts";
 import type * as Ring from "@alloco/runtime/console/ConsoleRingBuffer.ts";
@@ -12,9 +12,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import { ConsoleHistory } from "#units/ConsoleHistory.ts";
 import { UnitExec } from "#units/UnitExec.ts";
 
-import * as EngineGate from "./EngineGate.ts";
-import { asCaller, call } from "./HandlerContext.ts";
-import { concealed, problems } from "./ProblemMap.ts";
+import { by, engineGate } from "./HandlerContext.ts";
 
 const DEFAULT_LIMIT = 200;
 
@@ -61,73 +59,59 @@ const readBefore = (
     }));
   });
 
+/**
+ * Sends a line to a server's console and answers its `seq`. Decided without a commit: someone may
+ * be stopping a server because the disk is full. Decided again once the line's turn at stdin
+ * comes, as its sender may lose the right while queued.
+ */
+export const commandSender =
+  (
+    authorizer: Authorizer["Service"],
+    broker: ConsoleBroker["Service"],
+    sends: ConsoleHistory["Service"],
+  ) =>
+  (principal: Principal, unit: Ids.UnitId, line: string) => {
+    const vouched = authorizer.authorize(principal, "console.write", { unit });
+    const filing = Effect.map(vouched, (proof) => (echo: MaskedText) => sends.file(proof, echo));
+    return Effect.andThen(vouched, broker.write(unit, line, filing));
+  };
+
 export const layer = HttpApiBuilder.group(
   Api,
   "console",
   Effect.fn("Console.handlers")(function* (handlers) {
     const authorizer = yield* Authorizer;
     const broker = yield* ConsoleBroker;
-    const gate = yield* EngineGate.make;
+    const engine = yield* engineGate;
     const exec = yield* UnitExec;
     const sends = yield* ConsoleHistory;
+    const send = commandSender(authorizer, broker, sends);
 
-    return handlers
-      .handle("sendConsoleCommand", ({ params, payload }) =>
-        call((principal) => {
-          // Decided without a commit: someone may be stopping a server because the disk is full.
-          const vouched = authorizer.vouch(principal, "console.write", { unit: params.unitId });
-          // Weighed again once the line's turn at stdin comes: its sender may lose the right while queued.
-          const stillMay = Effect.map(
-            vouched,
-            (proof) => (line: MaskedText) => sends.file(proof, line),
-          );
-          return Effect.andThen(
-            vouched,
-            Effect.map(
-              broker.write(params.unitId, payload.command, stillMay),
-              (seq): Console.ConsoleCommandSent => ({ seq }),
-            ),
-          );
-        }).pipe(concealed(params.unitId)),
-      )
-      .handle("readConsoleOutput", ({ params, query }) =>
-        call((principal) =>
-          authorizer.read(principal, (viewer) =>
-            viewer.require("console.read", { unit: params.unitId }),
-          ),
-        ).pipe(
-          Effect.andThen(
-            problems(
-              query.before === undefined
-                ? readPage(broker, params.unitId, query.after, query.limit ?? DEFAULT_LIMIT)
-                : readBefore(
-                    broker,
-                    params.unitId,
-                    query.before,
-                    query.after,
-                    query.limit ?? DEFAULT_LIMIT,
-                  ),
-            ),
-          ),
-          Effect.map((page): Console.ConsoleOutput => ({
-            lines: Arr.map(page.lines, lineOf),
-            oldestSeq: page.lines[0]?.seq ?? null,
-            latestSeq: page.lastSeq,
-            truncated: page.truncated,
-          })),
-          concealed(params.unitId),
+    return handlers.handleAll({
+      sendConsoleCommand: by((who, { params, payload }) =>
+        Effect.map(send(who, params.unitId, payload.command), (seq) => ({ seq })),
+      ),
+      readConsoleOutput: by(
+        (who, { params: { unitId: unit }, query: { before, after, limit = DEFAULT_LIMIT } }) =>
+          Effect.gen(function* () {
+            yield* authorizer.read(who, (viewer) => viewer.require("console.read", { unit }));
+            const page = yield* before === undefined
+              ? readPage(broker, unit, after, limit)
+              : readBefore(broker, unit, before, after, limit);
+            return {
+              lines: Arr.map(page.lines, lineOf),
+              oldestSeq: page.lines[0]?.seq ?? null,
+              latestSeq: page.lastSeq,
+              truncated: page.truncated,
+            };
+          }),
+      ),
+      execInUnit: by((who, { params: { unitId: unit }, payload }) =>
+        Effect.andThen(
+          engine.admits(who, [{ action: "console.exec", targets: { unit } }]),
+          exec.run(who, unit, payload),
         ),
-      )
-      .handle("execInUnit", ({ params, payload }) =>
-        asCaller((principal) =>
-          gate
-            .gated(
-              principal,
-              [{ action: "console.exec", targets: { unit: params.unitId } }],
-              exec.run(principal, params.unitId, payload),
-            )
-            .pipe(concealed(params.unitId)),
-        ),
-      );
+      ),
+    });
   }),
 );

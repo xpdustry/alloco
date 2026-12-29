@@ -1,3 +1,8 @@
+/**
+ * What every running server uses, read from its cgroup every two seconds: an hour of samples in
+ * memory, minutes in `metric_rollup` for a week, and OTLP counters. It also stops a server that
+ * is over a disk limit no kernel quota enforces.
+ */
 import { Access, Catalog, Ids } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
 import * as Background from "@alloco/core/fibers/Background.ts";
@@ -6,22 +11,19 @@ import { Logger } from "@alloco/core/observability/Logger.ts";
 import * as Metrics from "@alloco/core/observability/Metrics.ts";
 import * as Cgroups from "@alloco/runtime/engine/Cgroups.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import {
-  ContainerId,
-  type ContainerStats,
-  type ContainerTraffic,
-} from "@alloco/runtime/engine/EngineTypes.ts";
+import { ContainerId, type ContainerTraffic } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import type { CgroupMetrics } from "@alloco/runtime/host/HostResults.ts";
-import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Record from "effect/Record";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
@@ -34,11 +36,9 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
-import type { UnitRun, UnitView } from "#units/reconciler/UnitViews.ts";
 import { UnitContainers } from "#units/UnitContainers.ts";
-import { UnitReconciler } from "#units/UnitReconciler.ts";
+import { UnitReconciler, type UnitRun } from "#units/UnitReconciler.ts";
 
-import { bucketOf, type Sample, SampleRing } from "./MetricsRing.ts";
 import { NodeCapabilities } from "./NodeCapabilities.ts";
 
 export interface Options {
@@ -46,180 +46,172 @@ export interface Options {
 }
 
 const MINUTE_MS = 60_000;
-const RING_HORIZON_MS = 3_600_000;
-const ROLLUP_RETENTION_MS = 7 * 86_400_000;
-/** Initial per-unit ring slack over the horizon's expected sample count; it grows if outrun. */
-const RING_SLACK = 1.1;
+const SAMPLES_KEPT_MS = 60 * MINUTE_MS;
+const ROLLUPS_KEPT_MS = 7 * 24 * 60 * MINUTE_MS;
+/** How long the next sample waits for a source that stopped answering, before it goes without. */
+const HOLD_MS = 10_000;
 const SAMPLE_TIMEOUT = Duration.seconds(10);
-/**
- * How often a run's volumes are checked against their soft limits: their walks are cached for a
- * minute anyway, so checking on every sample only repeated the same queries.
- */
-const DISK_CHECK_INTERVAL_MS = 30_000;
-/** How often old rollups are dropped while there is no new one to write. */
-const IDLE_PRUNE_EVERY_MS = 3_600_000;
-/** Bounded concurrency so a soft-limit graceful stop does not stall sampling other units. */
-const SAMPLE_CONCURRENCY = 8;
-const NANOS_PER_MILLI = 1_000_000;
-const NANOS_PER_MICRO = 1000;
+/** Volume walks are cached for a minute anyway. */
+const DISK_CHECK_EVERY_MS = 30_000;
 
-/** Traces what a sample led to. The sampling around it has no spans, so this is its own trace. */
-const traced = Effect.withTracerEnabled(true);
-
-const RollupRow = Schema.Struct({
-  bucket: Schema.Int,
-  cpu_nanos: Schema.Int,
-  memory_bytes_max: Schema.Int,
-  rx_bytes: Schema.Int,
-  tx_bytes: Schema.Int,
-  read_bytes: Schema.Int,
-  written_bytes: Schema.Int,
-});
-
-const ServerRow = Schema.Struct({
-  id: Ids.UnitId,
-  name: Schema.String,
-  project_name: Schema.String,
-  organisation_name: Schema.String,
-  limits: Schema.fromJsonString(Catalog.UnitLimits),
-});
-
-interface Named {
-  readonly server: Metrics.Server;
-  readonly limits: Catalog.UnitLimits;
-}
-
-/**
- * Every live server's names and the limits its container runs under, read once a tick so a rename
- * shows on the next sample.
- */
-const readNamed = ReadSql.use((sql) =>
-  sql`
-    SELECT u.id, u.name, p.name AS project_name, o.name AS organisation_name,
-      coalesce(u.applied_limits_json, u.limits_json) AS limits
-    FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
-      JOIN organisation o ON o.id = p.organisation_id AND o.deleted_at IS NULL
-    WHERE u.deleted_at IS NULL
-  `.pipe(
-    Rows.all(ServerRow),
-    Effect.map(
-      (rows) =>
-        new Map(
-          Arr.map(rows, (row): [Ids.UnitId, Named] => [
-            row.id,
-            {
-              server: {
-                // Reserve @system in telemetry only. Escape real @system, @@system, etc.
-                organisation: row.organisation_name.replace(/^@+system$/u, "@$&"),
-                project: row.project_name,
-                server: row.name,
-              },
-              limits: row.limits,
-            },
-          ]),
-        ),
-    ),
-  ),
-);
-
-const sameServer = (a: Metrics.Server, b: Metrics.Server) =>
-  a.organisation === b.organisation && a.project === b.project && a.server === b.server;
-
-/**
- * A run's totals as each source read them. A source that did not answer is absent, never 0: a 0
- * would make its next answer look like everything the run ever used, in one sample.
- */
+/** What a container used since it started. */
 interface Totals {
-  readonly cpu: { readonly source: "cgroup" | "engine"; readonly nanos: number } | undefined;
-  readonly network: { readonly rx: number; readonly tx: number } | undefined;
-  readonly io: { readonly read: number; readonly written: number } | undefined;
+  readonly cpuNanos: number;
+  readonly rxBytes: number;
+  readonly txBytes: number;
+  readonly readBytes: number;
+  readonly writtenBytes: number;
 }
 
-const totalsOf = ({
-  cgroup,
-  stats,
-  traffic,
-}: Pick<Reading, "cgroup" | "stats" | "traffic">): Totals => {
-  const cpu = cgroup?.cpu ?? null;
-  const io = cgroup?.io ?? null;
-  return {
-    cpu:
-      cpu !== null
-        ? { source: "cgroup", nanos: cpu.usageUsec * NANOS_PER_MICRO }
-        : stats === undefined
-          ? undefined
-          : { source: "engine", nanos: stats.cpuUsageNanos },
-    network: traffic === undefined ? undefined : { rx: traffic.rxBytes, tx: traffic.txBytes },
-    io: io === null ? undefined : { read: io.readBytes, written: io.writeBytes },
-  };
-};
+const NOTHING: Totals = { cpuNanos: 0, rxBytes: 0, txBytes: 0, readBytes: 0, writtenBytes: 0 };
 
-/** What a server's exported counters stood at, so each sample adds only what it used since. */
-interface Exported {
-  readonly server: Metrics.Server;
-  readonly runId: Ids.RunId;
+/** `undefined` is a source that did not answer, never 0: its next answer would count as new use. */
+type Readings = { readonly [K in keyof Totals]: number | undefined };
+
+const readingsOf = ({ cpu, io }: CgroupMetrics, traffic: ContainerTraffic | null): Readings => ({
+  cpuNanos: cpu === null ? undefined : cpu.usageUsec * 1000,
+  rxBytes: traffic?.rxBytes,
+  txBytes: traffic?.txBytes,
+  readBytes: io?.readBytes,
+  writtenBytes: io?.writeBytes,
+});
+
+/** Each source's last reading, and the totals they add up to. */
+interface Counted {
+  readonly seen: {
+    readonly [K in keyof Totals]: { readonly value: number; readonly at: number } | undefined;
+  };
   readonly totals: Totals;
 }
 
 /**
- * How far a total grew since the last reading of it. Without one, or if it fell (the engine reset
- * it), this reading only becomes the one to count from.
+ * Adds what was used since each source's last reading. A first reading may span days, so it is only
+ * where to count from, unless the container started since the last sample. So is one that fell,
+ * because its counter started over.
  */
-const grown = (now: number | undefined, before: number | undefined) =>
-  now === undefined || before === undefined || now < before ? 0 : now - before;
-
-const cpuNanosOf = (cgroup: Option.Option<CgroupMetrics>, stats: Option.Option<ContainerStats>) =>
-  Option.match(
-    Option.flatMap(cgroup, (found) => Option.fromNullishOr(found.cpu)),
-    {
-      onSome: (cpu) => cpu.usageUsec * NANOS_PER_MICRO,
-      onNone: () =>
-        Option.match(stats, { onNone: () => 0, onSome: (found) => found.cpuUsageNanos }),
-    },
-  );
-
-interface Reading {
-  readonly run: UnitRun;
-  readonly at: number;
-  readonly nanos: number;
-  readonly previous: { readonly nanos: number; readonly at: number } | undefined;
-  readonly fallbackIntervalMs: number;
-  readonly cgroup: CgroupMetrics | undefined;
-  /** Only read when the cgroup is not readable: it reads the same files. */
-  readonly stats: ContainerStats | undefined;
-  readonly traffic: ContainerTraffic | undefined;
-}
-
-const cpuCoresOf = (reading: Reading, elapsed: number) =>
-  reading.previous === undefined || elapsed <= 0
-    ? 0
-    : Math.max(0, (reading.nanos - reading.previous.nanos) / (elapsed * NANOS_PER_MILLI));
-
-const networkOf = (traffic: ContainerTraffic | undefined) => ({
-  rxBytesTotal: traffic?.rxBytes ?? 0,
-  txBytesTotal: traffic?.txBytes ?? 0,
-});
-
-const ioOf = (cgroup: CgroupMetrics | undefined) => ({
-  readBytesTotal: cgroup?.io?.readBytes ?? 0,
-  writtenBytesTotal: cgroup?.io?.writeBytes ?? 0,
-});
-
-const sampleOf = (reading: Reading): Sample => {
-  const { cgroup, stats, traffic } = reading;
-  const elapsed = reading.previous === undefined ? 0 : reading.at - reading.previous.at;
-  return {
-    runId: reading.run.runId,
-    sampledAt: reading.at,
-    intervalMs: elapsed > 0 ? elapsed : reading.fallbackIntervalMs,
-    cpuCores: cpuCoresOf(reading, elapsed),
-    memoryBytes: cgroup?.memory.current ?? stats?.memoryBytes ?? 0,
-    ...networkOf(traffic),
-    ...ioOf(cgroup),
+const count = (
+  before: Counted | undefined,
+  now: Readings,
+  at: number,
+  { isNew = false }: { readonly isNew?: boolean } = {},
+) => {
+  const used = Record.map(NOTHING, (_, key) => {
+    const from = before === undefined && isNew ? 0 : before?.seen[key]?.value;
+    const to = now[key];
+    return from === undefined || to === undefined ? 0 : Math.max(0, to - from);
+  });
+  const counted: Counted = {
+    seen: Record.map(NOTHING, (_, key) => {
+      const value = now[key];
+      return value === undefined ? before?.seen[key] : { value, at };
+    }),
+    totals: Record.map(NOTHING, (_, key) =>
+      before === undefined ? (now[key] ?? 0) : before.totals[key] + used[key],
+    ),
   };
+  return { used, counted };
 };
 
-const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
+/** The time between two readings of a source: 0 without both. */
+const spanOf = (before: Counted, now: Counted, key: keyof Totals) => {
+  const [from, to] = [before.seen[key]?.at, now.seen[key]?.at];
+  return from === undefined || to === undefined ? 0 : to - from;
+};
+
+/** What to add to the graphs for the last `interval`: of a growth that took longer, its share. */
+const growthIn = (interval: number, before: Counted, now: Counted): Totals =>
+  Record.map(NOTHING, (_, key) => {
+    const growth = now.totals[key] - before.totals[key];
+    const span = spanOf(before, now, key);
+    return span > interval ? Math.round((growth * interval) / span) : growth;
+  });
+
+interface Sample {
+  readonly runId: Ids.RunId;
+  readonly sampledAt: number;
+  readonly intervalMs: number;
+  readonly cpuCores: number;
+  readonly memoryBytes: number;
+  readonly rxBytesTotal: number;
+  readonly txBytesTotal: number;
+  readonly readBytesTotal: number;
+  readonly writtenBytesTotal: number;
+}
+
+const Rollup = Schema.Struct({
+  bucket: Schema.Int,
+  cpuNanos: Schema.Int,
+  memoryBytesMax: Schema.Int,
+  rxBytes: Schema.Int,
+  txBytes: Schema.Int,
+  readBytes: Schema.Int,
+  writtenBytes: Schema.Int,
+});
+type Rollup = typeof Rollup.Type;
+
+const bucketOf = (at: number) => Math.floor(at / MINUTE_MS) * MINUTE_MS;
+
+const addTo = (sum: Rollup | undefined, bucket: number, used: Totals, memory: number): Rollup => ({
+  bucket,
+  memoryBytesMax: Math.max(sum?.memoryBytesMax ?? 0, memory),
+  ...Record.map(NOTHING, (_, key) => (sum?.[key] ?? 0) + used[key]),
+});
+
+/** What the loop remembers of one server. */
+interface Tracked {
+  readonly samples: Array<Sample>;
+  /** Minutes not in SQLite yet. */
+  readonly rollups: Map<number, Rollup>;
+  last?: {
+    readonly runId: Ids.RunId;
+    readonly counted: Counted;
+    /** The newest sample, and what was counted then. */
+    readonly shown: { readonly sample: Sample; readonly counted: Counted };
+  };
+  diskChecked?: { readonly runId: Ids.RunId; readonly at: number };
+  exported?: Metrics.Server;
+  /** The run already reported to be without a cgroup. */
+  unmeasured?: Ids.RunId;
+}
+
+const NamedRow = Schema.Struct({
+  id: Ids.UnitId,
+  organisation: Schema.String,
+  project: Schema.String,
+  server: Schema.String,
+  limits: Schema.fromJsonString(Catalog.UnitLimits),
+});
+
+/** Every server's names, and the limits its container runs under. */
+const readNamed = ReadSql.use((sql) =>
+  sql`
+    SELECT u.id, o.name AS organisation, p.name AS project, u.name AS server,
+      coalesce(u.applied_limits_json, u.limits_json) AS limits
+    FROM unit u JOIN project p ON p.id = u.project_id JOIN organisation o ON o.id = p.organisation_id
+    WHERE u.deleted_at IS NULL
+  `.pipe(Rows.all(NamedRow)),
+).pipe(
+  Effect.map(
+    (rows) =>
+      new Map(
+        rows.map(({ id, limits, organisation, project, server }) => [
+          id,
+          {
+            limits,
+            // Alloco's own series are under @system, which an organisation may also be called.
+            server: {
+              organisation: organisation.replace(/^@+system$/u, "@$&"),
+              project,
+              server,
+            },
+          },
+        ]),
+      ),
+  ),
+);
+type Named = Effect.Success<typeof readNamed> extends Map<Ids.UnitId, infer A> ? A : never;
+
+const make = Effect.fn("MetricsLoop.make")(function* ({ sampleIntervalMs = 2000 }: Options = {}) {
   const reconciler = yield* UnitReconciler;
   const host = yield* Host;
   const engine = yield* Engine;
@@ -232,441 +224,283 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const readDb = yield* ReadDb;
   const authorizer = yield* Authorizer;
   const logger = yield* Logger;
-  const sampleIntervalMs = options.sampleIntervalMs ?? 2000;
-
-  const ring = new Map<Ids.UnitId, SampleRing>();
-  const cpuSeen = new Map<
-    Ids.UnitId,
-    { readonly runId: Ids.RunId; readonly nanos: number; readonly at: number }
-  >();
-  const flushedThrough = new Map<Ids.UnitId, number>();
-  /** When the last flush dropped the buckets past retention. */
-  let prunedAt = Number.NEGATIVE_INFINITY;
-  const exported = new Map<Ids.UnitId, Exported>();
-
-  const append = (unitId: Ids.UnitId, sample: Sample) => {
-    const found = ring.get(unitId);
-    if (found !== undefined) return found.push(sample);
-    const created = new SampleRing((RING_HORIZON_MS / sampleIntervalMs) * RING_SLACK);
-    created.push(sample);
-    ring.set(unitId, created);
-  };
-
-  const evict = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    const views = yield* reconciler.views;
-    for (const [unitId, samples] of ring) {
-      samples.expireThrough(now - RING_HORIZON_MS);
-      const runs = (views.get(unitId)?.run ?? null) !== null;
-      if (samples.size > 0 || runs) continue;
-      ring.delete(unitId);
-      cpuSeen.delete(unitId);
-      flushedThrough.delete(unitId);
-    }
-  });
-
-  const publish = (unitId: Ids.UnitId, sample: Sample) =>
-    bus.publishMetrics({
-      type: "unit.metrics",
-      scope: Access.unitScope(unitId),
-      resourceId: unitId,
-      data: { ...sample, sampledAt: DateTime.makeUnsafe(sample.sampledAt) },
-    });
-
+  const units = new Map<Ids.UnitId, Tracked>();
   const repairs = yield* FiberMap.make<Ids.UnitId>();
+  /** The sampling itself has no spans: what it leads to starts a trace of its own. */
+  const traced = Effect.withTracerEnabled(true);
 
   /**
-   * Re-applies container limits when something else on the host gave the container swap. Beside the
+   * Re-applies a container's limits when something else on the host gave it swap. Beside the
    * sampling, which one slow engine call would otherwise hold up for every server.
    */
-  const rezeroSwap = (unitId: Ids.UnitId, swapMax: number | "max") =>
+  const takeSwapBack = (unitId: Ids.UnitId, swapMax: number | "max") =>
     containers.applyLimits(unitId).pipe(
       Effect.andThen(logger.emit("unit.swap.rezeroed", { unitId, swapMax }, "debug")),
-      Effect.withSpan("MetricsLoop.rezeroSwap"),
+      Effect.withSpan("MetricsLoop.takeSwapBack"),
       traced,
-      Effect.catch((error) =>
-        logger.emit("unit.swap.failed", { unitId, reason: error._tag }, "warn"),
-      ),
+      Effect.catch(({ _tag }) => logger.emit("unit.swap.failed", { unitId, reason: _tag }, "warn")),
       Background.run(repairs, unitId, { onlyIfMissing: true }),
     );
 
-  /** When each running run's volumes were last checked, so a new run is checked at once. */
-  const diskCheckedAt = new Map<Ids.RunId, number>();
+  const sample = Effect.fn("MetricsLoop.sample")(function* (
+    unitId: Ids.UnitId,
+    { runId, containerId }: UnitRun,
+    { server, limits }: Named,
+    unit: Tracked,
+  ) {
+    const cgroup = yield* host.readCgroupMetrics(Cgroups.containerPath(containerId));
+    const traffic = yield* Effect.orElseSucceed(
+      engine.traffic(ContainerId.make(containerId)),
+      () => null,
+    );
+    const at = yield* Clock.currentTimeMillis;
+    const last = unit.last?.runId === runId ? unit.last : undefined;
+    const readings = readingsOf(cgroup, traffic);
+    const isNew = unit.last !== undefined;
+    const { used, counted } = count(last?.counted, readings, at, { isNew });
+    const before = last?.shown;
+    const memoryBytes = cgroup.memory.current ?? before?.sample.memoryBytes ?? 0;
+    const bucket = bucketOf(at);
+    unit.rollups.set(bucket, addTo(unit.rollups.get(bucket), bucket, used, memoryBytes));
+    const interval = at - (before?.sample.sampledAt ?? at);
+    const isMissing = Record.some(
+      counted.seen,
+      (seen, key) => seen !== undefined && readings[key] === undefined,
+    );
+    if (before !== undefined && isMissing && interval < HOLD_MS) {
+      unit.last = { runId, counted, shown: before };
+    } else {
+      const grown = before === undefined ? NOTHING : growthIn(interval, before.counted, counted);
+      const taken: Sample = {
+        runId,
+        sampledAt: at,
+        intervalMs: interval > 0 ? interval : sampleIntervalMs,
+        cpuCores:
+          before !== undefined && interval > 0 && spanOf(before.counted, counted, "cpuNanos") > 0
+            ? grown.cpuNanos / (interval * 1_000_000)
+            : (before?.sample.cpuCores ?? 0),
+        memoryBytes,
+        rxBytesTotal: (before?.sample.rxBytesTotal ?? counted.totals.rxBytes) + grown.rxBytes,
+        txBytesTotal: (before?.sample.txBytesTotal ?? counted.totals.txBytes) + grown.txBytes,
+        readBytesTotal:
+          (before?.sample.readBytesTotal ?? counted.totals.readBytes) + grown.readBytes,
+        writtenBytesTotal:
+          (before?.sample.writtenBytesTotal ?? counted.totals.writtenBytes) + grown.writtenBytes,
+      };
+      unit.last = { runId, counted, shown: { sample: taken, counted } };
+      unit.samples.push(taken);
+      yield* bus.publishMetrics({
+        type: "unit.metrics",
+        scope: Access.unitScope(unitId),
+        resourceId: unitId,
+        data: { ...taken, sampledAt: DateTime.makeUnsafe(at) },
+      });
+    }
+    unit.exported = server;
+    const { max, swapMax } = cgroup.memory;
+    yield* Metrics.serverSampled(server, {
+      cpuSeconds: used.cpuNanos / 1e9,
+      cpuLimitCores: limits.cpuMillis / 1000,
+      memoryBytes,
+      memoryLimitBytes: typeof max === "number" ? max : limits.memoryMiB * 1024 * 1024,
+      receivedBytes: used.rxBytes,
+      transmittedBytes: used.txBytes,
+      readBytes: used.readBytes,
+      writtenBytes: used.writtenBytes,
+    });
+    if (swapMax !== null && swapMax !== 0) yield* takeSwapBack(unitId, swapMax);
+  });
 
   const checkDisk = Effect.fn("MetricsLoop.checkDisk")(function* (
     unitId: Ids.UnitId,
-    runId: Ids.RunId,
-  ) {
-    const now = yield* Clock.currentTimeMillis;
-    const last = diskCheckedAt.get(runId);
-    if (last !== undefined && now - last < DISK_CHECK_INTERVAL_MS) return;
-    const over = yield* volumes.overCapVolumes(unitId);
-    // A failed check or stop is retried on the next sample, not 30 s later.
-    if (over.length > 0) yield* traced(reconciler.stopForDiskLimit(unitId, runId, over));
-    diskCheckedAt.set(runId, now);
-  });
-
-  const missingCgroups = new Set<string>();
-
-  const cgroupOf = Effect.fn("MetricsLoop.cgroupOf")(function* (unit: UnitView, run: UnitRun) {
-    const path = Cgroups.containerPath(run.containerId);
-    return yield* host.readCgroupMetrics(path).pipe(
-      Effect.tap(() => Effect.sync(() => missingCgroups.delete(run.containerId))),
-      Effect.asSome,
-      Effect.catchTags({
-        CgroupNotFound: () =>
-          Effect.gen(function* () {
-            if (!missingCgroups.has(run.containerId)) {
-              missingCgroups.add(run.containerId);
-              yield* logger.emit("unit.cgroup.missing", { unitId: unit.unitId, path }, "warn");
-            }
-            return Option.none<CgroupMetrics>();
-          }),
-      }),
-    );
-  });
-
-  const forgetGone = (running: ReadonlyArray<UnitRun>) => {
-    const containers = new Set(Arr.map(running, (run) => run.containerId));
-    const runs = new Set(Arr.map(running, (run) => run.runId));
-    for (const containerId of missingCgroups) {
-      if (!containers.has(containerId)) missingCgroups.delete(containerId);
-    }
-    for (const runId of diskCheckedAt.keys()) {
-      if (!runs.has(runId)) diskCheckedAt.delete(runId);
-    }
-  };
-
-  /**
-   * Adds what the server used since its last sample to its exported counters. A run's first
-   * reading of each source only sets where it starts: its totals so far may span an alloco restart,
-   * not one interval. A source that did not answer keeps its last reading to count from.
-   */
-  const exportSample = Effect.fn("MetricsLoop.exportSample")(function* (
-    unitId: Ids.UnitId,
-    named: Named,
-    run: UnitRun,
-    now: Totals,
-    memoryBytes: number,
-    memoryMax: number | "max" | null | undefined,
-  ) {
-    const found = exported.get(unitId);
-    const before = found?.runId === run.runId ? found.totals : undefined;
-    // The CPU time cgroup and the engine report can differ: switching sources starts over.
-    const cpuBefore = before?.cpu?.source === now.cpu?.source ? before?.cpu : undefined;
-    yield* Effect.uninterruptible(
-      Effect.andThen(
-        Metrics.serverSampled(named.server, {
-          cpuSeconds: grown(now.cpu?.nanos, cpuBefore?.nanos) / 1e9,
-          cpuLimitCores: named.limits.cpuMillis / 1000,
-          memoryBytes,
-          memoryLimitBytes:
-            typeof memoryMax === "number" ? memoryMax : named.limits.memoryMiB * 1024 * 1024,
-          receivedBytes: grown(now.network?.rx, before?.network?.rx),
-          transmittedBytes: grown(now.network?.tx, before?.network?.tx),
-          readBytes: grown(now.io?.read, before?.io?.read),
-          writtenBytes: grown(now.io?.written, before?.io?.written),
-        }),
-        Effect.sync(() =>
-          exported.set(unitId, {
-            server: named.server,
-            runId: run.runId,
-            totals: {
-              cpu: now.cpu ?? before?.cpu,
-              network: now.network ?? before?.network,
-              io: now.io ?? before?.io,
-            },
-          }),
-        ),
-      ),
-    );
-  });
-
-  /**
-   * Drops the series of servers that stopped, were deleted or renamed, before any sample this tick:
-   * a name one server gave up may already belong to another.
-   */
-  const unexportGone = (
-    running: ReadonlySet<Ids.UnitId>,
-    /** `undefined` when they could not be read: then only stopping drops a server's series. */
-    names: ReadonlyMap<Ids.UnitId, Named> | undefined,
-  ) =>
-    Effect.forEach(
-      Array.from(exported),
-      ([unitId, found]) => {
-        const named = names?.get(unitId);
-        const kept =
-          running.has(unitId) &&
-          (names === undefined || (named !== undefined && sameServer(found.server, named.server)));
-        return kept
-          ? Effect.void
-          : Effect.andThen(
-              Effect.sync(() => exported.delete(unitId)),
-              Metrics.serverGone(found.server),
-            );
-      },
-      { concurrency: 1, discard: true },
-    );
-
-  const sampleMetrics = Effect.fn("MetricsLoop.sampleMetrics")(function* (
-    unit: UnitView,
-    run: UnitRun,
-    named: Named | undefined,
+    { runId }: UnitRun,
+    unit: Tracked,
   ) {
     const at = yield* Clock.currentTimeMillis;
-    const cgroup = yield* cgroupOf(unit, run);
-    const container = ContainerId.make(run.containerId);
-    const stats = Option.isSome(cgroup)
-      ? Option.none<ContainerStats>()
-      : yield* Effect.option(engine.stats(container));
-    if (Option.isNone(cgroup) && Option.isNone(stats)) return;
-    const traffic = yield* Effect.orElseSucceed(engine.traffic(container), () => null);
-    const previous = cpuSeen.get(unit.unitId);
-    const nanos = cpuNanosOf(cgroup, stats);
-    cpuSeen.set(unit.unitId, { runId: run.runId, nanos, at });
-    const fromCgroup = Option.getOrUndefined(cgroup);
-    const reading: Reading = {
-      run,
-      at,
-      nanos,
-      previous: previous?.runId === run.runId ? previous : undefined,
-      fallbackIntervalMs: sampleIntervalMs,
-      cgroup: fromCgroup,
-      stats: Option.getOrUndefined(stats),
-      traffic: traffic ?? undefined,
-    };
-    const sample = sampleOf(reading);
-    append(unit.unitId, sample);
-    yield* publish(unit.unitId, sample);
-    if (named !== undefined) {
-      yield* exportSample(
-        unit.unitId,
-        named,
-        run,
-        totalsOf(reading),
-        sample.memoryBytes,
-        fromCgroup?.memory.max,
-      );
-    }
-    // `"max"` means swap was re-enabled unbounded; `null` means the cgroup has no swap file.
-    const swapMax = fromCgroup?.memory.swapMax ?? null;
-    if (swapMax !== null && swapMax !== 0) yield* rezeroSwap(unit.unitId, swapMax);
+    const { diskChecked: last } = unit;
+    if (last?.runId === runId && at - last.at < DISK_CHECK_EVERY_MS) return;
+    const over = yield* volumes.overCapVolumes(unitId);
+    if (over.length > 0) yield* traced(reconciler.stopForDiskLimit(unitId, runId, over));
+    unit.diskChecked = { runId, at };
   });
 
-  const sampleUnit = (unit: UnitView, run: UnitRun, named: Named | undefined) =>
-    sampleMetrics(unit, run, named).pipe(
-      Effect.timeoutOption(SAMPLE_TIMEOUT),
-      Effect.flatMap((sampled) =>
-        Option.isSome(sampled)
-          ? Effect.void
-          : logger.emit("unit.metrics.failed", { unitId: unit.unitId, reason: "timeout" }, "warn"),
-      ),
-      Effect.andThen(
-        checkDisk(unit.unitId, run.runId).pipe(
-          Effect.catch((error) =>
-            logger.emit(
-              "unit.disk.checkFailed",
-              { unitId: unit.unitId, reason: error._tag },
-              "warn",
-            ),
-          ),
+  const watch = (unitId: Ids.UnitId, run: UnitRun, named: Named, unit: Tracked) => {
+    const failed = (event: string) =>
+      Effect.catch(({ _tag }: { readonly _tag: string }) =>
+        logger.emit(event, { unitId, reason: _tag }, "warn"),
+      );
+    return Effect.all(
+      [
+        sample(unitId, run, named, unit).pipe(
+          Effect.timeout(SAMPLE_TIMEOUT),
+          Effect.andThen(Effect.sync(() => delete unit.unmeasured)),
+          Effect.catchTags({
+            CgroupNotFound: ({ path }) => {
+              if (unit.unmeasured === run.runId) return Effect.void;
+              unit.unmeasured = run.runId;
+              return logger.emit("unit.cgroup.missing", { unitId, path }, "warn");
+            },
+          }),
+          failed("unit.metrics.failed"),
         ),
-      ),
+        checkDisk(unitId, run, unit).pipe(failed("unit.disk.checkFailed")),
+      ],
+      { concurrency: "unbounded", discard: true },
     );
+  };
 
-  /**
-   * Both containers use host networking, so interface counters cannot be attributed
-   * to either one. Their cgroups give us CPU, memory and disk.
-   */
-  type Component = "alloco" | "gateway";
-  const components = new Map<Component, { readonly key: string; readonly usage: CgroupMetrics }>();
+  /** Alloco and its gateway. Both use the host's network, which cannot be told apart by container. */
+  const components = new Map<string, { readonly key: string; readonly counted: Counted }>();
   const sampleComponent = Effect.fnUntraced(function* (
-    component: Component,
-    instance: {
-      readonly cgroupPath: string;
-      readonly key: string;
-      readonly cpuLimitCores: number | null;
-    } | null,
+    name: "alloco" | "gateway",
+    /** `key` changes when the counters of the same container start over. */
+    instance: { path: string; key: string; cpuLimitCores: number | null } | null,
   ) {
-    const server = { organisation: "@system", project: "alloco", server: component };
+    const server = { organisation: "@system", project: "alloco", server: name };
     const read =
       instance === null
         ? Option.none()
-        : yield* Effect.option(host.readCgroupMetrics(instance.cgroupPath));
+        : yield* Effect.option(host.readCgroupMetrics(instance.path));
     if (instance === null || Option.isNone(read)) {
-      if (components.delete(component)) yield* Metrics.serverGone(server);
+      if (components.delete(name)) yield* Metrics.serverGone(server);
       return;
     }
-    const usage = read.value;
-    const last = components.get(component);
-    // containerd can restart the gateway under the same container ID, with fresh counters.
-    const before = last?.key === instance.key ? last.usage : undefined;
-    components.set(component, { key: instance.key, usage });
+    const { memory } = read.value;
+    const at = yield* Clock.currentTimeMillis;
+    const last = components.get(name);
+    const { used, counted } = count(
+      last?.key === instance.key ? last.counted : undefined,
+      readingsOf(read.value, null),
+      at,
+    );
+    components.set(name, { key: instance.key, counted });
     yield* Metrics.serverSampled(server, {
+      cpuSeconds: used.cpuNanos / 1e9,
       cpuLimitCores: instance.cpuLimitCores,
-      memoryLimitBytes: typeof usage.memory.max === "number" ? usage.memory.max : null,
+      memoryBytes: memory.current,
+      memoryLimitBytes: typeof memory.max === "number" ? memory.max : null,
       receivedBytes: null,
       transmittedBytes: null,
-      cpuSeconds:
-        usage.cpu === null ? null : grown(usage.cpu.usageUsec, before?.cpu?.usageUsec) / 1e6,
-      memoryBytes: usage.memory.current,
-      readBytes: usage.io === null ? null : grown(usage.io.readBytes, before?.io?.readBytes),
-      writtenBytes: usage.io === null ? null : grown(usage.io.writeBytes, before?.io?.writeBytes),
+      readBytes: used.readBytes,
+      writtenBytes: used.writtenBytes,
     });
   });
 
   const tickOnce = Effect.gen(function* () {
-    yield* evict;
-    const views = yield* reconciler.views;
+    const now = yield* Clock.currentTimeMillis;
     const id = yield* node.nodeContainerId;
     yield* sampleComponent(
       "alloco",
-      id === undefined ? null : { cgroupPath: Cgroups.nodePath(id), key: id, cpuLimitCores: null },
+      id === undefined ? null : { path: Cgroups.nodePath(id), key: id, cpuLimitCores: null },
     );
-    if (Option.isSome(gateway)) {
-      const instance = yield* gateway.value.instance;
-      yield* sampleComponent(
-        "gateway",
-        instance === null ? null : { ...instance, cgroupPath: Cgroups.containerPath(instance.id) },
-      );
+    const instance = Option.isSome(gateway) ? yield* gateway.value.instance : null;
+    yield* sampleComponent(
+      "gateway",
+      instance && { ...instance, path: Cgroups.containerPath(instance.id) },
+    );
+
+    const running = [...(yield* reconciler.views).values()].flatMap(({ unitId, state, run }) =>
+      run !== null && state === "running" ? [{ unitId, run }] : [],
+    );
+    const names = running.length === 0 ? new Map<never, never>() : yield* readDb.read(readNamed);
+    const isRunning = new Set(running.map(({ unitId }) => unitId));
+    for (const [unitId, unit] of units) {
+      const { samples, rollups, exported } = unit;
+      const kept = samples.findIndex(({ sampledAt }) => sampledAt > now - SAMPLES_KEPT_MS);
+      samples.splice(0, kept === -1 ? samples.length : kept);
+      const server = isRunning.has(unitId) ? names.get(unitId)?.server : undefined;
+      // Before any sample: a name one server gave up may already be another's.
+      if (exported !== undefined && !Equal.equals(exported, server)) {
+        delete unit.exported;
+        yield* Metrics.serverGone(exported);
+      }
+      if (server === undefined && samples.length === 0 && rollups.size === 0) units.delete(unitId);
     }
-    const running = Arr.flatMap(Array.from(views.values()), (unit) =>
-      unit.run !== null && unit.state === "running" ? [[unit, unit.run] as const] : [],
-    );
-    forgetGone(Arr.map(running, ([, run]) => run));
-    // Without names, a sample still feeds the ring and the stream; only its export waits a tick.
-    const names =
-      running.length === 0
-        ? new Map<Ids.UnitId, Named>()
-        : yield* readDb
-            .read(readNamed)
-            .pipe(
-              Effect.catch((error) =>
-                Effect.as(
-                  logger.emit("unit.metrics.namesFailed", { reason: error._tag }, "warn"),
-                  undefined,
-                ),
-              ),
-            );
-    yield* unexportGone(new Set(Arr.map(running, ([unit]) => unit.unitId)), names);
     yield* Effect.forEach(
       running,
-      ([unit, run]) => sampleUnit(unit, run, names?.get(unit.unitId)),
-      { concurrency: SAMPLE_CONCURRENCY, discard: true },
+      ({ unitId, run }) => {
+        const named = names.get(unitId);
+        if (named === undefined) return Effect.void;
+        const unit = units.get(unitId) ?? { samples: [], rollups: new Map() };
+        units.set(unitId, unit);
+        return watch(unitId, run, named, unit);
+      },
+      { concurrency: 8, discard: true },
     );
-  }).pipe(Effect.withTracerEnabled(false));
-
-  const pendingRollups = (now: number) =>
-    Arr.flatMap(Array.from(ring), ([unitId, samples]) =>
-      Arr.map(
-        samples.rollups(flushedThrough.get(unitId) ?? Number.NEGATIVE_INFINITY, bucketOf(now)),
-        (rollup) => ({ unitId, rollup }),
-      ),
-    );
+  }).pipe(
+    Effect.catch(({ _tag }) => logger.emit("unit.metrics.tickFailed", { reason: _tag }, "warn")),
+    Effect.withTracerEnabled(false),
+  );
 
   const flushRollups = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
-    const pending = pendingRollups(now);
-    // With no server running there is nothing to write each minute, only old buckets to drop, and
-    // dropping those an hour late changes nothing. While the store refuses writes, this commit is
-    // what tells readiness it writes again.
+    const finished = [...units].flatMap(([unitId, { rollups }]) =>
+      [...rollups.values()]
+        .filter(({ bucket }) => bucket < bucketOf(now))
+        .map((rollup) => ({ unitId, rollup, rollups })),
+    );
+    // While the store refuses writes, this commit is what tells readiness that it writes again.
     const refusing = yield* commits.refusing;
-    if (pending.length === 0 && Option.isNone(refusing) && now - prunedAt < IDLE_PRUNE_EVERY_MS) {
-      return;
-    }
+    if (finished.length === 0 && Option.isNone(refusing)) return;
     yield* commits.commit(
       WriteSql.use((sql) =>
         Effect.gen(function* () {
-          yield* Effect.forEach(
-            pending,
-            ({ unitId, rollup }) => sql`
-            INSERT INTO metric_rollup
-              (unit_id, bucket, cpu_nanos, memory_bytes_max, rx_bytes, tx_bytes, read_bytes,
-                written_bytes)
-            VALUES (${unitId}, ${rollup.bucket}, ${rollup.cpuNanos}, ${rollup.memoryBytesMax},
-              ${rollup.rxBytes}, ${rollup.txBytes}, ${rollup.readBytes}, ${rollup.writtenBytes})
-            ON CONFLICT (unit_id, bucket) DO UPDATE SET
-              cpu_nanos = excluded.cpu_nanos, memory_bytes_max = excluded.memory_bytes_max,
-              rx_bytes = excluded.rx_bytes, tx_bytes = excluded.tx_bytes,
-              read_bytes = excluded.read_bytes, written_bytes = excluded.written_bytes
-          `,
-            { concurrency: 1, discard: true },
-          );
-          yield* sql`DELETE FROM metric_rollup WHERE bucket < ${now - ROLLUP_RETENTION_MS}`;
+          for (const { unitId, rollup } of finished) {
+            yield* sql`
+              INSERT OR REPLACE INTO metric_rollup (unit_id, bucket, cpu_nanos, memory_bytes_max,
+                rx_bytes, tx_bytes, read_bytes, written_bytes)
+              SELECT id, ${rollup.bucket}, ${rollup.cpuNanos}, ${rollup.memoryBytesMax},
+                ${rollup.rxBytes}, ${rollup.txBytes}, ${rollup.readBytes}, ${rollup.writtenBytes}
+              FROM unit WHERE id = ${unitId}
+            `;
+          }
+          yield* sql`DELETE FROM metric_rollup WHERE bucket < ${now - ROLLUPS_KEPT_MS}`;
           return { result: undefined };
         }),
       ),
     );
-    prunedAt = now;
-    for (const { unitId, rollup } of pending) {
-      flushedThrough.set(unitId, Math.max(flushedThrough.get(unitId) ?? 0, rollup.bucket));
-    }
+    for (const { rollup, rollups } of finished) rollups.delete(rollup.bucket);
   });
 
-  const readMetrics = (
+  const readMetrics = Effect.fn("MetricsLoop.readMetrics")(function* (
     principal: Principal,
     unitId: Ids.UnitId,
-    readOptions?: { readonly sinceMs?: number | undefined },
-  ) =>
-    Effect.andThen(
-      evict,
-      authorizer
-        .read(principal, (viewer) =>
-          ReadSql.use((sql) =>
-            Effect.andThen(
-              viewer.require("power.read", { unit: unitId }),
-              sql`
-            SELECT bucket, cpu_nanos, memory_bytes_max, rx_bytes, tx_bytes, read_bytes, written_bytes
-            FROM metric_rollup WHERE unit_id = ${unitId} AND bucket >= ${readOptions?.sinceMs ?? 0}
-            ORDER BY bucket
-          `.pipe(Rows.all(RollupRow)),
-            ),
-          ),
-        )
-        .pipe(
-          Effect.map(({ cursor, value }) => ({
-            cursor,
-            value: {
-              samples: ring.get(unitId)?.samples(readOptions?.sinceMs ?? 0) ?? [],
-              rollups: Arr.map(value, (row) => ({
-                bucket: row.bucket,
-                cpuNanos: row.cpu_nanos,
-                memoryBytesMax: row.memory_bytes_max,
-                rxBytes: row.rx_bytes,
-                txBytes: row.tx_bytes,
-                readBytes: row.read_bytes,
-                writtenBytes: row.written_bytes,
-              })),
-            },
-          })),
+    { sinceMs = 0 }: { readonly sinceMs?: number | undefined } = {},
+  ) {
+    const { cursor, value: rollups } = yield* authorizer.read(principal, (viewer) =>
+      Effect.andThen(
+        viewer.require("power.read", { unit: unitId }),
+        ReadSql.use((sql) =>
+          sql`
+            SELECT bucket, cpu_nanos AS cpuNanos, memory_bytes_max AS memoryBytesMax,
+              rx_bytes AS rxBytes, tx_bytes AS txBytes, read_bytes AS readBytes,
+              written_bytes AS writtenBytes
+            FROM metric_rollup WHERE unit_id = ${unitId} AND bucket >= ${sinceMs} ORDER BY bucket
+          `.pipe(Rows.all(Rollup)),
         ),
+      ),
     );
+    const samples = units.get(unitId)?.samples.filter(({ sampledAt }) => sampledAt >= sinceMs);
+    return { cursor, value: { samples: samples ?? [], rollups } };
+  });
 
-  const start = Effect.asVoid(
-    Effect.all(
-      [
-        tickOnce.pipe(
-          Loops.repeat({ schedule: Schedule.spaced(Duration.millis(sampleIntervalMs)) }),
-          Background.forkScoped,
-        ),
-        flushRollups.pipe(
-          Effect.catch((error) =>
-            logger.emit("unit.metrics.flushFailed", { reason: error._tag }, "warn"),
-          ),
-          Loops.repeat({ schedule: Schedule.spaced(Duration.millis(MINUTE_MS)) }),
-          Background.forkScoped,
-        ),
-      ],
-      { concurrency: 1 },
-    ),
-  );
+  const start = Effect.gen(function* () {
+    yield* tickOnce.pipe(
+      Loops.repeat({ schedule: Schedule.spaced(Duration.millis(sampleIntervalMs)) }),
+      Background.forkScoped,
+    );
+    yield* flushRollups.pipe(
+      Effect.catch(({ _tag }) => logger.emit("unit.metrics.flushFailed", { reason: _tag }, "warn")),
+      Loops.repeat({ schedule: Schedule.spaced(Duration.millis(MINUTE_MS)) }),
+      Background.forkScoped,
+    );
+  });
 
   return { tickOnce, flushRollups, readMetrics, start };
 });
 
-export class MetricsLoop extends Context.Service<
-  MetricsLoop,
-  Effect.Success<ReturnType<typeof make>>
->()("alloco/system/MetricsLoop") {}
+export class MetricsLoop extends Context.Service<MetricsLoop>()("alloco/system/MetricsLoop", {
+  make,
+}) {}
 
 export const layer = (options?: Options) => Layer.effect(MetricsLoop, make(options));

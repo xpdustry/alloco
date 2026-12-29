@@ -70,3 +70,38 @@ export const operations = Object.values(document.paths).flatMap((route) =>
     ];
   }),
 );
+
+/** Every ID a request's body or query names, as `operation field`. */
+export const namedIds: ReadonlyArray<string> = [
+  ...new Set(
+    operations.flatMap(({ id, fields: named }) =>
+      named.flatMap(({ path, isId }) =>
+        isId && /^(?:body|query)\./u.test(path) ? [`${id} ${path}`] : [],
+      ),
+    ),
+  ),
+];
+
+/** IDs that no organisation owns: a row of the node, or where a page starts. */
+export const UNOWNED: ReadonlySet<string> = new Set([
+  "access.setRecipePolicy body.allowedRecipeIds[]",
+  "alerts.listAlerts query.before",
+  "builds.listBuilds query.before",
+  "catalog.createUnit body.recipeRevisionId",
+  "catalog.listRecipeRevisions query.before",
+  "catalog.updateUnit body.recipeRevisionId",
+  "gateway.setPanelHostname body.dnsIntegrationId",
+  "history.listHistory query.before",
+  "operations.listOperations query.before",
+  "runtime.listUnitRuns query.before",
+]);
+
+/** Lists only what the caller reads, whatever they name. */
+export const FILTERS: ReadonlySet<string> = new Set([
+  "access.listMemberships query.scope",
+  "alerts.getNotifications query.orgId",
+  "alerts.listAlerts query.scope",
+  "history.listHistory query.person",
+  "history.listHistory query.scope",
+  "operations.listOperations query.scope",
+]);

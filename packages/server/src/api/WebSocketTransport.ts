@@ -1,9 +1,10 @@
-import { Forward, Retention } from "@alloco/contract";
+import { Retention } from "@alloco/contract";
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer";
 import * as Effect from "effect/Effect";
 import { HttpEffect, type HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as Str from "effect/String";
 
-export const MAX_INBOUND_BYTES = Forward.FORWARD_BOUNDS.frameBytes;
+export const MAX_INBOUND_BYTES = 16 * 1024;
 
 export const layer = (port: number) =>
   BunHttpServer.layer({
@@ -20,6 +21,11 @@ export const layer = (port: number) =>
       idleTimeout: 60,
     },
   });
+
+/** Both headers, as Node asks before it hands a request over as an upgrade. */
+export const isWebSocket = (request: HttpServerRequest.HttpServerRequest) =>
+  Str.toLowerCase(request.headers["upgrade"] ?? "") === "websocket" &&
+  /(?:^|,)\s*upgrade\s*(?:,|$)/iu.test(request.headers["connection"] ?? "");
 
 export const upgrade = (request: HttpServerRequest.HttpServerRequest) =>
   Effect.orDie(request.upgrade).pipe(

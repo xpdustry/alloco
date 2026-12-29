@@ -44,18 +44,6 @@ export interface Payload {
   };
 }
 
-interface Shape {
-  /** Posts a message and returns its id. */
-  readonly post: (hook: Webhook, body: Payload) => Effect.Effect<string, DiscordError>;
-  readonly edit: (
-    hook: Webhook,
-    messageId: string,
-    body: Payload,
-  ) => Effect.Effect<void, DiscordError>;
-}
-
-export class Discord extends Context.Service<Discord, Shape>()("alloco/system/Discord") {}
-
 export interface Options {
   /** Where Discord's API is: only a fake Discord changes it. */
   readonly origin?: string;
@@ -146,20 +134,20 @@ const make = Effect.fn("Discord.make")(function* (options: Options) {
         // The URL holds the token: no span records it, and no transport error is passed on.
         Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
         Effect.catchTags({
-          HttpClientError: () => Effect.fail(failure("down", "Discord could not be reached.")),
-          BodyTooLarge: () => Effect.fail(failure("down", "Discord answered too much.")),
+          HttpClientError: () => failure("down", "Discord could not be reached."),
+          BodyTooLarge: () => failure("down", "Discord answered too much."),
         }),
         Effect.timeoutOrElse({
           duration: timeout,
-          orElse: () =>
-            Effect.fail(failure("down", `Discord did not answer in ${Duration.format(timeout)}.`)),
+          orElse: () => failure("down", `Discord did not answer in ${Duration.format(timeout)}.`),
         }),
       ),
   );
 
   const base = (hook: Webhook) => `${origin}/api/v10/webhooks/${hook.id}/${hook.token}`;
 
-  const post: Shape["post"] = (hook, body) =>
+  /** Posts a message and returns its id. */
+  const post = (hook: Webhook, body: Payload) =>
     call(
       HttpClientRequest.post(base(hook)).pipe(
         HttpClientRequest.setUrlParam("wait", "true"),
@@ -168,24 +156,24 @@ const make = Effect.fn("Discord.make")(function* (options: Options) {
       hook,
     ).pipe(
       Effect.flatMap((text) => {
-        const id = decodeAnswer(text);
-        return id._tag === "Some" && id.value.id !== undefined
-          ? Effect.succeed(id.value.id)
-          : Effect.fail(failure("down", "Discord answered without the message's id."));
+        const answer = decodeAnswer(text);
+        return answer._tag === "Some" && answer.value.id !== undefined
+          ? Effect.succeed(answer.value.id)
+          : failure("down", "Discord answered without the message's id.");
       }),
     );
 
-  const edit: Shape["edit"] = (hook, messageId, body) =>
-    Effect.asVoid(
-      call(
-        HttpClientRequest.patch(`${base(hook)}/messages/${messageId}`).pipe(
-          HttpClientRequest.bodyJsonUnsafe(body),
-        ),
-        hook,
+  const edit = (hook: Webhook, messageId: string, body: Payload) =>
+    call(
+      HttpClientRequest.patch(`${base(hook)}/messages/${messageId}`).pipe(
+        HttpClientRequest.bodyJsonUnsafe(body),
       ),
+      hook,
     );
 
-  return Discord.of({ post, edit });
+  return { post, edit };
 });
 
-export const layer = (options: Options = {}) => Layer.effect(Discord, make(options));
+export class Discord extends Context.Service<Discord>()("alloco/system/Discord", { make }) {}
+
+export const layer = (options: Options = {}) => Layer.effect(Discord, Discord.make(options));

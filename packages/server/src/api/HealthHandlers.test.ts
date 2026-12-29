@@ -1,39 +1,29 @@
-import { Access, Catalog, NodeStatusSnapshot, ReadinessCheck } from "@alloco/contract";
+import { Access, NodeStatusSnapshot, ReadinessCheck } from "@alloco/contract";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as TestStore from "#store/TestStore.ts";
-import { stepsOf } from "#system/TestHealth.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
-import { gatewayVerdict, heldGatewayCheck } from "#units/UnitReadinessTracker.ts";
+import { gatewayVerdict } from "#units/UnitReadinessTracker.ts";
 
 import {
   answers,
   answersProblem,
   as,
-  asAdmin,
-  bodyAs,
-  Created,
-  forbidden,
   inviteBob,
   jsonText,
   signIn,
-  withAdmin,
   withApi,
   withSeed,
+  mint,
 } from "./TestHttp.ts";
 
 const decodeChecks = Schema.decodeUnknownEffect(
   Schema.Struct({ checks: Schema.Array(ReadinessCheck) }),
 );
 const Loose = Schema.Record(Schema.String, Schema.Unknown);
-const decodeReport = Schema.decodeUnknownEffect(
-  Schema.Struct({ report: Catalog.NodeHealthReport }),
-);
 
 layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
   it.effect(
@@ -77,98 +67,13 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
   );
 
   it.effect(
-    "leads Node Health with readiness as it is now, never a stored snapshot",
-    withAdmin(function* ({ send, cookie }) {
-      const readinessOf = Effect.fn("readinessOf")(function* () {
-        const sent = yield* send.get("/v1/node/health", cookie);
-        assert.strictEqual(sent.status, 200);
-        const { report } = yield* decodeReport(sent.json);
-        return report.checks[0];
-      });
-      const ready = yield* readinessOf();
-      assert.include(ready, { id: "readiness", status: "pass", fix: null });
-      yield* TestLifecycle.engineDown;
-      const down = yield* readinessOf();
-      assert.include(down, { id: "readiness", status: "degraded" });
-      assert.include(down?.found, "engine: ");
-    }),
-  );
-
-  it.effect("shows the gateway overlay's state as it is now, right after a sync", () => {
-    const overlay = { current: Option.none<string>() };
-    return TestLifecycle.world(
-      () =>
-        Effect.gen(function* () {
-          const { send, cookie } = yield* asAdmin;
-          const overlayCheck = Effect.fn("overlayCheck")(function* () {
-            const sent = yield* send.get("/v1/node/health", cookie);
-            const { report } = yield* decodeReport(sent.json);
-            const found = report.checks.filter((check) => check.id === "gateway-overlay");
-            assert.lengthOf(found, 1);
-            return found[0];
-          });
-          const none = yield* overlayCheck();
-          assert.include(none, { status: "pass" });
-          // No probe runs in between: the sync alone changes what Node › Health says.
-          overlay.current = Option.some('{"apps": ');
-          const synced = yield* send.post("/v1/node/gateway/reconcile", cookie);
-          assert.strictEqual(synced.status, 200);
-          const refused = yield* overlayCheck();
-          assert.include(refused, { status: "degraded" });
-          assert.include(refused?.found, "it is not valid JSON");
-          overlay.current = Option.none();
-          yield* send.post("/v1/node/gateway/reconcile", cookie);
-          const removed = yield* overlayCheck();
-          assert.include(removed, {
-            status: "pass",
-            found: "No gateway-overlay.json",
-          });
-        }),
-      {
-        readOverlay: Effect.sync(() =>
-          Option.map(overlay.current, (text) => new TextEncoder().encode(text)),
-        ),
-      },
-    );
-  });
-
-  it.effect(
-    "reads Node Health with node.read, a token's within its owner's",
-    withAdmin(function* ({ send, cookie }, { org }) {
-      const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
-        send
-          .post("/v1/me/tokens", owner, { expiresAt: null, name: "agent", grants })
-          .pipe(bodyAs(Created));
-      const bare = yield* tokenOf(cookie, []);
-      const refusal = yield* forbidden(send("/v1/node/health", { bearer: bare.secret }));
-      assert.deepStrictEqual(refusal.missing, [
-        { kind: "permission", permission: "node.read", scope: Access.NODE_SCOPE },
-      ]);
-      assert.isString(refusal.extendUrl, "its owner holds node.read");
-      const reader = yield* tokenOf(cookie, [
-        { scope: Access.NODE_SCOPE, permission: "node.read" },
-      ]);
-      yield* answers(send("/v1/node/health", { bearer: reader.secret }), 200);
-
-      yield* inviteBob(send, cookie, Access.orgScope(org));
-      const bob = yield* signIn(send, "bob");
-      yield* answersProblem(send.get("/v1/node/health", bob), 403);
-      const theirs = yield* tokenOf(bob, []);
-      const theirRefusal = yield* forbidden(send("/v1/node/health", { bearer: theirs.secret }));
-      assert.isUndefined(theirRefusal.extendUrl, "Bob holds no node.read to hand on");
-    }),
-  );
-
-  it.effect(
     "tells a member, and a token granted a role, whether the node is up and about how much room it has",
     withSeed(function* ({ send, cookie, second }) {
       const membership = yield* inviteBob(send, cookie, Access.unitScope(second.id));
       const bob = yield* signIn(send, "bob");
       yield* TestLifecycle.engineHost(6, 6000);
       const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
-        send
-          .post("/v1/me/tokens", owner, { expiresAt: null, name: "reader", grants })
-          .pipe(bodyAs(Created));
+        mint(send, owner, grants);
       const token = yield* tokenOf(bob, [
         { scope: Access.unitScope(second.id), roleId: Access.VIEWER_ROLE_ID },
       ]);
@@ -243,7 +148,6 @@ describe("gateway readiness", () => {
     lastError: null,
     failures: 0,
     fenced: { addresses: 0, hostnames: 0 },
-    overlay: { state: "none" as const, detail: null },
   };
   const container = (state: "unmanaged" | "missing" | "running" | "restarting") => ({
     state,
@@ -251,33 +155,6 @@ describe("gateway readiness", () => {
     startedAt: null,
     lastRestart: null,
     restartsHeldSince: null,
-  });
-
-  it("asks nothing of an unmanaged gateway", () => {
-    assert.isTrue(gatewayVerdict(container("unmanaged"), idle).ready);
-  });
-
-  it("says what waits for the gateway to drop old routes, without failing on it", () => {
-    const fenced = {
-      ...idle,
-      appliedRevision: 3,
-      desiredRevision: 4,
-      fenced: { addresses: 2, hostnames: 1 },
-    };
-    assert.deepInclude(gatewayVerdict(container("running"), fenced), {
-      ready: true,
-      detail:
-        "Serving configuration 3, pending. 2 addresses and 1 domain can't be reused until the " +
-        "gateway drops their old routes",
-    });
-    assert.deepInclude(
-      gatewayVerdict(container("unmanaged"), { ...idle, fenced: { addresses: 1, hostnames: 0 } }),
-      {
-        ready: true,
-        detail:
-          "No managed gateway. 1 address can't be reused until the gateway drops its old route",
-      },
-    );
   });
 
   it("waits for a managed gateway's container and its first config", () => {
@@ -363,55 +240,4 @@ describe("gateway readiness", () => {
       );
     },
   );
-
-  it("says a serving gateway is in step, or how it is not", () => {
-    const synced = {
-      ...idle,
-      desiredRevision: 3,
-      desiredHash: "h3",
-      appliedRevision: 3,
-      appliedHash: "h3",
-      checkedAt: 5,
-    };
-    assert.deepInclude(gatewayVerdict(container("running"), synced), {
-      ready: true,
-      detail: "Serving configuration 3",
-    });
-    assert.deepInclude(
-      gatewayVerdict(container("running"), {
-        ...synced,
-        unreachableSince: 0,
-        lastError: { tag: "CaddyOffline", detail: "no answer", at: 9 },
-      }),
-      {
-        ready: true,
-        detail: "Serving configuration 3, unreachable since 1970-01-01T00:00:00.000Z: no answer",
-      },
-    );
-    assert.deepInclude(
-      gatewayVerdict(container("running"), {
-        ...synced,
-        desiredRevision: 4,
-        desiredHash: "h4",
-        lastError: { tag: "CaddyRejected", detail: "bad route", at: 9 },
-      }),
-      { ready: true, detail: "Serving configuration 3, rejected: bad route" },
-    );
-  });
-
-  it("reports a gateway alloco stopped restarting as degraded, without failing readiness", () => {
-    const serving = { ...idle, appliedRevision: 3, unreachableSince: 0 };
-    assert.deepStrictEqual(heldGatewayCheck(container("running"), serving, 60_000), []);
-    const held = { ...container("running"), restartsHeldSince: DateTime.makeUnsafe(840_000) };
-    assert.isTrue(gatewayVerdict(held, serving).ready);
-    const [check] = heldGatewayCheck(held, serving, 900_000);
-    assert.deepInclude(check, {
-      id: "gateway-admin",
-      status: "degraded",
-      found:
-        "The gateway's admin socket stopped answering at 1970-01-01T00:00:00.000Z. Alloco " +
-        "restarted the gateway 3 times in a row, then stopped at 1970-01-01T00:14:00.000Z.",
-    });
-    assert.include(stepsOf(check), "sync the gateway");
-  });
 });

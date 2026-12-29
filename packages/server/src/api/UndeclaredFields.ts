@@ -9,7 +9,7 @@ import { HttpServerRequest } from "effect/http";
 import { HttpApiError } from "effect/http-api";
 import * as Layer from "effect/Layer";
 
-import { queryOf } from "./StreamAdmission.ts";
+import { queryOf } from "./Admission.ts";
 
 interface Issue {
   readonly path: ReadonlyArray<string>;

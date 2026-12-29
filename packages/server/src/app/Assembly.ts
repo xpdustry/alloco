@@ -24,15 +24,14 @@ import * as Backups from "#backups/Backups.ts";
 import * as BackupScheduler from "#backups/BackupScheduler.ts";
 import * as BackupSteps from "#backups/BackupSteps.ts";
 import * as BackupStore from "#backups/store/BackupStore.ts";
-import * as S3Reach from "#backups/store/S3Reach.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import type { BuildKit } from "#builds/BuildKit.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as Builds from "#builds/Builds.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
-import * as RegistryAuths from "#builds/RegistryAuths.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
+import * as ProjectNetworks from "#catalog/ProjectNetworks.ts";
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
 import type * as CaddyContainerOptions from "#domains/CaddyContainer.ts";
 import type { CloudflareDns } from "#domains/CloudflareDns.ts";
@@ -50,14 +49,12 @@ import { MetricsLoop } from "#system/MetricsLoop.ts";
 import * as NodeBuild from "#system/NodeBuild.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import * as NodeRetention from "#system/NodeRetention.ts";
-import * as NodeSettings from "#system/NodeSettings.ts";
 import * as SelfUpdate from "#system/SelfUpdate.ts";
 import { SystemBackups } from "#system/SystemBackups.ts";
 import * as SystemLayer from "#system/SystemLayer.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 import * as ConsoleAttach from "#units/ConsoleAttach.ts";
 import { EngineWatcher } from "#units/EngineWatcher.ts";
-import * as ProjectBridges from "#units/ProjectBridges.ts";
 import * as RunLines from "#units/RunLines.ts";
 import * as UnitChanges from "#units/UnitChanges.ts";
 import type * as UnitProbes from "#units/UnitProbes.ts";
@@ -73,21 +70,17 @@ export interface NodeOptions {
   readonly managedDir: string;
   readonly backupsDir: string;
   readonly consoleDir: string;
-  /** Where build output goes for log shippers. Without it, only the panel, CLI and MCP have it. */
-  readonly engineDir?: string;
+  /** Where the output of builds goes for log shippers, if it goes anywhere. */
+  readonly engineDir?: string | undefined;
   /** Pinned alloco image used by contained archive workers, recipe install steps, and build git fetches. */
   readonly workerImage: string;
-  readonly s3LoopbackOrigins?: ReadonlyArray<string> | undefined;
   /** The private `/16` new projects' subnets come from (`ALLOCO_ADDRESS_POOL`). */
   readonly addressPool?: AddressPool.Pool | undefined;
-  /** Every CIDR a project bridge may use, walled off from backup destinations. */
-  readonly projectNetworks?: ReadonlyArray<string> | undefined;
   readonly passwordHash?: Credentials.PasswordHash | undefined;
   /** Port alloco listens on; excluded from organisation port ranges. */
   readonly allocoPort?: number | undefined;
   readonly gatewayPorts?: GatewayPorts.GatewayPorts | undefined;
   readonly systemBackupsDir?: string | undefined;
-  readonly keepSystemBackups?: number | Effect.Effect<number> | undefined;
   readonly gateway?: Omit<CaddyContainerOptions.Options, "gatewayPorts"> | undefined;
   readonly dataDir?: string | undefined;
   readonly logDir?: string | undefined;
@@ -97,44 +90,22 @@ export interface NodeOptions {
   readonly update?: SelfUpdate.Options | undefined;
 }
 
-export const buildDomain = <
-  EA,
-  EE,
-  ER,
-  HA,
-  HE,
-  HR,
-  GA,
-  GE,
-  GR,
-  CE,
-  CR,
-  BE,
-  BR,
-  DE,
-  DR,
-  SE,
-  SR,
-  RE,
-  RR,
-  WE,
-  WR,
->(
+export const buildDomain = <EA, EE, ER, HA, GA, GE, GR, BR, SR, DR>(
   node: NodeOptions,
   platform: {
     readonly engine: Layer.Layer<EA | Engine | WorkerRunner, EE, ER>;
-    readonly host: Layer.Layer<HA | Host, HE, HR>;
+    readonly host: Layer.Layer<HA | Host>;
     readonly gateway: Layer.Layer<GA, GE, GR>;
-    readonly httpClient: Layer.Layer<HttpClient.HttpClient, CE, CR>;
+    readonly httpClient: Layer.Layer<HttpClient.HttpClient>;
     /** Cloudflare's DNS API: what integrations check tokens against and provisioning writes to. */
-    readonly cloudflareDns: Layer.Layer<CloudflareDns, DE, DR>;
-    readonly buildKit: Layer.Layer<BuildKit, BE, BR>;
+    readonly cloudflareDns: Layer.Layer<CloudflareDns>;
+    readonly buildKit: Layer.Layer<BuildKit, never, BR>;
     /** Starts the updater container beside the node. */
-    readonly selfContainers: Layer.Layer<SelfContainers, SE, SR>;
+    readonly selfContainers: Layer.Layer<SelfContainers, never, SR>;
     /** Reaches the release feed on the public internet. */
-    readonly releases: Layer.Layer<HttpClient.HttpClient, RE, RR>;
+    readonly releases: Layer.Layer<HttpClient.HttpClient>;
     /** Discord's webhooks, where organisations get their problems. */
-    readonly discord: Layer.Layer<Discord, WE, WR>;
+    readonly discord: Layer.Layer<Discord, never, DR>;
     /** How readiness checks ask a server on its bridge; the node's own sockets unless given. */
     readonly probe?: UnitProbes.Probe;
   },
@@ -177,7 +148,7 @@ export const buildDomain = <
           ),
         }),
       ),
-    ).pipe(Layer.provide(RegistryAuths.layer)),
+    ),
   );
   const dataDir = node.dataDir;
   /** An update or restart not settled yet, which scheduled backups wait out. */
@@ -192,7 +163,6 @@ export const buildDomain = <
         SystemLayer.layer({
           backups: {
             dir: node.systemBackupsDir ?? `${node.backupsDir}/system`,
-            keepScheduled: node.keepSystemBackups,
             held,
           },
           gateway:
@@ -228,13 +198,9 @@ export const buildDomain = <
     Layer.provideMerge(system),
     Layer.provideMerge(StepRegistry.layer),
     Layer.provideMerge(steps),
+    Layer.provideMerge(BuildLogs.layer),
     Layer.provideMerge(
-      Layer.merge(
-        BuildLogs.layer,
-        node.engineDir === undefined
-          ? BuildOutput.layerNone
-          : BuildOutput.layer({ engineDir: node.engineDir }),
-      ),
+      node.engineDir === undefined ? BuildOutput.layerNone : BuildOutput.layer(node.engineDir),
     ),
     Layer.provideMerge(UnitsLayer.core(lifecycle)),
     Layer.provideMerge(ConsoleBroker.layer({ consoleDir: node.consoleDir })),
@@ -244,16 +210,11 @@ export const buildDomain = <
         managedDir: node.managedDir,
       }),
     ),
-    Layer.provideMerge(
-      BackupStore.layerWith(
-        undefined,
-        S3Reach.make(node.s3LoopbackOrigins ?? [], node.projectNetworks ?? []),
-      ).pipe(Layer.provide(platform.httpClient)),
-    ),
+    Layer.provideMerge(BackupStore.layer.pipe(Layer.provide(platform.httpClient))),
     Layer.provideMerge(platform.gateway),
-    Layer.provideMerge(RouteSignal.layer.pipe(Layer.provideMerge(platform.cloudflareDns))),
+    Layer.provideMerge(Layer.merge(RouteSignal.layer, platform.cloudflareDns)),
     Layer.provideMerge(Layer.unwrap(Effect.map(Host, (host) => HostPorts.layer(host.portsInUse)))),
-    Layer.provideMerge(ProjectBridges.layer),
+    Layer.provideMerge(ProjectNetworks.layer),
     Layer.provideMerge(
       AccessLayer.layer({
         passwordHash: node.passwordHash,
@@ -289,10 +250,10 @@ export const buildDomain = <
 const mcpRoute = (options: Security.Options) =>
   Layer.unwrap(
     Effect.gen(function* () {
-      const api = yield* McpHttp.client(options.port);
+      const http = yield* McpHttp.client(options.port);
       const origin = yield* McpHttp.originOf(options.origins);
       const maxSessions = yield* McpHttp.MaxSessions;
-      return McpServer.http({ api, origin, path: McpHttp.PATH, maxSessions }).pipe(
+      return McpServer.http({ http, origin, path: McpHttp.PATH, maxSessions }).pipe(
         Layer.provide(McpHttp.guard),
       );
     }),
@@ -312,6 +273,13 @@ const dnsChecks = Effect.gen(function* () {
     Background.forkScoped,
   );
 });
+
+const tokenWarnings = TokenExpiry.pass.pipe(
+  Effect.catchCause((cause) => Effect.logWarning("token expiry pass failed", cause)),
+  Effect.andThen(Effect.sleep(Duration.minutes(10))),
+  Loops.forever,
+  Background.forkScoped,
+);
 
 const RESUME_EVERY = Duration.minutes(1);
 
@@ -353,13 +321,12 @@ export const background = Layer.effectDiscard(
     yield* metrics.start;
     yield* scheduler.start;
     yield* VolumeWatch.start;
-    yield* TokenExpiry.start;
     yield* systemBackups.schedule;
     yield* (yield* NodeRetention.NodeRetention).start;
     yield* (yield* DiscordDelivery.DiscordDelivery).start;
     yield* dnsChecks;
+    yield* tokenWarnings;
     yield* resumeOperations;
     yield* gatewayContainer;
-    yield* NodeSettings.recordApplied;
   }),
 );

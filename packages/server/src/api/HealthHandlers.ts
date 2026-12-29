@@ -13,23 +13,14 @@ import { NodeBuild } from "#system/NodeBuild.ts";
 import * as NodeHealth from "#system/NodeHealth.ts";
 import * as Readiness from "#units/UnitReadinessTracker.ts";
 
-import { asCaller } from "./HandlerContext.ts";
-import { problems } from "./ProblemMap.ts";
+import { by } from "./HandlerContext.ts";
 
 /**
- * The doubling step at or below what is left of `capacity`: `first`, twice it, four times it and
- * so on, or 0 below `first`. A caller reads about how much room there is, never an amount exact
- * enough to tell what another organisation just started or stopped.
+ * `free` rounded down to `first` doubled some times over, or 0 below `first`: about how much room
+ * there is, never exact enough to tell what another organisation just started or stopped.
  */
-const left = (first: number, capacity: number, committed: number) => {
-  const free = capacity - committed;
-  if (free < first) return 0;
-  let step = first;
-  while (step * 2 <= free) step *= 2;
-  return step;
-};
-
-const FIRST_STEP = { cpuMillis: 250, memoryMiB: 256, diskMiB: 1024 };
+const left = (first: number, free: number) =>
+  free < first ? 0 : first * 2 ** Math.floor(Math.log2(free / first));
 
 /**
  * `live` reports process liveness; `ready` probes all dependencies on every request;
@@ -42,8 +33,6 @@ export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
       Effect.orDie,
     );
     const context = yield* Spans.services<Effect.Services<typeof Readiness.check>>();
-    const healthServices =
-      yield* Spans.services<Effect.Services<ReturnType<typeof NodeHealth.summary>>>();
     const diskRoom = yield* DiskRoom;
     const readiness = Readiness.check.pipe(Effect.provideContext(context));
     const capacity = Readiness.capacity.pipe(Effect.provideContext(context));
@@ -66,41 +55,30 @@ export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
           return yield* NotReady.make(report);
         }),
       )
-      .handle("nodeStatus", () =>
-        asCaller((principal) =>
+      .handleAll({
+        nodeStatus: by((who) =>
           Effect.gen(function* () {
             // The credential is checked before anything is probed for it.
-            const { cursor, value: summary } = yield* problems(
-              NodeHealth.summary(principal).pipe(Effect.provideContext(healthServices)),
-            );
+            const { cursor, value: summary } = yield* NodeHealth.summary(who);
             const checks = yield* readiness;
             const up = (name: (typeof checks)[number]["name"]) =>
               checks.some((check) => check.name === name && check.ready);
-            const total = yield* capacity;
-            const room = yield* Effect.option(diskRoom.room);
+            const { committed } = summary;
+            const total = yield* Effect.map(capacity, Option.getOrUndefined);
+            const room = yield* Effect.map(Effect.option(diskRoom.room), Option.getOrUndefined);
             const now = yield* Clock.currentTimeMillis;
             const status: NodeStatus = {
               engineUp: up("engine"),
               gatewayUp: up("gateway"),
               degraded: summary.degraded || !Readiness.isReady(checks),
               headroom: {
-                cpuMillis: Option.getOrNull(
-                  Option.map(total, ({ cpuMillis }) =>
-                    left(FIRST_STEP.cpuMillis, cpuMillis, summary.committed.cpuMillis),
-                  ),
-                ),
-                memoryMiB: Option.getOrNull(
-                  Option.map(total, ({ memoryBytes }) =>
-                    left(
-                      FIRST_STEP.memoryMiB,
-                      memoryBytes / Bytes.MiB,
-                      summary.committed.memoryMiB,
-                    ),
-                  ),
-                ),
-                diskMiB: Option.getOrNull(
-                  Option.map(room, (bytes) => left(FIRST_STEP.diskMiB, bytes / Bytes.MiB, 0)),
-                ),
+                cpuMillis:
+                  total === undefined ? null : left(250, total.cpuMillis - committed.cpuMillis),
+                memoryMiB:
+                  total === undefined
+                    ? null
+                    : left(256, total.memoryBytes / Bytes.MiB - committed.memoryMiB),
+                diskMiB: room === undefined ? null : left(1024, room / Bytes.MiB),
               },
               checkedAt: summary.checkedAt === null ? null : DateTime.makeUnsafe(summary.checkedAt),
               observedAt: DateTime.makeUnsafe(now),
@@ -108,6 +86,6 @@ export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
             return { cursor, status };
           }),
         ),
-      );
+      });
   }),
 );

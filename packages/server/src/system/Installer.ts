@@ -8,15 +8,8 @@ import * as NodeUtil from "node:util";
 
 import { FileMode } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
-import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
-import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
-import {
-  ImageId,
-  REPLACES_LABEL,
-  type SelfContainer,
-  type SelfSpec,
-} from "@alloco/runtime/engine/SelfObjects.ts";
+import { ImageId, type SelfContainer } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import type { HostGid, HostUid } from "@alloco/runtime/host/Ownership.ts";
 import * as Console from "effect/Console";
@@ -24,53 +17,33 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
-import * as GatewayClaims from "#domains/GatewayClaims.ts";
+import * as GatewayPorts from "#domains/GatewayPorts.ts";
 import * as OfflineStore from "#store/OfflineStore.ts";
-import * as Preflight from "#store/Preflight.ts";
+import { DATABASE, PRIVATE_DIRECTORY } from "#store/Preflight.ts";
 
 import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
-import { imageOf, type Manifest } from "./Manifest.ts";
+import * as Launch from "./Launch.ts";
+import type { Manifest } from "./Releases.ts";
+import { OfflineFailed } from "./SystemErrors.ts";
 import {
+  awaitReady,
   DEFAULT_SETTLE_SECONDS,
   holdUpdaterLock,
-  lacking,
-  monotonicMillis,
-  nodeSpec,
-  probeReady,
+  refuseUnfinished,
+  removeContainer,
   VERSION_LABEL,
 } from "./UpdateParts.ts";
-import * as UpdateRecord from "./UpdateRecord.ts";
 
-export interface InstallOptions {
+export interface InstallOptions extends InstallSettings.Values {
   readonly image: string;
-  /** `image` is the one the node runs, so its gateway and builder images stay. */
-  readonly keepsImage: boolean;
-  /** Manifest that supplied `image`; its version is verified against the image's OCI version label. */
+  /** Names the images that no flag does; its version must be the one `image` is labelled with. */
   readonly manifest: Manifest | undefined;
-  /**
-   * Given on their own (a flag or its env), they win. Otherwise the manifest's, unless
-   * `--reconfigure` keeps a node running another alloco image: then `launch.json`'s, its release's.
-   */
   readonly builderImage: string | undefined;
   readonly gatewayImage: string | undefined;
-  readonly nodeAddresses: string;
-  readonly origins: string;
-  readonly s3LoopbackOrigins: string;
-  readonly addressPool: string;
-  readonly httpPort: number | undefined;
-  readonly httpsPort: number | undefined;
-  readonly root: string;
-  /** Host directory for the logs; the installed node's, or `${root}/logs`, when undefined. */
-  readonly logDir: string | undefined;
-  readonly name: string;
-  /** The installed node's when undefined. */
-  readonly port: number | undefined;
   readonly reconfigure: boolean;
   readonly dryRun: boolean;
   readonly containerdSocket: string;
@@ -78,15 +51,6 @@ export interface InstallOptions {
   readonly pollEvery?: Duration.Duration | undefined;
 }
 
-class InstallRefused extends Schema.TaggedError<InstallRefused>()("InstallRefused", {
-  detail: Schema.String,
-}) {
-  override get message() {
-    return this.detail;
-  }
-}
-
-const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 /** Traversable but not listable, so a log shipper reaches the gateway's logs and nothing else. */
 const ROOT_DIRECTORY = FileMode.of({
   owner: { r: true, w: true, x: true },
@@ -98,24 +62,19 @@ const READABLE_DIRECTORY = FileMode.of({
   group: { r: true, x: true },
   other: { r: true, x: true },
 });
-const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const TITLE_LABEL = "org.opencontainers.image.title";
-const MAX_LAUNCH_BYTES = 1024 * 1024;
-const MAX_BOOTSTRAP_BYTES = 1024;
-const HEALTH_DEADLINE = Duration.seconds(90);
-const DEFAULT_POLL = Duration.seconds(2);
+const DEADLINE_SECONDS = 90;
 
 interface Run extends InstallOptions {
   readonly port: number;
+  readonly pollEvery: Duration.Duration;
   readonly layout: InstallSettings.Layout;
 }
 
-const refuse = (detail: string) => Effect.fail(InstallRefused.make({ detail }));
+const refuse = (detail: string) => Effect.fail(OfflineFailed.make({ detail }));
 const say = (line: string) => Console.error(line);
 const warn = (line: string) => Console.error(`warning: ${line}`);
 const require = (run: Run, problem: string) => (run.dryRun ? warn(problem) : refuse(problem));
-const step = <E, R>(run: Run, what: string, change: Effect.Effect<unknown, E, R>) =>
-  Effect.andThen(say(`+ ${what}`), run.dryRun ? Effect.void : Effect.asVoid(change));
 
 /** The first Linux that maps users on the bind mounts of a user namespace's tmpfs. */
 const OLDEST_KERNEL = [6, 3] as const;
@@ -147,130 +106,71 @@ const checkHost = Effect.fn("Installer.checkHost")(function* (run: Run) {
   return "/var/lib/containerd";
 });
 
-const decodeLaunch = Schema.decodeUnknownOption(UpdateRecord.LaunchSettingsJson);
+const encodePretty = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
+const decodeImageId = Schema.decodeEffect(ImageId);
 
-interface CurrentLaunch {
-  readonly content: Uint8Array;
-  readonly text: string;
-  readonly settings: Option.Option<UpdateRecord.LaunchSettings>;
-}
-
-const currentLaunch = Effect.fn("Installer.currentLaunch")(function* ({
-  layout,
-}: Pick<Run, "layout">) {
-  const host = yield* Host;
-  const found = yield* host.readFile(layout.dataDir, "launch.json", {
-    maxBytes: MAX_LAUNCH_BYTES,
-  });
-  return Option.map(found, ({ content }): CurrentLaunch => {
-    const text = new TextDecoder().decode(content);
-    return { content, text, settings: decodeLaunch(text) };
-  });
+/** The image `ref` names, pulled when it is not here. The installer has no registry credentials. */
+const imageOf = Effect.fn("Installer.imageOf")(function* (ref: string) {
+  const containers = yield* SelfContainers;
+  const here = yield* containers.inspectImage(ref);
+  if (Option.isSome(here)) return here.value;
+  const quoted = InstallSettings.shellQuote(ref);
+  yield* say(`+ pull ${quoted}`);
+  yield* containers
+    .pullImage(ref)
+    .pipe(
+      Effect.catch((error) =>
+        refuse(
+          `Cannot pull ${ref}: ${error.message}. Pull a private image on the host first (ctr -n alloco images pull --user USER ${quoted}), then run install.sh again.`,
+        ),
+      ),
+    );
+  const pulled = yield* containers.inspectImage(ref);
+  return Option.isSome(pulled)
+    ? pulled.value
+    : yield* refuse(`image ${ref} is not here after its pull`);
 });
 
-/** Refuses to proceed while an update is not over, or cannot be read. */
-const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (dataDir: string) {
-  const found = yield* UpdateRecord.read(dataDir).pipe(
-    Effect.catchTags({ UpdateRecordUnreadable: (error) => refuse(error.message) }),
-  );
-  if (Option.isNone(found)) return;
-  const { stage, next } = found.value;
-  if (next !== "none") {
+/** `ref` by its digest, or by its ID when the engine knows no digest of it. */
+const pin = Effect.fn("Installer.pin")(function* (ref: string) {
+  const { id, repoDigests } = yield* imageOf(ref);
+  if (ref.includes("@sha256:")) return ref;
+  const repository = ref.replace(/:[^/:]+$/u, "");
+  return repoDigests.find((digest) => digest.startsWith(`${repository}@sha256:`)) ?? id;
+});
+
+/** The node called `name`, unless that container is another program or another installation. */
+const nodeAt = Effect.fn("Installer.nodeAt")(function* (run: Run, name: string) {
+  const containers = yield* SelfContainers;
+  const found = yield* containers.inspect(name);
+  if (Option.isNone(found)) return undefined;
+  const { labels, env } = found.value;
+  // --reconfigure removes it and runs its image with SYS_ADMIN on the host network.
+  if (labels[TITLE_LABEL] !== "alloco") {
     return yield* refuse(
-      `The update in ${dataDir} is ${stage}. Run \`alloco update resume\` to finish it first.`,
+      `Container ${name} is not an alloco node (image title: ${labels[TITLE_LABEL] || "none"}). Choose another --name or remove that container.`,
     );
   }
-  yield* say(`update record: ${stage}`);
-});
-
-const repositoryOf = (ref: string) => {
-  const slash = ref.lastIndexOf("/");
-  const colon = ref.lastIndexOf(":");
-  return colon > slash ? ref.slice(0, colon) : ref;
-};
-
-// The installer does not have registry credentials; private images must be pulled on the host first.
-const localImage = Effect.fn("Installer.localImage")(function* (run: Run, ref: string) {
-  const containers = yield* SelfContainers;
-  const local = yield* containers.inspectImage(ref);
-  if (Option.isSome(local)) return local.value;
-  const quoted = InstallSettings.shellQuote(ref);
-  yield* step(run, `pull ${quoted}`, containers.pullImage(ref)).pipe(
-    Effect.catch((error) =>
-      refuse(
-        `Cannot pull ${ref}: ${error.message}. Pull a private image on the host first (ctr -n alloco images pull --user USER ${quoted}), then run install.sh again.`,
-      ),
-    ),
-  );
-  const pulled = yield* containers.inspectImage(ref);
-  if (Option.isNone(pulled)) return yield* refuse(`image ${ref} is not here after its pull`);
-  return pulled.value;
-});
-
-/**
- * Pins `ref` to `repo@sha256:...` when the engine has a repo digest, otherwise to the local image
- * ID. Keeps explicit digests verbatim and skips pinning in dry runs.
- */
-const pin = Effect.fn("Installer.pin")(function* (run: Run, ref: string) {
-  if (run.dryRun) return ref;
-  const found = yield* localImage(run, ref);
-  if (ref.includes("@sha256:")) return ref;
-  const repo = repositoryOf(ref);
-  return found.repoDigests.find((digest) => digest.startsWith(`${repo}@sha256:`)) ?? found.id;
-});
-
-const imageIdOf = Effect.fn("Installer.imageIdOf")(function* (ref: string) {
-  const containers = yield* SelfContainers;
-  const found = yield* containers.inspectImage(ref);
-  if (Option.isNone(found)) return yield* refuse(`image ${ref} is gone`);
+  if (env["ALLOCO_DATA_DIR"] !== run.layout.dataDir) {
+    return yield* refuse(
+      `Container ${name} is the node of ${env["ALLOCO_DATA_DIR"] ?? "another installation"}, not of ${run.layout.dataDir}. Choose another --name, or pass that node's --root.`,
+    );
+  }
   return found.value;
 });
 
-const checkVersion = Effect.fn("Installer.checkVersion")(function* (run: Run, pinned: string) {
-  if (run.dryRun || run.manifest === undefined || run.image !== run.manifest.images.alloco) return;
-  const labelled = (yield* imageIdOf(pinned)).labels[VERSION_LABEL];
-  if (labelled !== run.manifest.version) {
-    return yield* refuse(
-      `${run.image} is version ${labelled ?? "unlabelled"}, not ${run.manifest.version} as its manifest says`,
-    );
-  }
-});
+/** The name of a node's replacement until the node is gone. */
+const nextName = ({ name }: Run) => `${name}-next`;
 
-/** The name a node's replacement has until the node is removed. */
-const nextOf = (name: string) => `${name}-next`;
-
-const isReplacementOf =
-  (name: string) =>
-  ({ labels }: SelfContainer) =>
-    labels[REPLACES_LABEL] === name;
-
-/** The replacement that an interrupted reconfiguration of `name` left. */
-const unfinishedOf = Effect.fn("Installer.unfinishedOf")(function* (name: string) {
-  const containers = yield* SelfContainers;
-  const found = yield* containers.inspect(nextOf(name));
-  return Option.filter(found, isReplacementOf(name));
-});
-
-/** The node called `name`, or its replacement when a reconfiguration died between the two. */
-export const findNode = Effect.fn("Installer.findNode")(function* (name: string) {
-  const containers = yield* SelfContainers;
-  const found = yield* containers.inspect(name);
-  return Option.isSome(found) ? found : yield* unfinishedOf(name);
-});
-
+/** The node, or the replacement that a `--reconfigure` left when it broke off in between. */
 const existingNode = Effect.fn("Installer.existingNode")(function* (run: Run) {
-  if (run.dryRun) return Option.none<SelfContainer>();
-  const found = yield* findNode(run.name);
-  if (Option.isSome(found)) {
-    const title = found.value.labels[TITLE_LABEL];
-    // Refuse non-alloco containers because --reconfigure removes them and runs their image with SYS_ADMIN on the host network.
-    if (title !== "alloco") {
-      return yield* refuse(
-        `Container ${run.name} is not an alloco node (image title: ${title === undefined || title === "" ? "none" : title}). Choose another --name or remove that container.`,
-      );
-    }
+  const node = yield* nodeAt(run, run.name);
+  if (node !== undefined) return node;
+  const next = yield* nodeAt(run, nextName(run));
+  if (next !== undefined && !run.dryRun) {
+    yield* (yield* SelfContainers).rename(next.id, run.name);
   }
-  return found;
+  return next;
 });
 
 const portHeld = (port: number) =>
@@ -282,48 +182,37 @@ const portHeld = (port: number) =>
     server.listen(port, "127.0.0.1", () => server.close(() => resume(Effect.succeed(false))));
   });
 
-/** Checks that 127.0.0.1:`port` is free unless the currently running node already binds it. */
 const checkPort = Effect.fn("Installer.checkPort")(function* (
   run: Run,
-  node: Option.Option<SelfContainer>,
+  node: SelfContainer | undefined,
 ) {
-  const nodePort = Option.map(
-    Option.filter(node, (found) => found.running),
-    (found) => found.env["ALLOCO_PORT"] ?? String(InstallSettings.DEFAULT_PORT),
-  );
-  const moving =
-    Option.isNone(nodePort) || (run.reconfigure && nodePort.value !== String(run.port));
-  if (moving && (yield* portHeld(run.port))) {
+  const isItsOwn = node?.running === true && node.env["ALLOCO_PORT"] === String(run.port);
+  if (!isItsOwn && (yield* portHeld(run.port))) {
     yield* require(run, `127.0.0.1:${run.port} is already in use: pick another --port`);
   }
 });
 
+/** Refuses gateway ports that a server publishes: the new node would not start. */
 const checkGatewayPorts = Effect.fn("Installer.checkGatewayPorts")(function* (
-  run: Run,
-  launch: UpdateRecord.LaunchSettings,
+  dataDir: string,
+  ports: GatewayPorts.GatewayPorts,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const ports = InstallSettings.launchPorts(launch);
-  if (Result.isFailure(ports)) return yield* refuse(ports.failure);
-  const database = `${run.layout.dataDir}/${Preflight.DATABASE}`;
+  const database = `${dataDir}/${DATABASE}`;
   if (!(yield* fs.exists(database))) return;
-  const claimed = yield* OfflineStore.read(database, GatewayClaims.claimOn(ports.success)).pipe(
+  const claimed = yield* OfflineStore.read(database, GatewayPorts.claimOn(ports)).pipe(
     Effect.catchTags({
       StoreError: ({ message }) =>
         Effect.as(
-          say(
-            `Cannot read which ports the servers publish: ${message}. The node checks them when it starts.`,
-          ),
+          warn(`cannot read which ports the servers publish, the node checks them: ${message}`),
           Option.none(),
         ),
     }),
   );
-  if (Option.isSome(claimed)) return yield* refuse(claimed.value.message);
+  if (Option.isSome(claimed)) {
+    return yield* refuse(`--http-port and --https-port: ${claimed.value.message}`);
+  }
 });
-
-const decodeImageId = Schema.decodeEffect(ImageId);
-const encodePretty = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
-const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
 
 const differences = (current: string, wanted: string) => {
   const before = current.split("\n");
@@ -334,500 +223,174 @@ const differences = (current: string, wanted: string) => {
   ];
 };
 
-/**
- * The gateway and builder images to set. A node `--reconfigure` keeps on another alloco image (an
- * update moved it past the manifest) keeps its release's, which `launch.json` holds.
- */
-const releaseImages = Effect.fn("Installer.releaseImages")(function* (
+/** Says what changes in `launch.json`, which only `--reconfigure` may. */
+const checkLaunch = Effect.fn("Installer.checkLaunch")(function* (
   run: Run,
-  node: Option.Option<SelfContainer>,
-  pinned: string,
-  env: Readonly<Record<string, string>> | undefined,
+  current: string,
+  settings: Launch.Settings | undefined,
+  wanted: Launch.Settings,
 ) {
-  const keepsOther =
-    run.keepsImage ||
-    (run.reconfigure &&
-      Option.isSome(node) &&
-      node.value.imageId !== (yield* imageIdOf(pinned)).id);
-  if (!keepsOther) {
-    return {
-      gateway: run.gatewayImage ?? imageOf(run.manifest?.images.gateway),
-      builder: run.builderImage ?? imageOf(run.manifest?.images.builder),
-    };
-  }
-  if (!run.keepsImage && (run.gatewayImage === undefined || run.builderImage === undefined)) {
-    yield* say(
-      `container ${run.name} runs another release than ${pinned}: keeping its gateway and builder images where no flag names them`,
-    );
-  }
-  // The node still has them when `launch.json` is lost.
-  const kept = env ?? Option.getOrUndefined(node)?.env;
-  return {
-    gateway: run.gatewayImage ?? kept?.["ALLOCO_GATEWAY_IMAGE"],
-    builder: run.builderImage ?? kept?.["ALLOCO_BUILDER_IMAGE"],
-  };
+  if (NodeUtil.isDeepStrictEqual(settings, wanted)) return;
+  const shown = settings === undefined ? current : yield* encodePretty(settings);
+  const desired = yield* encodePretty(wanted);
+  for (const line of differences(shown, desired)) yield* say(line);
+  if (run.reconfigure) return;
+  yield* require(run, `${run.layout.launchFile} holds other settings: run again with --reconfigure to replace them`);
 });
 
-const planLaunch = Effect.fn("Installer.planLaunch")(function* (
-  run: Run,
-  wanted: UpdateRecord.LaunchSettings,
-  found: Option.Option<CurrentLaunch>,
-) {
-  const file = run.layout.launchFile;
-  if (Option.isNone(found)) return { write: true, previous: undefined };
-  const { text, settings: current } = found.value;
-  if (Option.isSome(current) && NodeUtil.isDeepStrictEqual(current.value, wanted)) {
-    yield* say(`${file}: unchanged`);
-    return { write: false, previous: undefined };
-  }
-  if (!run.reconfigure) {
-    const shown = Option.isSome(current) ? yield* encodePretty(current.value) : text;
-    const desired = yield* encodePretty(wanted);
-    for (const line of differences(shown, desired)) yield* say(line);
-    yield* require(run, `${file} holds other settings: run again with --reconfigure to replace them`);
-  }
-  return { write: true, previous: found.value.content };
-});
-
-const writeLaunch = Effect.fn("Installer.writeLaunch")(function* (
-  run: Run,
-  text: string,
-  previous: Uint8Array | undefined,
-) {
-  const host = yield* Host;
-  const dir = run.layout.dataDir;
-  if (previous !== undefined) {
-    yield* step(
-      run,
-      `back up ${run.layout.launchFile} to launch.json.previous`,
-      host.writeFileAt(dir, "launch.json.previous", previous, { mode: PRIVATE_FILE }),
-    );
-  }
-  yield* step(
-    run,
-    `write ${run.layout.launchFile}`,
-    host.writeFileAt(dir, "launch.json", new TextEncoder().encode(`${text}\n`), {
-      mode: PRIVATE_FILE,
-    }),
-  );
-});
-
-/** Before the node starts, so its commands are there when it does not. */
-const placeBinary = Effect.fn("Installer.placeBinary")(function* (
-  run: Run,
-  node: Option.Option<SelfContainer>,
-  pinned: string,
-) {
-  const { binary, binDir } = run.layout;
-  const placed = Effect.gen(function* () {
-    const image = Option.isSome(node)
-      ? yield* decodeImageId(node.value.imageId)
-      : (yield* imageIdOf(pinned)).id;
-    yield* HostBinary.place(binDir, image);
-  });
-  yield* step(run, `write ${binary}`, placed);
-});
-
-/** Preserves an existing directory's mode because `--root` or `--log-dir` may be shared, such as `/srv`. */
-const makeShared = Effect.fn("Installer.makeShared")(function* (
-  run: Run,
-  dir: string,
-  mode: FileMode.FileMode,
-) {
+const makeRoot = Effect.fn("Installer.makeRoot")(function* ({ root, owner }: Run) {
   const fs = yield* FileSystem.FileSystem;
   const host = yield* Host;
-  if (!(yield* fs.exists(dir))) {
-    yield* step(
-      run,
-      `mkdir -p -m ${FileMode.toOctal(mode)} ${InstallSettings.shellQuote(dir)}`,
-      Effect.andThen(
-        fs.makeDirectory(dir, { recursive: true }),
-        host.ensureVolumeDir(dir, { ...run.owner, mode }),
-      ),
-    );
-  }
+  // One that is there keeps its mode, as others may share it, such as /srv.
+  if (yield* fs.exists(root)) return;
+  yield* fs.makeDirectory(root, { recursive: true });
+  yield* host.ensureVolumeDir(root, { ...owner, mode: ROOT_DIRECTORY });
 });
 
-const makeRoot = (run: Run) => makeShared(run, run.root, ROOT_DIRECTORY);
-
-const makeDirectory = (run: Run, dir: string, mode: FileMode.FileMode = PRIVATE_DIRECTORY) =>
-  Effect.flatMap(Host, (host) =>
-    step(
-      run,
-      `install -d -m ${FileMode.toOctal(mode)} -o root -g root ${InstallSettings.shellQuote(dir)}`,
-      host.ensureVolumeDir(dir, { ...run.owner, mode }),
-    ),
-  );
-
-const dataDirOf = (node: Option.Option<SelfContainer>) =>
-  Option.flatMapNullishOr(node, (found) => found.env["ALLOCO_DATA_DIR"]);
-
-const dataDirsOf = Effect.fn("Installer.dataDirsOf")(function* (
-  run: Run,
-  node: Option.Option<SelfContainer>,
+const makeDirectories = Effect.fn("Installer.makeDirectories")(function* (
+  { owner }: Run,
+  directories: ReturnType<typeof InstallSettings.ownDirectories>,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  const current = dataDirOf(node);
-  if (Option.isNone(current) || current.value === run.layout.dataDir) return [run.layout.dataDir];
-  if (!(yield* fs.exists(current.value))) {
-    return yield* refuse(
-      `Cannot lock updates for ${run.name}. Its data directory ${current.value} does not exist. Mount it, or remove that container first.`,
-    );
-  }
-  return [run.layout.dataDir, current.value].toSorted();
-});
-
-/** Acquires `updater.lock` for each directory in sorted order for the install scope; dry runs take no locks. */
-const lockUpdates = Effect.fn("Installer.lockUpdates")(function* (
-  run: Run,
-  dataDirs: ReadonlyArray<string>,
-) {
-  if (run.dryRun) return;
-  for (const dataDir of dataDirs) {
-    if (dataDir === run.layout.dataDir) {
-      yield* makeRoot(run);
-      yield* makeDirectory(run, dataDir);
-    }
-    yield* holdUpdaterLock(dataDir).pipe(
-      Effect.catchTags({
-        LockHeld: () =>
-          refuse(`An update or install is using ${dataDir}/updater.lock. Wait for it to finish.`),
-      }),
-    );
-  }
-});
-
-/** Re-inspects the node container after acquiring locks to catch a concurrent update that moved its data directory. */
-const lockedNode = Effect.fn("Installer.lockedNode")(function* (
-  run: Run,
-  dataDirs: ReadonlyArray<string>,
-) {
-  const node = yield* existingNode(run);
-  const dataDir = dataDirOf(node);
-  if (Option.isSome(dataDir) && !dataDirs.includes(dataDir.value)) {
-    return yield* refuse(
-      `Container ${run.name} moved to ${dataDir.value} during installation. Run the install again.`,
-    );
-  }
-  for (const dir of dataDirs) yield* checkNoUpdate(dir);
-  if (run.reconfigure && Option.isSome(node)) {
-    const containers = yield* SelfContainers;
-    const next = nextOf(run.name);
-    const taken = yield* containers.inspect(next);
-    if (Option.isSome(taken) && !isReplacementOf(run.name)(taken.value)) {
-      return yield* refuse(
-        `${next} is the name a reconfiguration of ${run.name} needs, and another container has it. Rename that one: \`${run.layout.binary} node rename ${next} NAME\`. Nothing changed.`,
-      );
-    }
-  }
-  if (Option.isSome(node) && node.value.name !== run.name) {
-    const containers = yield* SelfContainers;
-    yield* step(
-      run,
-      `rename container ${node.value.name} to ${run.name}`,
-      containers.rename(node.value.id, run.name),
-    );
-  }
-  return node;
-});
-
-const makeDirectories = Effect.fn("Installer.makeDirectories")(function* (run: Run) {
-  yield* makeRoot(run);
-  if (run.logDir !== undefined) yield* makeShared(run, run.logDir, READABLE_DIRECTORY);
-  for (const { path, readable } of InstallSettings.ownDirectories(run.layout)) {
+  const host = yield* Host;
+  for (const { path, readable } of directories) {
     const mode = readable ? READABLE_DIRECTORY : PRIVATE_DIRECTORY;
-    if (run.dryRun || path !== run.layout.dataDir) yield* makeDirectory(run, path, mode);
+    yield* host.ensureVolumeDir(path, { ...owner, mode });
   }
 });
 
-interface Image {
-  readonly ref: string;
-  readonly digest: string | undefined;
-}
-
-const shownRun = (spec: Omit<SelfSpec, "image">, image: string) => [
-  `+ run ${InstallSettings.shellQuote(image)} as container ${spec.name}, restarted ${spec.restartPolicy}`,
-  ...spec.mounts.map(
-    ({ source, target, readOnly }) => `    ${source} at ${target}${readOnly ? ", read-only" : ""}`,
-  ),
-  ...Object.entries(spec.env).map(
-    ([key, value]) => `    ${InstallSettings.shellQuote(`${key}=${value}`)}`,
-  ),
-];
-
-interface Placed {
-  readonly id: ContainerId;
-  readonly restarts: number;
-  readonly logOffset: number;
-}
-
-const logSize = Effect.fn("Installer.logSize")(
-  function* (file: string) {
-    const host = yield* Host;
-    const path = yield* Path.Path;
-    const info = yield* host.statPath(path.dirname(file), path.basename(file));
-    return Option.isSome(info) ? info.value.size : 0;
-  },
-  Effect.orElseSucceed(() => Number.POSITIVE_INFINITY),
-);
-
-/** Puts a container made from `spec` in the place of `old`. One of the two exists at every moment. */
-const swapNode = Effect.fn("Installer.swapNode")(function* (
-  run: Run,
-  spec: SelfSpec,
-  old: SelfContainer,
-) {
-  const containers = yield* SelfContainers;
-  const unfinished = yield* unfinishedOf(run.name);
-  if (Option.isSome(unfinished)) yield* containers.remove(unfinished.value.id);
-  const created = yield* containers.create({
-    ...spec,
-    name: nextOf(run.name),
-    labels: { ...spec.labels, [REPLACES_LABEL]: run.name },
-  });
-  yield* step(run, `remove container ${run.name}`, containers.remove(old.id));
-  yield* containers.rename(created, run.name);
-  return created;
-});
-
-const runNode = Effect.fn("Installer.runNode")(function* (
-  run: Run,
-  launch: UpdateRecord.LaunchSettings,
-  image: Image,
-  id: Effect.Effect<ImageId, InstallRefused | Schema.SchemaError | EngineFailure, SelfContainers>,
-  replaced?: SelfContainer,
-) {
-  const containers = yield* SelfContainers;
-  if (run.dryRun) {
-    const planned = nodeSpec(launch, { id: image.ref, digest: image.digest });
-    for (const line of shownRun(planned, image.ref)) yield* say(line);
-    return undefined;
-  }
-  const spec = nodeSpec(launch, { id: yield* id, digest: image.digest });
-  for (const line of shownRun(spec, image.ref)) yield* say(line);
-  const created =
-    replaced === undefined ? yield* containers.create(spec) : yield* swapNode(run, spec, replaced);
-  yield* containers.start(created);
-  const placed: Placed = { id: created, restarts: 0, logOffset: 0 };
-  return placed;
-});
-
-const digestOf = (ref: string) =>
-  ref.includes("@") ? ref.slice(ref.lastIndexOf("@") + 1) : undefined;
-
+/** Starts the node, made anew unless one that runs with these settings is there. */
 const placeNode = Effect.fn("Installer.placeNode")(function* (
   run: Run,
-  launch: UpdateRecord.LaunchSettings,
-  node: Option.Option<SelfContainer>,
-  pinned: string,
+  launch: Launch.Settings,
+  image: Launch.NodeImage,
+  node: SelfContainer | undefined,
 ) {
   const containers = yield* SelfContainers;
-  if (Option.isNone(node)) {
-    return yield* runNode(
-      run,
-      launch,
-      { ref: pinned, digest: digestOf(pinned) },
-      Effect.map(imageIdOf(pinned), (found) => found.id),
-    );
-  }
-  const found = node.value;
-  if (run.reconfigure) {
-    // Preserve the running node's image because an update may have moved it past --image.
-    const kept = found.env["ALLOCO_IMAGE"] ?? found.image;
-    const keptId = yield* decodeImageId(found.imageId);
-    if (kept !== pinned) yield* say(`container ${run.name}: keeping its image ${kept}`);
-    return yield* runNode(
-      run,
-      launch,
-      { ref: kept, digest: found.env["ALLOCO_IMAGE_DIGEST"] },
-      Effect.succeed(keptId),
-      found,
-    );
-  }
-  const logOffset = yield* logSize(found.logPath);
-  if (!found.running) {
-    if (found.restartPolicy !== "always") {
-      yield* step(
-        run,
-        `restart container ${run.name} after a crash or a reboot`,
-        containers.setRestartPolicy(found.id, "always"),
-      );
-    }
-    yield* step(run, `start container ${run.name}`, containers.start(found.id));
-    return run.dryRun ? undefined : { id: found.id, restarts: 0, logOffset };
-  }
-  yield* say(`container ${run.name}: already running`);
-  const isKept = found.watched && found.restartPolicy === "always";
-  if (!isKept) {
-    yield* step(
-      run,
-      `restart container ${run.name} after a crash or a reboot`,
-      containers.setRestartPolicy(found.id, "always"),
-    );
-  }
-  const placed: Placed | undefined = run.dryRun
-    ? undefined
-    : { id: found.id, restarts: isKept ? found.restartCount : 0, logOffset };
-  const pinnedId = (yield* imageIdOf(pinned)).id;
-  if (found.imageId !== pinnedId) {
-    yield* warn(
-      `container ${run.name} runs another image: change versions with \`alloco update run\``,
-    );
-  }
-  return placed;
-});
-
-const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, placed: Placed) {
-  const containers = yield* SelfContainers;
-  const found = yield* containers.inspect(placed.id);
-  const logs = `see \`${run.layout.binary} node logs ${run.name}\``;
-  if (Option.isNone(found) || found.value.name !== run.name) {
-    return yield* refuse(`container ${run.name} (${placed.id}) is gone: ${logs}`);
-  }
-  if (!found.value.running) return yield* refuse(`container ${run.name} exited: ${logs}`);
-  return found.value;
-});
-
-const bootRefusal = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      message: Schema.Literal("boot.refused"),
-      annotations: Schema.Struct({ reason: Schema.String }),
-    }),
-  ),
-);
-
-const lastRefusal = Effect.fn("Installer.lastRefusal")(function* (
-  node: SelfContainer,
-  placed: Placed,
-) {
-  if (!node.restarting && node.restartCount <= placed.restarts) return "";
-  const file = node.logPath;
-  const host = yield* Host;
-  const path = yield* Path.Path;
-  const size = yield* logSize(file);
-  const offset = Math.max(placed.logOffset, size - 64 * 1024);
-  if (offset >= size) return "";
-  const tail = host.streamFile(path.dirname(file), path.basename(file), {
-    size,
-    grown: "cut",
-    range: { offset, length: size - offset },
-  });
-  const text = yield* Stream.mkString(Stream.decodeText(tail)).pipe(Effect.orElseSucceed(() => ""));
-  for (const line of text.split("\n").reverse()) {
-    const refusal = bootRefusal(line);
-    if (Option.isSome(refusal)) return `. Last boot refusal: ${refusal.value.annotations.reason}`;
-  }
-  return "";
-});
-
-const bootstrapCodeOf = Effect.fn("Installer.bootstrapCodeOf")(function* (run: Run) {
-  const host = yield* Host;
-  const found = yield* host
-    .readFile(run.layout.dataDir, "bootstrap.code", { maxBytes: MAX_BOOTSTRAP_BYTES })
-    .pipe(Effect.orElseSucceed(() => Option.none()));
-  return Option.filter(
-    Option.map(found, ({ content }) => new TextDecoder().decode(content).trim()),
-    (code) => code !== "",
-  );
-});
-
-const unready = Effect.fn("Installer.unready")(function* (
-  run: Run,
-  node: SelfContainer,
-  left: number,
-) {
-  if (node.restarting) return "the container is restarting";
-  const answer = yield* probeReady(`http://127.0.0.1:${run.port}`, Duration.millis(left));
-  if (Option.isNone(answer)) return "it did not answer";
-  if (answer.value.readyId !== undefined && answer.value.readyId !== Crypto.sha256Hex(node.id)) {
-    return `another node answered on port ${run.port}`;
-  }
-  if (!answer.value.ready) return lacking(answer.value);
-  return undefined;
-});
-
-const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed: Placed) {
-  const deadline = (yield* monotonicMillis) + Duration.toMillis(HEALTH_DEADLINE);
-  const settle = DEFAULT_SETTLE_SECONDS * 1000;
-  let seen = "it never answered";
-  let since: { at: number; restarts: number } | undefined;
-  yield* say("waiting for the node to answer ready");
-  // oxlint-disable-next-line alloco/no-span-around-loop -- ends at its deadline, a few minutes at most.
-  for (;;) {
-    const node = yield* checkPlaced(run, placed);
-    if (node.restarting || since?.restarts !== node.restartCount) since = undefined;
-    const now = yield* monotonicMillis;
-    if (now >= deadline && since === undefined) {
-      seen += yield* lastRefusal(node, placed);
-      break;
-    }
-    const end = since === undefined ? deadline : Math.max(deadline, since.at + settle);
-    const problem = yield* unready(run, node, Math.max(end - now, 1000));
-    if (problem !== undefined) {
-      seen = problem;
-      since = undefined;
+  if (node === undefined || run.reconfigure) {
+    const timing = { pollEvery: run.pollEvery, stopTimeoutSeconds: 30 };
+    const spec = Launch.nodeSpec(launch, image);
+    let id;
+    if (node === undefined) {
+      yield* say(`+ create and start container ${run.name}`);
+      id = yield* containers.create(spec);
     } else {
-      const after = yield* checkPlaced(run, placed);
-      const at = yield* monotonicMillis;
-      seen = `it did not stay ready for ${DEFAULT_SETTLE_SECONDS}s without restarting`;
-      if (after.restarting || after.restartCount !== node.restartCount) since = undefined;
-      else if (since === undefined) since = { at, restarts: node.restartCount };
-      else if (at - since.at >= settle) return;
+      // Without the node, nothing would say which release was installed.
+      yield* say(`+ replace container ${run.name}`);
+      const left = yield* nodeAt(run, nextName(run));
+      if (left !== undefined) yield* removeContainer(left.id, timing);
+      id = yield* containers.create({ ...spec, name: nextName(run) });
+      yield* removeContainer(node.id, timing);
+      yield* containers.rename(id, run.name);
     }
-    yield* Effect.sleep(run.pollEvery ?? DEFAULT_POLL);
+    yield* containers.start(id);
+    return { id, isNew: true };
   }
-  return yield* refuse(
-    `The node is not ready after ${Duration.format(HEALTH_DEADLINE)} (${seen}). Check \`${run.layout.binary} node logs ${run.name}\`.`,
-  );
+  if (!node.watched || node.restartPolicy !== "always") {
+    yield* say(`+ restart container ${run.name} after a crash or a reboot`);
+    yield* containers.setRestartPolicy(node.id, "always");
+  }
+  if (node.running) yield* say(`container ${run.name}: already running`);
+  else {
+    yield* say(`+ start container ${run.name}`);
+    yield* containers.start(node.id);
+  }
+  return { id: node.id, isNew: false };
 });
 
 export const install = Effect.fn("Installer.install")(function* (options: InstallOptions) {
-  const installed = yield* currentLaunch({ layout: InstallSettings.layoutOf(options.root) });
-  const kept = InstallSettings.keptPlaces(
-    Option.getOrUndefined(Option.flatMap(installed, ({ settings }) => settings))?.env,
-  );
+  const fs = yield* FileSystem.FileSystem;
+  const layout = InstallSettings.layoutOf(options.root);
+  const { dataDir, launchFile } = layout;
+  const current = yield* Launch.readText(dataDir);
+  const decoded = yield* Effect.option(Effect.flatMap(Effect.fromOption(current), Launch.decode));
+  const settings = Option.getOrUndefined(decoded);
+  const saved = settings?.env;
   const run: Run = {
     ...options,
-    port: options.port ?? kept.port,
-    layout: InstallSettings.layoutOf(options.root, options.logDir ?? kept.logDir),
+    layout: InstallSettings.keptLogs(layout, saved),
+    port: options.port ?? Number(saved?.["ALLOCO_PORT"] ?? InstallSettings.DEFAULT_PORT),
+    pollEvery: options.pollEvery ?? Duration.seconds(2),
   };
-  if (run.dryRun) yield* say("dry run: every step is only shown");
   const storageDir = yield* checkHost(run);
-  const found = yield* existingNode(run);
-  const dataDirs = yield* dataDirsOf(run, found);
-  yield* lockUpdates(run, dataDirs);
-  const node = yield* lockedNode(run, dataDirs);
+  if (!run.dryRun) {
+    yield* makeRoot(run);
+    yield* makeDirectories(run, [{ path: dataDir, readable: false }]);
+    yield* holdUpdaterLock(dataDir);
+  }
+  yield* refuseUnfinished(dataDir);
+  const node = yield* existingNode(run);
   yield* checkPort(run, node);
 
-  yield* say("resolving images");
-  const pinned = yield* pin(run, run.image);
-  const current = yield* currentLaunch(run);
-  const currentEnv = Option.getOrUndefined(
-    Option.flatMap(current, ({ settings }) => settings),
-  )?.env;
-  const release = yield* releaseImages(run, node, pinned, currentEnv);
-  const builderImage = release.builder === undefined ? undefined : yield* pin(run, release.builder);
-  const gatewayImage = release.gateway === undefined ? undefined : yield* pin(run, release.gateway);
-  yield* checkVersion(run, pinned);
-
+  // A node that is there keeps its release: only an update changes it.
+  const kept = node === undefined ? undefined : (saved ?? node.env);
+  const gateway =
+    run.gatewayImage ?? (kept?.["ALLOCO_GATEWAY_IMAGE"] || run.manifest?.images.gateway);
+  const builder =
+    run.builderImage ?? (kept?.["ALLOCO_BUILDER_IMAGE"] || run.manifest?.images.builder);
+  const pinned = (ref: string | null | undefined) =>
+    ref === null || ref === undefined || run.dryRun ? Effect.succeed(ref ?? undefined) : pin(ref);
+  const gatewayImage = yield* pinned(gateway);
+  const builderImage = yield* pinned(builder);
   const launch = InstallSettings.launchSettingsOf(
     { ...run, builderImage, gatewayImage, storageDir },
-    currentEnv,
+    saved,
   );
   if (InstallSettings.holdsControl(launch)) return yield* refuse("control character in a setting");
-  yield* checkGatewayPorts(run, launch);
-  const text = yield* encodeLaunch(launch);
-  const plan = yield* planLaunch(run, launch, current);
+  const ports = InstallSettings.launchPorts(launch);
+  if (Result.isFailure(ports)) return yield* refuse(ports.failure);
+  yield* checkGatewayPorts(dataDir, ports.success);
+  if (Option.isSome(current)) yield* checkLaunch(run, current.value, settings, launch);
+  const text = yield* Launch.encode(launch);
+  if (run.dryRun) {
+    yield* say(`dry run: ${run.image} would run as container ${run.name}`);
+    return text;
+  }
 
-  yield* makeDirectories(run);
-  if (plan.write) yield* writeLaunch(run, text, plan.previous);
-  yield* placeBinary(run, node, pinned);
-  const placed = yield* placeNode(run, launch, node, pinned);
-  if (placed === undefined) return text;
-  yield* awaitReady(run, placed);
-  const bootstrapCode = yield* bootstrapCodeOf(run);
-  for (const line of InstallSettings.closingWords(run, Option.getOrUndefined(bootstrapCode))) {
+  const ref = node === undefined ? yield* pin(run.image) : node.image;
+  const image =
+    node === undefined
+      ? yield* imageOf(ref)
+      : { id: yield* decodeImageId(node.imageId), labels: node.labels };
+  const version = image.labels[VERSION_LABEL];
+  if (node === undefined && run.manifest !== undefined && version !== run.manifest.version) {
+    return yield* refuse(
+      `${run.image} is version ${version ?? "unlabelled"}, not ${run.manifest.version} as its manifest says`,
+    );
+  }
+  if (node !== undefined) {
+    yield* say(`container ${run.name} keeps its release: only \`alloco update node\` changes it`);
+  }
+  yield* makeDirectories(run, InstallSettings.ownDirectories(run.layout));
+  yield* say(`+ write ${launchFile}`);
+  yield* Launch.write(dataDir, launch);
+  // Before the node starts, so its commands are there when it does not.
+  yield* HostBinary.place(layout.binDir, image.id);
+  const digest =
+    node === undefined ? /@(sha256:.+)$/u.exec(ref)?.[1] : node.env["ALLOCO_IMAGE_DIGEST"];
+  const placed = yield* placeNode(run, launch, { id: image.id, digest }, node);
+
+  yield* say("waiting for the node to answer ready");
+  const problem = yield* awaitReady(
+    {
+      base: Launch.baseUrlOf(launch),
+      name: run.name,
+      pollEvery: run.pollEvery,
+      deadlineSeconds: DEADLINE_SECONDS,
+      settleSeconds: DEFAULT_SETTLE_SECONDS,
+      mayRestart: !placed.isNew,
+    },
+    ({ readyId }) =>
+      readyId === undefined || readyId === Crypto.sha256Hex(placed.id)
+        ? undefined
+        : `another node answered on port ${run.port}`,
+  );
+  if (problem !== undefined) {
+    return yield* refuse(
+      `The node is not ready: ${problem}. Read its log: \`${layout.binary} node logs ${run.name}\``,
+    );
+  }
+  const code = yield* Effect.option(fs.readFileString(`${dataDir}/bootstrap.code`));
+  for (const line of InstallSettings.closingWords(run, Option.getOrUndefined(code)?.trim())) {
     yield* say(line);
   }
   return text;

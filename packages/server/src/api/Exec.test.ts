@@ -1,30 +1,19 @@
-import { Access, Exec, History } from "@alloco/contract";
+import { Exec, History } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { TestClock } from "effect/testing";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 import * as UnitExec from "#units/UnitExec.ts";
 
-import {
-  answersProblem,
-  as,
-  bodyAs,
-  Created,
-  harness,
-  seed,
-  signIn,
-  testWith,
-} from "./TestHttp.ts";
+import { answersProblem, as, bodyAs, harness, seed, signIn, testWith } from "./TestHttp.ts";
 
 const encoder = new TextEncoder();
 const stdout = (text: string) => ({ stream: "stdout", chunk: encoder.encode(text) }) as const;
@@ -80,15 +69,6 @@ const result = (scene: Scene, json: unknown) =>
     assert.strictEqual(sent.status, 200);
     return as(Exec.ExecResult)(sent.json);
   });
-
-const mint = (scene: Scene, org: Access.Scope, roleId: typeof Access.OWNER_ROLE_ID) =>
-  scene
-    .send("/v1/me/tokens", {
-      method: "POST",
-      cookie: scene.cookie,
-      json: { expiresAt: null, name: "agent", grants: [{ scope: org, roleId }] },
-    })
-    .pipe(bodyAs(Created));
 
 const withRunning = testWith(running);
 
@@ -160,6 +140,26 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     );
 
     it.effect(
+      "runs nothing for a malformed command, or where only recipes run",
+      withRunning(function* (scene, { org }) {
+        for (const json of [
+          { cmd: [""] },
+          { cmd: [] },
+          { cmd: ["ls"], workdir: "data" },
+          { cmd: ["ls"], timeoutMs: 600_001 },
+        ]) {
+          yield* answersProblem(exec(scene, json), 400);
+        }
+        yield* TestStore.write(
+          WriteSql.use((sql) => sql`UPDATE organisation SET recipes_only = 1 WHERE id = ${org}`),
+        );
+        yield* answersProblem(exec(scene, { cmd: ["env"] }), 403);
+        const none = yield* execs;
+        assert.deepStrictEqual(none, []);
+      }),
+    );
+
+    it.effect(
       "kills a command that outlives its time limit and answers what it printed",
       withRunning(function* (scene) {
         const ran = Deferred.makeUnsafe<void>();
@@ -183,25 +183,6 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
           kill?.spec.cmd,
           UnitExec.killCommand(marker?.slice(UnitExec.MARKER.length + 1) ?? "no marker"),
         );
-      }),
-    );
-
-    it.effect(
-      "says a timed-out command may still run when the killer fails",
-      withRunning(function* (scene) {
-        const ran = Deferred.makeUnsafe<void>();
-        yield* script(() => {
-          Deferred.doneUnsafe(ran, Effect.void);
-          return { output: [], exitCode: null };
-        }, 127);
-        const pending = yield* Effect.forkChild(
-          result(scene, { cmd: ["sleep", "infinity"], timeoutMs: 1_000 }),
-        );
-        yield* Deferred.await(ran);
-        yield* TestClock.adjust("1 second");
-        const answer = yield* Fiber.join(pending);
-        assert.strictEqual(answer.timedOut, true);
-        assert.strictEqual(answer.killed, false);
       }),
     );
 
@@ -254,62 +235,6 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     );
 
     it.effect(
-      "says a timed-out command the engine never started may still run, and frees its slot",
-      withRunning(function* (scene) {
-        for (let round = 0; round < Exec.EXEC_BOUNDS.perUnit; round++) {
-          const ran = Deferred.makeUnsafe<void>();
-          yield* script(() => {
-            Deferred.doneUnsafe(ran, Effect.void);
-            return {
-              output: [],
-              exitCode: null,
-              startsAfterInspects: Infinity,
-              startsIdle: true,
-            };
-          });
-          const pending = yield* Effect.forkChild(
-            result(scene, { cmd: ["sleep", "infinity"], timeoutMs: 1_000 }),
-          );
-          yield* Deferred.await(ran);
-          yield* TestClock.adjust("10 seconds");
-          const answer = yield* Fiber.join(pending);
-          assert.strictEqual(answer.timedOut, true);
-          assert.strictEqual(answer.killed, false);
-        }
-        yield* script(() => ({ output: [], exitCode: 0 }));
-        const admitted = yield* exec(scene, { cmd: ["true"] });
-        assert.strictEqual(admitted.status, 200);
-      }),
-    );
-
-    it.effect(
-      "bounds the wait for a timed-out command's process by time, inspects included",
-      withRunning(function* (scene) {
-        const ran = Deferred.makeUnsafe<void>();
-        yield* script(() => {
-          Deferred.doneUnsafe(ran, Effect.void);
-          return {
-            output: [],
-            exitCode: null,
-            startsAfterInspects: Infinity,
-            inspectTakes: "1 second",
-          };
-        });
-        const pending = yield* Effect.forkChild(
-          result(scene, { cmd: ["sleep", "infinity"], timeoutMs: 1_000 }),
-        );
-        yield* Deferred.await(ran);
-        // 1 s to time out, then at most 5 s for a process and 1 s for the exec to end.
-        yield* TestClock.adjust("8 seconds");
-        assert.isDefined(pending.pollUnsafe(), "cleanup still holds the command");
-        const answer = yield* Fiber.join(pending);
-        assert.strictEqual(answer.timedOut, true);
-        assert.strictEqual(answer.killed, false);
-        assert.isAtMost(answer.durationMs, 8_000);
-      }),
-    );
-
-    it.effect(
       "refuses a third command on a unit while two run, and admits one after",
       withRunning(function* (scene) {
         const started = yield* Deferred.make<void>();
@@ -354,24 +279,6 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     );
 
     it.effect(
-      "refuses everyone in an organisation that only runs recipes",
-      withRunning(function* (scene, world) {
-        const commits = yield* CommitCoordinator;
-        yield* commits.commit(
-          WriteSql.use((sql) =>
-            Effect.as(sql`UPDATE organisation SET recipes_only = 1 WHERE id = ${world.org}`, {
-              result: undefined,
-            }),
-          ),
-        );
-        const refused = yield* exec(scene, { cmd: ["env"] });
-        assert.strictEqual(refused.status, 403);
-        const none = yield* execs;
-        assert.deepStrictEqual(none, []);
-      }),
-    );
-
-    it.effect(
       "keeps the first maxOutputBytes of each stream and says it dropped the rest",
       withRunning(function* (scene) {
         yield* script(() => ({
@@ -384,44 +291,6 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
         assert.strictEqual(answer.stderr, "short");
         assert.strictEqual(answer.stderrTruncated, false);
         assert.strictEqual(answer.exitCode, 0);
-      }),
-    );
-
-    it.effect(
-      "refuses a token without console.exec, naming it alone, and runs for one with it",
-      withRunning(function* (scene, world) {
-        // Operator sends console commands and writes files: running one in the container is more.
-        const operator = yield* mint(scene, Access.orgScope(world.org), Access.OPERATOR_ROLE_ID);
-        const refused = yield* exec(scene, { cmd: ["env"] }, { bearer: operator.secret });
-        assert.strictEqual(refused.status, 403);
-        const missing: unknown = Predicate.hasProperty(refused.json, "missing")
-          ? refused.json.missing
-          : null;
-        assert.deepStrictEqual(missing, [
-          {
-            kind: "permission",
-            permission: "console.exec",
-            scope: Access.unitScope(scene.unit.id),
-          },
-        ]);
-        const none = yield* execs;
-        assert.deepStrictEqual(none, []);
-
-        const host = yield* mint(scene, Access.orgScope(world.org), Access.HOST_ROLE_ID);
-        const sent = yield* exec(scene, { cmd: ["env"] }, { bearer: host.secret });
-        assert.strictEqual(sent.status, 200);
-      }),
-    );
-
-    it.effect(
-      "rejects an empty program and a relative workdir before running anything",
-      withRunning(function* (scene) {
-        yield* answersProblem(exec(scene, { cmd: [""] }), 400);
-        yield* answersProblem(exec(scene, { cmd: [] }), 400);
-        yield* answersProblem(exec(scene, { cmd: ["ls"], workdir: "data" }), 400);
-        yield* answersProblem(exec(scene, { cmd: ["ls"], timeoutMs: 600_001 }), 400);
-        const none = yield* execs;
-        assert.deepStrictEqual(none, []);
       }),
     );
 

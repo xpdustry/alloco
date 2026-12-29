@@ -22,14 +22,10 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 
-import * as Offline from "#recipes/cli/Offline.ts";
-import * as RecipeCommand from "#recipes/cli/RecipeCommand.ts";
 import { installCommand } from "#system/cli/InstallCommand.ts";
 import { nodeCommand } from "#system/cli/NodeCommand.ts";
 import { recoverCommand } from "#system/cli/RecoverCommand.ts";
-import { selfUpdateCommand } from "#system/cli/SelfUpdateCommand.ts";
 import { live, type Platform, updateCommand } from "#system/cli/UpdateCommand.ts";
-import * as UpdateNotice from "#system/cli/UpdateNotice.ts";
 import * as HostBinary from "#system/HostBinary.ts";
 
 const SESSION_FLAG = "unsafe-person-session";
@@ -49,14 +45,16 @@ const MINT_A_TOKEN = [
  * agent token unless told otherwise.
  */
 const refusal = Effect.fn("Cli.refusal")(function* (
-  credential: Option.Option<Credentials.Credential>,
+  connection: Credentials.Connection,
   personSession: boolean,
 ) {
+  const { credential } = connection;
   if (Option.isNone(credential)) {
-    const elsewhere = yield* Credentials.loginElsewhere;
     return Option.some([
       "error: alloco mcp needs an agent token, and none is configured.",
-      ...Option.toArray(Option.map(elsewhere, (note) => `Note: ${note}`)),
+      ...Option.toArray(
+        Option.map(Credentials.elsewhereNote(connection), (note) => `Note: ${note}`),
+      ),
       ...MINT_A_TOKEN,
     ]);
   }
@@ -126,16 +124,16 @@ const mcp = Command.make(
     Credentials.resolve.pipe(
       Effect.tap((connection) =>
         Effect.flatMap(
-          refusal(connection.credential, personSession),
+          refusal(connection, personSession),
           Option.match({ onNone: () => Effect.void, onSome: refuse }),
         ),
       ),
       Effect.flatMap((connection) =>
-        Effect.flatMap(Client.make(connection), (api) =>
+        Effect.flatMap(Client.makeRaw(connection), (http) =>
           served(
             McpServer.stdio(
-              api,
-              connection.server.origin,
+              http,
+              Effect.succeed(connection.server.origin),
               Option.exists(connection.credential, ({ kind }) => kind === "session")
                 ? "person"
                 : "token",
@@ -167,25 +165,15 @@ const serve = Command.make("serve", {}, () =>
   ),
 );
 
-const recipeTest = RecipeCommand.testCommand((args) =>
-  Effect.flatMap(Offline.test(args), (code) =>
-    code === Exit.EXIT.ok ? Effect.void : Exit.CliExit.make({ code }),
-  ),
-);
-
 const commandOn = (platform: Platform) =>
-  Commands.root(
-    [
-      mcp,
-      serve,
-      installCommand(),
-      updateCommand(Settings.Json, platform),
-      recoverCommand(Settings.Json),
-      nodeCommand(platform),
-      selfUpdateCommand(Settings.Json),
-    ],
-    [recipeTest],
-  );
+  Commands.root([
+    mcp,
+    serve,
+    installCommand(),
+    updateCommand(Settings.Json, platform),
+    recoverCommand(Settings.Json),
+    nodeCommand(Settings.Json, platform),
+  ]);
 
 export const command = commandOn(live);
 
@@ -194,10 +182,9 @@ export const run = (argv: ReadonlyArray<string>, platform: Platform = live) =>
 
 export const main = (argv: ReadonlyArray<string>) =>
   run(argv).pipe(
-    Effect.tap(() => UpdateNotice.after(argv)),
     Effect.provideService(Logger.LogToStderr, true),
     // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the settings depend on which binary runs.
     Effect.provide(ConfigProvider.layerAdd(HostBinary.settingsFor(process.execPath))),
     Effect.provide([BunServices.layer, PublicClient.layer]),
-    BunRuntime.runMain({ teardown: Exit.teardown }),
+    BunRuntime.runMain(),
   );

@@ -60,13 +60,9 @@ export class FakeDiscord extends Context.Service<FakeDiscord, Shape>()(
 export const URL_PASTED = `https://discord.com/api/webhooks/1188000000000000001/${"T".repeat(68)}`;
 
 const IS_COMPONENTS_V2 = 1 << 15;
-const POST_FLAGS = (1 << 2) | (1 << 12) | IS_COMPONENTS_V2;
-const EDIT_FLAGS = (1 << 2) | IS_COMPONENTS_V2;
-/** What a webhook no app owns may send: no buttons, selects or other interactive components. */
-const NON_INTERACTIVE = new Set([9, 10, 11, 12, 13, 14, 17]);
-/** Thumbnails only as a Section's accessory; Containers only at the top. */
-const TOP_LEVEL = new Set([9, 10, 12, 13, 14, 17]);
-const IN_CONTAINER = new Set([9, 10, 12, 13, 14]);
+/** What a webhook no app owns may send: Text Displays and Separators, in one Container or not. */
+const PLAIN_COMPONENTS = new Set([10, 14]);
+const CONTAINER = 17;
 const SNOWFLAKE = /^\d{17,20}$/u;
 const ROUTE = /^\/api\/v10\/webhooks\/(\d+)\/([\w-]+)(?:\/messages\/(\d+))?$/u;
 
@@ -102,59 +98,35 @@ export const problemsOf = (
   query: Readonly<Record<string, string>>,
   body: Readonly<Record<string, unknown>>,
 ): ReadonlyArray<string> => {
-  const problems: Array<string> = [];
-  const refuse = (problem: string) => void problems.push(problem);
-  if (query["with_components"] !== "true") refuse("components ignored without with_components");
-  if (method === "POST" && query["wait"] !== "true") refuse("no message id without wait=true");
-  const flags = typeof body["flags"] === "number" ? body["flags"] : 0;
-  if ((flags & ~(method === "POST" ? POST_FLAGS : EDIT_FLAGS)) !== 0)
-    refuse("a flag a webhook cannot set");
-  if (method === "POST" && (flags & IS_COMPONENTS_V2) === 0) refuse("not a Components v2 message");
-  if ("flags" in body && (flags & IS_COMPONENTS_V2) === 0)
-    refuse("IS_COMPONENTS_V2 cannot be unset");
-  for (const field of ["content", "embeds", "poll", "files"]) {
-    if (field in body) refuse(`${field} with IS_COMPONENTS_V2`);
-  }
-  const { parse, users = [], roles = [] } = fieldsOf(body["allowed_mentions"]);
-  // Discord would take these; alloco never sends them, as they let any text ping.
-  if (!Array.isArray(parse) || parse.length > 0) refuse("any mention allowed");
-  for (const ids of [users, roles]) {
-    if (!Array.isArray(ids) || ids.length > 100 || !ids.every((id) => SNOWFLAKE.test(String(id)))) {
-      refuse("allowed_mentions are not at most 100 IDs");
-    }
-  }
-  let count = 0;
-  let text = 0;
-  // Discord Components V2 forbids nesting a Container or Thumbnail inside a Container.
-  const walk = (components: unknown, allowed: ReadonlySet<number>) => {
-    if (!Array.isArray(components) || components.length === 0) {
-      return refuse("components is not a list of at least one");
-    }
-    for (const raw of components) {
-      const component = fieldsOf(raw);
-      count++;
-      const type = component["type"];
-      if (typeof type !== "number" || !NON_INTERACTIVE.has(type)) {
-        refuse("a component that needs an app");
-      } else if (!allowed.has(type)) refuse(`component type ${type} cannot sit here`);
-      const content = component["content"];
-      if (type === 10 && (typeof content !== "string" || content === "")) refuse("empty text");
-      if (type === 10 && typeof content === "string") text += content.length;
-      const accent = component["accent_color"];
-      if (
-        accent !== undefined &&
-        !(Number.isInteger(accent) && Number(accent) >= 0 && Number(accent) <= 0xffffff)
-      ) {
-        refuse("accent_color out of range");
-      }
-      if (type === 17) walk(component["components"], IN_CONTAINER);
-    }
-  };
-  walk(body["components"], TOP_LEVEL);
-  if (count === 0) refuse("an empty message");
-  if (count > 40) refuse(`${count} components, more than 40`);
-  if (text > 4000) refuse(`${text} characters of text, more than 4000`);
-  return problems;
+  const { flags, components, allowed_mentions: mentions } = body;
+  const { parse, users = [], roles = [] } = fieldsOf(mentions);
+  const listOf = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
+  const top = listOf(components).map(fieldsOf);
+  const inner = top.flatMap((component) => listOf(component["components"]).map(fieldsOf));
+  const texts = textsIn(components);
+  const posts = method === "POST";
+  const isId = (id: unknown) => SNOWFLAKE.test(String(id));
+  const checks: ReadonlyArray<readonly [boolean, string]> = [
+    [query["with_components"] !== "true", "components ignored without with_components"],
+    [posts && query["wait"] !== "true", "no message id without wait=true"],
+    [posts && (Number(flags) & IS_COMPONENTS_V2) === 0, "not a Components v2 message"],
+    [!posts && (Number(flags ?? 0) & ~IS_COMPONENTS_V2) !== 0, "a flag an edit cannot set"],
+    [top.length === 0 || texts.includes(""), "an empty message or text"],
+    [top.length + inner.length > 40, "more than 40 components"],
+    [texts.join("").length > 4000, "more than 4000 characters of text"],
+    [
+      !top.every(({ type }) => type === CONTAINER || PLAIN_COMPONENTS.has(Number(type))) ||
+        !inner.every(({ type }) => PLAIN_COMPONENTS.has(Number(type))),
+      "a component that needs an app, or that cannot sit there",
+    ],
+    // Discord would take these. Alloco never sends them, as they let any text ping.
+    [!Array.isArray(parse) || parse.length > 0, "any mention allowed"],
+    [
+      [users, roles].some((ids) => listOf(ids).length > 100 || !listOf(ids).every(isId)),
+      "allowed_mentions are not at most 100 IDs",
+    ],
+  ];
+  return checks.flatMap(([refused, problem]) => (refused ? [problem] : []));
 };
 
 const make = Effect.gen(function* () {

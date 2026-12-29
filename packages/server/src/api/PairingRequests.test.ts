@@ -5,7 +5,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import * as TestStore from "#store/TestStore.ts";
-import { DEFAULTS } from "#system/LoginThrottle.ts";
+import { ATTEMPTS } from "#system/LoginThrottle.ts";
 
 import {
   answers,
@@ -129,7 +129,7 @@ layer(TestStore.platform, { buildPerTest: true })("pairing routes", (it) => {
     "throttles wrong codes without locking sign-in",
     withAdmin(function* ({ send, cookie }) {
       const { code } = yield* start(send);
-      for (let at = 0; at < DEFAULTS.pair.attempts; at++) {
+      for (let at = 0; at < ATTEMPTS.pair; at++) {
         yield* answersProblem(decide(send, "preview", { code: "ZZZZ-ZZZZ" }, { cookie }), 404);
       }
       const throttled = yield* decide(send, "preview", { code }, { cookie });

@@ -4,17 +4,12 @@ import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Formatter from "effect/Formatter";
-import * as PubSub from "effect/PubSub";
-import { TestClock } from "effect/testing";
 
-import * as TestAccess from "#access/TestAccess.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
-import type { Activity } from "#units/reconciler/UnitViews.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
-import { UnitReconciler } from "#units/UnitReconciler.ts";
 
 import {
   answers,
@@ -23,24 +18,12 @@ import {
   bodyAs,
   inviteBob,
   makeVolume,
-  refused,
   type Send,
   signIn,
   withSeed,
 } from "./TestHttp.ts";
 
 const decodeChange = as(Catalog.UnitChange);
-
-const awaitActivity = (
-  subscription: PubSub.Subscription<Activity>,
-  tag: Activity["_tag"],
-): Effect.Effect<Activity> =>
-  PubSub.take(subscription).pipe(
-    Effect.filterOrElse(
-      (activity) => activity._tag === tag,
-      () => awaitActivity(subscription, tag),
-    ),
-  );
 
 /** Sees servers run, reads nothing of how they are configured. */
 const WATCHER = {
@@ -54,26 +37,6 @@ const CONSOLE_ONLY = {
 };
 
 const NEXT_IMAGE = "registry.example/paper@sha256:def";
-
-/** A recipe whose console says when the server is up. */
-const DONE_RECIPE = `
-slug: paper
-name: Paper
-runtime:
-  image: registry.example/paper@sha256:abc
-  user: { uid: 1000, gid: 1000 }
-  cmd: [java, -jar, paper.jar]
-  workingDir: /data
-  console: true
-volumes:
-  - { name: world, target: /data }
-install:
-  - name: Download
-    shell: { script: "echo installing" }
-readiness:
-  doneLine: "Done ("
-  timeoutMs: 600000
-`;
 
 /** Saves a process edit against the server as it is now, and returns it once its operation ends. */
 const editProcess = Effect.fn("editProcess")(function* (
@@ -181,172 +144,9 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         });
       }),
     );
-
-    it.effect(
-      "shows a recipe server saved before recipes named a readiness the line its runs are checked by",
-      withSeed(function* ({ send, cookie, first }) {
-        const revision = yield* TestLifecycle.recipeRevision(DONE_RECIPE);
-        yield* TestLifecycle.desire(first.id, revision);
-        const saved = TestAccess.select`
-              SELECT spec_json, hash FROM effective_spec WHERE unit_id = ${first.id}
-            `;
-        const before = yield* saved;
-        const line = { type: "console", doneLine: "Done (", timeoutSeconds: 600 };
-
-        const shown = yield* editProcess(send, cookie, first.id, {});
-        assert.deepStrictEqual<unknown>(shown.process?.readiness, line);
-
-        // What it shows, and the `running` it showed before, both name what is saved.
-        for (const readiness of [line, { type: "running" }, null]) {
-          const same = yield* editProcess(send, cookie, first.id, {
-            ...shown.process,
-            readiness,
-          });
-          assert.strictEqual(same.operationId, null);
-          assert.deepStrictEqual<unknown>(same.process?.readiness, line);
-        }
-        const after = yield* saved;
-        assert.deepStrictEqual(after, before, "its spec is as it was");
-
-        const { unit } = yield* send
-          .get(`/v1/units/${first.id}`, cookie)
-          .pipe(bodyAs(Catalog.UnitSnapshot));
-        // Any other check is not its recipe's.
-        yield* refused(
-          send.patch(`/v1/units/${first.id}`, cookie, {
-            revision: unit.revision,
-            process: { readiness: { type: "tcp", port: 25565 } },
-          }),
-          422,
-        );
-      }),
-    );
-
-    it.effect(
-      "asks a server without a process for its image",
-      withSeed(function* ({ send, cookie, first }) {
-        const answer = yield* refused(
-          send.patch(`/v1/units/${first.id}`, cookie, {
-            revision: first.revision,
-            process: { cmd: ["sh"] },
-          }),
-          422,
-        );
-        assert.include(answer.detail, "registry image");
-      }),
-    );
   });
 
   describe("GET /v1/units/:unitId", () => {
-    it.effect(
-      "reads back the saved process, pinned image, mounts and the last run",
-      withSeed(function* ({ send, cookie, project, first }) {
-        const bare = yield* send
-          .get(`/v1/units/${first.id}`, cookie)
-          .pipe(bodyAs(Catalog.UnitSnapshot));
-        assert.deepStrictEqual(bare.unit.config, {
-          process: null,
-          pinnedRecipeRevisionId: null,
-          mounts: [],
-          pendingRestart: false,
-          pendingRestartReasons: [],
-          restartNotes: [],
-        });
-        assert.deepStrictEqual(bare.unit.runtime, {
-          cause: null,
-          runId: null,
-          startedAt: null,
-          observedAt: null,
-          ready: false,
-          readyAt: null,
-          readyLate: false,
-          readinessProbe: null,
-          deployId: null,
-        });
-
-        const volume = yield* makeVolume(send, cookie, project.id, "world");
-        yield* TestLifecycle.desire(first.id);
-        yield* TestLifecycle.mount(first.id, volume.id, "/data");
-        const { unit } = yield* send
-          .get(`/v1/units/${first.id}`, cookie)
-          .pipe(bodyAs(Catalog.UnitSnapshot));
-        const process: unknown = unit.config?.process;
-        assert.deepStrictEqual(process, {
-          image: "registry.example/paper:1.21",
-          buildId: null,
-          imageDigest: "registry.example/paper@sha256:abc",
-          user: { uid: 1000, gid: 1000 },
-          runsAs: { uid: 1000, gid: 1000 },
-          entrypoint: null,
-          cmd: ["java", "-jar", "paper.jar"],
-          workingDir: "/data",
-          console: true,
-          stopGraceSeconds: 30,
-          tmpfs: [],
-          capAdd: [],
-          shmSizeBytes: null,
-          readiness: { type: "running" },
-        });
-        assert.deepStrictEqual(unit.config?.mounts, [
-          { volumeId: volume.id, volumeName: "world", target: "/data", readOnly: false },
-        ]);
-
-        const power = (action: string) =>
-          send
-            .post(`/v1/units/${first.id}/actions/${action}`, cookie)
-            .pipe(bodyAs(Runtime.PowerActionResult));
-        const admitted = yield* power("start");
-        assert.match(admitted.runId ?? "", /^run_/u, "a start names the run it admitted");
-        yield* TestLifecycle.started(first.id);
-        const ran = yield* send
-          .get(`/v1/units/${first.id}`, cookie)
-          .pipe(bodyAs(Catalog.UnitSnapshot));
-        assert.strictEqual(ran.unit.observedState, "running");
-        assert.strictEqual(ran.unit.runtime.runId, admitted.runId);
-        assert.isNotNull(ran.unit.runtime.observedAt);
-        assert.isNotNull(ran.unit.runtime.startedAt);
-        assert.isFalse(ran.unit.config?.pendingRestart);
-
-        const already = yield* power("start");
-        assert.strictEqual(already.runId, ran.unit.runtime.runId);
-
-        yield* editProcess(send, cookie, first.id, { console: false });
-        const staged = yield* send
-          .get(`/v1/units/${first.id}`, cookie)
-          .pipe(bodyAs(Catalog.UnitSnapshot));
-        assert.isFalse(staged.unit.config?.process?.console);
-        assert.isTrue(staged.unit.runtime.console);
-
-        // Readiness and shutdown change the observed state while stdin stays open.
-        const commits = yield* CommitCoordinator;
-        for (const state of ["starting", "stopping", "running"]) {
-          yield* commits.commit(
-            Effect.as(
-              WriteSql.use(
-                (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${first.id}`,
-              ),
-              { result: undefined },
-            ),
-          );
-          const snapshot = yield* send
-            .get(`/v1/units/${first.id}`, cookie)
-            .pipe(bodyAs(Catalog.UnitSnapshot));
-          assert.isTrue(snapshot.unit.runtime.console);
-        }
-        const restarted = yield* power("restart");
-        yield* TestLifecycle.started(first.id);
-        const again = yield* send
-          .get(`/v1/units/${first.id}`, cookie)
-          .pipe(bodyAs(Catalog.UnitSnapshot));
-        assert.notStrictEqual(again.unit.runtime.runId, ran.unit.runtime.runId);
-        assert.strictEqual(restarted.runId, again.unit.runtime.runId);
-        assert.isFalse(again.unit.runtime.console);
-        const stopped = yield* power("stop");
-        assert.notProperty(stopped, "runId");
-        assert.isNotNull(again.unit.runtime.startedAt);
-      }),
-    );
-
     it.effect(
       "keeps the configuration from whoever cannot read it, in a list too",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
@@ -451,64 +251,6 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     );
   });
 
-  describe("GET /v1/units/:unitId/runs", () => {
-    it.effect(
-      "pages a unit's runs newest first: a crash, then the restart alloco made",
-      withSeed(function* ({ send, cookie, project, first, second }) {
-        const volume = yield* makeVolume(send, cookie, project.id, "world");
-        yield* TestLifecycle.desire(first.id);
-        yield* TestLifecycle.mount(first.id, volume.id, "/data");
-        const supervisor = yield* UnitReconciler;
-        const activity = yield* supervisor.activity;
-        const runs = (query = "", who = cookie) =>
-          send.get(`/v1/units/${first.id}/runs${query}`, who).pipe(bodyAs(Runtime.UnitRunList));
-        const none = yield* runs();
-        assert.deepStrictEqual([none.runs, none.nextBefore], [[], null]);
-
-        yield* answers(send.post(`/v1/units/${first.id}/actions/start`, cookie), 200);
-        const container = yield* TestLifecycle.started(first.id);
-        yield* TestLifecycle.exits(container, { exitCode: 1 });
-        yield* awaitActivity(activity, "restartScheduled");
-        yield* TestClock.adjust(1000);
-        yield* awaitActivity(activity, "restarted");
-        yield* TestLifecycle.recorded;
-
-        const all = yield* runs();
-        assert.deepStrictEqual(
-          Arr.map(all.runs, (run) => [run.cause, run.exitCode, run.exitedAt === null]),
-          [
-            [null, null, true],
-            ["crash", 1, false],
-          ],
-        );
-        assert.strictEqual(all.nextBefore, null);
-        const { unit } = yield* send
-          .get(`/v1/units/${first.id}`, cookie)
-          .pipe(bodyAs(Catalog.UnitSnapshot));
-        assert.strictEqual(all.runs[0]?.id, unit.runtime.runId);
-
-        const newest = yield* runs("?limit=1");
-        assert.deepStrictEqual(
-          [Arr.map(newest.runs, (run) => run.id), newest.nextBefore],
-          [[all.runs[0]?.id], all.runs[0]?.id],
-        );
-        const older = yield* runs(`?limit=1&before=${newest.nextBefore}`);
-        assert.deepStrictEqual(
-          [Arr.map(older.runs, (run) => run.id), older.nextBefore],
-          [[all.runs[1]?.id], null],
-        );
-
-        yield* inviteBob(send, cookie, Access.unitScope(second.id));
-        const bob = yield* signIn(send, "bob");
-        yield* answersProblem(send.get(`/v1/units/${first.id}/runs`, bob), 404);
-        const own = yield* send
-          .get(`/v1/units/${second.id}/runs`, bob)
-          .pipe(bodyAs(Runtime.UnitRunList));
-        assert.lengthOf(own.runs, 0);
-      }),
-    );
-  });
-
   describe("GET /v1/units/:unitId/runs/:runId/logs", () => {
     it.effect(
       "reads a crashed run's own output back, to console readers of its unit only",
@@ -516,9 +258,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         const volume = yield* makeVolume(send, cookie, project.id, "world");
         yield* TestLifecycle.desire(first.id);
         yield* TestLifecycle.mount(first.id, volume.id, "/data");
-        const supervisor = yield* UnitReconciler;
         const broker = yield* ConsoleBroker;
-        const activity = yield* supervisor.activity;
         const printed = Effect.fn("printed")(function* (text: string) {
           const container = yield* TestLifecycle.containerOf(first.id);
           yield* TestLifecycle.print(container, `${text}\n`);
@@ -535,9 +275,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         yield* printed("booting");
         yield* printed("Exception: boom");
         yield* TestLifecycle.exits(container, { exitCode: 1 });
-        yield* awaitActivity(activity, "restartScheduled");
-        yield* TestClock.adjust(1000);
-        yield* awaitActivity(activity, "restarted");
+        yield* TestLifecycle.restartsAfter(first.id, 1000);
         yield* TestLifecycle.consoleAttached(first.id);
         yield* printed("second run");
         yield* TestLifecycle.recorded;

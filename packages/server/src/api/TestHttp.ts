@@ -1,6 +1,5 @@
 import {
   Access,
-  Backups,
   Catalog,
   Console,
   Events,
@@ -36,7 +35,6 @@ import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
-import { Authorizer } from "#access/Authorizer.ts";
 import { ADMIN } from "#access/TestAccess.ts";
 import * as Builds from "#builds/Builds.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -214,13 +212,18 @@ export const harnessOf = Effect.fn("Api.harnessOf")(function* <E, R, DA, DE, DR>
     return yield* Effect.flatMap(Deferred.await(answered), sentOf);
   });
 
-  const connect = Effect.fn("Api.connect")(function* (path: string, request: Request = {}) {
+  /** The client takes `capacity` frames before it holds the server up; any number by default. */
+  const connect = Effect.fn("Api.connect")(function* (
+    path: string,
+    request: Request = {},
+    capacity?: number,
+  ) {
     const web = yield* webOf(path, {
       ...request,
       origin: request.origin ?? (request.cookie === undefined ? false : ORIGIN),
       headers: { upgrade: "websocket", connection: "Upgrade", ...request.headers },
     });
-    const client = yield* socketPair();
+    const client = yield* socketPair(capacity);
     const answered = yield* Deferred.make<HttpServerResponse.HttpServerResponse>();
     const upgraded: HttpServerRequest.HttpServerRequest = new Proxy(
       HttpServerRequest.fromWeb(web),
@@ -263,20 +266,14 @@ export const harnessOf = Effect.fn("Api.harnessOf")(function* <E, R, DA, DE, DR>
 
 export const ROUTER_OPTIONS = { port: PORT, origins: [] };
 
-/** The node's routes as the harness wires them, answering for loopback `port`. */
-export const routesOn = (port: number) =>
-  Router.layer({ ...ROUTER_OPTIONS, port }).pipe(
-    Layer.provide(
-      UnitChanges.layer({ workerImage: WORKER_IMAGE }).pipe(Layer.provideMerge(Builds.layer)),
-    ),
-  );
-
-export const routes = routesOn(PORT);
+/** The node's routes as the harness wires them. */
+export const routes = Router.layer(ROUTER_OPTIONS).pipe(
+  Layer.provide(
+    UnitChanges.layer({ workerImage: WORKER_IMAGE }).pipe(Layer.provideMerge(Builds.layer)),
+  ),
+);
 
 export const harness = harnessOf(routes, TestSystem.layer());
-
-export const harnessWithAuthorizer = (authorizer: Layer.Layer<Authorizer, never, Authorizer>) =>
-  harnessOf(routes.pipe(Layer.provide(authorizer)), TestSystem.layer());
 
 const decodeFrame = Schema.decodeUnknownEffect(Schema.fromJsonString(Console.ConsoleServerFrame));
 
@@ -304,7 +301,7 @@ const isClosed = (item: Item): item is Closed =>
 const textOf = (chunk: string | Uint8Array) =>
   typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
 
-export const socketPair = Effect.fn("Api.socketPair")(function* (capacity?: number) {
+const socketPair = Effect.fn("Api.socketPair")(function* (capacity?: number) {
   const toServer = yield* Queue.unbounded<Item>();
   const toClient = yield* capacity === undefined
     ? Queue.unbounded<Item>()
@@ -464,29 +461,6 @@ export const revisionAt = (send: Send, cookie: string, url: string, field: strin
     Effect.map((read) => read.revision),
   );
 
-export const createPerson = (send: Send, cookie: string, username: string) =>
-  send.post("/v1/people", cookie, { username, password: PASSWORD }).pipe(
-    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
-    bodyAs(System.Person),
-  );
-
-export const grantNode = (send: Send, cookie: string, personId: Ids.PersonId, roleId: Ids.RoleId) =>
-  send.post("/v1/memberships", cookie, { personId, scope: Access.NODE_SCOPE, roleId }).pipe(
-    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
-    bodyAs(Access.Membership),
-  );
-
-export const acceptedOperation = Effect.fn("Api.acceptedOperation")(function* <E, R>(
-  call: Effect.Effect<Sent, E, R>,
-) {
-  const sent = yield* call;
-  assert.strictEqual(sent.status, 202);
-  const { operationId } = yield* as(Backups.OperationAccepted)(sent.json);
-  const operations = yield* OperationRunner;
-  yield* Effect.orDie(operations.awaitOperation(operationId));
-  return operationId;
-});
-
 export const inviteBob = Effect.fn("Api.inviteBob")(function* (
   send: Send,
   cookie: string,
@@ -503,65 +477,29 @@ export const inviteBob = Effect.fn("Api.inviteBob")(function* (
   }).pipe(bodyAs(Access.Membership));
 });
 
-/** Invites `username` into `scope` and signs them in, returning both their cookie and membership. */
-export const joinAs = Effect.fn("Api.joinAs")(function* (
+/** A token of whoever is signed in with `cookie`. */
+export const mint = (
   send: Send,
   cookie: string,
+  grants: ReadonlyArray<Access.TokenGrant>,
+  { name = "agent", expiresAt = null }: { name?: string; expiresAt?: string | null } = {},
+) => send.post("/v1/me/tokens", cookie, { name, grants, expiresAt }).pipe(bodyAs(Created));
+
+/** A person the node's admin makes, holding `roleId` on `scope`, signed in. */
+export const holding = Effect.fn("Api.holding")(function* (
+  send: Send,
+  admin: string,
+  username: string,
   scope: Access.Scope,
-  roleId: Ids.RoleId = Access.VIEWER_ROLE_ID,
-  username = "bob",
+  roleId: Ids.RoleId,
 ) {
-  const membership = yield* inviteBob(send, cookie, scope, roleId, username);
-  return { cookie: yield* signIn(send, username), membership };
-});
-
-export const createOrg = (send: Send, cookie: string, name = "beta") =>
-  send.post("/v1/orgs", cookie, { name, budget: ADMIN.budget }).pipe(bodyAs(Access.Organisation));
-
-export const createRole = (
-  send: Send,
-  cookie: string,
-  home: Ids.OrgId | typeof Access.NODE_SCOPE,
-  name: string,
-  permissions: ReadonlyArray<string>,
-) =>
-  send
-    .post(home === Access.NODE_SCOPE ? "/v1/node/roles" : `/v1/orgs/${home}/roles`, cookie, {
-      name,
-      permissions,
-    })
-    .pipe(bodyAs(Access.Role));
-
-export const mintToken = (
-  send: Send,
-  cookie: string,
-  grants: ReadonlyArray<{ readonly scope: Access.Scope; readonly roleId: Ids.RoleId }>,
-  options: { readonly name?: string; readonly expiresAt?: string | null } = {},
-) =>
-  send
-    .post("/v1/me/tokens", cookie, {
-      name: options.name ?? "bot",
-      grants,
-      expiresAt: options.expiresAt ?? null,
-    })
-    .pipe(bodyAs(Created));
-
-/** Opens an SSE stream on `scope`, asserts 200 and the opening `: open` frame, and returns its watcher. */
-export const openEvents = Effect.fn("Api.openEvents")(function* (
-  send: Send,
-  scope: string,
-  auth: string | { readonly cookie: string } | { readonly bearer: string },
-  query = "",
-) {
-  const sent = yield* send(
-    `/v1/events?scope=${scope}${query}`,
-    typeof auth === "string" ? { cookie: auth } : auth,
-  );
-  assert.strictEqual(sent.status, 200);
-  const live = yield* watch(sent);
-  const opened = yield* live.next;
-  assert.strictEqual(opened, ": open");
-  return live;
+  const { id: personId } = yield* send
+    .post("/v1/people", admin, { username, password: PASSWORD })
+    .pipe(bodyAs(System.Person));
+  const membership = yield* send
+    .post("/v1/memberships", admin, { personId, scope, roleId })
+    .pipe(bodyAs(Access.Membership));
+  return { personId, membership, cookie: yield* signIn(send, username) };
 });
 
 export const seed = Effect.fn("Api.seed")(function* (send: Send, cookie: string, org: Ids.OrgId) {
@@ -631,6 +569,15 @@ export const expectNext = (client: Client, expected: object) =>
     return frame;
   });
 
+export const untilClosed = Effect.fn("Api.untilClosed")(function* (client: Client) {
+  const frames: Array<Console.ConsoleServerFrame> = [];
+  for (;;) {
+    const next = yield* Effect.result(client.next);
+    if (next._tag === "Failure") return { frames, closed: next.failure };
+    frames.push(next.success);
+  }
+});
+
 export const expectClosed = (client: Client, code: number, reason: string) =>
   Effect.map(untilClosed(client), ({ frames, closed }) =>
     assert.deepStrictEqual({ frames, closed }, { frames: [], closed: { code, reason } }),
@@ -643,15 +590,6 @@ export const expectRefused = (
   connected.sent === undefined
     ? Effect.die(`upgraded instead of answering ${status}`)
     : answersProblem(Effect.succeed(connected.sent), status);
-
-export const untilClosed = Effect.fn("Api.untilClosed")(function* (client: Client) {
-  const frames: Array<Console.ConsoleServerFrame> = [];
-  for (;;) {
-    const next = yield* Effect.result(client.next);
-    if (next._tag === "Failure") return { frames, closed: next.failure };
-    frames.push(next.success);
-  }
-});
 
 export const lazyBody = (total: number, chunk = 64 * 1024) => {
   let pulled = 0;
@@ -666,7 +604,7 @@ export const lazyBody = (total: number, chunk = 64 * 1024) => {
   return { stream, pulled: () => pulled };
 };
 
-export const framesOf = (sent: Sent) => {
+const framesOf = (sent: Sent) => {
   const { body } = sent.response;
   if (body._tag !== "Stream") return Stream.die("not a stream");
   return body.stream.pipe(

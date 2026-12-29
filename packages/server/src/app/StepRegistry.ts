@@ -25,7 +25,7 @@ declare module "#ops/StepDefinitions.ts" {
 }
 
 export const registry = Effect.gen(function* () {
-  const provisioner = yield* VolumeSteps;
+  const volumes = yield* VolumeSteps;
   const files = yield* FileSteps.steps;
   const backups = yield* BackupSteps;
   const recipes = yield* RecipeSteps;
@@ -33,7 +33,7 @@ export const registry = Effect.gen(function* () {
   const builds = yield* BuildSteps;
   const { combine } = StepDefinitions;
   const steps = combine(
-    combine(provisioner.steps, files),
+    combine(volumes.steps, files),
     combine(combine(backups.steps, recipes.steps), combine(units.steps, builds.steps)),
   );
   const merged: StepDefinitions.ProductionRegistry = {

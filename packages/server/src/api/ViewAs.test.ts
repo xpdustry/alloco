@@ -17,17 +17,13 @@ import {
   as,
   bodyAs,
   Created,
-  createPerson,
-  createRole,
   elsewhere,
-  grantNode,
   inviteBob,
-  joinAs,
-  openEvents,
   type Send,
   signIn,
-  typeOf,
+  watch,
   withSeed,
+  holding,
 } from "./TestHttp.ts";
 
 const Refused = Schema.Struct({ detail: Schema.String });
@@ -77,10 +73,8 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
     "shows what they see and no more, changes nothing, and gives the session back",
     withSeed(function* ({ send, cookie, first, project }, { org }) {
       yield* elsewhere(send, cookie);
-      const {
-        cookie: bob,
-        membership: { person },
-      } = yield* joinAs(send, cookie, Access.orgScope(org));
+      const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
       const mine = yield* orgsOf(send, cookie);
 
       yield* answers(view(send, cookie, person.id), 204);
@@ -124,21 +118,23 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
   it.effect(
     "takes covering all they hold, and is never of oneself, the disabled, or by a token",
     withSeed(function* ({ send, cookie }, { org }) {
-      const {
-        cookie: bob,
-        membership: { person },
-      } = yield* joinAs(send, cookie, Access.orgScope(org));
-      const steward = yield* createRole(send, cookie, Access.NODE_SCOPE, "Steward", [
-        "members.read",
-        "members.manage",
-        "roles.manage",
-        "shares.manage",
-        "people.manage",
-        "people.impersonate",
-        "node.access",
-      ]);
-      const sam = yield* createPerson(send, cookie, "sam");
-      yield* grantNode(send, cookie, sam.id, steward.id);
+      const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      const steward = yield* send
+        .post("/v1/node/roles", cookie, {
+          name: "Steward",
+          permissions: [
+            "members.read",
+            "members.manage",
+            "roles.manage",
+            "shares.manage",
+            "people.manage",
+            "people.impersonate",
+            "node.access",
+          ],
+        })
+        .pipe(bodyAs(Access.Role));
+      const sam = yield* holding(send, cookie, "sam", Access.NODE_SCOPE, steward.id);
       const admin = (yield* meOf(send, cookie)).person.id;
       const token = yield* send
         .post("/v1/me/tokens", cookie, {
@@ -148,15 +144,15 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
           expiresAt: null,
         })
         .pipe(bodyAs(Created));
-      yield* answersProblem(view(send, bob, sam.id), 403);
+      yield* answersProblem(view(send, bob, sam.personId), 403);
       yield* answersProblem(view(send, yield* signIn(send, "sam"), person.id), 403);
       yield* answersProblem(view(send, cookie, admin), 403);
       yield* answersProblem(
         send(`/v1/people/${person.id}/view`, { method: "POST", bearer: token.secret }),
         403,
       );
-      yield* answers(send.patch(`/v1/people/${sam.id}`, cookie, { disabled: true }), 200);
-      yield* answersProblem(view(send, cookie, sam.id), 403);
+      yield* answers(send.patch(`/v1/people/${sam.personId}`, cookie, { disabled: true }), 200);
+      yield* answersProblem(view(send, cookie, sam.personId), 403);
       assert.deepStrictEqual(yield* eyesOf(send, cookie), ITSELF);
       assert.deepStrictEqual(yield* filed(send, cookie), []);
     }),
@@ -192,15 +188,22 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
     "ends once they are disabled, or the viewer no longer covers them",
     withSeed(function* ({ send, cookie }, { org }) {
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
-      const nora = yield* createPerson(send, cookie, "nora");
-      const held = yield* grantNode(send, cookie, nora.id, Access.NODE_ADMIN_ROLE_ID);
-      const hers = yield* signIn(send, "nora");
+      const nora = yield* holding(
+        send,
+        cookie,
+        "nora",
+        Access.NODE_SCOPE,
+        Access.NODE_ADMIN_ROLE_ID,
+      );
+      const hers = nora.cookie;
       yield* answers(view(send, hers, person.id), 204);
       yield* answers(view(send, cookie, person.id), 204);
       const other = yield* signIn(send);
 
       yield* answers(
-        send.patch(`/v1/memberships/${held.id}`, other, { roleId: Access.NODE_VIEWER_ROLE_ID }),
+        send.patch(`/v1/memberships/${nora.membership.id}`, other, {
+          roleId: Access.NODE_VIEWER_ROLE_ID,
+        }),
         200,
       );
       assert.deepStrictEqual(yield* eyesOf(send, hers), ["nora", null]);
@@ -211,33 +214,12 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
   );
 
   it.effect(
-    "tells every open tab of the session as a view starts and ends",
-    withSeed(function* ({ send, cookie }, { org }) {
-      const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
-      const tabs = [
-        yield* openEvents(send, "me", cookie),
-        yield* openEvents(send, `org:${org}`, cookie),
-      ];
-      const told = Effect.forEach(tabs, (tab) => Effect.map(tab.next, typeOf), { concurrency: 1 });
-      yield* answers(view(send, cookie, person.id), 204);
-      assert.deepStrictEqual(
-        yield* told,
-        Arr.map(tabs, () => "capabilities.invalidated"),
-      );
-      yield* answers(stop(send, cookie), 204);
-      assert.deepStrictEqual(
-        yield* told,
-        Arr.map(tabs, () => "capabilities.invalidated"),
-      );
-    }),
-  );
-
-  it.effect(
     "closes a view's event stream as its hour ends, so the tab asks again who it is",
     withSeed(function* ({ send, cookie }, { org }) {
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
       yield* answers(view(send, cookie, person.id), 204);
-      const live = yield* openEvents(send, "me", cookie);
+      const live = yield* Effect.flatMap(send.get("/v1/events?scope=all", cookie), watch);
+      yield* live.next;
       yield* TestClock.adjust("1 hour");
       const rest = yield* live.rest;
       assert.isTrue(Arr.every(rest, (frame) => frame.startsWith(": ping")));

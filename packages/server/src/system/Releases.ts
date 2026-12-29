@@ -6,14 +6,58 @@
 import { KiB, readText } from "@alloco/core/http/BoundedBody.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
+import * as Schema from "effect/Schema";
 
-import * as Manifest from "./Manifest.ts";
 import { parseVersion } from "./ReleaseVersion.ts";
 import { UpdaterUnavailable } from "./SystemErrors.ts";
 
 export const DEFAULT_MANIFEST_URL =
   "https://github.com/xpdustry/alloco/releases/latest/download/manifest.json";
+
+const OptionalImage = Schema.NonEmptyString.pipe(Schema.NullOr, Schema.optional);
+
+/** A release's `manifest.json`; only `images.alloco` is required. */
+const Manifest = Schema.Struct({
+  version: Schema.NonEmptyString,
+  images: Schema.Struct({
+    alloco: Schema.NonEmptyString,
+    gateway: OptionalImage,
+    builder: OptionalImage,
+  }),
+});
+export type Manifest = typeof Manifest.Type;
+
+const ManifestJson = Schema.fromJsonString(Manifest);
+const decodeManifest = Schema.decodeUnknownEffect(ManifestJson);
+
+export const encodeManifest = Schema.encodeEffect(ManifestJson);
+
+class ManifestUnreadable extends Schema.TaggedError<ManifestUnreadable>()("ManifestUnreadable", {
+  file: Schema.String,
+  detail: Schema.String,
+}) {
+  override get message() {
+    return `${this.file} is not a release manifest: ${this.detail}`;
+  }
+}
+
+/** The manifest a person names, for `alloco install` and `alloco update node`. */
+export const readManifest = Effect.fn("Releases.readManifest")(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const text = yield* fs
+    .readFileString(file)
+    .pipe(Effect.mapError(() => ManifestUnreadable.make({ file, detail: "cannot read it" })));
+  return yield* decodeManifest(text).pipe(
+    Effect.mapError(() =>
+      ManifestUnreadable.make({
+        file,
+        detail: 'it needs a "version" and an "images.alloco", each a non-empty string',
+      }),
+    ),
+  );
+});
 
 const MAX_BYTES = 64 * KiB;
 const TIMEOUT = Duration.seconds(10);
@@ -25,7 +69,7 @@ const PINNED = /^[\w./:-]+@(sha256:[0-9a-f]{64})$/u;
 const unavailable = (detail: string) => UpdaterUnavailable.make({ detail });
 
 /** Plain `http:` only reaches loopback (a local mirror under test); anything else must be HTTPS. */
-export const urlProblem = (url: URL): string | undefined => {
+const urlProblem = (url: URL): string | undefined => {
   if (url.username !== "" || url.password !== "") return "the release feed URL holds credentials";
   if (url.protocol === "https:") return undefined;
   if (url.protocol === "http:" && LOOPBACK.has(url.hostname)) return undefined;
@@ -72,26 +116,27 @@ const fetchText = Effect.fn("Releases.fetchText")(function* (url: URL) {
   return yield* unavailable(`the release feed redirected more than ${MAX_REDIRECTS} times`);
 });
 
-/** Refuses a manifest with an odd version or any image not pinned by `@sha256:` digest. */
-const pinnedProblem = (manifest: Manifest.Manifest): string | undefined => {
-  const version = parseVersion(manifest.version);
-  if (version === undefined || version.dev)
-    return `its version ${manifest.version} is not a CalVer release`;
-  const images = [
-    ["alloco", manifest.images.alloco],
-    ["gateway", Manifest.imageOf(manifest.images.gateway)],
-    ["builder", Manifest.imageOf(manifest.images.builder)],
-  ] as const;
-  for (const [name, image] of images) {
-    if (image !== undefined && digestOf(image) === undefined) {
+/** The image of `manifest` that is not pinned by `@sha256:` digest, said as a reason to refuse it. */
+export const unpinned = ({ images }: Manifest): string | undefined => {
+  for (const [name, image] of Object.entries(images)) {
+    if (typeof image === "string" && digestOf(image) === undefined) {
       return `its ${name} image ${image} is not pinned by digest (@sha256:...)`;
     }
   }
   return undefined;
 };
 
+/** What an updater needs of a release that `pinnedProblem` found nothing wrong with. */
+export const targetOf = ({ version, images }: Manifest) => ({
+  image: images.alloco,
+  version,
+  digest: digestOf(images.alloco) ?? "",
+  gatewayImage: images.gateway ?? undefined,
+  builderImage: images.builder ?? undefined,
+});
+
 export interface Release {
-  readonly manifest: Manifest.Manifest;
+  readonly manifest: Manifest;
   /** Digest `images.alloco` is pinned by. */
   readonly digest: string;
 }
@@ -101,12 +146,16 @@ export const fetchLatest = Effect.fn("Releases.fetchLatest")(
   function* (url: string) {
     if (!URL.canParse(url)) return yield* unavailable("the release feed URL is not a URL");
     const text = yield* fetchText(new URL(url));
-    const manifest = yield* Manifest.parse(text).pipe(
+    const manifest = yield* decodeManifest(text).pipe(
       Effect.mapError(() =>
         unavailable('the release feed did not answer a manifest with a "version" and "images"'),
       ),
     );
-    const problem = pinnedProblem(manifest);
+    const version = parseVersion(manifest.version);
+    const problem =
+      version === undefined || version.dev
+        ? `its version ${manifest.version} is not a CalVer release`
+        : unpinned(manifest);
     if (problem !== undefined)
       return yield* unavailable(`the latest release is refused: ${problem}`);
     const digest = digestOf(manifest.images.alloco) ?? "";

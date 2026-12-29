@@ -3,7 +3,7 @@ import * as KnownSecrets from "@alloco/runtime/engine/KnownSecrets.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import * as Arr from "effect/Array";
-import { Argument, Command, Flag } from "effect/cli";
+import { Command, Flag } from "effect/cli";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -11,15 +11,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
-import { logsCommand } from "../DoctorNode.ts";
 import * as NodeEngine from "../NodeEngine.ts";
-import * as NodeStopped from "../NodeStopped.ts";
+import * as Recovery from "../Recovery.ts";
 import { UPDATER_LABEL } from "../SelfUpdate.ts";
+import { OfflineFailed } from "../SystemErrors.ts";
 import { container, dataDir, engineDir, socket, valued } from "./Flags.ts";
-import { OfflineFailed } from "./Output.ts";
-import type { Platform } from "./UpdateCommand.ts";
+import type { JsonSetting } from "./Output.ts";
+import { type Platform, restartCommand } from "./UpdateCommand.ts";
 
 const STOP_SECONDS = 30;
+const logsCommand = "alloco recover logs";
 
 const refuse = (detail: string) => Effect.fail(OfflineFailed.make({ detail }));
 
@@ -58,13 +59,6 @@ const remove = Effect.fn("NodeCommand.remove")(function* (name: string) {
     return yield* refuse(`${name} runs. Stop it first with \`alloco node stop ${name}\`.`);
   yield* containers.remove(id);
   yield* Console.log(`${name} is removed`);
-});
-
-const rename = Effect.fn("NodeCommand.rename")(function* (name: string, to: string) {
-  const containers = yield* SelfContainers;
-  const { id } = yield* find(name);
-  yield* containers.rename(id, to);
-  yield* Console.log(`${name} is now ${to}`);
 });
 
 const list = Effect.gen(function* () {
@@ -144,7 +138,7 @@ const clear = Effect.fn("NodeCommand.clear")(function* () {
   );
 });
 
-export const nodeCommand = (platform: Platform) => {
+export const nodeCommand = (json: JsonSetting, platform: Platform) => {
   const onHost = <A, E, R>(socketPath: string, effect: Effect.Effect<A, E, R>) =>
     // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the engine socket is a flag.
     Effect.provide(effect, platform(socketPath));
@@ -160,12 +154,10 @@ export const nodeCommand = (platform: Platform) => {
       Command.make("stop", { container, socket }, (args) =>
         onHost(args.socket, stop(args.container)),
       ).pipe(Command.withDescription("Stop the node until it is started again")),
+      restartCommand(json, platform),
       Command.make("remove", { container, socket }, (args) =>
         onHost(args.socket, remove(args.container)),
       ).pipe(Command.withDescription("Remove a stopped container and its log")),
-      Command.make("rename", { container, to: Argument.String("name"), socket }, (args) =>
-        onHost(args.socket, rename(args.container, args.to)),
-      ).pipe(Command.withDescription("Rename a container")),
       Command.make(
         "logs",
         {
@@ -198,7 +190,7 @@ export const nodeCommand = (platform: Platform) => {
               NodeEngine.removing(args.installation, args.socket).pipe(
                 // The engine runs these tools when it starts.
                 Layer.provide(Layer.effectDiscard(requireNetworkTools)),
-                Layer.provide([KnownSecrets.layerNone, NodeStopped.layer(args.dataDir)]),
+                Layer.provide([KnownSecrets.layerNone, Recovery.nodeStopped(args.dataDir)]),
               ),
             ),
             (effect) => onHost(args.socket, effect),

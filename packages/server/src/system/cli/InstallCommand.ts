@@ -14,10 +14,10 @@ import * as GatewayPorts from "#domains/GatewayPorts.ts";
 
 import * as Installer from "../Installer.ts";
 import * as InstallSettings from "../InstallSettings.ts";
-import * as Manifest from "../Manifest.ts";
+import * as Releases from "../Releases.ts";
+import { usage } from "./Failure.ts";
 import { socket, valued } from "./Flags.ts";
 import { refuseInsideNode } from "./HostGuard.ts";
-import { usage } from "./Output.ts";
 
 const fromEnv = (name: string, metavar: string, description: string, variable: string) =>
   valued(name, metavar, `${description} (or ${variable})`).pipe(
@@ -95,11 +95,6 @@ const flags = {
       Config.NonEmptyString("ALLOCO_ROOT").pipe(Config.withDefault(InstallSettings.DEFAULT_ROOT)),
     ),
   ),
-  logDir: valued(
-    "log-dir",
-    "DIR",
-    "Where logs go: the gateway's in DIR/gateway, readable by any user, and the node's in DIR/node (default: the installed node's, or ROOT/logs)",
-  ).pipe(Flag.optional),
   name: valued(
     "name",
     "NAME",
@@ -148,16 +143,17 @@ const socketOf = Effect.fn("InstallCommand.socketOf")(function* (path: string) {
 
 const manifestOf = Effect.fn("InstallCommand.manifestOf")(function* (file: Option.Option<string>) {
   if (Option.isNone(file)) return undefined;
-  const manifest = yield* Manifest.read(file.value).pipe(
+  const manifest = yield* Releases.readManifest(file.value).pipe(
     Effect.catchTags({ ManifestUnreadable: (error) => usage(error.message) }),
   );
   yield* Console.error(`manifest ${manifest.version}: ${file.value}`);
   return manifest;
 });
 
-/** The image of the node called `name`, which a reconfiguration without an image keeps. */
+/** The image of the node called `name`, for a reconfiguration, which keeps it. */
 const runningImage = Effect.fn("InstallCommand.runningImage")(function* (name: string) {
-  const node = yield* Installer.findNode(name);
+  const containers = yield* SelfContainers.SelfContainers;
+  const node = yield* containers.inspect(name);
   return Option.getOrUndefined(Option.map(node, ({ imageId }) => imageId));
 });
 
@@ -166,10 +162,7 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
   platform: Platform,
 ) {
   yield* refuseInsideNode("install", "install.sh");
-  const problems = InstallSettings.problemsOf({
-    ...args,
-    logDir: Option.getOrUndefined(args.logDir),
-  });
+  const problems = InstallSettings.problemsOf(args);
   if (problems.length > 0) return yield* usage(problems.join("\n"));
   const manifest = yield* manifestOf(args.manifest);
   const containerdSocket = yield* socketOf(args.socket);
@@ -184,7 +177,7 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
     );
   }
   const gatewayImage =
-    Option.getOrUndefined(args.gatewayImage) ?? Manifest.imageOf(manifest?.images.gateway);
+    Option.getOrUndefined(args.gatewayImage) ?? manifest?.images.gateway ?? undefined;
   // Domain DNS checks require every A/AAAA record to match node addresses or Cloudflare ranges.
   if (gatewayImage !== undefined && args.nodeAddresses === "" && !args.reconfigure) {
     yield* Console.error(
@@ -194,11 +187,9 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
   const launch = yield* Installer.install({
     ...args,
     image,
-    keepsImage: given === undefined,
     manifest,
     gatewayImage: Option.getOrUndefined(args.gatewayImage),
     builderImage: Option.getOrUndefined(args.builderImage),
-    logDir: Option.getOrUndefined(args.logDir),
     containerdSocket,
     owner: { uid: hostUid(process.getuid?.() ?? 0), gid: hostGid(process.getgid?.() ?? 0) },
   }).pipe(

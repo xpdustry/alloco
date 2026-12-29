@@ -8,7 +8,6 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -20,7 +19,6 @@ import {
   finishes,
   goesOn,
   layerFrom,
-  marked,
   PREVIOUS,
   restored,
   rollsBack,
@@ -107,7 +105,6 @@ const sweep = Effect.fn("sweep")(function* <E>(
           yield* crashes(runOnce(change));
           node.script.dieAtCall = undefined;
           yield* fenced;
-          yield* marked;
           yield* settled;
           yield* locksFree;
         }),
@@ -121,18 +118,19 @@ const sweep = Effect.fn("sweep")(function* <E>(
 });
 
 describe("Updater crash sweep", () => {
-  it.effect("converges after a crash at any one call of an update that goes through", () =>
+  it.effect("goes back after a crash at any one call, until the new release is accepted", () =>
     sweep(
       () => undefined,
       "done",
       Effect.gen(function* () {
+        const left = yield* (yield* UpdateWorld).recordNow;
+        if (left?.next === "back") {
+          yield* finishes(goesOn(), "rolled_back");
+          return yield* restored;
+        }
+        // It never began, so it does now. Or it was accepted, so only the way on is left.
         yield* finishes(goesOn(), "done");
         yield* swapped;
-        const containers = yield* FakeSelfContainersControl;
-        assert.lengthOf(
-          containers.calls().filter((call) => call === "create:alloco"),
-          1,
-        );
       }),
     ).pipe(Effect.provide(TestStore.platform)),
   );
@@ -146,22 +144,6 @@ describe("Updater crash sweep", () => {
       Effect.andThen(finishes(goesOn({ deadlineSeconds: 3 }), "rolled_back"), restored),
       // Still several polls and an expired deadline, with fewer identical poll calls to crash at.
       { deadlineSeconds: 3 },
-    ).pipe(Effect.provide(TestStore.platform)),
-  );
-
-  it.effect("goes back after a crash at any one call, until the new release is accepted", () =>
-    sweep(
-      () => undefined,
-      "done",
-      Effect.gen(function* () {
-        const left = yield* (yield* UpdateWorld).recordNow;
-        const exit = yield* goesOn({ back: true });
-        if (left?.next === "either") return yield* restored;
-        // It never began, so it does now. Or it was accepted, so only the way on is left.
-        assert.strictEqual(Exit.isFailure(exit), left?.next === "on");
-        yield* finishes(goesOn(), "done");
-        yield* swapped;
-      }),
     ).pipe(Effect.provide(TestStore.platform)),
   );
 

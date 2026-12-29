@@ -1,41 +1,23 @@
 import * as Render from "@alloco/cli/CliRender.ts";
 import * as Input from "@alloco/cli/FileInput.ts";
-import { newPassword, promptPassword } from "@alloco/cli/PasswordPrompt.ts";
-import * as SelfContainers from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { newPassword } from "@alloco/cli/PasswordPrompt.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
 import * as LogFile from "@alloco/runtime/host/LogFile.ts";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
-import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 
-import * as BackupStore from "#backups/store/BackupStore.ts";
-import * as S3Reach from "#backups/store/S3Reach.ts";
-
+import * as BackupManifests from "../BackupManifests.ts";
 import * as Doctor from "../Doctor.ts";
-import * as DoctorNode from "../DoctorNode.ts";
-import * as FetchBackup from "../FetchBackup.ts";
-import * as OffsiteTarget from "../OffsiteTarget.ts";
 import * as Recovery from "../Recovery.ts";
+import { OfflineFailed } from "../SystemErrors.ts";
+import { usage } from "./Failure.ts";
 import { backupsDir, dataDir, valued, volumesDir } from "./Flags.ts";
-import { fields, type JsonSetting, OfflineFailed, orDash, print, usage, when } from "./Output.ts";
+import { fields, type JsonSetting, orDash, print, when } from "./Output.ts";
 
 const STDIN = Option.some(Input.STDIN);
-
-/** The secret `source` names, or else what `ask` gets from a person, or stdin holds. */
-const secretOr = Effect.fn("RecoverCommand.secretOr")(function* <E, R>(
-  name: string,
-  { file, env }: Input.SecretSource,
-  ask: Effect.Effect<Redacted.Redacted<string>, E, R>,
-) {
-  const named = Option.isSome(file) || Option.isSome(env);
-  if (!named && (yield* Render.InteractiveIn)) return yield* ask;
-  return yield* Input.requiredSecret(name, named ? { file, env } : { file: STDIN, env });
-});
 
 const resetPassword = (json: JsonSetting) =>
   Command.make(
@@ -47,7 +29,12 @@ const resetPassword = (json: JsonSetting) =>
     },
     (args) =>
       Effect.gen(function* () {
-        const password = yield* secretOr("password", args, newPassword);
+        const { file, env } = args;
+        const isNamed = Option.isSome(file) || Option.isSome(env);
+        const password =
+          !isNamed && (yield* Render.InteractiveIn)
+            ? yield* newPassword
+            : yield* Input.requiredSecret("password", { file: isNamed ? file : STDIN, env });
         const reset = yield* Recovery.resetPassword({
           dataDir: args.dataDir,
           username: args.username,
@@ -64,6 +51,20 @@ const resetPassword = (json: JsonSetting) =>
     ),
   );
 
+const backupLine = ({
+  id,
+  kind,
+  createdAt,
+}: Pick<BackupManifests.Manifest, "id" | "kind" | "createdAt">) =>
+  `${id}  ${kind}  ${when(createdAt)}`;
+
+const listBackups = Effect.fn("RecoverCommand.listBackups")(function* (dir: string) {
+  const { manifests, broken } = yield* BackupManifests.readLocal(dir);
+  for (const manifest of manifests) yield* Console.log(backupLine(manifest));
+  for (const name of broken) yield* Console.error(`cannot read ${dir}/${name}`);
+  return yield* usage("pass one of the backups with --backup");
+});
+
 const restoreDb = (json: JsonSetting) =>
   Command.make(
     "restore-db",
@@ -71,7 +72,11 @@ const restoreDb = (json: JsonSetting) =>
       dataDir,
       backupsDir,
       volumesDir,
-      backup: valued("backup", "ID|PATH", "System backup ID or file path to restore"),
+      backup: valued(
+        "backup",
+        "ID|PATH",
+        "System backup ID or file path to restore. Without it, the command lists the backups",
+      ).pipe(Flag.optional),
       revokeCredentials: Flag.Boolean("revoke-credentials").pipe(
         Flag.withDescription(
           "Revoke every session and API token, and withdraw every pending invite, in the restored database; accounts, passwords and roles stay as the backup has them",
@@ -80,117 +85,38 @@ const restoreDb = (json: JsonSetting) =>
       ),
     },
     (args) =>
-      Recovery.restoreDatabase(args).pipe(
-        Effect.flatMap((restored) =>
-          print(json, restored, (done) => [
-            ...fields([
-              ["restored", done.backup],
-              ["sha256", done.sha256],
-              ["installation", done.installationId],
-              ["previous", orDash(done.previous)],
-              [
-                "quota ids",
-                done.firstQuotaProject === null
-                  ? "-"
-                  : `new volumes from ${done.firstQuotaProject}, past every directory in the volumes directory`,
-              ],
-              ["id counter", Recovery.idCounterLine(done)],
-              ...(done.revoked === null
-                ? []
-                : [
-                    [
-                      "revoked",
-                      `${done.revoked.sessions} session(s), ${done.revoked.tokens} API token(s), ${done.revoked.invites} invite(s)`,
-                    ] as const,
-                  ]),
-            ]),
-            ...done.remaining.flatMap(problemLines),
-            ...(done.replaced === null ? [] : problemLines(replacedProblem(done.replaced))),
-            ...(done.revoked === null ? problemLines(credentialsProblem) : []),
-            ...problemLines(accountsProblem),
-          ]),
-        ),
-      ),
-  ).pipe(
-    Command.withDescription("Verify and restore alloco.db from a system backup while stopped"),
-  );
-
-const fetchDb = (json: JsonSetting) =>
-  Command.make(
-    "fetch-db",
-    {
-      backupsDir,
-      endpoint: valued("endpoint", "URL", "S3 address, such as https://s3.example.com"),
-      region: valued("region", "REGION", "S3 region"),
-      bucket: valued("bucket", "NAME", "Bucket that has the off-site copies"),
-      prefix: Flag.String("prefix").pipe(
-        Flag.withDescription("Folder set on the node, without the installation ID"),
-        Flag.withDefault(""),
-      ),
-      accessKeyId: valued("access-key-id", "ID", "S3 access key ID"),
-      ...Input.secretFlags("secret-access-key", "the S3 secret access key"),
-      installation: valued(
-        "installation",
-        "ID",
-        "Installation ID (ins_...), needed when the bucket has copies of several nodes",
-      ).pipe(Flag.optional),
-      backup: valued("backup", "ID", "Copy to download (default: the newest)").pipe(Flag.optional),
-      list: Flag.Boolean("list").pipe(
-        Flag.withDescription("List the copies in the bucket and download nothing"),
-        Flag.withDefault(false),
-      ),
-    },
-    (args) =>
       Effect.gen(function* () {
-        const secretAccessKey = yield* secretOr(
-          "secret-access-key",
-          args,
-          promptPassword(
-            "S3 secret access key",
-            "pass --secret-access-key-file without a terminal",
-          ),
-        );
-        const bucket = yield* OffsiteTarget.checked(args).pipe(
-          Effect.catchTags({
-            TargetInvalid: ({ field, problem }) =>
-              usage(`--${field === "accessKeyId" ? "access-key-id" : field} ${problem}`),
-          }),
-        );
-        const source = { bucket, secretAccessKey, installation: args.installation };
-        // The operator names the bucket on their own host, so any address may be reached.
-        const store = BackupStore.layerWith(undefined, S3Reach.anywhere).pipe(
-          Layer.provide(S3Reach.httpClient([bucket.endpoint])),
-        );
-        const run = args.list
-          ? Effect.flatMap(FetchBackup.available(source), ({ installationId, copies }) =>
-              print(json, { installationId, backups: copies }, (found) => [
-                `installation  ${found.installationId}`,
-                ...found.backups.map(
-                  (copy) => `  ${copy.id}  ${copy.kind}  ${when(copy.createdAt)}`,
-                ),
-              ]),
-            )
-          : Effect.flatMap(
-              FetchBackup.fetch({ source, backup: args.backup, backupsDir: args.backupsDir }),
-              (fetched) =>
-                print(json, fetched, (done) => [
-                  ...fields([
-                    ["downloaded", done.file],
-                    ["taken", when(done.createdAt)],
-                    ["sha256", `${done.sha256} (matches)`],
-                    ["installation", done.installationId],
-                  ]),
-                  "next: put your saved master.key in the data directory with mode 0600, then run",
-                  `  alloco recover restore-db --backups-dir ${args.backupsDir} --backup ${done.id}`,
+        if (Option.isNone(args.backup)) return yield* listBackups(args.backupsDir);
+        const restored = yield* Recovery.restoreDatabase({ ...args, backup: args.backup.value });
+        yield* print(json, restored, (done) => [
+          ...fields([
+            ["restored", done.backup],
+            ["sha256", done.sha256],
+            ["installation", done.installationId],
+            ["previous", orDash(done.previous)],
+            [
+              "quota ids",
+              done.firstQuotaProject === null
+                ? "-"
+                : `new volumes from ${done.firstQuotaProject}, past every directory in the volumes directory`,
+            ],
+            ...(done.revoked === null
+              ? []
+              : [
+                  [
+                    "revoked",
+                    `${done.revoked.sessions} session(s), ${done.revoked.tokens} API token(s), ${done.revoked.invites} invite(s)`,
+                  ] as const,
                 ]),
-            );
-        // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the bucket is named by flags.
-        yield* run.pipe(Effect.provide(store));
+          ]),
+          ...done.remaining.flatMap(problemLines),
+          ...(done.replaced === null ? [] : problemLines(replacedProblem(done.replaced))),
+          ...(done.revoked === null ? problemLines(credentialsProblem) : []),
+          ...problemLines(accountsProblem),
+        ]);
       }),
   ).pipe(
-    Command.withDescription(
-      "Download an off-site alloco.db copy from S3, check it, and store it for restore-db",
-    ),
+    Command.withDescription("Verify and restore alloco.db from a system backup while stopped"),
   );
 
 const credentialsProblem = {
@@ -213,78 +139,30 @@ const problemLines = (problem: { readonly what: string; readonly fix: string }) 
   `  fix: ${problem.fix}`,
 ];
 
-const databaseLine = (database: Doctor.Report["database"]) =>
-  database.state === "present"
-    ? `${database.integrity.join("; ")}, schema ${database.schemaVersion ?? "-"}`
-    : database.state;
-
-const containerLine = (container: DoctorNode.Report["container"]) => {
-  if (container === null) return "- (not checked: pass --socket to check it)";
-  if (container.state !== "found") return `${container.name} ${container.state}`;
-  return `${container.name}, restart ${orDash(container.restartPolicy)}`;
-};
-
-const describe = (report: Doctor.Report): ReadonlyArray<string> => [
-  ...fields([
-    ["data", report.dataDir],
-    [
-      "lock",
-      report.lock === "held"
-        ? "held (alloco is running)"
-        : `free (no node runs: once recovered, \`alloco node start\` brings it back)`,
-    ],
-    ["updater lock", report.updaterLock === "held" ? "held (an update or install runs)" : "free"],
-    ["update", report.update === null ? "-" : `${report.update.updateId} ${report.update.stage}`],
-    ["database", databaseLine(report.database)],
-    ["installation", orDash(report.database.installationId)],
-    ["key ring", report.keyRing.present ? orDash(report.keyRing.mode) : "missing"],
-    [
-      "volumes",
-      report.volumes === null
-        ? "-"
-        : `${report.volumes.checked} checked, ${report.volumes.missing} missing`,
-    ],
-    ["backups", String(report.backups.length)],
-    ["container", containerLine(report.node.container)],
-    [
-      "log",
-      `${report.node.log.dir}, last line ${when(report.node.log.newestAt)} (\`${DoctorNode.logsCommand}\`)`,
-    ],
-  ]),
-  ...report.backups.map(
-    (backup) =>
-      `  ${backup.id}  ${backup.kind}  ${when(backup.createdAt)}${backup.archive === "present" ? "" : `  (${backup.archive})`}`,
-  ),
-  ...(report.problems.length === 0
-    ? ["ok: no problems found"]
-    : report.problems.flatMap(problemLines)),
-];
-
-const socket = valued(
-  "socket",
-  "PATH",
-  "containerd's socket, to check the node's container too (or ALLOCO_CONTAINERD_SOCKET)",
-).pipe(Flag.withFallbackConfig(Config.NonEmptyString("ALLOCO_CONTAINERD_SOCKET")), Flag.optional);
-
 const doctor = (json: JsonSetting) =>
-  Command.make("doctor", { dataDir, backupsDir, socket }, (args) =>
+  Command.make("doctor", { dataDir, backupsDir }, (args) =>
     Effect.gen(function* () {
-      const report = yield* Option.match(args.socket, {
-        onNone: () => Doctor.examine(args),
-        onSome: (socketPath) =>
-          // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the engine socket is a flag.
-          Doctor.examine(args).pipe(Effect.provide(SelfContainers.layer({ socketPath }))),
-      });
-      yield* print(json, report, describe);
-      if (report.problems.length > 0) {
-        return yield* OfflineFailed.make({
-          detail: `${report.problems.length} problem(s) in ${args.dataDir}`,
-        });
-      }
+      const report = yield* Doctor.examine(args);
+      yield* print(json, report, ({ problems, ...found }) => [
+        ...fields([
+          ["data", found.dataDir],
+          ["node", found.isRunning ? "running" : "not running"],
+          ["database", found.database],
+          ["installation", orDash(found.installationId)],
+          ["backups", String(found.backups.length)],
+        ]),
+        ...Arr.map(found.backups, backupLine),
+        ...(problems.length === 0
+          ? ["ok: no problems found. If the node does not start, run `alloco node logs`"]
+          : problems.flatMap(problemLines)),
+      ]);
+      const { length } = report.problems;
+      if (length === 0) return;
+      return yield* OfflineFailed.make({ detail: `${length} problem(s) in ${args.dataDir}` });
     }),
   ).pipe(
     Command.withDescription(
-      "Inspect a data directory without modifying it (exits 1 if issues found)",
+      "Say what is wrong with a data directory, and change nothing (exits 1 if there are problems)",
     ),
   );
 
@@ -318,7 +196,6 @@ export const recoverCommand = (json: JsonSetting) =>
     Command.withDescription("Repair a stopped node's data directory offline"),
     Command.withSubcommands([
       Command.provide(resetPassword(json), Host.layer()),
-      fetchDb(json),
       Command.provide(restoreDb(json), Host.layer()),
       Command.provide(doctor(json), Host.layer()),
       logs,

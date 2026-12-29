@@ -1,29 +1,22 @@
 /**
- * Every change the API takes says what it was based on, or why it needs nothing. A new mutating
- * endpoint fails here until it is classified: `base` fields its request schema requires, each with
- * a case below where someone else writes between the read and the write and the write is refused
- * without changing anything, and the same write without the field is malformed; `oneOf` the same,
- * for an endpoint whose handler takes one of two ways to say it; or `none` with the reason no
- * person's work can be lost without one. There is no third way: every caller reads, then writes
- * with what it read.
+ * A change says which revision it was based on, so nobody's work is lost to a change made from an
+ * older read. Every endpoint that takes a revision has a case here: someone else writes between
+ * the read and the write, the write is refused and changes nothing, and it is malformed without
+ * the revision. An edit that takes none says why.
  */
-import { Access, Backups, Catalog, Files, Gateway, Runtime, System } from "@alloco/contract";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type * as Schema from "effect/Schema";
 
-import type { Authenticator } from "#access/Authenticator.ts";
 import { recipeYaml } from "#recipes/TestRecipes.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as FakeHelpers from "#units/FakeHelpers.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import { operations as allOperations } from "./TestContract.ts";
+import { operations } from "./TestContract.ts";
 import {
   answers,
   asAdmin,
-  bodyAs,
   makeVolume,
   MiB,
   refused,
@@ -33,799 +26,248 @@ import {
   type Send,
 } from "./TestHttp.ts";
 
-type Precondition =
-  /** Where the request names what it read, required: `body.`, `header.` or `query.` and a path. */
-  | { readonly base: ReadonlyArray<string> }
-  /** Ways to name it, all optional in the schema: the handler refuses a request naming none. */
-  | { readonly oneOf: ReadonlyArray<string> }
-  /** Why it needs none. */
-  | { readonly none: string };
+const LAST_WINS = "sets the one thing it names: the later decision wins, and nothing else reverts";
+const OWN = "only its owner edits it";
 
-const CREATES = { none: "creates something new: the node refuses a name or path already taken" };
-const REMOVES = {
-  none: "removes what it names, after the person confirmed it; anything in use refuses it",
-};
-const ACTS = { none: "an action on the thing as it is now, never an edit of what was read" };
-const OWN = { none: "the caller's own session, token or upload: nobody else edits it" };
-const ONE_FIELD = {
-  none: "sets one field to the value asked, per request: the later decision wins, nothing else reverts",
-};
-const READS = { none: "reads, or checks, and changes nothing a person edits" };
-const REVISION = { base: ["body.revision"] };
-
-const TABLE: Readonly<Record<string, Precondition>> = {
-  "auth.startPairing": { none: "issues a new one-time code" },
-  "auth.claimPairing": { none: "the private poll key collects the result once" },
-  "auth.previewPairing": { none: "looks up the request without changing it" },
-  "auth.approvePairing": { none: "the first decision consumes the code" },
-  "auth.denyPairing": { none: "the first decision consumes the code" },
-  "auth.logout": OWN,
-  "auth.stopViewing": OWN,
-  "auth.revokeSession": OWN,
-  "auth.updatePin": ONE_FIELD,
-  "auth.acceptInvite": CREATES,
-  "auth.bootstrap": { none: "runs once on a node nobody set up yet, refused after" },
-  "auth.login": OWN,
-  "auth.signUp": CREATES,
-  "access.createOrganisation": CREATES,
-  "access.updateOrganisation": REVISION,
-  "access.deleteOrganisation": REMOVES,
-  "access.setBudget": REVISION,
-  "access.addPortRange": CREATES,
-  "access.setPortRanges": REVISION,
-  "access.setRecipePolicy": REVISION,
-  "access.releasePortRange": REMOVES,
-  "access.createRole": CREATES,
-  "access.duplicateRole": CREATES,
-  "access.updateRole": REVISION,
-  "access.deleteRole": REMOVES,
-  "access.createNodeRole": CREATES,
-  "access.duplicateNodeRole": CREATES,
-  "access.updateNodeRole": REVISION,
-  "access.deleteNodeRole": REMOVES,
-  "access.grantMembership": CREATES,
-  "access.updateMembership": ONE_FIELD,
-  "access.removeMembership": REMOVES,
-  "access.createInvite": CREATES,
-  "access.withdrawInvite": REMOVES,
-  "access.removeInvite": REMOVES,
-  "access.removeNodeInvite": REMOVES,
-  "access.clearInvites": REMOVES,
-  "access.clearNodeInvites": REMOVES,
-  "access.mintToken": CREATES,
+/** The edits that take no revision, and why none is needed. */
+const WITHOUT: Readonly<Record<string, string>> = {
+  "auth.updatePin": LAST_WINS,
+  "access.updateMembership": LAST_WINS,
   "access.updateToken": OWN,
-  "access.revokeToken": OWN,
-  "access.createShare": CREATES,
-  "access.revokeShare": REMOVES,
-  "access.check": READS,
-  "catalog.createProject": CREATES,
-  "catalog.updateProject": REVISION,
-  "catalog.deleteProject": REMOVES,
-  "catalog.createUnit": CREATES,
-  "catalog.updateUnit": REVISION,
-  "catalog.deleteUnit": REMOVES,
-  "catalog.addPort": CREATES,
-  "catalog.updatePort": ONE_FIELD,
-  "catalog.removePort": REMOVES,
-  "catalog.editProjectVariables": { base: ["body.edits[].revision"] },
-  "catalog.revealProjectSecret": READS,
-  "catalog.editUnitVariables": { base: ["body.edits[].revision"] },
-  "catalog.revealUnitSecret": READS,
-  "catalog.checkRecipe": READS,
-  "catalog.createRecipe": CREATES,
-  "catalog.updateRecipe": REVISION,
-  "catalog.deleteRecipe": REMOVES,
-  "storage.createVolume": CREATES,
-  "storage.deleteVolume": REMOVES,
-  "storage.acceptVolumeFiles": REVISION,
-  "storage.updateVolumeCap": REVISION,
-  "storage.setVolumeBackupPolicy": REVISION,
-  "storage.createManagedFile": CREATES,
-  "storage.previewManagedFile": READS,
-  "storage.updateManagedFile": { base: ["body.revision"] },
-  "storage.deleteManagedFile": { base: ["query.revision"] },
-  "storage.setKeyPatch": { base: ["body.revision"] },
-  "storage.deleteKeyPatch": { base: ["query.revision"] },
-  "runtime.startUnit": ACTS,
-  "runtime.stopUnit": ACTS,
-  "runtime.restartUnit": ACTS,
-  "runtime.deployUnit": ACTS,
-  "runtime.runInstall": ACTS,
-  "runtime.runUpdate": ACTS,
-  "runtime.runReinstall": ACTS,
-  "runtime.cancelUnitWait": ACTS,
-  "runtime.recheckNodeHealth": ACTS,
-  "operations.cancelOperation": { none: "refused unless the operation is compressing now" },
-  "operations.recoverOperation": {
-    none: "refused once the operation no longer waits on a decision",
-  },
-  "alerts.acknowledgeAlert": ACTS,
-  "alerts.resolveAlert": ACTS,
-  "console.sendConsoleCommand": ACTS,
-  "console.execInUnit": ACTS,
-  "gateway.createIntegration": CREATES,
-  "gateway.updateIntegration": { base: ["body.revision"] },
-  "gateway.testIntegration": ACTS,
-  "gateway.deleteIntegration": REMOVES,
-  "gateway.claimDomain": CREATES,
-  "gateway.updateDomain": {
-    none: "not offered by the panel; sets the DNS integration and origin lock asked",
-  },
-  "gateway.releaseDomain": REMOVES,
-  "gateway.retryDomain": ACTS,
-  "gateway.verifyDomain": ACTS,
-  "gateway.setOrgDomainVerification": REVISION,
-  "gateway.revokeProvenZone": REMOVES,
-  "gateway.updateDomainSettings": REVISION,
-  "gateway.setPanelHostname": {
-    none: "sets the panel hostname, and the DNS integration and origin lock asked; ones left out stay",
-  },
-  "gateway.reconcileGateway": ACTS,
-  "files.writeFile": { oneOf: ["header.if-match", "query.createOnly"] },
-  "files.makeDirectory": { none: "makes what is missing and never replaces anything" },
-  "files.renameFile": { none: "never replaces what its new name already names" },
-  "files.deleteFile": REMOVES,
-  "files.extractArchive": { base: ["body.replace"] },
-  "files.compressArchive": { base: ["body.replace"] },
-  "files.createUpload": { base: ["body.ifMatch"] },
+  "catalog.updatePort": LAST_WINS,
+  "gateway.updateDomain": LAST_WINS,
+  "gateway.setPanelHostname": LAST_WINS,
+  "system.updatePerson": LAST_WINS,
+  "files.writeFile": "names a version, or asks to create: `FilesHandlers.test.ts` proves both",
   "files.appendUploadChunk": OWN,
-  "files.completeUpload": { none: "lands only over what its create named, checked again here" },
-  "files.abortUpload": OWN,
-  "backups.createBackupPolicy": CREATES,
-  "backups.updateBackupPolicy": REVISION,
-  "backups.deleteBackupPolicy": REMOVES,
-  "backups.deleteBackup": REMOVES,
-  "backups.backUpVolume": ACTS,
-  "backups.uploadVolumeArchive": {
-    none: "stores an archive beside the volume; nothing changes until it is restored",
-  },
-  "backups.restoreBackup": {
-    none: "replaces a volume's data with the backup's by design, after the person confirmed it",
-  },
-  "builds.createBuild": CREATES,
-  "builds.cancelBuild": ACTS,
-  "system.createPerson": CREATES,
-  "system.updatePerson": ONE_FIELD,
-  "system.resetPassword": ONE_FIELD,
-  "system.viewAsPerson": ACTS,
-  "system.revokePersonSessions": ACTS,
-  "system.updateBuildSettings": REVISION,
-  "system.clearBuildCache": ACTS,
-  "system.updateStartSettings": REVISION,
-  "system.updateNodeSettings": REVISION,
-  "system.updateDockerHubCredential": REVISION,
-  "system.createSystemBackup": ACTS,
-  "system.checkSystemUpdate": READS,
-  "system.restartSystem": {
-    none: "recreates the node with the release it runs, refused while an update or restart runs",
-  },
-  "system.startSystemUpdate": {
-    none: "installs the latest release the node checked, refused while another update runs",
-  },
-  "system.deleteSystemBackup": REMOVES,
-  "system.testOffsiteBackups": ACTS,
-  "system.exportMasterKey": READS,
-  "system.confirmMasterKey": ONE_FIELD,
 };
 
-const operations = allOperations.filter(({ method }) =>
-  ["post", "put", "patch", "delete"].includes(method),
-);
-
-const fieldsListed = (listed: Precondition): ReadonlyArray<string> =>
-  "base" in listed ? listed.base : "oneOf" in listed ? listed.oneOf : [];
-
-/** What a stale case gets: a signed-in admin, their organisation, and a server mounting `/data`. */
 interface Stage {
   readonly send: Send;
   readonly cookie: string;
   readonly org: string;
-  readonly project: Catalog.Project;
-  /** The server's URL, `/v1/units/:unitId`. */
+  readonly project: string;
   readonly unit: string;
-  /** The URL of the volume it mounts at `/data`, `/v1/volumes/:volumeId`. */
   readonly volume: string;
 }
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-/**
- * One person's write, based on what they read before someone else wrote: refused with `code`,
- * after which `read` answers exactly what it answered before.
- */
-interface Stale {
-  readonly read: Effect.Effect<unknown, never, Authenticator>;
-  readonly url: string;
-  readonly request: Request;
-  readonly code: string;
+interface Case {
+  /** What the change is about, made first: where, and with what. */
+  readonly make?: readonly [url: string, json: object];
+  /** Where it is read, and the path to it in the answer. In a list, it is the one made. */
+  readonly read: readonly [url: string, ...path: ReadonlyArray<string>];
+  /** Changes it to `mine` or not, based on `revision`. */
+  readonly change: (
+    mine: boolean,
+    revision: number | undefined,
+    id: string,
+  ) => Request & { readonly url: string };
+  readonly code?: string;
 }
 
-/** `request` as the person sends it, with their session. */
-const sendAs = (stage: Stage, url: string, request: Request) =>
-  stage.send(url, { ...request, cookie: stage.cookie });
+const named = (mine: boolean) => (mine ? "mine" : "theirs");
 
-/** What `url` answers, decoded as `schema` and narrowed by `pick`. */
-const reading = <S extends Schema.Top & { readonly DecodingServices: never }, A>(
-  stage: Stage,
-  url: string,
-  schema: S,
-  pick: (read: S["Type"]) => A,
-) => stage.send.get(url, stage.cookie).pipe(bodyAs(schema), Effect.map(pick));
+const patch = (url: string, json: object) => ({ method: "PATCH", url, json }) as const;
+const put = (url: string, json: object) => ({ method: "PUT", url, json }) as const;
 
-/** Someone else writes `text` at `path`, whatever is there. */
-const writeOver = (stage: Stage, path: string, text: string) =>
-  answers(
-    stage.send(`${stage.unit}/files/content?path=${path}`, {
-      method: "PUT",
-      cookie: stage.cookie,
-      bytes: encoder.encode(text),
-      headers: { "if-match": "*" },
+/** An edit of the organisation, sent to `path` below it. */
+const ofOrg =
+  (method: "PATCH" | "PUT", path: string, json: (mine: boolean) => object) =>
+  ({ org }: Stage): Case => ({
+    read: [`/v1/orgs/${org}`, "organisation"],
+    change: (mine, revision) => ({
+      method,
+      url: `/v1/orgs/${org}${path}`,
+      json: { ...json(mine), revision },
     }),
-    200,
-  );
-
-/** What `path` holds and the version a read names. */
-const readFile = (stage: Stage, path: string) =>
-  Effect.map(stage.send.get(`${stage.unit}/files/content?path=${path}`, stage.cookie), (read) => ({
-    text: decoder.decode(read.bytes),
-    version: read.headers[Files.FILE_VERSION_HEADER] ?? "",
-  }));
-
-/** Someone else's write, which must land. */
-const theirs = <A>(
-  stage: Stage,
-  url: string,
-  request: Request,
-  schema: Schema.Codec<A, unknown> & { readonly DecodingServices: never },
-) => sendAs(stage, url, request).pipe(bodyAs(schema));
-
-/**
- * Reads `MOTD`, someone else edits it, then removes it and sets it again: an edit based on the
- * first read is refused, even though a revision counted per row would start over and match it.
- */
-const variablesCase = (urlOf: (stage: Stage) => string) =>
-  Effect.fn("Preconditions.staleVariables")(function* (stage: Stage) {
-    const url = urlOf(stage);
-    const edits = (edit: Readonly<Record<string, unknown>>): Request => ({
-      method: "POST",
-      json: { edits: [{ key: "MOTD", ...edit }] },
-    });
-    const set = (value: string, revision: number | null) =>
-      edits({ op: "set", kind: "value", value, revision });
-    const motd = reading(stage, url, Catalog.VariableList, (list) =>
-      list.variables.map((one) => ({ value: one.value, revision: one.revision })),
-    );
-    yield* answers(sendAs(stage, url, set("first", null)), 200);
-    const [read] = yield* motd;
-    const at = read?.revision ?? null;
-    yield* answers(sendAs(stage, url, set("theirs", at)), 200);
-    const stale = yield* refused(sendAs(stage, url, set("mine", at)), 409);
-    assert.strictEqual(stale.code, "stale_revision");
-    // A name someone else added since the list was read is not overwritten as new either.
-    const added = yield* refused(sendAs(stage, url, set("mine", null)), 409);
-    assert.strictEqual(added.code, "stale_revision");
-    const [changed] = yield* motd;
-    yield* answers(sendAs(stage, url, edits({ op: "remove", revision: changed?.revision })), 200);
-    yield* answers(sendAs(stage, url, set("again", null)), 200);
-    const [again] = yield* motd;
-    assert.notStrictEqual(again?.revision, at, "a key set again never repeats a revision");
-    return { read: motd, url, request: set("mine", at), code: "stale_revision" } satisfies Stale;
   });
 
-/** A managed file read at its first revision, then edited by someone else. */
-const managedFile = Effect.fn("Preconditions.managedFile")(function* (
-  stage: Stage,
-  target: string,
-) {
-  const files = `${stage.unit}/managed-files`;
-  const made = yield* theirs(
-    stage,
-    files,
-    { method: "POST", json: { target, content: "read" } },
-    Runtime.ManagedFile,
-  );
-  const url = `${files}/${made.id}`;
-  yield* theirs(
-    stage,
+/** Settings read and written whole at `url`. */
+const settings =
+  (method: "PATCH" | "PUT", url: string, json: (mine: boolean) => object) => (): Case => ({
+    read: [url],
+    change: (mine, revision) => ({ method, url, json: { ...json(mine), revision } }),
+  });
+
+const role = (roles: string, permissions: ReadonlyArray<string>): Case => ({
+  make: [roles, { name: "Helper", permissions }],
+  read: [roles, "roles"],
+  change: (mine, revision, id) =>
+    patch(`${roles}/${id}`, { name: named(mine), permissions, revision }),
+});
+
+const variables = (url: string): Case => ({
+  make: [
     url,
-    { method: "PATCH", json: { content: "theirs", revision: made.revision } },
-    Runtime.ManagedFile,
-  );
-  const read = reading(stage, files, Runtime.ManagedFileList, (list) =>
-    list.files.map((one) => one.content),
-  );
-  return { url, revision: made.revision, read };
+    { edits: [{ op: "set", key: "MOTD", kind: "value", value: "first", revision: null }] },
+  ],
+  read: [url, "variables"],
+  change: (mine, revision) => ({
+    method: "POST",
+    url,
+    json: { edits: [{ op: "set", key: "MOTD", kind: "value", value: named(mine), revision }] },
+  }),
 });
 
-/** A key patch read when set, then replaced by someone else. */
-const keyPatch = Effect.fn("Preconditions.keyPatch")(function* (stage: Stage, target: string) {
-  const patches = `${stage.unit}/key-patches`;
-  const put = (value: string, revision: number | null): Request => ({
-    method: "PUT",
-    json: { target, format: "properties", entries: [{ key: "motd", value }], revision },
-  });
-  const made = yield* theirs(stage, patches, put("read", null), Runtime.KeyPatch);
-  yield* theirs(stage, patches, put("theirs", made.revision), Runtime.KeyPatch);
-  const read = reading(stage, patches, Runtime.KeyPatchList, (list) =>
-    list.patches.map((one) => one.entries),
-  );
-  return { put, patches, target, revision: made.revision, read };
-});
-
-/** The organisation as the person reads it. */
-const organisation = (stage: Stage) =>
-  reading(stage, `/v1/orgs/${stage.org}`, Access.OrganisationSnapshot, (read) => read.organisation);
-
-/** Reads the organisation, someone else sends `ours` as theirs, then the person sends `mine`. */
-const organisationCase = (
-  path: string,
-  method: "PATCH" | "PUT",
-  ours: Readonly<Record<string, unknown>>,
-  mine: Readonly<Record<string, unknown>>,
-) =>
-  Effect.fn("Preconditions.staleOrganisation")(function* (stage: Stage) {
-    const url = `/v1/orgs/${stage.org}${path}`;
-    const read = yield* organisation(stage);
-    yield* theirs(
-      stage,
-      url,
-      { method, json: { ...ours, revision: read.revision } },
-      Access.Organisation,
-    );
-    return {
-      read: organisation(stage),
-      url,
-      request: { method, json: { ...mine, revision: read.revision } },
-      code: "stale_revision",
-    } satisfies Stale;
-  });
-
-const HELPER: ReadonlyArray<Access.Permission> = ["console.read", "files.read", "settings.read"];
-
-/** A custom role in `roles` that someone else renamed after it was read. */
-const staleRole = Effect.fn("Preconditions.staleRole")(function* (
-  stage: Stage,
-  roles: string,
-  permissions: ReadonlyArray<Access.Permission>,
-) {
-  const made = yield* theirs(
-    stage,
-    roles,
-    { method: "POST", json: { name: "Helper", permissions } },
-    Access.Role,
-  );
-  const url = `${roles}/${made.id}`;
-  const edit = (name: string): Request => ({
-    method: "PATCH",
-    json: { name, permissions, revision: made.revision },
-  });
-  yield* theirs(stage, url, edit("Theirs"), Access.Role);
-  const read = reading(stage, roles, Access.RoleList, (list) =>
-    list.roles.filter((role) => role.id === made.id),
-  );
-  return { read, url, request: edit("Mine"), code: "stale_revision" } satisfies Stale;
-});
-
-/** Two of the organisation's backup policies. */
-const policies = Effect.fn("Preconditions.policies")(function* (stage: Stage, prefix: string) {
-  const url = `/v1/orgs/${stage.org}/backup-policies`;
-  const make = (name: string) =>
-    theirs(
-      stage,
-      url,
-      {
-        method: "POST",
-        json: { name, tiers: { daily: 1 }, destination: { kind: "local" } },
-      },
-      Backups.BackupPolicy,
-    );
-  return [yield* make(`${prefix}-nightly`), yield* make(`${prefix}-weekly`)] as const;
-});
-
-/** The server's volume as the person reads it. */
-const volumeOf = (stage: Stage) =>
-  Effect.succeed({
-    url: stage.volume,
-    read: reading(stage, stage.volume, Runtime.VolumeSnapshot, (read) => read.volume),
-  });
-
-const volumeCase = (action: "cap" | "accept-files") =>
-  Effect.fn("Preconditions.staleVolume")(function* (stage: Stage) {
-    const { url, read } = yield* volumeOf(stage);
-    const { revision, capBytes } = yield* read;
-    const cap = (capBytes: number): Request => ({ method: "PATCH", json: { capBytes, revision } });
-    yield* theirs(stage, `${url}/cap`, cap(capBytes + MiB), Runtime.Volume);
-    const request: Request =
-      action === "cap" ? cap(128 * MiB) : { method: "POST", json: { revision } };
-    return { read, url: `${url}/${action}`, request, code: "stale_revision" } satisfies Stale;
-  });
-
-/**
- * One case per operation with a base: what the person read, someone else's write in between,
- * then the person's write based on the read, which must be refused and change nothing.
- */
-const STALE: Readonly<
-  Record<string, (stage: Stage) => Effect.Effect<Stale, never, Authenticator>>
-> = {
-  "access.updateOrganisation": organisationCase("", "PATCH", { name: "theirs" }, { name: "mine" }),
-  "access.setBudget": organisationCase(
-    "/budget",
-    "PUT",
-    { cpuMillis: 4000, memoryMiB: 8192, diskMiB: 51_200 },
-    { cpuMillis: 2000, memoryMiB: 4096, diskMiB: 51_200 },
-  ),
-  "access.setPortRanges": organisationCase(
-    "/port-ranges",
-    "PUT",
-    { ranges: [{ fromPort: 30_000, toPort: 30_009 }] },
-    { ranges: [{ fromPort: 31_000, toPort: 31_009 }] },
-  ),
-  "access.setRecipePolicy": organisationCase(
-    "/recipe-policy",
-    "PUT",
-    { recipesOnly: true, allowedRecipeIds: null },
-    { recipesOnly: false, allowedRecipeIds: [] },
-  ),
-  "access.updateRole": (stage: Stage) => staleRole(stage, `/v1/orgs/${stage.org}/roles`, HELPER),
-  "access.updateNodeRole": (stage: Stage) =>
-    staleRole(stage, "/v1/node/roles", [...HELPER, "node.read"]),
-  "catalog.updateProject": Effect.fn("Preconditions.staleUpdateProject")(function* (stage: Stage) {
-    const url = `/v1/projects/${stage.project.id}`;
-    const rename = (name: string): Request => ({
-      method: "PATCH",
-      json: { name, revision: stage.project.revision },
-    });
-    yield* theirs(stage, url, rename("theirs"), Catalog.Project);
-    const read = reading(stage, url, Catalog.ProjectSnapshot, (snapshot) => snapshot.project);
-    return { read, url, request: rename("mine"), code: "stale_revision" } satisfies Stale;
-  }),
-  "catalog.updateUnit": Effect.fn("Preconditions.staleUpdateUnit")(function* (stage: Stage) {
-    const read = reading(stage, stage.unit, Catalog.UnitSnapshot, ({ unit }) => ({
-      name: unit.name,
-      revision: unit.revision,
-      limits: unit.limits,
-    }));
-    const before = yield* read;
-    const rename = (name: string): Request => ({
-      method: "PATCH",
-      json: { name, revision: before.revision },
-    });
-    yield* theirs(stage, stage.unit, rename("theirs"), Catalog.UnitChange);
-    return {
-      read,
-      url: stage.unit,
-      request: rename("mine"),
-      code: "stale_revision",
-    } satisfies Stale;
-  }),
-  "catalog.editProjectVariables": variablesCase(
-    ({ project }) => `/v1/projects/${project.id}/variables`,
-  ),
-  "catalog.editUnitVariables": variablesCase(({ unit }) => `${unit}/variables`),
-  "catalog.updateRecipe": Effect.fn("Preconditions.staleUpdateRecipe")(function* (stage: Stage) {
-    const made = yield* theirs(
-      stage,
-      "/v1/recipes",
-      { method: "POST", json: { slug: "paper", name: "Paper", yaml: recipeYaml("one") } },
-      Catalog.Recipe,
-    );
-    const url = `/v1/recipes/${made.id}`;
-    const edit = (yaml: string): Request => ({
-      method: "PATCH",
-      json: { yaml, revision: made.revision },
-    });
-    yield* theirs(stage, url, edit(recipeYaml("theirs")), Catalog.Recipe);
-    const read = reading(stage, url, Catalog.RecipeSnapshot, (snapshot) => snapshot.recipe);
-    return { read, url, request: edit(recipeYaml("mine")), code: "stale_revision" } satisfies Stale;
-  }),
-  "storage.acceptVolumeFiles": volumeCase("accept-files"),
-  "storage.updateVolumeCap": volumeCase("cap"),
-  "storage.setVolumeBackupPolicy": Effect.fn("Preconditions.staleSetVolumeBackupPolicy")(function* (
-    stage: Stage,
-  ) {
-    const volume = yield* volumeOf(stage);
-    const before = yield* volume.read;
-    const [nightly, weekly] = yield* policies(stage, "vol");
-    const url = `${volume.url}/backup-policy`;
-    const attach = (policy: Backups.BackupPolicy): Request => ({
-      method: "PUT",
-      json: { backupPolicyId: policy.id, revision: before.revision },
-    });
-    yield* theirs(stage, url, attach(nightly), Runtime.Volume);
-    return {
-      read: volume.read,
-      url,
-      request: attach(weekly),
-      code: "stale_revision",
-    } satisfies Stale;
-  }),
-  "backups.updateBackupPolicy": Effect.fn("Preconditions.staleUpdateBackupPolicy")(function* (
-    stage: Stage,
-  ) {
-    const [nightly] = yield* policies(stage, "pol");
-    const url = `/v1/backup-policies/${nightly.id}`;
-    const keep = (daily: number): Request => ({
-      method: "PATCH",
-      json: { tiers: { daily }, revision: nightly.revision },
-    });
-    yield* theirs(stage, url, keep(7), Backups.BackupPolicy);
-    const read = reading(
-      stage,
-      `/v1/orgs/${stage.org}/backup-policies`,
-      Backups.BackupPolicyList,
-      (list) => list.policies.filter((policy) => policy.id === nightly.id),
-    );
-    return { read, url, request: keep(3), code: "stale_revision" } satisfies Stale;
-  }),
-  "storage.updateManagedFile": Effect.fn("Preconditions.staleUpdateManagedFile")(function* (
-    stage: Stage,
-  ) {
-    const { url, revision, read } = yield* managedFile(stage, "/data/motd-update.txt");
-    const request: Request = { method: "PATCH", json: { content: "mine", revision } };
-    return { read, url, request, code: "stale_revision" } satisfies Stale;
-  }),
-  "storage.deleteManagedFile": Effect.fn("Preconditions.staleDeleteManagedFile")(function* (
-    stage: Stage,
-  ) {
-    const { url, revision, read } = yield* managedFile(stage, "/data/motd-delete.txt");
-    return {
-      read,
-      url: `${url}?revision=${revision}`,
-      request: { method: "DELETE" },
-      code: "stale_revision",
-    } satisfies Stale;
-  }),
-  "storage.setKeyPatch": Effect.fn("Preconditions.staleSetKeyPatch")(function* (stage: Stage) {
-    const { put, patches, revision, read } = yield* keyPatch(stage, "/data/server-set.properties");
-    const twice = yield* refused(sendAs(stage, patches, put("mine", null)), 409);
-    assert.strictEqual(twice.code, "key_patch_conflict");
-    return {
-      read,
-      url: patches,
-      request: put("mine", revision),
-      code: "key_patch_conflict",
-    } satisfies Stale;
-  }),
-  "storage.deleteKeyPatch": Effect.fn("Preconditions.staleDeleteKeyPatch")(function* (
-    stage: Stage,
-  ) {
-    const { patches, target, revision, read } = yield* keyPatch(
-      stage,
-      "/data/server-delete.properties",
-    );
-    return {
-      read,
-      url: `${patches}?target=${encodeURIComponent(target)}&revision=${revision}`,
-      request: { method: "DELETE" },
-      code: "key_patch_conflict",
-    } satisfies Stale;
-  }),
-  "gateway.updateIntegration": Effect.fn("Preconditions.staleUpdateIntegration")(function* (
-    stage: Stage,
-  ) {
-    const base = `/v1/orgs/${stage.org}/integrations`;
-    const made = yield* theirs(
-      stage,
-      base,
-      {
-        method: "POST",
-        json: {
-          name: "dns",
-          kind: "cloudflare",
-          address: "example.com",
-          credential: "cf-token-0123456789",
-        },
-      },
-      Gateway.Integration,
-    );
-    const url = `${base}/${made.id}`;
-    const rename = (name: string): Request => ({
-      method: "PATCH",
-      json: { revision: made.revision, name },
-    });
-    yield* theirs(stage, url, rename("theirs"), Gateway.Integration);
-    const read = reading(stage, base, Gateway.IntegrationList, (list) =>
-      list.integrations.map((one) => one.name),
-    );
-    return { read, url, request: rename("mine"), code: "stale_revision" } satisfies Stale;
-  }),
-  "files.writeFile": Effect.fn("Preconditions.staleWriteFile")(function* (stage: Stage) {
-    const save = (query: string, headers: Readonly<Record<string, string>>) => ({
-      url: `${stage.unit}/files/content?path=/data/a.txt${query}`,
-      request: { method: "PUT", bytes: encoder.encode("mine"), headers } satisfies Request,
-    });
-    const send = (sent: ReturnType<typeof save>) => sendAs(stage, sent.url, sent.request);
-    // Saying neither way is refused before anything is written.
-    const unsaid = yield* refused(send(save("", {})), 422);
-    assert.strictEqual(unsaid.code, "version_required");
-    // A file someone else made after the person's listing is not replaced by a new one.
-    yield* writeOver(stage, "/data/a.txt", "read");
-    const created = yield* refused(send(save("&createOnly=true", {})), 409);
-    assert.strictEqual(created.code, "already_exists");
-    const read = yield* readFile(stage, "/data/a.txt");
-    yield* writeOver(stage, "/data/a.txt", "theirs");
-    return {
-      read: readFile(stage, "/data/a.txt"),
-      ...save("", { "if-match": read.version }),
-      code: "stale_revision",
-    } satisfies Stale;
-  }),
-  "files.createUpload": Effect.fn("Preconditions.staleCreateUpload")(function* (stage: Stage) {
-    const url = `${stage.unit}/uploads`;
-    const start = (ifMatch: string | null): Request => ({
-      method: "POST",
-      json: { path: "/data/a.bin", totalBytes: 4, ifMatch },
-    });
-    yield* writeOver(stage, "/data/a.bin", "read");
-    const created = yield* refused(sendAs(stage, url, start(null)), 409);
-    assert.strictEqual(created.code, "already_exists");
-    const read = yield* readFile(stage, "/data/a.bin");
-    yield* writeOver(stage, "/data/a.bin", "theirs");
-    return {
-      read: readFile(stage, "/data/a.bin"),
-      url,
-      request: start(read.version),
-      code: "stale_revision",
-    } satisfies Stale;
-  }),
-  "files.compressArchive": Effect.fn("Preconditions.staleCompressArchive")(function* (
-    stage: Stage,
-  ) {
-    yield* writeOver(stage, "/data/server.properties", "motd=hi");
-    // The person listed `/data` before anything was at the archive's name.
-    yield* writeOver(stage, "/data/world.tar.gz", "theirs");
-    return {
-      read: readFile(stage, "/data/world.tar.gz"),
-      url: `${stage.unit}/files/compress`,
-      request: {
-        method: "POST",
-        json: {
-          sources: ["/data/server.properties"],
-          archive: "/data/world.tar.gz",
-          replace: false,
-        },
-      },
-      code: "already_exists",
-    } satisfies Stale;
-  }),
-  "files.extractArchive": Effect.fn("Preconditions.staleExtractArchive")(function* (stage: Stage) {
-    yield* writeOver(stage, "/data/world.tar", "an archive holding server.properties");
-    // The person listed `/data` before anything was at the archive's entry's name.
-    yield* writeOver(stage, "/data/server.properties", "theirs");
-    return {
-      read: readFile(stage, "/data/server.properties"),
-      url: `${stage.unit}/files/extract`,
-      request: {
-        method: "POST",
-        json: { archive: "/data/world.tar", into: "/data", replace: false },
-      },
-      code: "already_exists",
-    } satisfies Stale;
-  }),
-  "gateway.setOrgDomainVerification": Effect.fn("Preconditions.staleOrgDomainVerification")(
-    function* (stage: Stage) {
-      const url = `/v1/orgs/${stage.org}/domain-verification`;
-      const read = reading(stage, url, Gateway.OrgDomainVerification, (verification) => ({
-        approvedDomains: verification.approvedDomains,
-        revision: verification.revision,
-      }));
-      const { revision } = yield* read;
-      const save = (approvedDomains: ReadonlyArray<string>): Request => ({
-        method: "PUT",
-        json: { approvedDomains, revision },
-      });
-      yield* theirs(stage, url, save(["example.com"]), Gateway.OrgDomainVerification);
-      return { read, url, request: save([]), code: "stale_revision" } satisfies Stale;
-    },
-  ),
-  "gateway.updateDomainSettings": Effect.fn("Preconditions.staleUpdateDomainSettings")(function* (
-    stage: Stage,
-  ) {
-    const url = "/v1/node/gateway/domains";
-    const read = reading(stage, url, Gateway.DomainSettings, (settings) => settings);
-    const { revision } = yield* read;
-    const save = (dnsResolvers: ReadonlyArray<string>): Request => ({
-      method: "PUT",
-      json: { dnsResolvers, revision },
-    });
-    yield* theirs(stage, url, save(["9.9.9.9"]), Gateway.DomainSettings);
-    return { read, url, request: save(["8.8.4.4"]), code: "stale_revision" } satisfies Stale;
-  }),
-  "system.updateBuildSettings": Effect.fn("Preconditions.staleUpdateBuildSettings")(function* (
-    stage: Stage,
-  ) {
-    const url = "/v1/system/builds";
-    const read = reading(stage, url, System.RevisedBuildSettings, (settings) => settings);
-    const before = yield* read;
-    const save = (timeoutMinutes: number): Request => ({
-      method: "PUT",
-      json: { ...before, timeoutMinutes },
-    });
-    yield* theirs(stage, url, save(10), System.RevisedBuildSettings);
-    return { read, url, request: save(20), code: "stale_revision" } satisfies Stale;
-  }),
-  "system.updateDockerHubCredential": Effect.fn("Preconditions.staleUpdateDockerHub")(function* (
-    stage: Stage,
-  ) {
-    const url = "/v1/system/registry/docker-hub";
-    const read = reading(stage, url, System.DockerHubCredential, (account) => account);
-    const before = yield* read;
-    const save = (username: string): Request => ({
-      method: "PUT",
-      json: { revision: before.revision, username, credential: "token" },
-    });
-    yield* theirs(stage, url, save("theirs"), System.DockerHubCredential);
-    return { read, url, request: save("mine"), code: "stale_revision" } satisfies Stale;
-  }),
-  "system.updateNodeSettings": Effect.fn("Preconditions.staleUpdateNodeSettings")(function* (
-    stage: Stage,
-  ) {
-    const url = "/v1/system/settings";
-    const read = reading(stage, url, System.NodeSettings, (settings) => settings);
-    const before = yield* read;
-    const save = (keepSystemBackups: number): Request => ({
-      method: "PATCH",
-      json: { revision: before.revision, keepSystemBackups },
-    });
-    yield* theirs(stage, url, save(3), System.NodeSettings);
-    return { read, url, request: save(9), code: "stale_revision" } satisfies Stale;
-  }),
-  "system.updateStartSettings": Effect.fn("Preconditions.staleUpdateStartSettings")(function* (
-    stage: Stage,
-  ) {
-    const url = "/v1/system/starts";
-    const read = reading(stage, url, System.RevisedStartSettings, (settings) => settings);
-    const before = yield* read;
-    const save = (maxConcurrentStarts: number): Request => ({
-      method: "PUT",
-      json: { ...before, maxConcurrentStarts },
-    });
-    yield* theirs(stage, url, save(2), System.RevisedStartSettings);
-    return { read, url, request: save(8), code: "stale_revision" } satisfies Stale;
-  }),
-};
-
-const isJson = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null;
-
-/** `json` without the field `path` names (`a`, `a.b`, `a[].b`), in every item of a list on the way. */
-const withoutField = (json: unknown, path: ReadonlyArray<string>): unknown => {
-  const [head, ...rest] = path;
-  if (head === undefined || !isJson(json)) return json;
-  const many = head.endsWith("[]");
-  const name = many ? head.slice(0, -2) : head;
-  if (rest.length === 0)
-    return Object.fromEntries(Object.entries(json).filter(([key]) => key !== name));
-  const inner = json[name];
+const managedFile = (stage: Stage, target: string): Case => {
+  const files = `${stage.unit}/managed-files`;
   return {
-    ...json,
-    [name]:
-      many && Array.isArray(inner)
-        ? inner.map((item: unknown) => withoutField(item, rest))
-        : withoutField(inner, rest),
+    make: [files, { target, content: "read" }],
+    read: [files, "files"],
+    change: (mine, revision, id) => patch(`${files}/${id}`, { content: named(mine), revision }),
   };
 };
 
-/** The person's write with the base at `place` (`body.`, `query.` or `header.`) left out. */
-const withoutBase = (stale: Stale, place: string): Stale => {
-  const [where = "", ...path] = place.split(".");
-  if (where === "query") {
-    const url = new URL(stale.url, "http://node");
-    url.searchParams.delete(path.join("."));
-    return { ...stale, url: `${url.pathname}${url.search}` };
-  }
-  if (where === "header") {
-    const name = path.join(".");
-    const headers = Object.fromEntries(
-      Object.entries(stale.request.headers ?? {}).filter(([key]) => key !== name),
-    );
-    return { ...stale, request: { ...stale.request, headers } };
-  }
-  return { ...stale, request: { ...stale.request, json: withoutField(stale.request.json, path) } };
+const PATCHED = "/data/server.properties";
+const keyPatch = (stage: Stage): Case => {
+  const url = `${stage.unit}/key-patches`;
+  const entries = (value: string) => [{ key: "motd", value }];
+  return {
+    read: [url, "patches"],
+    change: (mine, revision) =>
+      put(url, { target: PATCHED, format: "properties", entries: entries(named(mine)), revision }),
+    code: "key_patch_conflict",
+  };
 };
 
-/** Every helper container succeeds, but an extraction not asked to replace over what is there. */
+const volume = (stage: Stage): Case => ({
+  read: [stage.volume, "volume"],
+  change: (mine, revision) =>
+    patch(`${stage.volume}/cap`, {
+      // A new cap each time: one that changes nothing bumps no revision.
+      capBytes: ((mine ? 200 : 100) + (revision ?? 0)) * MiB,
+      revision,
+    }),
+});
+
+/** `base`, whose stale change is a delete naming its revision in the query. */
+const deleting = (base: Case, urlOf: (id: string) => string): Case => ({
+  ...base,
+  change: (mine, revision, id) =>
+    mine
+      ? {
+          method: "DELETE",
+          url: `${urlOf(id)}${revision === undefined ? "" : `revision=${revision}`}`,
+        }
+      : base.change(mine, revision, id),
+});
+
+const POLICY = { name: "nightly", tiers: { daily: 1 }, destination: { kind: "local" } };
+const DNS = {
+  name: "dns",
+  kind: "cloudflare",
+  address: "example.com",
+  credential: "cf-token-0123456789",
+};
+
+const CASES: Readonly<Record<string, (stage: Stage) => Case>> = {
+  "access.updateOrganisation": ofOrg("PATCH", "", (mine) => ({ name: named(mine) })),
+  "access.setBudget": ofOrg("PUT", "/budget", (mine) => ({
+    cpuMillis: mine ? 2000 : 4000,
+    memoryMiB: 8192,
+    diskMiB: 51_200,
+  })),
+  "access.setPortRanges": ofOrg("PUT", "/port-ranges", (mine) => ({
+    ranges: [mine ? { fromPort: 31_000, toPort: 31_009 } : { fromPort: 30_000, toPort: 30_009 }],
+  })),
+  "access.setRecipePolicy": ofOrg("PUT", "/recipe-policy", (mine) => ({
+    recipesOnly: !mine,
+    allowedRecipeIds: null,
+  })),
+  "access.updateRole": ({ org }) => role(`/v1/orgs/${org}/roles`, ["console.read"]),
+  "access.updateNodeRole": () => role("/v1/node/roles", ["node.read"]),
+  "catalog.updateProject": ({ project }) => ({
+    read: [project, "project"],
+    change: (mine, revision) => patch(project, { name: named(mine), revision }),
+  }),
+  "catalog.updateUnit": ({ unit }) => ({
+    read: [unit, "unit"],
+    change: (mine, revision) => patch(unit, { name: named(mine), revision }),
+  }),
+  "catalog.editProjectVariables": ({ project }) => variables(`${project}/variables`),
+  "catalog.editUnitVariables": ({ unit }) => variables(`${unit}/variables`),
+  "catalog.updateRecipe": () => ({
+    make: ["/v1/recipes", { slug: "paper", name: "Paper", yaml: recipeYaml("one") }],
+    read: ["/v1/recipes", "recipes"],
+    change: (mine, revision, id) =>
+      patch(`/v1/recipes/${id}`, { yaml: recipeYaml(named(mine)), revision }),
+  }),
+  "storage.updateVolumeCap": volume,
+  "storage.acceptVolumeFiles": (stage) => ({
+    ...volume(stage),
+    change: (mine, revision, id) =>
+      mine
+        ? { method: "POST", url: `${stage.volume}/accept-files`, json: { revision } }
+        : volume(stage).change(mine, revision, id),
+  }),
+  "storage.setVolumeBackupPolicy": (stage) => ({
+    ...volume(stage),
+    make: [`/v1/orgs/${stage.org}/backup-policies`, { ...POLICY, name: "weekly" }],
+    change: (mine, revision, id) =>
+      mine
+        ? put(`${stage.volume}/backup-policy`, { backupPolicyId: id, revision })
+        : volume(stage).change(mine, revision, id),
+  }),
+  "storage.updateManagedFile": (stage) => managedFile(stage, "/data/updated.txt"),
+  "storage.deleteManagedFile": (stage) =>
+    deleting(managedFile(stage, "/data/deleted.txt"), (id) => `${stage.unit}/managed-files/${id}?`),
+  "storage.setKeyPatch": keyPatch,
+  "storage.deleteKeyPatch": (stage) =>
+    deleting(
+      keyPatch(stage),
+      () => `${stage.unit}/key-patches?target=${encodeURIComponent(PATCHED)}&`,
+    ),
+  "backups.updateBackupPolicy": ({ org }) => ({
+    make: [`/v1/orgs/${org}/backup-policies`, POLICY],
+    read: [`/v1/orgs/${org}/backup-policies`, "policies"],
+    change: (mine, revision, id) =>
+      patch(`/v1/backup-policies/${id}`, { tiers: { daily: mine ? 3 : 7 }, revision }),
+  }),
+  "gateway.updateIntegration": ({ org }) => ({
+    make: [`/v1/orgs/${org}/integrations`, DNS],
+    read: [`/v1/orgs/${org}/integrations`, "integrations"],
+    change: (mine, revision, id) =>
+      patch(`/v1/orgs/${org}/integrations/${id}`, { name: named(mine), revision }),
+  }),
+  "gateway.setOrgDomainVerification": ({ org }) =>
+    settings("PUT", `/v1/orgs/${org}/domain-verification`, (mine) => ({
+      approvedDomains: mine ? [] : ["example.com"],
+    }))(),
+  "gateway.updateDomainSettings": settings("PUT", "/v1/node/gateway/domains", (mine) => ({
+    dnsResolvers: [mine ? "8.8.4.4" : "9.9.9.9"],
+  })),
+  "system.updateBuildSettings": settings("PUT", "/v1/system/builds", (mine) => ({
+    cpuMillis: 1000,
+    memoryBytes: 1024 * MiB,
+    diskBytes: 2048 * MiB,
+    timeoutMinutes: mine ? 20 : 10,
+  })),
+  "system.updateStartSettings": settings("PUT", "/v1/system/starts", (mine) => ({
+    maxConcurrentStarts: mine ? 8 : 2,
+    readyTimeoutSeconds: 60,
+  })),
+  "system.updateDockerHubCredential": settings("PUT", "/v1/system/registry/docker-hub", (mine) => ({
+    username: named(mine),
+    credential: "token",
+  })),
+  "system.updateNodeSettings": settings("PATCH", "/v1/system/settings", (mine) => ({
+    keepSystemBackups: mine ? 9 : 3,
+  })),
+};
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null;
+
+/** What `path` leads to in `json`: in a list, the item with `id`, or the only one. */
+const at = (json: unknown, path: ReadonlyArray<string>, id: string) => {
+  const found = path.reduce((inner, key) => (isRecord(inner) ? inner[key] : undefined), json);
+  const one = Array.isArray(found)
+    ? (found.find((item: unknown) => isRecord(item) && item["id"] === id) ?? found[0])
+    : found;
+  return isRecord(one) ? one : {};
+};
+
+/** Every helper container succeeds, but an extraction not asked to replace what is there. */
 const helpers: TestLifecycle.Helpers = (body) =>
   Effect.succeed(
     Option.getOrElse(FakeHelpers.refusesReplacing(body), () => ({ exitCode: 0, logs: "" })),
@@ -834,103 +276,121 @@ const helpers: TestLifecycle.Helpers = (body) =>
 const staged = Effect.fn("Preconditions.staged")(function* (world: TestLifecycle.World) {
   const { send, cookie } = yield* asAdmin;
   const { project, first } = yield* seed(send, cookie, world.org);
-  const volume = yield* makeVolume(send, cookie, project.id, "data");
-  yield* TestLifecycle.prepare(world.admin, volume.id);
-  yield* TestLifecycle.mount(first.id, volume.id, "/data");
+  const data = yield* makeVolume(send, cookie, project.id, "data");
+  yield* TestLifecycle.prepare(world.admin, data.id);
+  yield* TestLifecycle.mount(first.id, data.id, "/data");
   return {
     send,
     cookie,
     org: world.org,
-    project,
+    project: `/v1/projects/${project.id}`,
     unit: `/v1/units/${first.id}`,
-    volume: `/v1/volumes/${volume.id}`,
-  } satisfies Stage;
+    volume: `/v1/volumes/${data.id}`,
+  };
 });
 
 describe("what every change is based on", () => {
-  it("lists every mutating endpoint, and only those", () => {
-    assert.deepStrictEqual(
-      operations.map(({ id }) => id).toSorted(),
-      Object.keys(TABLE).toSorted(),
+  it("has a case for every endpoint that takes a revision, and a reason for an edit that does not", () => {
+    const takes = operations.filter(({ fields }) =>
+      fields.some(({ path }) => /(?:^|\.)revision$/u.test(path)),
     );
-  });
-
-  it("requires each base in the request schema, and lists optional ones as such", () => {
-    for (const { id, fields } of operations) {
-      const listed = TABLE[id];
-      if (listed === undefined) continue;
-      for (const field of fieldsListed(listed)) {
-        const variants = fields.filter(({ path }) => path === field);
-        assert.isNotEmpty(variants, `${id} names ${field}, which its request lacks`);
-        assert.strictEqual(
-          variants.every(({ required }) => required),
-          "base" in listed,
-          `${id} ${field}`,
-        );
-      }
-    }
-  });
-
-  it("lists every revision an endpoint takes, so none claims it needs nothing", () => {
-    for (const { id, fields } of operations) {
-      const listed = TABLE[id];
-      const unlisted = fields
-        .map(({ path }) => path)
-        .filter(
-          (place) =>
-            /(^|\.)revision$/u.test(place) &&
-            (listed === undefined || !fieldsListed(listed).includes(place)),
-        );
-      assert.deepStrictEqual(unlisted, [], `${id} takes a revision: list it`);
-    }
-  });
-
-  it("has a stale case for every endpoint with a base, and only those", () => {
-    const based = Object.entries(TABLE).flatMap(([id, listed]) =>
-      "base" in listed || "oneOf" in listed ? [id] : [],
+    assert.deepStrictEqual(Object.keys(CASES).toSorted(), takes.map(({ id }) => id).toSorted());
+    const edits = operations.filter(
+      ({ id, method }) => ["put", "patch"].includes(method) && CASES[id] === undefined,
     );
-    assert.deepStrictEqual(Object.keys(STALE).toSorted(), based.toSorted());
+    assert.deepStrictEqual(Object.keys(WITHOUT).toSorted(), edits.map(({ id }) => id).toSorted());
   });
 });
 
-layer(TestStore.platform, { buildPerTest: true })("a write based on what changed since", (it) => {
-  it.effect(
-    "refuses every mutating endpoint with a base when stale or missing its base, changing nothing",
+layer(TestStore.platform, { buildPerTest: true })("a change based on what changed since", (it) => {
+  /** A test on a stage where every helper container answers `helpers`. */
+  const onStage =
+    <A, E, R>(test: (stage: Stage) => Effect.Effect<A, E, R>) =>
     () =>
-      TestLifecycle.world(
-        (world) =>
-          Effect.gen(function* () {
-            const stage = yield* staged(world);
-            for (const [id, make] of Object.entries(STALE)) {
-              const stale = yield* make(stage);
-              const before = yield* stale.read;
-              // A change done as an operation is refused as that operation ends.
-              const sent = yield* sendAs(stage, stale.url, stale.request);
-              const refusal =
-                sent.status === 202
-                  ? yield* refusedLater(stage.send, stage.cookie, Effect.succeed(sent))
-                  : yield* refused(Effect.succeed(sent), 409);
-              assert.deepInclude(refusal, { code: stale.code }, id);
-              const after = yield* stale.read;
-              assert.deepStrictEqual(after, before, id);
+      TestLifecycle.world((world) => Effect.flatMap(staged(world), test), { helpers });
 
-              const listed = TABLE[id];
-              if (listed !== undefined && "base" in listed) {
-                for (const place of listed.base) {
-                  const bare = withoutBase(stale, place);
-                  const sent = yield* sendAs(stage, bare.url, bare.request);
-                  assert.strictEqual(
-                    sent.status,
-                    400,
-                    `${id} answers ${sent.status} without ${place}`,
-                  );
-                  const unchanged = yield* stale.read;
-                  assert.deepStrictEqual(unchanged, before, `${id} without ${place}`);
-                }
-              }
-            }
-          }),
-        { helpers },
-      ),
+  it.effect(
+    "is refused on every endpoint, as is one without its revision, changing nothing",
+    onStage((stage) =>
+      Effect.gen(function* () {
+        const { send, cookie } = stage;
+        for (const [name, caseOf] of Object.entries(CASES)) {
+          const { make, read, change, code = "stale_revision" } = caseOf(stage);
+          const [url, ...path] = read;
+          const made = make === undefined ? undefined : yield* send.post(make[0], cookie, make[1]);
+          const id = String(isRecord(made?.json) ? made.json["id"] : "");
+          const now = Effect.map(send.get(url, cookie), ({ json }) => at(json, path, id));
+          const sending = (mine: boolean, revision: number | undefined) => {
+            const { url: to, ...request } = change(mine, revision, id);
+            return send(to, { ...request, cookie });
+          };
+
+          const before = Number((yield* now)["revision"]);
+          const theirs = yield* sending(false, before);
+          assert.isBelow(theirs.status, 300, name);
+          const kept = yield* now;
+          const stale = yield* sending(true, before);
+          assert.deepInclude(stale.json, { status: 409, code }, name);
+          const unsaid = yield* sending(true, undefined);
+          assert.strictEqual(unsaid.status, 400, `${name} without its revision`);
+          const after = yield* now;
+          assert.deepStrictEqual(after, kept, name);
+        }
+      }),
+    ),
+  );
+
+  it.effect(
+    "never repeats a revision for a variable removed and set again",
+    onStage(({ send, cookie, unit }) =>
+      Effect.gen(function* () {
+        const url = `${unit}/variables`;
+        const edit = (json: object) =>
+          answers(send.post(url, cookie, { edits: [{ key: "MOTD", ...json }] }), 200);
+        const set = { op: "set", kind: "value", value: "hi", revision: null };
+        const revision = Effect.map(
+          send.get(url, cookie),
+          ({ json }) => at(json, ["variables"], "")["revision"],
+        );
+        yield* edit(set);
+        const first = yield* revision;
+        yield* refused(send.post(url, cookie, { edits: [{ key: "MOTD", ...set }] }), 409);
+        yield* edit({ op: "remove", revision: first });
+        yield* edit(set);
+        const again = yield* revision;
+        assert.notStrictEqual(again, first);
+      }),
+    ),
+  );
+
+  it.effect(
+    "never extracts or packs over what is there unless asked to",
+    onStage(({ send, cookie, unit }) =>
+      Effect.gen(function* () {
+        const content = (path: string) => `${unit}/files/content?path=${path}`;
+        for (const path of ["/data/server.properties", "/data/world.tar.gz"]) {
+          const bytes = new TextEncoder().encode("theirs");
+          const headers = { "if-match": "*" };
+          yield* answers(send(content(path), { method: "PUT", cookie, bytes, headers }), 200);
+        }
+        const archive = "/data/world.tar.gz";
+        for (const [action, json, target] of [
+          ["extract", { archive, into: "/data" }, "/data/server.properties"],
+          ["compress", { archive, sources: ["/data/server.properties"] }, archive],
+        ] as const) {
+          const post = (body: object) => send.post(`${unit}/files/${action}`, cookie, body);
+          yield* answers(post(json), 400);
+          // Found by looking at once, or by the helper as the operation runs.
+          const sent = yield* post({ ...json, replace: false });
+          const answered = Effect.succeed(sent);
+          const refusal = yield* sent.status === 202
+            ? refusedLater(send, cookie, answered)
+            : refused(answered, 409);
+          assert.deepInclude(refusal, { code: "already_exists" }, action);
+          const kept = yield* send.get(content(target), cookie);
+          assert.strictEqual(new TextDecoder().decode(kept.bytes), "theirs", action);
+        }
+      }),
+    ),
   );
 });

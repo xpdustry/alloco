@@ -1,72 +1,69 @@
-/** Owns the system backup destination. Only the writer sees stable reads and mutations. */
-import * as Lease from "@alloco/core/locks/Lease.ts";
-import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
+/** Owns the directory of the `alloco.db` backups. A backup is listed only while both its files are there. */
+import { type Ids, type System } from "@alloco/contract";
+import * as Spans from "@alloco/core/fibers/Spans.ts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
-import * as Stream from "effect/Stream";
+import * as FileSystem from "effect/FileSystem";
+import type * as Path from "effect/Path";
 
-import type { Body, Destination, Written } from "#backups/store/BackupDestination.ts";
+import type { Destination } from "#backups/store/BackupDestination.ts";
 import { BackupStore } from "#backups/store/BackupStore.ts";
+import { PRIVATE_DIRECTORY } from "#store/Preflight.ts";
 
-import { decode as decodeManifest, type Manifest } from "./BackupManifests.ts";
+import * as BackupManifests from "./BackupManifests.ts";
 import { SystemBackupFailed } from "./SystemErrors.ts";
 
-/**
- * Wraps a backup failure with an operator-safe `detail` and keeps the raw error as `cause` for
- * server logs. Host filesystem and store errors stay in the log so raw host paths do not leak in
- * API responses.
- */
+/** Host paths stay in the `cause`, which only the log shows. */
 export const failed = (error: { readonly _tag: string }) =>
   SystemBackupFailed.make({
     detail: "The system backup could not be completed. Check the node logs for details.",
     cause: error,
   });
 
-export type Reader<R> = (
-  key: string,
-) => Effect.Effect<Option.Option<Manifest>, SystemBackupFailed, R>;
+export const open = Effect.fn("SystemBackupStore.open")(function* (root: string) {
+  const store = yield* BackupStore;
+  const fs = yield* FileSystem.FileSystem;
+  const files = yield* Spans.services<FileSystem.FileSystem | Path.Path>();
+  const destination: Destination = { kind: "local", root };
 
-export interface Writer<S> {
-  readonly readManifest: (key: string) => Effect.Effect<Manifest, SystemBackupFailed, S>;
-  readonly put: (
-    key: string,
-    body: Body<SystemBackupFailed>,
-  ) => Effect.Effect<Written, SystemBackupFailed, S>;
-  readonly remove: (key: string) => Effect.Effect<void, SystemBackupFailed, S>;
-}
+  /** Newest first. One pruned since the listing is left out, like one that is damaged. */
+  const manifests = BackupManifests.readLocal(root).pipe(
+    Effect.tap(({ broken }) =>
+      broken.length === 0
+        ? Effect.void
+        : Effect.logWarning("system backups are unreadable or lost their copy", broken),
+    ),
+    Effect.mapBoth({ onSuccess: (found) => found.manifests, onFailure: failed }),
+    Effect.provideContext(files),
+  );
 
-/** Keep the raw store here. Only the writer can rely on a listed manifest still being there. */
-export const openStore = Effect.fn("SystemBackups.openStore")(function* (destination: Destination) {
-  const raw = yield* BackupStore;
-  const taking = yield* Lease.mutex(LockOrder.Locks.systemBackup);
-  const read = Effect.fn("SystemBackups.readManifest")(function* (key: string) {
-    const bytes = yield* Stream.mkUint8Array(raw.get(destination, key));
-    return yield* decodeManifest(new TextDecoder().decode(bytes));
-  });
-  // Lists never wait behind a backup. A manifest pruned since the listing counts as never listed.
-  const readManifest: Reader<never> = (key) =>
-    read(key).pipe(
-      Effect.asSome,
-      Effect.catchTags({ BackupNotFound: () => Effect.succeedNone }),
-      Effect.mapError(failed),
+  /** Keeps the database at `file` as backup `id`, its manifest last. */
+  const keep = Effect.fn("SystemBackupStore.keep")(function* (
+    id: Ids.SystemBackupId,
+    kind: System.SystemBackupKind,
+    file: string,
+  ) {
+    yield* fs.makeDirectory(root, { recursive: true, mode: PRIVATE_DIRECTORY });
+    const object = BackupManifests.databaseKey(id);
+    const createdAt = yield* Clock.currentTimeMillis;
+    const { bytes: sizeBytes, sha256 } = yield* store.put(destination, object, fs.stream(file));
+    const manifest: BackupManifests.Manifest = { id, kind, createdAt, sizeBytes, sha256, object };
+    yield* BackupManifests.encode(manifest).pipe(
+      Effect.map((text) => new TextEncoder().encode(text)),
+      Effect.flatMap((text) => store.put(destination, BackupManifests.manifestKey(id), text)),
+      Effect.onError(() => Effect.ignore(store.remove(destination, object))),
     );
+    return manifest;
+  }, Effect.mapError(failed));
 
-  const withLock = <A, E>(
-    use: <S extends Lease.Lifetime>(writer: Writer<S>) => Effect.Effect<A, E, S>,
-  ) =>
-    taking.use((lease) =>
-      use({
-        readManifest: (key) => Effect.andThen(lease.value, read(key)).pipe(Effect.mapError(failed)),
-        put: (key, body) =>
-          Effect.andThen(lease.value, raw.put(destination, key, body)).pipe(
-            Effect.mapError((error) =>
-              error._tag === "SystemBackupFailed" ? error : failed(error),
-            ),
-          ),
-        remove: (key) =>
-          Effect.andThen(lease.value, raw.remove(destination, key)).pipe(Effect.mapError(failed)),
-      }),
-    );
+  /** The copy goes first, so a removal that fails still lists the backup for another try. */
+  const drop = ({ id, object }: BackupManifests.Manifest) =>
+    store
+      .remove(destination, object)
+      .pipe(
+        Effect.andThen(store.remove(destination, BackupManifests.manifestKey(id))),
+        Effect.mapError(failed),
+      );
 
-  return { list: raw.list(destination), readManifest, withLock };
+  return { destination, manifests, keep, drop };
 });

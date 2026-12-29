@@ -4,7 +4,7 @@ import { assert, describe, layer } from "@effect/vitest";
 import { NODE_IP, NODE_NAME } from "#catalog/TestCatalog.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { answersProblem, bodyAs, Created, inviteBob, signIn, withSeed } from "./TestHttp.ts";
+import { answersProblem, bodyAs, inviteBob, mint, signIn, withSeed } from "./TestHttp.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("node identity", (it) => {
   describe("GET /v1/node", () => {
@@ -13,13 +13,9 @@ layer(TestStore.platform, { buildPerTest: true })("node identity", (it) => {
       withSeed(function* ({ send, cookie, second }) {
         yield* inviteBob(send, cookie, Access.unitScope(second.id));
         const bob = yield* signIn(send, "bob");
-        const token = yield* send
-          .post("/v1/me/tokens", bob, {
-            expiresAt: null,
-            name: "reader",
-            grants: [{ scope: Access.unitScope(second.id), roleId: Access.VIEWER_ROLE_ID }],
-          })
-          .pipe(bodyAs(Created));
+        const token = yield* mint(send, bob, [
+          { scope: Access.unitScope(second.id), roleId: Access.VIEWER_ROLE_ID },
+        ]);
 
         const expected = {
           name: NODE_NAME,

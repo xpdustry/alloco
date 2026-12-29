@@ -88,7 +88,7 @@ layer(TestStore.platform, { buildPerTest: true })("bootstrap code", (it) => {
         assert.isDefined(second);
         assert.notStrictEqual(second, first, "a fresh code, half a lifetime on");
         const replaced = yield* refused(spend(first ?? ""));
-        assert.strictEqual(replaced, "Unauthenticated");
+        assert.strictEqual(replaced, "InvalidBootstrapToken");
 
         yield* spend(second ?? "");
         yield* TestClock.adjust(BootstrapCode.REFRESH_EVERY);
@@ -114,7 +114,7 @@ layer(TestStore.platform, { buildPerTest: true })("bootstrap code", (it) => {
         const old = yield* authenticator.createBootstrapToken;
         yield* TestClock.adjust(BOOTSTRAP_TTL_MS);
         const expired = yield* spend(old).pipe(refused);
-        assert.strictEqual(expired, "Unauthenticated");
+        assert.strictEqual(expired, "InvalidBootstrapToken");
         const fresh = yield* authenticator.createBootstrapToken;
         yield* TestClock.adjust(BOOTSTRAP_TTL_MS - 1);
         yield* spend(fresh);

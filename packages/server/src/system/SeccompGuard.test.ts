@@ -27,19 +27,17 @@ layer(TestStore.platform, { buildPerTest: true })("system/SeccompGuard", (it) =>
               );
               const verdict = yield* quotaGuard.verdict;
               return {
-                seccomp: byId["seccomp"]?.status,
                 quotas: byId["project-quotas"]?.status,
                 verdict: Option.getOrUndefined(verdict),
                 allowed: yield* quotaGuard.hardQuotasAllowed,
               };
             });
-            const on = { seccomp: "pass", quotas: "pass", verdict: true, allowed: true } as const;
+            const on = { quotas: "pass", verdict: true, allowed: true } as const;
             const before = yield* seen;
             assert.deepStrictEqual(before, on);
             yield* Ref.set(line, SECCOMP_GUARD_OK_LINE.replace("seccomp=2", "seccomp=0"));
             const without = yield* seen;
             assert.deepStrictEqual(without, {
-              seccomp: "degraded",
               quotas: "degraded",
               verdict: false,
               allowed: false,

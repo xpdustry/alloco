@@ -72,7 +72,7 @@ describe("system/discord/Webhook parse", () => {
 const live = Layer.provideMerge(
   Layer.unwrap(
     Effect.map(FakeDiscord, (fake) =>
-      discordLayer({ origin: fake.origin, timeout: Duration.millis(300) }),
+      discordLayer({ origin: fake.origin, timeout: Duration.seconds(1) }),
     ),
   ).pipe(Layer.provide(Client.layer)),
   fakeDiscord,

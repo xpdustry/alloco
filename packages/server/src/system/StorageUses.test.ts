@@ -115,14 +115,9 @@ layer(TestStore.platform, { buildPerTest: true })("system/StorageUses", (it) => 
         yield* (yield* FakeEngineControl).setImageSize(IMAGE, 4 * GiB);
         const cache = "/srv/alloco/volumes/.builds/cache";
         const quotaProject = 2 ** 30;
-        yield* write(
-          WriteSql.use(
-            (sql) => sql`
-              INSERT INTO build_quota (owner_id, quota_project_id, created_at)
-              VALUES (${scene.project.id}, ${quotaProject}, 0)
-            `,
-          ),
-        );
+        for (const dir of ["/srv/alloco/volumes", "/srv/alloco/volumes/.builds", cache]) {
+          yield* host.addDirectory(dir);
+        }
         const cacheDir = `${cache}/${scene.project.id}`;
         yield* host.addDirectory(cacheDir);
         yield* (yield* Host).setVolumeQuota(cacheDir, {
