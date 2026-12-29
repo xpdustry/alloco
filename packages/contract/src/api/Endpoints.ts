@@ -1,21 +1,17 @@
 import * as Arr from "effect/Array";
-import { HttpApiSchema } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Str from "effect/String";
 
 import { OperationAccepted } from "../Backups.ts";
 import { MAX_OUTPUT_LIMIT } from "../Console.ts";
-import { EngineOffline } from "../Errors.ts";
 import { MAX_ACCESS_LOG_LIMIT } from "../Gateway.ts";
 import * as Ids from "../Ids.ts";
 import { MAX_PAGE_LIMIT } from "../Runtime.ts";
 import { MAX_SYSTEM_LOG_LIMIT, SystemLogLevel } from "../System.ts";
-import { SharedRefusals } from "./SharedRefusals.ts";
 
-export { SharedRefusals };
-
-export const EngineRefusals = [...SharedRefusals, EngineOffline] as const;
+export const { get, post, put, patch, delete: del } = HttpApiEndpoint;
 
 export const created = <S extends Schema.Top>(schema: S) => schema.pipe(HttpApiSchema.status(201));
 export const removed = HttpApiSchema.NoContent;

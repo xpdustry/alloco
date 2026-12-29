@@ -1,6 +1,6 @@
 import { assert, describe, it } from "vitest";
 
-import { Printable } from "./Scalars.ts";
+import * as Printable from "./Printable.ts";
 
 describe("Printable", () => {
   it("leaves printable text as it is", () => {

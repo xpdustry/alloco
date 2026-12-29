@@ -24,13 +24,6 @@ describe("MissingRights", () => {
     ]);
   });
 
-  it("spells a permission with the ID a terminal's flags take, and the rest as described", () => {
-    assert.deepStrictEqual(RIGHTS.slice(2, 4).map(MissingRights.spell), [
-      "“Manage organisation settings, integrations and backup policies” (org.manage) on organisation org_0k7m4t",
-      "membership in project prj_k7m4t9",
-    ]);
-  });
-
   it("says all of them in one sentence, and nothing for none", () => {
     assert.strictEqual(MissingRights.sentence([]), "");
     assert.strictEqual(

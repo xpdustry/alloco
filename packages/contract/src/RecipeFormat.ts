@@ -8,15 +8,9 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import * as Str from "effect/String";
 
 import * as Catalog from "./Catalog.ts";
+import * as Ownership from "./Ownership.ts";
 import * as RecipeVariables from "./RecipeVariables.ts";
 import * as Runtime from "./Runtime.ts";
-import { Ownership } from "./Scalars.ts";
-
-/** What the node reads as one recipe. The panel checks a form edit's YAML against the same limits. */
-export const RecipeLimits = {
-  MAX_BYTES: 262_144,
-  MAX_TOKENS: 20_000,
-} as const;
 
 const Slug = Schema.String.check(
   Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/u, {
@@ -57,74 +51,57 @@ const Timeout = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 * 60 
 
 export const KINDS = ["app", "game"] as const;
 
-export const STOP_SIGNALS = [
-  "SIGTERM",
-  "SIGINT",
-  "SIGQUIT",
-  "SIGHUP",
-  "SIGUSR1",
-  "SIGUSR2",
-] as const;
+const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGQUIT", "SIGHUP", "SIGUSR1", "SIGUSR2"] as const;
 
 export const ARCHITECTURES = ["amd64", "arm64"] as const;
 export type Architecture = (typeof ARCHITECTURES)[number];
 
 const RuntimeSpec = Schema.Struct({
   image: Text.annotate({
-    title: "Image",
-    description: "The container image the server runs, such as postgres:18. Pin a major version.",
+    description: "Container image (e.g. postgres:18). Pin a major version.",
   }),
   user: Schema.Struct({
     uid: NonRootId.pipe(Schema.refine(Ownership.isContainerUid)),
     gid: NonRootId.pipe(Schema.refine(Ownership.isContainerGid)),
   }).annotate({
-    title: "User",
-    description: "Who the server and its install steps run as. Its volumes belong to this user.",
+    description: "Container and volume owner UID/GID for server and install steps.",
   }),
   cmd: Schema.optionalKey(
     Schema.Array(Schema.String)
       .check(Schema.isMinLength(1, { message: "must not be empty" }))
       .annotate({
-        title: "Command",
         description:
-          "Defaults to the image's command. Alloco replaces {{ALLOCO_BIND_ADDRESS}} with :: when IPv6 is available to the server and 0.0.0.0 otherwise.",
+          "Defaults to image command. {{ALLOCO_BIND_ADDRESS}} expands to :: with IPv6 or 0.0.0.0.",
       }),
   ),
   workingDir: Schema.optionalKey(
     AbsolutePath.annotate({
-      title: "Working directory",
-      description: "Defaults to the image's working directory.",
+      description: "Defaults to image working directory.",
     }),
   ),
   entrypoint: Schema.optionalKey(
     Schema.Array(Schema.String).annotate({
-      title: "Entrypoint",
-      description:
-        "Defaults to the image's entrypoint. Supports the same {{ALLOCO_BIND_ADDRESS}} placeholder as the command.",
+      description: "Defaults to image entrypoint. Supports {{ALLOCO_BIND_ADDRESS}}.",
     }),
   ),
   console: Schema.Boolean.annotate({
-    title: "Console",
-    description: "Keep standard input open so people can type commands.",
+    description: "Keep stdin open for console commands.",
     default: false,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
   stopGraceSeconds: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })).annotate({
-      title: "Stop grace",
-      description: "Seconds to allow for a graceful shutdown. Defaults to 10.",
+      description: "Graceful shutdown timeout in seconds (default 10).",
     }),
   ),
   stopSignal: Schema.optionalKey(
     Schema.Literals(STOP_SIGNALS).annotate({
-      title: "Stop signal",
-      description: "Shutdown signal. Defaults to the image's stop signal.",
+      description: "Defaults to image stop signal.",
     }),
   ),
   ipv4Only: Schema.optionalKey(
     Schema.Boolean.annotate({
-      title: "IPv4 only",
       description:
-        "For servers that listen on IPv4 only. On dual-stack networks, the node proxies IPv6 connections to the server over IPv4. The server sees the node's address for these clients. Allow the published IPv6 ports through the host firewall. Proxied connections close when Alloco restarts. IPv4 connections are unchanged.",
+        "Proxy IPv6 to IPv4 on dual-stack networks (server sees node address; proxied connections drop on Alloco restart).",
     }),
   ),
   env: Schema.optionalKey(
@@ -137,9 +114,8 @@ const RuntimeSpec = Schema.Struct({
         ),
       ),
     ).annotate({
-      title: "Environment",
       description:
-        "At startup, the container receives ALLOCO_ORG, ALLOCO_PROJECT, ALLOCO_SERVER, ALLOCO_DOMAIN and ALLOCO_URL when available, and ALLOCO_PORT_<NAME> for each published recipe port. Variables override these defaults. Fixed environment values such as HOME override both. Use variables for settings people can change. Keep secrets out of the YAML because anyone allowed to use the recipe can read it.",
+        "Fixed env values (override ALLOCO_* built-ins and variables). Never put secrets here; anyone allowed to use the recipe can read its YAML.",
     }),
   ),
 });
@@ -149,49 +125,42 @@ const DEFAULT_LIMITS = { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 } as c
 const Limits = Schema.Struct({
   cpuMillis: Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 1_024_000 }))
     .annotate({
-      title: "CPU",
-      description: "Thousandths of a CPU core.",
+      description: "CPU limit in millicores.",
       default: DEFAULT_LIMITS.cpuMillis,
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_LIMITS.cpuMillis))),
   memoryMiB: Schema.Int.check(Schema.isBetween({ minimum: 16, maximum: 4_194_304 }))
-    .annotate({ title: "Memory", description: "In MiB.", default: DEFAULT_LIMITS.memoryMiB })
+    .annotate({ description: "Memory limit in MiB.", default: DEFAULT_LIMITS.memoryMiB })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_LIMITS.memoryMiB))),
   pidsLimit: Schema.Int.check(Schema.isBetween({ minimum: 16, maximum: 65_536 }))
-    .annotate({ title: "Processes", default: DEFAULT_LIMITS.pidsLimit })
+    .annotate({ default: DEFAULT_LIMITS.pidsLimit })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_LIMITS.pidsLimit))),
 });
 
 const Port = Schema.Struct({
-  name: Slug.annotate({ title: "Name" }),
-  containerPort: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })).annotate({
-    title: "Container port",
-  }),
+  name: Slug,
+  containerPort: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
   protocol: Schema.Literals(["tcp", "udp"])
-    .annotate({ title: "Protocol", default: "tcp" })
+    .annotate({ default: "tcp" })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("tcp"))),
   exposure: Schema.optionalKey(
     Schema.Literals(["private", "http", "public"]).annotate({
-      title: "Default exposure",
-      description:
-        "New Server suggests a public port for games and keeps apps private unless set here. HTTP requires TCP. Pick the host port when creating the server.",
+      description: "Default exposure (games suggest public, apps private). `http` requires TCP.",
     }),
   ),
   http: Schema.Boolean.annotate({
-    title: "HTTP",
-    description: "Legacy HTTP routing flag. Use exposure: http for new recipes.",
+    description: "Legacy; use `exposure: http`.",
     default: false,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 });
 
 const Volume = Schema.Struct({
-  name: Slug.annotate({ title: "Name" }),
-  target: AbsolutePath.annotate({ title: "Mount path" }),
+  name: Slug,
+  target: AbsolutePath,
   shareGroup: Schema.optionalKey(Catalog.ShareGroup),
   sizeGiB: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4096 })).annotate({
-      title: "Size",
-      description: "Suggested initial volume size in GiB when creating a server.",
+      description: "Suggested initial size in GiB.",
     }),
   ),
 });
@@ -210,21 +179,16 @@ export type RecipeTmpfs = typeof RecipeTmpfs.Type;
 
 const UniqueTmpfs = Schema.Array(RecipeTmpfs)
   .annotate({
-    title: "In-memory directories",
-    description: "Writable directories on a read-only image, emptied at each start.",
+    description: "In-memory writable directories, emptied on each start.",
   })
   .check(
     Schema.isMaxLength(16),
-    Schema.makeFilter((entries) => {
-      const seen = new Set<string>();
-      for (const [index, entry] of entries.entries()) {
-        if (seen.has(entry.path)) {
-          return { path: [index, "path"], issue: `tmpfs path ${entry.path} is listed twice` };
-        }
-        seen.add(entry.path);
-      }
-      return undefined;
-    }),
+    Schema.makeFilter((entries) =>
+      repeats(entries.map(({ path }) => path)).map(({ value, index }) => ({
+        path: [index, "path"],
+        issue: `tmpfs path ${value} is listed twice`,
+      })),
+    ),
   )
   .pipe(Schema.withDecodingDefaultKey(Effect.succeed([])));
 
@@ -232,32 +196,12 @@ const SafeInt = Schema.Int.check(
   Schema.isBetween({ minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }),
 );
 
-interface FieldIssue {
-  readonly path: ReadonlyArray<string>;
-  readonly issue: string;
-}
-
-const when = (condition: boolean, field: string, issue: string): ReadonlyArray<FieldIssue> =>
-  condition ? [{ path: [field], issue }] : [];
-
-const duplicates = (values: ReadonlyArray<string>): ReadonlyArray<string> =>
-  Arr.map(repeats(values), ({ value }) => value);
-
-const repeats = (
-  values: ReadonlyArray<string>,
-): ReadonlyArray<{ readonly value: string; readonly index: number }> => {
-  const seen = new Set<string>();
-  const reported = new Set<string>();
-  const found: Array<{ readonly value: string; readonly index: number }> = [];
-  for (const [index, value] of values.entries()) {
-    if (!seen.has(value)) seen.add(value);
-    else if (!reported.has(value)) {
-      reported.add(value);
-      found.push({ value, index });
-    }
-  }
-  return found;
-};
+/** Each value listed more than once, where it is repeated first. */
+const repeats = (values: ReadonlyArray<string>) =>
+  Arr.dedupe(values).flatMap((value) => {
+    const index = values.indexOf(value, values.indexOf(value) + 1);
+    return index === -1 ? [] : [{ value, index }];
+  });
 
 const typeIssues = (variable: {
   readonly type: RecipeVariables.Type;
@@ -268,207 +212,181 @@ const typeIssues = (variable: {
   readonly min?: number;
   readonly max?: number;
   readonly options?: ReadonlyArray<string>;
-}): ReadonlyArray<FieldIssue> => {
+}) => {
   const { type, min, max, options } = variable;
-  const integer = type === "integer";
-  const choice = type === "choice";
-  const generated = variable.generate !== undefined;
-  const defaultProblem =
-    variable.default === undefined || (choice && options === undefined)
-      ? undefined
-      : RecipeVariables.valueProblem("default", { ...variable, required: false }, variable.default);
-  return [
-    ...when(
-      !integer && (min !== undefined || max !== undefined),
-      min === undefined ? "max" : "min",
-      `min and max are for integer variables, not ${type}`,
-    ),
-    ...when(
-      min !== undefined && max !== undefined && min > max,
-      "min",
-      `min ${min} is above max ${max}`,
-    ),
-    ...when(
-      !choice && options !== undefined,
-      "options",
-      `options are for choice variables, not ${type}`,
-    ),
-    ...when(choice && options === undefined, "type", "a choice variable lists its options"),
-    ...when(options?.includes("") === true, "options", "an option cannot be empty"),
-    ...Arr.map(duplicates(options ?? []), (option) => ({
-      path: ["options"],
-      issue: `option ${option} is listed twice`,
-    })),
-    ...when(variable.secret && type !== "string", "secret", `only string variables can be secret`),
-    ...when(generated && !variable.secret, "generate", "only secret variables are generated"),
-    ...when(generated && variable.required, "generate", "a generated variable is not required"),
-    ...when(
-      type !== "string" && variable.default === "",
-      "default",
-      "default cannot be empty for a typed variable; leave it out instead",
-    ),
-    ...(defaultProblem === undefined ? [] : [{ path: ["default"], issue: defaultProblem }]),
-  ];
+  const issues: Array<{ readonly path: ReadonlyArray<string>; readonly issue: string }> = [];
+  const refuse = (isWrong: boolean, field: string, issue: string) => {
+    if (isWrong) issues.push({ path: [field], issue });
+  };
+  const isChoice = type === "choice";
+  const isGenerated = variable.generate !== undefined;
+  refuse(
+    type !== "integer" && (min !== undefined || max !== undefined),
+    min === undefined ? "max" : "min",
+    `min and max are for integer variables, not ${type}`,
+  );
+  refuse(
+    min !== undefined && max !== undefined && min > max,
+    "min",
+    `min ${min} is above max ${max}`,
+  );
+  refuse(
+    !isChoice && options !== undefined,
+    "options",
+    `options are for choice variables, not ${type}`,
+  );
+  refuse(isChoice && options === undefined, "type", "a choice variable lists its options");
+  refuse(options?.includes("") === true, "options", "an option cannot be empty");
+  for (const { value } of repeats(options ?? [])) {
+    refuse(true, "options", `option ${value} is listed twice`);
+  }
+  refuse(variable.secret && type !== "string", "secret", "only string variables can be secret");
+  refuse(isGenerated && !variable.secret, "generate", "only secret variables are generated");
+  refuse(isGenerated && variable.required, "generate", "a generated variable is not required");
+  refuse(
+    type !== "string" && variable.default === "",
+    "default",
+    "default cannot be empty for a typed variable; leave it out instead",
+  );
+  if (variable.default !== undefined && !(isChoice && options === undefined)) {
+    const declared = { ...variable, required: false };
+    const problem = RecipeVariables.valueProblem("default", declared, variable.default);
+    if (problem !== undefined) refuse(true, "default", problem);
+  }
+  return issues;
 };
 
 const Variable = Schema.Struct({
-  description: Schema.optionalKey(Schema.String.annotate({ title: "Help" })),
+  description: Schema.optionalKey(Schema.String),
   type: Schema.Literals(RecipeVariables.TYPES)
-    .annotate({ title: "Type", default: "string" })
+    .annotate({ default: "string" })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("string"))),
-  // Single-member union preserves the field title alongside the shared VariableValue $ref in JSON Schema.
+  // Single-member union preserves the field description alongside the shared VariableValue $ref in JSON Schema.
   default: Schema.optionalKey(
     Schema.Union([Catalog.VariableValue]).annotate({
-      title: "Default",
-      description: "Used when a new server supplies no value. Write $${{ for a literal ${{.",
+      description: "Used when no value is supplied. Escape literal `${{` as `$${{`.",
     }),
   ),
-  required: Schema.Boolean.annotate({ title: "Required", default: false }).pipe(
+  required: Schema.Boolean.annotate({ default: false }).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(false)),
   ),
   secret: Schema.Boolean.annotate({
-    title: "Secret",
-    description: "Stored encrypted and hidden. Secret variables cannot have a default.",
+    description: "Encrypted and hidden. Cannot have a default.",
     default: false,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
-  min: Schema.optionalKey(SafeInt.annotate({ title: "Minimum" })),
-  max: Schema.optionalKey(SafeInt.annotate({ title: "Maximum" })),
+  min: Schema.optionalKey(SafeInt),
+  max: Schema.optionalKey(SafeInt),
   options: Schema.optionalKey(
-    Schema.Array(Catalog.VariableValue)
-      .check(
-        Schema.isMinLength(1, { message: "must list at least one option" }),
-        Schema.isMaxLength(256),
-      )
-      .annotate({ title: "Options" }),
+    Schema.Array(Catalog.VariableValue).check(
+      Schema.isMinLength(1, { message: "must list at least one option" }),
+      Schema.isMaxLength(256),
+    ),
   ),
   generate: Schema.optionalKey(
     Schema.Struct({
       length: Schema.Int.check(Schema.isBetween(Catalog.GENERATED_LENGTH)).annotate({
-        title: "Length",
-        description: "In letters and digits.",
+        description: "Letters and digits.",
       }),
     }).annotate({
-      title: "Generate",
-      description:
-        "Generate a secret when creating a server or switching to a revision that adds this variable. A value supplied by the server or project takes precedence.",
+      description: "Auto-generate a secret if no value is supplied.",
     }),
   ),
 }).check(Schema.makeFilter(typeIssues));
 
 const KeyPatch = Schema.Struct({
-  target: AbsolutePath.annotate({ title: "File", description: "A file inside a declared volume." }),
-  format: Runtime.PatchFormat.annotate({ title: "Format" }),
+  target: AbsolutePath.annotate({ description: "File inside a declared volume." }),
+  format: Runtime.PatchFormat,
   entries: Schema.Array(
     Schema.Struct({
-      key: Text.annotate({ title: "Key" }),
-      value: Runtime.PatchScalar.annotate({ title: "Value" }),
+      key: Text,
+      value: Runtime.PatchScalar,
     }),
   )
     .check(Schema.isMaxLength(256))
-    .annotate({ title: "Entries", description: "Set before each start; other keys are kept." }),
+    .annotate({ description: "Set before each start; other keys stay." }),
 }).annotate({
-  title: "Key patch",
-  description: "Keys alloco sets in a configuration file the server also writes.",
+  description: "Keys applied to a config file the server also writes.",
 });
 
 const ManagedFile = Schema.Struct({
-  target: AbsolutePath.annotate({ title: "Path" }),
-  content: Schema.String.annotate({ title: "Content" }),
-  executable: Schema.optionalKey(Schema.Boolean.annotate({ title: "Executable" })),
+  target: AbsolutePath,
+  content: Schema.String,
+  executable: Schema.optionalKey(Schema.Boolean),
 }).annotate({
-  title: "Managed file",
   description:
-    "Alloco replaces this file before each start, filling {{NAME}} from variables and built-ins. Write \\{{ for literal {{. Unset optional variables without a default or generator render empty. Other missing values prevent startup. Outside a volume, Alloco mounts it read-only and requires memory-backed storage if the file contains a secret.",
+    "Rewritten before each start, expanding `{{NAME}}` (`\\{{` escapes). Outside a volume, mounted read-only (secrets require memory-backed storage).",
 });
 
 const StepCommon = {
-  name: Schema.optionalKey(Text.annotate({ title: "Name", description: "Shown in the step log." })),
+  name: Schema.optionalKey(Text),
   timeoutMs: Schema.optionalKey(
     Timeout.annotate({
-      title: "Timeout",
-      description: "Timeout in milliseconds. Defaults to 30 minutes.",
+      description: "Timeout in ms (default 30 minutes).",
     }),
   ),
 };
 
 const StepImage = Schema.Literals(["installer", "runtime"]);
-export type StepImage = typeof StepImage.Type;
 
 const ShellStep = Schema.Struct({
   ...StepCommon,
   shell: Schema.Struct({
     image: StepImage.annotate({
-      title: "Image",
-      description:
-        "`installer`, alloco's image with curl, jq, unzip and SteamCMD, or `runtime`, the server's own.",
+      description: "`installer` (curl, jq, unzip, SteamCMD) or `runtime` (server's image).",
       default: "installer",
     }).pipe(Schema.withDecodingDefaultKey(Effect.succeed("installer"))),
     script: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(65_536)).annotate({
-      title: "Script",
-      description: "Run by sh in the first volume, with the variables in its environment.",
+      description: "Run by `sh` in the first volume with variables in env.",
     }),
-  }).annotate({ title: "Shell" }),
-}).annotate({ title: "Shell step" });
+  }),
+});
 
 const SteamCmd = Schema.Struct({
-  appId: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })).annotate({
-    title: "App ID",
-    description: "The dedicated server's Steam app.",
-  }),
-  beta: Schema.optionalKey(Text.annotate({ title: "Beta branch" })),
+  appId: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
+  beta: Schema.optionalKey(Text),
   validate: Schema.Boolean.annotate({
-    title: "Validate",
-    description: "Check every installed file against Steam.",
+    description: "Verify installed files against Steam.",
     default: false,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
   installDir: AbsolutePath.annotate({
-    title: "Install directory",
     description: "Inside a declared volume.",
   }),
   login: Schema.optionalKey(
     Schema.Struct({
-      username: VariableName.annotate({ title: "Username variable" }),
+      username: VariableName,
       password: VariableName.annotate({
-        title: "Password variable",
-        description: "Name of a declared secret variable.",
+        description: "Declared secret variable name.",
       }),
     }).annotate({
-      title: "Steam login",
-      description: "Steam account variables. Omit for anonymous login.",
+      description: "Omit for anonymous login.",
     }),
   ),
 });
-export type SteamCmd = typeof SteamCmd.Type;
 
 const SteamCmdStep = Schema.Struct({
   ...StepCommon,
-  steamcmd: SteamCmd.annotate({ title: "SteamCMD" }),
-}).annotate({ title: "SteamCMD step" });
+  steamcmd: SteamCmd,
+});
 
 const GithubRelease = Schema.Struct({
   repo: Schema.String.check(
     Schema.isPattern(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u, { message: "must be owner/name" }),
-  ).annotate({ title: "Repository", description: "owner/name on GitHub." }),
-  tag: Schema.optionalKey(
-    Text.annotate({ title: "Tag", description: "Defaults to the latest release." }),
-  ),
+  ).annotate({ description: "`owner/name` on GitHub." }),
+  tag: Schema.optionalKey(Text.annotate({ description: "Defaults to latest release." })),
   assetPattern: Text.check(Schema.isMaxLength(256)).annotate({
-    title: "Asset pattern",
-    description: "A jq regex matched against the release's file names; the first match is taken.",
+    description: "jq regex matched against release asset names (first match wins).",
   }),
-  dest: AbsolutePath.annotate({ title: "Destination", description: "Inside a declared volume." }),
+  dest: AbsolutePath.annotate({ description: "Inside a declared volume." }),
   extract: Schema.Boolean.annotate({
-    title: "Extract",
-    description: "Unpack the archive into the destination.",
+    description: "Unpack archive into `dest`.",
     default: false,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 });
-export type GithubRelease = typeof GithubRelease.Type;
 
 const GithubReleaseStep = Schema.Struct({
   ...StepCommon,
-  github_release: GithubRelease.annotate({ title: "GitHub release" }),
-}).annotate({ title: "GitHub release step" });
+  github_release: GithubRelease,
+});
 
 const Step = Schema.Union([ShellStep, SteamCmdStep, GithubReleaseStep]);
 export type Step = typeof Step.Type;
@@ -486,36 +404,26 @@ const LineReadiness = Schema.Struct({
   doneLine: Schema.optionalKey(DoneLine),
   timeoutMs: Timeout.pipe(Schema.withDecodingDefaultKey(Effect.succeed(5 * 60 * 1000))),
 }).annotate({
-  title: "Console line (legacy format)",
-  description: "Legacy syntax. Use `{ type: console, doneLine: ... }` instead.",
+  description: "Legacy. Use `{ type: console, doneLine: ... }`.",
   deprecated: true,
 });
 
 const Readiness = Schema.Union([Catalog.UnitReadiness, LineReadiness]).annotate({
-  title: "Readiness",
-  description:
-    "Startup readiness check. Examples include `{ type: tcp, port: 5432 }`, `{ type: http, port: 3000, path: / }`, `{ type: docker }` and `{ type: console, doneLine: Ready }`. The default, `{ type: running }`, marks the server ready as soon as the container runs.",
+  description: 'Startup readiness check (default `{ type: "running" }`).',
 });
 export type Readiness = typeof Readiness.Type;
 
 const Save = Schema.Struct({
   command: Text.annotate({
-    title: "Command",
-    description: "Command written to the server console.",
+    description: "Console command sent before stop and backup.",
   }),
   doneLine: DoneLine.annotate({
-    title: "Done line",
-    description: "Substring in console output confirming the save completed.",
+    description: "Console output substring confirming save finished.",
   }),
   timeoutMs: Timeout.annotate({
-    title: "Timeout",
-    description: "In milliseconds. A backup waits at most one minute.",
+    description: "Timeout in ms (backups wait at most 1 minute).",
     default: 60 * 1000,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(60 * 1000))),
-}).annotate({
-  title: "Save",
-  description:
-    "Console command that writes the server's state to disk. Alloco sends it before a stop and before a backup. Without it, a backup holds what the server last saved by itself.",
 });
 export type Save = typeof Save.Type;
 
@@ -523,33 +431,25 @@ const Lifecycle = Schema.Struct({
   save: Schema.optionalKey(Save),
   stop: Schema.Array(Text)
     .annotate({
-      title: "Stop commands",
-      description: "Commands written to the server console in order before stopping.",
+      description: "Console commands sent in order before stopping.",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
 }).annotate({
-  title: "Lifecycle",
-  description: "Console commands for saving and stopping. Both require `runtime.console: true`.",
+  description: "Requires `runtime.console: true`.",
 });
 export type Lifecycle = typeof Lifecycle.Type;
 
 const WipeEntry = Schema.Struct({
-  volume: Slug.annotate({ title: "Volume" }),
-  path: RelativePath.annotate({ title: "Path" }),
+  volume: Slug,
+  path: RelativePath,
 });
-export type WipeEntry = typeof WipeEntry.Type;
 
 const StepLists = {
   install: Steps.annotate({
-    title: "Install steps",
-    description: "Run on the server's volumes before its first start.",
+    description: "Run on the server's volumes before first start.",
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
-  update: Schema.optionalKey(
-    Steps.annotate({ title: "Update steps", description: "Defaults to the install steps." }),
-  ),
-  reinstall: Schema.optionalKey(
-    Steps.annotate({ title: "Reinstall steps", description: "Defaults to the install steps." }),
-  ),
+  update: Schema.optionalKey(Steps.annotate({ description: "Defaults to `install`." })),
+  reinstall: Schema.optionalKey(Steps.annotate({ description: "Defaults to `install`." })),
 };
 
 export type Phase = keyof typeof StepLists;
@@ -557,32 +457,22 @@ export type Phase = keyof typeof StepLists;
 const PHASES: ReadonlyArray<Phase> = Record.keys(StepLists);
 
 export const Recipe = Schema.Struct({
-  slug: Slug.annotate({ title: "Slug", description: "The recipe's short name in URLs." }),
-  name: Text.check(Schema.isMaxLength(64)).annotate({ title: "Name" }),
+  slug: Slug,
+  name: Text.check(Schema.isMaxLength(64)),
   icon: Schema.optionalKey(
     Catalog.LookName.annotate({
-      title: "Icon",
-      description:
-        "Panel icon name such as `paper` or `database`. Omit to let the panel suggest one from the recipe name.",
+      description: "Panel icon name (omit for automatic suggestion).",
     }),
   ),
-  description: Schema.optionalKey(
-    Schema.String.annotate({
-      title: "Description",
-      description: "Short summary of the software.",
-    }),
-  ),
+  description: Schema.optionalKey(Schema.String),
   notes: Schema.optionalKey(
     Schema.String.annotate({
-      title: "Notes",
-      description: "Operator notes shown when creating a server, one note per line.",
+      description: "Operator notes shown on server creation, one per line.",
     }),
   ),
   kind: Schema.Literals(KINDS)
     .annotate({
-      title: "Kind",
-      description:
-        "Games start with empty volumes. Apps start with the image's files in volumes declared by the image. A server can only switch to revisions of the same kind.",
+      description: "`game` volumes start empty; `app` volumes start with image files.",
       default: "game",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("game"))),
@@ -591,45 +481,31 @@ export const Recipe = Schema.Struct({
     Schema.Array(Schema.Literals(ARCHITECTURES))
       .check(Schema.isMinLength(1, { message: "must list at least one architecture" }))
       .annotate({
-        title: "Architectures",
-        description: "Supported node architectures. Omit to allow any architecture.",
+        description: "Supported architectures (omit for any).",
       }),
   ),
   runtime: RuntimeSpec,
   limits: Limits.pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
-  ports: Schema.Array(Port)
-    .annotate({ title: "Ports" })
-    .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
-  volumes: Schema.Array(Volume)
-    .annotate({ title: "Volumes", description: "Where the server keeps its data." })
-    .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  ports: Schema.Array(Port).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  volumes: Schema.Array(Volume).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   tmpfs: UniqueTmpfs,
   variables: Schema.Record(VariableName, Variable)
     .annotate({
-      title: "Variables",
-      description:
-        "Environment variables for the server and its recipe steps. Reference them in file templates with {{NAME}}.",
+      description: "Env vars for server and steps (use `{{NAME}}` in templates).",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
-  managedFiles: Schema.Array(ManagedFile)
-    .annotate({ title: "Managed files" })
-    .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
-  keyPatches: Schema.Array(KeyPatch)
-    .annotate({ title: "Key patches" })
-    .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  managedFiles: Schema.Array(ManagedFile).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  keyPatches: Schema.Array(KeyPatch).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   readiness: Readiness.pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
   lifecycle: Lifecycle.pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
   wipe: Schema.Array(WipeEntry)
     .annotate({
-      title: "Wiped on reinstall",
-      description: "Paths removed before a reinstall; the rest of each volume stays.",
+      description: "Paths removed before reinstall.",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   ...StepLists,
 }).annotate({
   identifier: "Recipe",
-  title: "Recipe",
-  description: "Recipe YAML schema before cross-field semantic validation.",
 });
 export type Recipe = typeof Recipe.Type;
 
@@ -714,171 +590,148 @@ const FORBIDDEN: ReadonlyArray<readonly [RegExp, string]> = [
 
 type Path = ReadonlyArray<string | number>;
 
-const issueWhen = (condition: boolean, path: Path, message: string): ReadonlyArray<Issue> =>
-  condition ? [at(path, message)] : [];
+type Refuse = (isWrong: boolean, path: Path, message: string) => void;
 
-const shellIssues = (step: Path, script: string) =>
-  Arr.filterMap(FORBIDDEN, ([pattern, reason]) =>
-    pattern.test(script)
-      ? Result.succeed(at([...step, "shell", "script"], reason))
-      : Result.failVoid,
-  );
-
-const steamIssues = (recipe: Recipe, step: Path, steam: SteamCmd) => {
-  const login = steam.login;
-  return [
-    ...issueWhen(
-      volumeOf(recipe.volumes, steam.installDir) === undefined,
-      [...step, "steamcmd", "installDir"],
-      "must be inside a declared volume",
-    ),
-    ...issueWhen(
-      login !== undefined && variableOf(recipe, login.username) === undefined,
-      [...step, "steamcmd", "login", "username"],
-      "does not match a declared variable",
-    ),
-    ...issueWhen(
-      login !== undefined && variableOf(recipe, login.password)?.secret !== true,
-      [...step, "steamcmd", "login", "password"],
-      "must name a secret variable",
-    ),
-  ];
+const refuseSteps = (recipe: Recipe, refuse: Refuse) => {
+  for (const phase of PHASES) {
+    for (const [index, step] of (recipe[phase] ?? []).entries()) {
+      const path = [phase, index];
+      if ("shell" in step) {
+        for (const [pattern, reason] of FORBIDDEN) {
+          refuse(pattern.test(step.shell.script), [...path, "shell", "script"], reason);
+        }
+      } else if ("steamcmd" in step) {
+        const { installDir, login } = step.steamcmd;
+        const outside = volumeOf(recipe.volumes, installDir) === undefined;
+        refuse(outside, [...path, "steamcmd", "installDir"], "must be inside a declared volume");
+        if (login === undefined) continue;
+        refuse(
+          variableOf(recipe, login.username) === undefined,
+          [...path, "steamcmd", "login", "username"],
+          "does not match a declared variable",
+        );
+        refuse(
+          variableOf(recipe, login.password)?.secret !== true,
+          [...path, "steamcmd", "login", "password"],
+          "must name a secret variable",
+        );
+      } else {
+        const { dest, extract } = step.github_release;
+        const relative = volumeOf(recipe.volumes, dest)?.relative;
+        const to = [...path, "github_release", "dest"];
+        refuse(relative === undefined, to, "must be inside a declared volume");
+        refuse(relative === "" && !extract, to, "a downloaded file cannot replace a volume");
+      }
+    }
+  }
 };
 
-const releaseIssues = (recipe: Recipe, step: Path, release: GithubRelease) => {
-  const path = [...step, "github_release", "dest"];
-  const inside = volumeOf(recipe.volumes, release.dest);
-  if (inside === undefined) return [at(path, "must be inside a declared volume")];
-  return issueWhen(
-    inside.relative === "" && !release.extract,
-    path,
-    "a downloaded file cannot replace a volume",
+/** What the schema cannot say: how the parts of a recipe fit together. */
+const semanticIssues = (recipe: Recipe): ReadonlyArray<Issue> => {
+  const { architectures = [], keyPatches, lifecycle, ports, runtime, variables, volumes } = recipe;
+  const issues: Array<Issue> = [];
+  const refuse: Refuse = (isWrong, path, message) => {
+    if (isWrong) issues.push(at(path, message));
+  };
+  const unique = (
+    values: ReadonlyArray<string>,
+    path: (index: number) => Path,
+    message: (value: string) => string,
+  ) => {
+    for (const { value, index } of repeats(values)) refuse(true, path(index), message(value));
+  };
+  const twice = (value: string) => `${value} is declared twice`;
+  const inVolume = (path: string) => volumeOf(volumes, path)?.relative;
+
+  unique(
+    volumes.map(({ name }) => name),
+    (index) => ["volumes", index, "name"],
+    twice,
   );
-};
-
-const stepIssues = (recipe: Recipe, phase: Phase, steps: ReadonlyArray<Step>) =>
-  Arr.flatMap(steps, (step, index): ReadonlyArray<Issue> => {
-    const path = [phase, index];
-    if ("shell" in step) return shellIssues(path, step.shell.script);
-    if ("steamcmd" in step) return steamIssues(recipe, path, step.steamcmd);
-    return releaseIssues(recipe, path, step.github_release);
-  });
-
-// Install steps run inside the first volume, which also holds their scratch space.
-const stepsWithoutVolume = (recipe: Recipe) =>
-  recipe.volumes.length > 0
-    ? []
-    : Arr.filterMap(PHASES, (phase) =>
-        (recipe[phase]?.length ?? 0) > 0
-          ? Result.succeed(at([phase], "steps run in a volume: declare one"))
-          : Result.failVoid,
-      );
-
-const wipeIssues = (recipe: Recipe) => {
-  const names = new Set(Arr.map(recipe.volumes, (volume) => volume.name));
-  return Arr.filterMap(recipe.wipe, (entry, index) =>
-    names.has(entry.volume)
-      ? Result.failVoid
-      : Result.succeed(at(["wipe", index, "volume"], `${entry.volume} is not a declared volume`)),
+  unique(
+    volumes.map(({ target }) => target),
+    (index) => ["volumes", index, "target"],
+    (target) => `two volumes mount at ${target}`,
   );
-};
+  for (const [index, { target }] of volumes.entries()) {
+    refuse(target === "/", ["volumes", index, "target"], "a volume cannot mount at /");
+  }
+  for (const [index, { volume }] of recipe.wipe.entries()) {
+    const isDeclared = volumes.some(({ name }) => name === volume);
+    refuse(!isDeclared, ["wipe", index, "volume"], `${volume} is not a declared volume`);
+  }
+  for (const [index, { target }] of keyPatches.entries()) {
+    const message = "must be a file inside a declared volume";
+    refuse((inVolume(target) ?? "") === "", ["keyPatches", index, "target"], message);
+  }
+  // Install steps run inside the first volume, which also holds their scratch space.
+  for (const phase of PHASES) {
+    const hasSteps = (recipe[phase]?.length ?? 0) > 0;
+    refuse(volumes.length === 0 && hasSteps, [phase], "steps run in a volume: declare one");
+  }
 
-const volumeIssues = (recipe: Recipe) => [
-  ...Arr.map(repeats(Arr.map(recipe.volumes, (volume) => volume.name)), ({ value, index }) =>
-    at(["volumes", index, "name"], `${value} is declared twice`),
-  ),
-  ...Arr.map(repeats(Arr.map(recipe.volumes, (volume) => volume.target)), ({ value, index }) =>
-    at(["volumes", index, "target"], `two volumes mount at ${value}`),
-  ),
-  ...Arr.filterMap(recipe.volumes, (volume, index) =>
-    volume.target === "/"
-      ? Result.succeed(at(["volumes", index, "target"], "a volume cannot mount at /"))
-      : Result.failVoid,
-  ),
-  ...wipeIssues(recipe),
-  ...Arr.filterMap(recipe.keyPatches, (patch, index) => {
-    const relative = volumeOf(recipe.volumes, patch.target)?.relative;
-    return relative === undefined || relative === ""
-      ? Result.succeed(
-          at(["keyPatches", index, "target"], "must be a file inside a declared volume"),
-        )
-      : Result.failVoid;
-  }),
-  ...stepsWithoutVolume(recipe),
-];
+  unique(
+    ports.map(({ name }) => name),
+    (index) => ["ports", index, "name"],
+    twice,
+  );
+  unique(
+    ports.map(({ containerPort, protocol }) => `${containerPort}/${protocol}`),
+    (index) => ["ports", index, "containerPort"],
+    twice,
+  );
+  for (const [index, { exposure, http, protocol }] of ports.entries()) {
+    const isBoth = http && exposure !== undefined;
+    const isHttp = http || exposure === "http";
+    refuse(
+      isBoth,
+      ["ports", index, "exposure"],
+      "Use exposure instead of combining it with http: true",
+    );
+    refuse(
+      !isBoth && isHttp && protocol !== "tcp",
+      ["ports", index, http ? "http" : "exposure"],
+      "HTTP runs over tcp",
+    );
+  }
 
-const portIssues = (recipe: Recipe) => [
-  ...Arr.map(repeats(Arr.map(recipe.ports, (port) => port.name)), ({ value, index }) =>
-    at(["ports", index, "name"], `${value} is declared twice`),
-  ),
-  ...Arr.map(
-    repeats(Arr.map(recipe.ports, (port) => `${port.containerPort}/${port.protocol}`)),
-    ({ value, index }) => at(["ports", index, "containerPort"], `${value} is declared twice`),
-  ),
-  ...Arr.filterMap(recipe.ports, (port, index) =>
-    port.http && port.exposure !== undefined
-      ? Result.succeed(
-          at(["ports", index, "exposure"], "Use exposure instead of combining it with http: true"),
-        )
-      : (port.http || port.exposure === "http") && port.protocol !== "tcp"
-        ? Result.succeed(
-            at(["ports", index, port.http ? "http" : "exposure"], "HTTP runs over tcp"),
-          )
-        : Result.failVoid,
-  ),
-];
-
-// Commands are typed into standard input, which only `console` opens. Output is read either way.
-const consoleIssues = (recipe: Recipe) => [
-  ...issueWhen(
-    !recipe.runtime.console && recipe.lifecycle.save !== undefined,
+  // Commands are typed into standard input, which only `console` opens. Output is read either way.
+  refuse(
+    !runtime.console && lifecycle.save !== undefined,
     ["lifecycle", "save"],
     "a save command needs runtime.console: true",
-  ),
-  ...issueWhen(
-    !recipe.runtime.console && recipe.lifecycle.stop.length > 0,
+  );
+  refuse(
+    !runtime.console && lifecycle.stop.length > 0,
     ["lifecycle", "stop"],
     "stop commands need runtime.console: true",
-  ),
-];
-
-// A fixed value would hide the variable of the same name from the server, whatever it is set to.
-const envIssues = (recipe: Recipe) =>
-  Arr.filterMap(Object.keys(recipe.runtime.env ?? {}), (name) =>
-    variableOf(recipe, name) === undefined
-      ? Result.failVoid
-      : Result.succeed(at(["runtime", "env", name], `${name} is a variable: set it there`)),
+  );
+  // A fixed value would hide the variable of the same name from the server, whatever it is set to.
+  for (const name of Object.keys(runtime.env ?? {})) {
+    const isVariable = variableOf(recipe, name) !== undefined;
+    refuse(isVariable, ["runtime", "env", name], `${name} is a variable: set it there`);
+  }
+  unique(
+    architectures,
+    (index) => ["architectures", index],
+    (value) => `${value} is listed twice`,
   );
 
-const architectureIssues = (recipe: Recipe) =>
-  Arr.map(repeats(recipe.architectures ?? []), ({ value, index }) =>
-    at(["architectures", index], `${value} is listed twice`),
-  );
+  refuseSteps(recipe, refuse);
 
-// Secret defaults are forbidden because the recipe catalog is readable by all signed-in users.
-const SECRET_DEFAULT =
-  "secret variables cannot have defaults. Remove the default and set the value on each server.";
-
-const semanticIssues = (recipe: Recipe): ReadonlyArray<Issue> => [
-  ...volumeIssues(recipe),
-  ...portIssues(recipe),
-  ...consoleIssues(recipe),
-  ...envIssues(recipe),
-  ...architectureIssues(recipe),
-  ...Arr.flatMap(PHASES, (phase) => stepIssues(recipe, phase, recipe[phase] ?? [])),
-  ...Arr.filterMap(Record.toEntries(recipe.variables), ([name, variable]) =>
-    variable.required && variable.default !== undefined
-      ? Result.succeed(
-          at(["variables", name, "default"], "a required variable cannot have a default"),
-        )
-      : Result.failVoid,
-  ),
-  ...Arr.filterMap(Record.toEntries(recipe.variables), ([name, variable]) =>
-    variable.secret && variable.default !== undefined
-      ? Result.succeed(at(["variables", name, "default"], SECRET_DEFAULT))
-      : Result.failVoid,
-  ),
-];
+  for (const [name, variable] of Object.entries(variables)) {
+    const path = ["variables", name, "default"];
+    const hasDefault = variable.default !== undefined;
+    refuse(variable.required && hasDefault, path, "a required variable cannot have a default");
+    // Everyone signed in reads the catalog.
+    refuse(
+      variable.secret && hasDefault,
+      path,
+      "secret variables cannot have defaults. Remove the default and set the value on each server.",
+    );
+  }
+  return issues;
+};
 
 const decodeRecipe = Schema.decodeUnknownResult(Recipe, {
   errors: "all",

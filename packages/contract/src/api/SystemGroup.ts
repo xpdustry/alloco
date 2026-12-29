@@ -1,4 +1,4 @@
-import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import { OperationAccepted } from "../Backups.ts";
@@ -6,166 +6,110 @@ import { TooManyRequests } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
 import * as System from "../System.ts";
 import { Authentication } from "./Authentication.ts";
-import { Query, SharedRefusals, created, removed } from "./Endpoints.ts";
+import { Query, created, removed, del, get, patch, post, put } from "./Endpoints.ts";
 
 const PersonParams = { personId: Ids.PersonId };
 
 export class SystemGroup extends HttpApiGroup.make("system")
   .add(
-    HttpApiEndpoint.get("listPeople", "/people", {
-      success: System.PersonList,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.post("createPerson", "/people", {
+    get("listPeople", "/people", { success: System.PersonList }),
+    post("createPerson", "/people", {
       payload: System.PersonCreate,
       success: created(System.Person),
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.patch("updatePerson", "/people/:personId", {
+    patch("updatePerson", "/people/:personId", {
       params: PersonParams,
       payload: System.PersonUpdate,
       success: System.Person,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("resetPassword", "/people/:personId/reset-password", {
+    post("resetPassword", "/people/:personId/reset-password", {
       params: PersonParams,
       payload: System.PasswordReset,
       success: removed,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("viewAsPerson", "/people/:personId/view", {
+    post("viewAsPerson", "/people/:personId/view", { params: PersonParams, success: removed }),
+    del("revokePersonSessions", "/people/:personId/sessions", {
       params: PersonParams,
       success: removed,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.delete("revokePersonSessions", "/people/:personId/sessions", {
-      params: PersonParams,
-      success: removed,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.get("getSystem", "/system/status", {
-      success: System.SystemStatus,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.get("getSystemUpdate", "/system/update", {
-      success: System.SystemUpdateStatus,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.post("checkSystemUpdate", "/system/update/check", {
-      success: System.SystemUpdateStatus,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.post("startSystemUpdate", "/system/update", {
+    get("getSystem", "/system/status", { success: System.SystemStatus }),
+    get("getSystemUpdate", "/system/update", { success: System.SystemUpdateStatus }),
+    post("checkSystemUpdate", "/system/update/check", { success: System.SystemUpdateStatus }),
+    post("startSystemUpdate", "/system/update", {
       payload: System.SystemUpdateStart,
       success: System.SystemUpdateStarted.pipe(HttpApiSchema.status(202)),
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("restartSystem", "/system/restart", {
+    post("restartSystem", "/system/restart", {
       success: System.SystemRestartStarted.pipe(HttpApiSchema.status(202)),
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("getNodeSettings", "/system/settings", {
-      success: System.NodeSettings,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.patch("updateNodeSettings", "/system/settings", {
+    get("getNodeSettings", "/system/settings", { success: System.NodeSettings }),
+    patch("updateNodeSettings", "/system/settings", {
       payload: System.NodeSettingsUpdate,
       success: System.NodeSettings,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("readSystemLogs", "/system/logs", {
+    get("readSystemLogs", "/system/logs", {
       query: {
         limit: Schema.optional(
           Query.logLimit.annotate({
-            description: "Maximum lines returned per page. Defaults to 100.",
+            description: "Max lines per page (default 100).",
           }),
         ),
         levels: Schema.optional(
           Query.logLevels.annotate({
-            description:
-              "Comma-separated severity buckets to include (for example `INFO,WARN`). Defaults to all.",
+            description: "Comma-separated levels (e.g. `INFO,WARN`; default all).",
           }),
         ),
         search: Schema.optional(
           Schema.String.annotate({
-            description:
-              "Case-insensitive substring matched against log message, annotations, cause, or raw line.",
+            description: "Case-insensitive substring match.",
           }),
         ),
         before: Schema.optional(System.SystemLogCursor),
       },
       success: System.SystemLogsResponse,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("getBuildSettings", "/system/builds", {
-      success: System.RevisedBuildSettings,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.put("updateBuildSettings", "/system/builds", {
+    get("getBuildSettings", "/system/builds", { success: System.RevisedBuildSettings }),
+    put("updateBuildSettings", "/system/builds", {
       payload: System.RevisedBuildSettings,
       success: System.RevisedBuildSettings,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.delete("clearBuildCache", "/system/builds/cache", {
+    del("clearBuildCache", "/system/builds/cache", {
       success: OperationAccepted.pipe(HttpApiSchema.status(202)),
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("getStartSettings", "/system/starts", {
-      success: System.RevisedStartSettings,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.put("updateStartSettings", "/system/starts", {
+    get("getStartSettings", "/system/starts", { success: System.RevisedStartSettings }),
+    put("updateStartSettings", "/system/starts", {
       payload: System.RevisedStartSettings,
       success: System.RevisedStartSettings,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("getDockerHubCredential", "/system/registry/docker-hub", {
+    get("getDockerHubCredential", "/system/registry/docker-hub", {
       success: System.DockerHubCredential,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.put("updateDockerHubCredential", "/system/registry/docker-hub", {
+    put("updateDockerHubCredential", "/system/registry/docker-hub", {
       payload: System.DockerHubCredentialUpdate,
       success: System.DockerHubCredential,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("listSystemBackups", "/system/backups", {
-      success: System.SystemBackupList,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.post("createSystemBackup", "/system/backups", {
+    get("listSystemBackups", "/system/backups", { success: System.SystemBackupList }),
+    post("createSystemBackup", "/system/backups", {
       success: System.SystemBackup.pipe(HttpApiSchema.status(201)),
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.delete("deleteSystemBackup", "/system/backups/:backupId", {
+    del("deleteSystemBackup", "/system/backups/:backupId", {
       params: { backupId: Ids.SystemBackupId },
       success: HttpApiSchema.NoContent,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("getOffsiteBackups", "/system/backups/offsite", {
-      success: System.OffsiteBackups,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.get("listOffsiteBackups", "/system/backups/offsite/copies", {
+    get("getOffsiteBackups", "/system/backups/offsite", { success: System.OffsiteBackups }),
+    get("listOffsiteBackups", "/system/backups/offsite/copies", {
       success: System.SystemBackupList,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("testOffsiteBackups", "/system/backups/offsite/test", {
-      success: System.OffsiteTest,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.get("getMasterKey", "/system/master-key", {
-      success: System.MasterKeyStatus,
-      error: SharedRefusals,
-    }),
-    HttpApiEndpoint.post("exportMasterKey", "/system/master-key/export", {
+    post("testOffsiteBackups", "/system/backups/offsite/test", { success: System.OffsiteTest }),
+    get("getMasterKey", "/system/master-key", { success: System.MasterKeyStatus }),
+    post("exportMasterKey", "/system/master-key/export", {
       payload: System.MasterKeyExport,
       success: System.MasterKey,
-      error: [...SharedRefusals, TooManyRequests],
+      error: TooManyRequests,
     }),
-    HttpApiEndpoint.post("confirmMasterKey", "/system/master-key/confirm", {
+    post("confirmMasterKey", "/system/master-key/confirm", {
       payload: System.MasterKeyConfirm,
       success: System.MasterKeyStatus,
-      error: SharedRefusals,
     }),
   )
   .middleware(Authentication) {}

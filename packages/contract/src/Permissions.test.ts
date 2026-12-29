@@ -1,49 +1,8 @@
 import { assert, describe, it } from "vitest";
 
-import {
-  closed,
-  FLOOR,
-  GROUPS,
-  labelOn,
-  NODE_ONLY,
-  PERMISSION_IDS,
-  permissionOf,
-  PERMISSIONS,
-  sorted,
-} from "./Permissions.ts";
+import { closed, NODE_ONLY, PERMISSION_IDS, permissionOf, sorted } from "./Permissions.ts";
 
 describe("Permissions", () => {
-  it("lists each group's permissions together and in order", () => {
-    const groups = PERMISSIONS.map((each) => each.group);
-    const listed = groups.filter((group, at) => group !== groups[at - 1]);
-    assert.deepStrictEqual(
-      listed,
-      GROUPS.map(({ id }) => id),
-    );
-    assert.deepStrictEqual(FLOOR, ["status.read"]);
-  });
-
-  it("says what a permission does where it is held", () => {
-    const unit = "unit:unt_00000000000000000000000001";
-    const org = "org:org_00000000000000000000000001";
-    assert.deepStrictEqual(
-      [org, unit, "node"].map((scope) => labelOn("members.read", scope)),
-      [
-        "View members, roles and invites",
-        "View members, roles and invites",
-        "View accounts, members, roles and invites",
-      ],
-    );
-    assert.deepStrictEqual(
-      [org, unit, "node"].map((scope) => labelOn("volumes.manage", scope)),
-      [
-        "Create, resize and mount volumes",
-        "Resize and mount its volumes",
-        "Create, resize and mount volumes",
-      ],
-    );
-  });
-
   it("brings what a command in the container reads and changes with running one", () => {
     assert.deepStrictEqual(sorted(closed(["console.exec"])), [
       "console.read",

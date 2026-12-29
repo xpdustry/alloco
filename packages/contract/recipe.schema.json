@@ -5,8 +5,7 @@
     "LookName": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9 -]{0,31}$",
-      "title": "Icon",
-      "description": "Panel icon name such as `paper` or `database`. Omit to let the panel suggest one from the recipe name."
+      "description": "Panel icon name (omit for automatic suggestion)."
     },
     "Name": {
       "type": "string",
@@ -54,8 +53,7 @@
         "ini",
         "yaml",
         "json"
-      ],
-      "title": "Format"
+      ]
     },
     "PatchScalar": {
       "anyOf": [
@@ -68,8 +66,7 @@
         {
           "type": "boolean"
         }
-      ],
-      "title": "Value"
+      ]
     },
     "Port": {
       "type": "integer",
@@ -148,7 +145,7 @@
               "type": "integer",
               "minimum": 200,
               "maximum": 599,
-              "description": "Expected final HTTP status (200 to 599). Interim 1xx responses are ignored and redirects are not followed."
+              "description": "Expected HTTP status (200 to 599). Ignores 1xx and does not follow redirects."
             },
             "intervalSeconds": {
               "type": "integer",
@@ -220,41 +217,34 @@
           "additionalProperties": false
         }
       ],
-      "description": "Readiness check evaluated on startup for dependency ordering (`startsAfter`). `running` passes as soon as the container runs. `tcp` connects to `port`. `http` sends GET `path` on `port` and checks `expectedStatus` (any 2xx or 3xx if omitted). `docker` waits for a healthy container `HEALTHCHECK`. `console` waits for an output line containing `doneLine`. TCP and HTTP probes run every `intervalSeconds` (default 2) with a `probeTimeoutSeconds` deadline (default 2). If `timeoutSeconds` (default from node start settings) elapses, alloco raises an alert, dependent servers start anyway and a deploy that waits for it fails. Once a run becomes ready, it stays ready until it exits."
+      "description": "Startup readiness check for `startsAfter`. `running` passes on start; `tcp` connects to `port`; `http` sends GET `path` on `port` (2xx/3xx if `expectedStatus` omitted); `docker` waits for healthy `HEALTHCHECK`; `console` waits for `doneLine`. TCP/HTTP probes run every `intervalSeconds` (default 2s) with `probeTimeoutSeconds` (default 2s). On `timeoutSeconds` (default from node start settings), an alert is raised, dependents start anyway and waiting deploys fail."
     },
     "RelativePath": {
       "type": "string",
       "pattern": "^(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*$",
-      "maxLength": 4096,
-      "title": "Path"
+      "maxLength": 4096
     },
     "Recipe": {
       "type": "object",
       "properties": {
         "slug": {
           "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
-          "title": "Slug",
-          "description": "The recipe's short name in URLs."
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
         },
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
-          "title": "Name"
+          "maxLength": 64
         },
         "icon": {
           "$ref": "#/$defs/LookName"
         },
         "description": {
-          "type": "string",
-          "title": "Description",
-          "description": "Short summary of the software."
+          "type": "string"
         },
         "notes": {
           "type": "string",
-          "title": "Notes",
-          "description": "Operator notes shown when creating a server, one note per line."
+          "description": "Operator notes shown on server creation, one per line."
         },
         "kind": {
           "type": "string",
@@ -262,8 +252,7 @@
             "app",
             "game"
           ],
-          "title": "Kind",
-          "description": "Games start with empty volumes. Apps start with the image's files in volumes declared by the image. A server can only switch to revisions of the same kind.",
+          "description": "`game` volumes start empty; `app` volumes start with image files.",
           "default": "game"
         },
         "version": {
@@ -281,8 +270,7 @@
             ]
           },
           "minItems": 1,
-          "title": "Architectures",
-          "description": "Supported node architectures. Omit to allow any architecture."
+          "description": "Supported architectures (omit for any)."
         },
         "runtime": {
           "type": "object",
@@ -291,8 +279,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
-              "title": "Image",
-              "description": "The container image the server runs, such as postgres:18. Pin a major version."
+              "description": "Container image (e.g. postgres:18). Pin a major version."
             },
             "user": {
               "type": "object",
@@ -313,8 +300,7 @@
                 "gid"
               ],
               "additionalProperties": false,
-              "title": "User",
-              "description": "Who the server and its install steps run as. Its volumes belong to this user."
+              "description": "Container and volume owner UID/GID for server and install steps."
             },
             "cmd": {
               "type": "array",
@@ -322,36 +308,31 @@
                 "type": "string"
               },
               "minItems": 1,
-              "title": "Command",
-              "description": "Defaults to the image's command. Alloco replaces {{ALLOCO_BIND_ADDRESS}} with :: when IPv6 is available to the server and 0.0.0.0 otherwise."
+              "description": "Defaults to image command. {{ALLOCO_BIND_ADDRESS}} expands to :: with IPv6 or 0.0.0.0."
             },
             "workingDir": {
               "type": "string",
               "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
               "maxLength": 4096,
-              "title": "Working directory",
-              "description": "Defaults to the image's working directory."
+              "description": "Defaults to image working directory."
             },
             "entrypoint": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "title": "Entrypoint",
-              "description": "Defaults to the image's entrypoint. Supports the same {{ALLOCO_BIND_ADDRESS}} placeholder as the command."
+              "description": "Defaults to image entrypoint. Supports {{ALLOCO_BIND_ADDRESS}}."
             },
             "console": {
               "type": "boolean",
-              "title": "Console",
-              "description": "Keep standard input open so people can type commands.",
+              "description": "Keep stdin open for console commands.",
               "default": false
             },
             "stopGraceSeconds": {
               "type": "integer",
               "minimum": 1,
               "maximum": 600,
-              "title": "Stop grace",
-              "description": "Seconds to allow for a graceful shutdown. Defaults to 10."
+              "description": "Graceful shutdown timeout in seconds (default 10)."
             },
             "stopSignal": {
               "type": "string",
@@ -363,13 +344,11 @@
                 "SIGUSR1",
                 "SIGUSR2"
               ],
-              "title": "Stop signal",
-              "description": "Shutdown signal. Defaults to the image's stop signal."
+              "description": "Defaults to image stop signal."
             },
             "ipv4Only": {
               "type": "boolean",
-              "title": "IPv4 only",
-              "description": "For servers that listen on IPv4 only. On dual-stack networks, the node proxies IPv6 connections to the server over IPv4. The server sees the node's address for these clients. Allow the published IPv6 ports through the host firewall. Proxied connections close when Alloco restarts. IPv4 connections are unchanged."
+              "description": "Proxy IPv6 to IPv4 on dual-stack networks (server sees node address; proxied connections drop on Alloco restart)."
             },
             "env": {
               "type": "object",
@@ -380,8 +359,7 @@
                 }
               },
               "additionalProperties": false,
-              "title": "Environment",
-              "description": "At startup, the container receives ALLOCO_ORG, ALLOCO_PROJECT, ALLOCO_SERVER, ALLOCO_DOMAIN and ALLOCO_URL when available, and ALLOCO_PORT_<NAME> for each published recipe port. Variables override these defaults. Fixed environment values such as HOME override both. Use variables for settings people can change. Keep secrets out of the YAML because anyone allowed to use the recipe can read it."
+              "description": "Fixed env values (override ALLOCO_* built-ins and variables). Never put secrets here; anyone allowed to use the recipe can read its YAML."
             }
           },
           "required": [
@@ -397,23 +375,20 @@
               "type": "integer",
               "minimum": 10,
               "maximum": 1024000,
-              "title": "CPU",
-              "description": "Thousandths of a CPU core.",
+              "description": "CPU limit in millicores.",
               "default": 1000
             },
             "memoryMiB": {
               "type": "integer",
               "minimum": 16,
               "maximum": 4194304,
-              "title": "Memory",
-              "description": "In MiB.",
+              "description": "Memory limit in MiB.",
               "default": 1024
             },
             "pidsLimit": {
               "type": "integer",
               "minimum": 16,
               "maximum": 65536,
-              "title": "Processes",
               "default": 512
             }
           },
@@ -426,14 +401,12 @@
             "properties": {
               "name": {
                 "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
-                "title": "Name"
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
               },
               "containerPort": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 65535,
-                "title": "Container port"
+                "maximum": 65535
               },
               "protocol": {
                 "type": "string",
@@ -441,7 +414,6 @@
                   "tcp",
                   "udp"
                 ],
-                "title": "Protocol",
                 "default": "tcp"
               },
               "exposure": {
@@ -451,13 +423,11 @@
                   "http",
                   "public"
                 ],
-                "title": "Default exposure",
-                "description": "New Server suggests a public port for games and keeps apps private unless set here. HTTP requires TCP. Pick the host port when creating the server."
+                "description": "Default exposure (games suggest public, apps private). `http` requires TCP."
               },
               "http": {
                 "type": "boolean",
-                "title": "HTTP",
-                "description": "Legacy HTTP routing flag. Use exposure: http for new recipes.",
+                "description": "Legacy; use `exposure: http`.",
                 "default": false
               }
             },
@@ -466,8 +436,7 @@
               "containerPort"
             ],
             "additionalProperties": false
-          },
-          "title": "Ports"
+          }
         },
         "volumes": {
           "type": "array",
@@ -476,14 +445,12 @@
             "properties": {
               "name": {
                 "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
-                "title": "Name"
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
               },
               "target": {
                 "type": "string",
                 "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
-                "maxLength": 4096,
-                "title": "Mount path"
+                "maxLength": 4096
               },
               "shareGroup": {
                 "$ref": "#/$defs/ShareGroup"
@@ -492,8 +459,7 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 4096,
-                "title": "Size",
-                "description": "Suggested initial volume size in GiB when creating a server."
+                "description": "Suggested initial size in GiB."
               }
             },
             "required": [
@@ -501,9 +467,7 @@
               "target"
             ],
             "additionalProperties": false
-          },
-          "title": "Volumes",
-          "description": "Where the server keeps its data."
+          }
         },
         "tmpfs": {
           "type": "array",
@@ -528,8 +492,7 @@
             ],
             "additionalProperties": false
           },
-          "title": "In-memory directories",
-          "description": "Writable directories on a read-only image, emptied at each start.",
+          "description": "In-memory writable directories, emptied on each start.",
           "maxItems": 16
         },
         "variables": {
@@ -539,8 +502,7 @@
               "type": "object",
               "properties": {
                 "description": {
-                  "type": "string",
-                  "title": "Help"
+                  "type": "string"
                 },
                 "type": {
                   "type": "string",
@@ -550,7 +512,6 @@
                     "integer",
                     "choice"
                   ],
-                  "title": "Type",
                   "default": "string"
                 },
                 "default": {
@@ -560,31 +521,26 @@
                       "maxLength": 65536
                     }
                   ],
-                  "title": "Default",
-                  "description": "Used when a new server supplies no value. Write $${{ for a literal ${{."
+                  "description": "Used when no value is supplied. Escape literal `${{` as `$${{`."
                 },
                 "required": {
                   "type": "boolean",
-                  "title": "Required",
                   "default": false
                 },
                 "secret": {
                   "type": "boolean",
-                  "title": "Secret",
-                  "description": "Stored encrypted and hidden. Secret variables cannot have a default.",
+                  "description": "Encrypted and hidden. Cannot have a default.",
                   "default": false
                 },
                 "min": {
                   "type": "integer",
                   "minimum": -9007199254740991,
-                  "maximum": 9007199254740991,
-                  "title": "Minimum"
+                  "maximum": 9007199254740991
                 },
                 "max": {
                   "type": "integer",
                   "minimum": -9007199254740991,
-                  "maximum": 9007199254740991,
-                  "title": "Maximum"
+                  "maximum": 9007199254740991
                 },
                 "options": {
                   "type": "array",
@@ -593,8 +549,7 @@
                     "maxLength": 65536
                   },
                   "minItems": 1,
-                  "maxItems": 256,
-                  "title": "Options"
+                  "maxItems": 256
                 },
                 "generate": {
                   "type": "object",
@@ -603,24 +558,21 @@
                       "type": "integer",
                       "minimum": 16,
                       "maximum": 256,
-                      "title": "Length",
-                      "description": "In letters and digits."
+                      "description": "Letters and digits."
                     }
                   },
                   "required": [
                     "length"
                   ],
                   "additionalProperties": false,
-                  "title": "Generate",
-                  "description": "Generate a secret when creating a server or switching to a revision that adds this variable. A value supplied by the server or project takes precedence."
+                  "description": "Auto-generate a secret if no value is supplied."
                 }
               },
               "additionalProperties": false
             }
           },
           "additionalProperties": false,
-          "title": "Variables",
-          "description": "Environment variables for the server and its recipe steps. Reference them in file templates with {{NAME}}."
+          "description": "Env vars for server and steps (use `{{NAME}}` in templates)."
         },
         "managedFiles": {
           "type": "array",
@@ -630,16 +582,13 @@
               "target": {
                 "type": "string",
                 "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
-                "maxLength": 4096,
-                "title": "Path"
+                "maxLength": 4096
               },
               "content": {
-                "type": "string",
-                "title": "Content"
+                "type": "string"
               },
               "executable": {
-                "type": "boolean",
-                "title": "Executable"
+                "type": "boolean"
               }
             },
             "required": [
@@ -647,10 +596,8 @@
               "content"
             ],
             "additionalProperties": false,
-            "title": "Managed file",
-            "description": "Alloco replaces this file before each start, filling {{NAME}} from variables and built-ins. Write \\{{ for literal {{. Unset optional variables without a default or generator render empty. Other missing values prevent startup. Outside a volume, Alloco mounts it read-only and requires memory-backed storage if the file contains a secret."
-          },
-          "title": "Managed files"
+            "description": "Rewritten before each start, expanding `{{NAME}}` (`\\{{` escapes). Outside a volume, mounted read-only (secrets require memory-backed storage)."
+          }
         },
         "keyPatches": {
           "type": "array",
@@ -661,8 +608,7 @@
                 "type": "string",
                 "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
                 "maxLength": 4096,
-                "title": "File",
-                "description": "A file inside a declared volume."
+                "description": "File inside a declared volume."
               },
               "format": {
                 "$ref": "#/$defs/PatchFormat"
@@ -675,8 +621,7 @@
                     "key": {
                       "type": "string",
                       "minLength": 1,
-                      "maxLength": 4096,
-                      "title": "Key"
+                      "maxLength": 4096
                     },
                     "value": {
                       "$ref": "#/$defs/PatchScalar"
@@ -689,8 +634,7 @@
                   "additionalProperties": false
                 },
                 "maxItems": 256,
-                "title": "Entries",
-                "description": "Set before each start; other keys are kept."
+                "description": "Set before each start; other keys stay."
               }
             },
             "required": [
@@ -699,10 +643,8 @@
               "entries"
             ],
             "additionalProperties": false,
-            "title": "Key patch",
-            "description": "Keys alloco sets in a configuration file the server also writes."
-          },
-          "title": "Key patches"
+            "description": "Keys applied to a config file the server also writes."
+          }
         },
         "readiness": {
           "anyOf": [
@@ -724,13 +666,11 @@
                 }
               },
               "additionalProperties": false,
-              "title": "Console line (legacy format)",
-              "description": "Legacy syntax. Use `{ type: console, doneLine: ... }` instead.",
+              "description": "Legacy. Use `{ type: console, doneLine: ... }`.",
               "deprecated": true
             }
           ],
-          "title": "Readiness",
-          "description": "Startup readiness check. Examples include `{ type: tcp, port: 5432 }`, `{ type: http, port: 3000, path: / }`, `{ type: docker }` and `{ type: console, doneLine: Ready }`. The default, `{ type: running }`, marks the server ready as soon as the container runs."
+          "description": "Startup readiness check (default `{ type: \"running\" }`)."
         },
         "lifecycle": {
           "type": "object",
@@ -742,22 +682,19 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 4096,
-                  "title": "Command",
-                  "description": "Command written to the server console."
+                  "description": "Console command sent before stop and backup."
                 },
                 "doneLine": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 512,
-                  "title": "Done line",
-                  "description": "Substring in console output confirming the save completed."
+                  "description": "Console output substring confirming save finished."
                 },
                 "timeoutMs": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 21600000,
-                  "title": "Timeout",
-                  "description": "In milliseconds. A backup waits at most one minute.",
+                  "description": "Timeout in ms (backups wait at most 1 minute).",
                   "default": 60000
                 }
               },
@@ -765,9 +702,7 @@
                 "command",
                 "doneLine"
               ],
-              "additionalProperties": false,
-              "title": "Save",
-              "description": "Console command that writes the server's state to disk. Alloco sends it before a stop and before a backup. Without it, a backup holds what the server last saved by itself."
+              "additionalProperties": false
             },
             "stop": {
               "type": "array",
@@ -776,13 +711,11 @@
                 "minLength": 1,
                 "maxLength": 4096
               },
-              "title": "Stop commands",
-              "description": "Commands written to the server console in order before stopping."
+              "description": "Console commands sent in order before stopping."
             }
           },
           "additionalProperties": false,
-          "title": "Lifecycle",
-          "description": "Console commands for saving and stopping. Both require `runtime.console: true`."
+          "description": "Requires `runtime.console: true`."
         },
         "wipe": {
           "type": "array",
@@ -791,8 +724,7 @@
             "properties": {
               "volume": {
                 "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
-                "title": "Volume"
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
               },
               "path": {
                 "$ref": "#/$defs/RelativePath"
@@ -804,8 +736,7 @@
             ],
             "additionalProperties": false
           },
-          "title": "Wiped on reinstall",
-          "description": "Paths removed before a reinstall; the rest of each volume stays."
+          "description": "Paths removed before reinstall."
         },
         "install": {
           "type": "array",
@@ -817,16 +748,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "shell": {
                     "type": "object",
@@ -837,30 +765,26 @@
                           "installer",
                           "runtime"
                         ],
-                        "title": "Image",
-                        "description": "`installer`, alloco's image with curl, jq, unzip and SteamCMD, or `runtime`, the server's own.",
+                        "description": "`installer` (curl, jq, unzip, SteamCMD) or `runtime` (server's image).",
                         "default": "installer"
                       },
                       "script": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 65536,
-                        "title": "Script",
-                        "description": "Run by sh in the first volume, with the variables in its environment."
+                        "description": "Run by `sh` in the first volume with variables in env."
                       }
                     },
                     "required": [
                       "script"
                     ],
-                    "additionalProperties": false,
-                    "title": "Shell"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "shell"
                 ],
-                "additionalProperties": false,
-                "title": "Shell step"
+                "additionalProperties": false
               },
               {
                 "type": "object",
@@ -868,16 +792,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "steamcmd": {
                     "type": "object",
@@ -885,27 +806,22 @@
                       "appId": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 2147483647,
-                        "title": "App ID",
-                        "description": "The dedicated server's Steam app."
+                        "maximum": 2147483647
                       },
                       "beta": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 4096,
-                        "title": "Beta branch"
+                        "maxLength": 4096
                       },
                       "validate": {
                         "type": "boolean",
-                        "title": "Validate",
-                        "description": "Check every installed file against Steam.",
+                        "description": "Verify installed files against Steam.",
                         "default": false
                       },
                       "installDir": {
                         "type": "string",
                         "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
                         "maxLength": 4096,
-                        "title": "Install directory",
                         "description": "Inside a declared volume."
                       },
                       "login": {
@@ -913,14 +829,12 @@
                         "properties": {
                           "username": {
                             "type": "string",
-                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                            "title": "Username variable"
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
                           },
                           "password": {
                             "type": "string",
                             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                            "title": "Password variable",
-                            "description": "Name of a declared secret variable."
+                            "description": "Declared secret variable name."
                           }
                         },
                         "required": [
@@ -928,23 +842,20 @@
                           "password"
                         ],
                         "additionalProperties": false,
-                        "title": "Steam login",
-                        "description": "Steam account variables. Omit for anonymous login."
+                        "description": "Omit for anonymous login."
                       }
                     },
                     "required": [
                       "appId",
                       "installDir"
                     ],
-                    "additionalProperties": false,
-                    "title": "SteamCMD"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "steamcmd"
                 ],
-                "additionalProperties": false,
-                "title": "SteamCMD step"
+                "additionalProperties": false
               },
               {
                 "type": "object",
@@ -952,16 +863,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "github_release": {
                     "type": "object",
@@ -969,34 +877,29 @@
                       "repo": {
                         "type": "string",
                         "pattern": "^[A-Za-z0-9-]+\\/[A-Za-z0-9._-]+$",
-                        "title": "Repository",
-                        "description": "owner/name on GitHub."
+                        "description": "`owner/name` on GitHub."
                       },
                       "tag": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 4096,
-                        "title": "Tag",
-                        "description": "Defaults to the latest release."
+                        "description": "Defaults to latest release."
                       },
                       "assetPattern": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 256,
-                        "title": "Asset pattern",
-                        "description": "A jq regex matched against the release's file names; the first match is taken."
+                        "description": "jq regex matched against release asset names (first match wins)."
                       },
                       "dest": {
                         "type": "string",
                         "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
                         "maxLength": 4096,
-                        "title": "Destination",
                         "description": "Inside a declared volume."
                       },
                       "extract": {
                         "type": "boolean",
-                        "title": "Extract",
-                        "description": "Unpack the archive into the destination.",
+                        "description": "Unpack archive into `dest`.",
                         "default": false
                       }
                     },
@@ -1005,21 +908,18 @@
                       "assetPattern",
                       "dest"
                     ],
-                    "additionalProperties": false,
-                    "title": "GitHub release"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "github_release"
                 ],
-                "additionalProperties": false,
-                "title": "GitHub release step"
+                "additionalProperties": false
               }
             ]
           },
           "maxItems": 64,
-          "title": "Install steps",
-          "description": "Run on the server's volumes before its first start."
+          "description": "Run on the server's volumes before first start."
         },
         "update": {
           "type": "array",
@@ -1031,16 +931,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "shell": {
                     "type": "object",
@@ -1051,30 +948,26 @@
                           "installer",
                           "runtime"
                         ],
-                        "title": "Image",
-                        "description": "`installer`, alloco's image with curl, jq, unzip and SteamCMD, or `runtime`, the server's own.",
+                        "description": "`installer` (curl, jq, unzip, SteamCMD) or `runtime` (server's image).",
                         "default": "installer"
                       },
                       "script": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 65536,
-                        "title": "Script",
-                        "description": "Run by sh in the first volume, with the variables in its environment."
+                        "description": "Run by `sh` in the first volume with variables in env."
                       }
                     },
                     "required": [
                       "script"
                     ],
-                    "additionalProperties": false,
-                    "title": "Shell"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "shell"
                 ],
-                "additionalProperties": false,
-                "title": "Shell step"
+                "additionalProperties": false
               },
               {
                 "type": "object",
@@ -1082,16 +975,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "steamcmd": {
                     "type": "object",
@@ -1099,27 +989,22 @@
                       "appId": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 2147483647,
-                        "title": "App ID",
-                        "description": "The dedicated server's Steam app."
+                        "maximum": 2147483647
                       },
                       "beta": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 4096,
-                        "title": "Beta branch"
+                        "maxLength": 4096
                       },
                       "validate": {
                         "type": "boolean",
-                        "title": "Validate",
-                        "description": "Check every installed file against Steam.",
+                        "description": "Verify installed files against Steam.",
                         "default": false
                       },
                       "installDir": {
                         "type": "string",
                         "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
                         "maxLength": 4096,
-                        "title": "Install directory",
                         "description": "Inside a declared volume."
                       },
                       "login": {
@@ -1127,14 +1012,12 @@
                         "properties": {
                           "username": {
                             "type": "string",
-                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                            "title": "Username variable"
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
                           },
                           "password": {
                             "type": "string",
                             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                            "title": "Password variable",
-                            "description": "Name of a declared secret variable."
+                            "description": "Declared secret variable name."
                           }
                         },
                         "required": [
@@ -1142,23 +1025,20 @@
                           "password"
                         ],
                         "additionalProperties": false,
-                        "title": "Steam login",
-                        "description": "Steam account variables. Omit for anonymous login."
+                        "description": "Omit for anonymous login."
                       }
                     },
                     "required": [
                       "appId",
                       "installDir"
                     ],
-                    "additionalProperties": false,
-                    "title": "SteamCMD"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "steamcmd"
                 ],
-                "additionalProperties": false,
-                "title": "SteamCMD step"
+                "additionalProperties": false
               },
               {
                 "type": "object",
@@ -1166,16 +1046,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "github_release": {
                     "type": "object",
@@ -1183,34 +1060,29 @@
                       "repo": {
                         "type": "string",
                         "pattern": "^[A-Za-z0-9-]+\\/[A-Za-z0-9._-]+$",
-                        "title": "Repository",
-                        "description": "owner/name on GitHub."
+                        "description": "`owner/name` on GitHub."
                       },
                       "tag": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 4096,
-                        "title": "Tag",
-                        "description": "Defaults to the latest release."
+                        "description": "Defaults to latest release."
                       },
                       "assetPattern": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 256,
-                        "title": "Asset pattern",
-                        "description": "A jq regex matched against the release's file names; the first match is taken."
+                        "description": "jq regex matched against release asset names (first match wins)."
                       },
                       "dest": {
                         "type": "string",
                         "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
                         "maxLength": 4096,
-                        "title": "Destination",
                         "description": "Inside a declared volume."
                       },
                       "extract": {
                         "type": "boolean",
-                        "title": "Extract",
-                        "description": "Unpack the archive into the destination.",
+                        "description": "Unpack archive into `dest`.",
                         "default": false
                       }
                     },
@@ -1219,21 +1091,18 @@
                       "assetPattern",
                       "dest"
                     ],
-                    "additionalProperties": false,
-                    "title": "GitHub release"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "github_release"
                 ],
-                "additionalProperties": false,
-                "title": "GitHub release step"
+                "additionalProperties": false
               }
             ]
           },
           "maxItems": 64,
-          "title": "Update steps",
-          "description": "Defaults to the install steps."
+          "description": "Defaults to `install`."
         },
         "reinstall": {
           "type": "array",
@@ -1245,16 +1114,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "shell": {
                     "type": "object",
@@ -1265,30 +1131,26 @@
                           "installer",
                           "runtime"
                         ],
-                        "title": "Image",
-                        "description": "`installer`, alloco's image with curl, jq, unzip and SteamCMD, or `runtime`, the server's own.",
+                        "description": "`installer` (curl, jq, unzip, SteamCMD) or `runtime` (server's image).",
                         "default": "installer"
                       },
                       "script": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 65536,
-                        "title": "Script",
-                        "description": "Run by sh in the first volume, with the variables in its environment."
+                        "description": "Run by `sh` in the first volume with variables in env."
                       }
                     },
                     "required": [
                       "script"
                     ],
-                    "additionalProperties": false,
-                    "title": "Shell"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "shell"
                 ],
-                "additionalProperties": false,
-                "title": "Shell step"
+                "additionalProperties": false
               },
               {
                 "type": "object",
@@ -1296,16 +1158,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "steamcmd": {
                     "type": "object",
@@ -1313,27 +1172,22 @@
                       "appId": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 2147483647,
-                        "title": "App ID",
-                        "description": "The dedicated server's Steam app."
+                        "maximum": 2147483647
                       },
                       "beta": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 4096,
-                        "title": "Beta branch"
+                        "maxLength": 4096
                       },
                       "validate": {
                         "type": "boolean",
-                        "title": "Validate",
-                        "description": "Check every installed file against Steam.",
+                        "description": "Verify installed files against Steam.",
                         "default": false
                       },
                       "installDir": {
                         "type": "string",
                         "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
                         "maxLength": 4096,
-                        "title": "Install directory",
                         "description": "Inside a declared volume."
                       },
                       "login": {
@@ -1341,14 +1195,12 @@
                         "properties": {
                           "username": {
                             "type": "string",
-                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                            "title": "Username variable"
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
                           },
                           "password": {
                             "type": "string",
                             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                            "title": "Password variable",
-                            "description": "Name of a declared secret variable."
+                            "description": "Declared secret variable name."
                           }
                         },
                         "required": [
@@ -1356,23 +1208,20 @@
                           "password"
                         ],
                         "additionalProperties": false,
-                        "title": "Steam login",
-                        "description": "Steam account variables. Omit for anonymous login."
+                        "description": "Omit for anonymous login."
                       }
                     },
                     "required": [
                       "appId",
                       "installDir"
                     ],
-                    "additionalProperties": false,
-                    "title": "SteamCMD"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "steamcmd"
                 ],
-                "additionalProperties": false,
-                "title": "SteamCMD step"
+                "additionalProperties": false
               },
               {
                 "type": "object",
@@ -1380,16 +1229,13 @@
                   "name": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 4096,
-                    "title": "Name",
-                    "description": "Shown in the step log."
+                    "maxLength": 4096
                   },
                   "timeoutMs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 21600000,
-                    "title": "Timeout",
-                    "description": "Timeout in milliseconds. Defaults to 30 minutes."
+                    "description": "Timeout in ms (default 30 minutes)."
                   },
                   "github_release": {
                     "type": "object",
@@ -1397,34 +1243,29 @@
                       "repo": {
                         "type": "string",
                         "pattern": "^[A-Za-z0-9-]+\\/[A-Za-z0-9._-]+$",
-                        "title": "Repository",
-                        "description": "owner/name on GitHub."
+                        "description": "`owner/name` on GitHub."
                       },
                       "tag": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 4096,
-                        "title": "Tag",
-                        "description": "Defaults to the latest release."
+                        "description": "Defaults to latest release."
                       },
                       "assetPattern": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 256,
-                        "title": "Asset pattern",
-                        "description": "A jq regex matched against the release's file names; the first match is taken."
+                        "description": "jq regex matched against release asset names (first match wins)."
                       },
                       "dest": {
                         "type": "string",
                         "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
                         "maxLength": 4096,
-                        "title": "Destination",
                         "description": "Inside a declared volume."
                       },
                       "extract": {
                         "type": "boolean",
-                        "title": "Extract",
-                        "description": "Unpack the archive into the destination.",
+                        "description": "Unpack archive into `dest`.",
                         "default": false
                       }
                     },
@@ -1433,21 +1274,18 @@
                       "assetPattern",
                       "dest"
                     ],
-                    "additionalProperties": false,
-                    "title": "GitHub release"
+                    "additionalProperties": false
                   }
                 },
                 "required": [
                   "github_release"
                 ],
-                "additionalProperties": false,
-                "title": "GitHub release step"
+                "additionalProperties": false
               }
             ]
           },
           "maxItems": 64,
-          "title": "Reinstall steps",
-          "description": "Defaults to the install steps."
+          "description": "Defaults to `install`."
         }
       },
       "required": [
@@ -1455,9 +1293,7 @@
         "name",
         "runtime"
       ],
-      "additionalProperties": false,
-      "title": "Recipe",
-      "description": "Recipe YAML schema before cross-field semantic validation."
+      "additionalProperties": false
     }
   }
 }

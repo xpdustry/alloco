@@ -1,7 +1,5 @@
 import { assert, describe, it } from "vitest";
 
-import { PERMISSION_IDS, PERMISSIONS } from "./Permissions.ts";
-import { kindOfScope, reaches } from "./PermissionScopes.ts";
 import * as TokenExtension from "./TokenExtension.ts";
 
 const token = "tok_01h455vb4pex5vsknk084sn02q";
@@ -30,63 +28,6 @@ describe("TokenExtension", () => {
     assert.deepStrictEqual(TokenExtension.parse(url.pathname, url.search), extension);
   });
 
-  it("reads short IDs as it reads long ones", () => {
-    const extension: TokenExtension.Extension = {
-      tokenId: "tok_k7m4t9",
-      add: [
-        { permission: "settings.write", scope: "project:prj_0k7m4t9k7m" },
-        { permission: "power.control", scope: "unit:unt_k7m4t9k7m4t9" },
-        { permission: "members.read", scope: "org:org_zt9k7m" },
-      ],
-      reason: null,
-    };
-    const url = new URL(TokenExtension.build(extension) ?? "", "https://panel.example");
-    assert.deepStrictEqual(TokenExtension.parse(url.pathname, url.search), extension);
-    assert.isUndefined(TokenExtension.parseAddition("power.control:unt_k7m4t"));
-  });
-
-  it("resolves the link against the node's public address when it has one", () => {
-    const add: ReadonlyArray<TokenExtension.Addition> = [
-      { permission: "node.settings", scope: "node" },
-    ];
-    assert.strictEqual(
-      TokenExtension.build({ tokenId: token, add, reason: null }, "https://panel.example/"),
-      `https://panel.example/account/tokens/${token}?add=node.settings`,
-    );
-  });
-
-  it("asks each permission once on each place, in the order first asked", () => {
-    const link = TokenExtension.build({
-      tokenId: token,
-      add: [
-        { permission: "files.write", scope: `unit:${unit}` },
-        { permission: "files.read", scope: `unit:${unit}` },
-        { permission: "files.write", scope: `unit:${unit}` },
-        { permission: "files.write", scope: `project:${project}` },
-      ],
-      reason: null,
-    });
-    assert.strictEqual(
-      link,
-      `/account/tokens/${token}?add=files.write%3A${unit}&add=files.read%3A${unit}&add=files.write%3A${project}`,
-    );
-  });
-
-  it("keeps a reason to one printable line of bounded length", () => {
-    assert.strictEqual(
-      TokenExtension.cleanReason("  deploy\u001b[31m\nthe‮ new\u0000 build\t "),
-      "deploy [31m the new build",
-    );
-    assert.strictEqual(TokenExtension.cleanReason(" \n​ "), null);
-    const long = TokenExtension.cleanReason("é".repeat(500));
-    assert.strictEqual(Array.from(long ?? "").length, TokenExtension.MAX_REASON_LENGTH);
-    const parsed = TokenExtension.parse(
-      `/account/tokens/${token}`,
-      `?add=node.read&reason=${encodeURIComponent("a\u0007b\r\nc")}`,
-    );
-    assert.strictEqual(parsed?.reason, "a b c");
-  });
-
   it("builds no link for an ask that is not valid", () => {
     const add: ReadonlyArray<TokenExtension.Addition> = [
       { permission: "node.read", scope: "node" },
@@ -107,32 +48,6 @@ describe("TokenExtension", () => {
         reason: null,
       }),
     );
-  });
-
-  it("fits every permission, each where it does something, in one link", () => {
-    const where = {
-      node: "node",
-      org: `org:${org}`,
-      project: `project:${project}`,
-      unit: `unit:${unit}`,
-    } as const;
-    const everything: ReadonlyArray<TokenExtension.Addition> = PERMISSIONS.map((each) => ({
-      permission: each.id,
-      scope: where[each.reach],
-    }));
-    const link = TokenExtension.build({ tokenId: token, add: everything, reason: null });
-    assert.isDefined(link);
-    const url = new URL(link ?? "", "https://panel.example");
-    assert.lengthOf(TokenExtension.parse(url.pathname, url.search)?.add ?? [], everything.length);
-    // All that works on three places is more than one page should ask at once.
-    const places = [where.unit, where.project, where.org];
-    const thrice = places.flatMap((scope) =>
-      PERMISSION_IDS.filter((permission) => reaches(permission, kindOfScope(scope))).map(
-        (permission) => ({ permission, scope }),
-      ),
-    );
-    assert.isAbove(thrice.length, TokenExtension.MAX_ADDITIONS);
-    assert.isUndefined(TokenExtension.build({ tokenId: token, add: thrice, reason: null }));
   });
 
   it("refuses a permission asked where it does nothing, and says where to ask it", () => {

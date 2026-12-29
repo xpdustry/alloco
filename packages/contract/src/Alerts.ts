@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
-import { AlertKind, Cursor, cursorPage, EventScope } from "./Events.ts";
+import { AlertKind, Cursor, EventScope } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import { Place } from "./Runtime.ts";
 import { listingChoices } from "./Scalars.ts";
@@ -25,8 +25,7 @@ export const AlertScope = Schema.Union([
   Schema.TemplateLiteral(["person:", Ids.PersonId]),
 ]).annotate({
   identifier: "AlertScope",
-  description:
-    "Resource scope (`node`, `org:<id>`, `project:<id>`, `unit:<id>`), or `person:<id>` for personal account alerts visible only to that user.",
+  description: "`node`, `org:<id>`, `project:<id>`, `unit:<id>`, or `person:<id>`.",
 });
 export type AlertScope = typeof AlertScope.Type;
 
@@ -51,18 +50,17 @@ export const Alert = Schema.Struct({
   resolvedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }).annotate({
   identifier: "Alert",
-  description:
-    "Alert on `scope` about `subject` (`node`, `unit:…`, `volume:…`, `domain:…`, or `token:…`). Repeated occurrences while open update `summary`, `detail`, and `lastRaisedAt` and increment `occurrences`. `acknowledgedAt` marks operator review; `resolvedAt` marks resolution. `summary` only names other units the caller can view and summarizes hidden ones by count; `detail` never exposes resources outside `scope`.",
 });
 export type Alert = typeof Alert.Type;
 
-export const AlertList = cursorPage(
-  "AlertList",
-  "alerts",
-  Alert,
-  Ids.AlertId,
-  "Alerts visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older alerts; `null` means there are no more.",
-);
+export const AlertList = Schema.Struct({
+  cursor: Cursor,
+  alerts: Schema.Array(Alert),
+  nextBefore: Schema.NullOr(Ids.AlertId),
+}).annotate({
+  identifier: "AlertList",
+  description: "Newest first. Pass `nextBefore` as `before` for older alerts.",
+});
 export type AlertList = typeof AlertList.Type;
 
 export const NotificationOperation = Schema.Struct({
@@ -81,6 +79,6 @@ export const Notifications = Schema.Struct({
 }).annotate({
   identifier: "Notifications",
   description:
-    "Up to 25 open alerts each for the account, node and selected organisation, plus up to 25 organisation operations needing attention. Unseen counts all unacknowledged alerts and operations needing attention, including those outside these limits. An outstanding master key reminder is always included for administrators who can save it.",
+    "Up to 25 open alerts each for account, node and selected org, plus up to 25 org operations needing attention. `unseen` counts all unacknowledged items.",
 });
 export type Notifications = typeof Notifications.Type;

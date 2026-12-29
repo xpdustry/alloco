@@ -1,26 +1,20 @@
-import { HttpApiEndpoint, HttpApiError, HttpApiGroup } from "effect/http-api";
+import { HttpApiError, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
-import { cursorSnapshot } from "../Events.ts";
+import { Cursor } from "../Events.ts";
 import { Authentication } from "./Authentication.ts";
-import { SharedRefusals } from "./Endpoints.ts";
+import { get } from "./Endpoints.ts";
 
 export const Liveness = Schema.Struct({
   status: Schema.Literal("ok"),
   version: Schema.String,
-  buildId: Schema.String.annotate({
-    description:
-      "Build ID of the running server. Panel clients on a different build should reload.",
-  }),
-}).annotate({ identifier: "Liveness", description: "Process liveness response." });
+  buildId: Schema.String,
+}).annotate({ identifier: "Liveness" });
 
 export const ReadinessCheck = Schema.Struct({
   name: Schema.Literals(["store", "engine", "gateway"]),
   ready: Schema.Boolean,
-  detail: Schema.String.annotate({
-    description:
-      "Summary dependency state without version numbers, paths, or error text. Full diagnostics require `node.read` via Node Health.",
-  }),
+  detail: Schema.String,
 }).annotate({ identifier: "ReadinessCheck" });
 export type ReadinessCheck = typeof ReadinessCheck.Type;
 
@@ -36,8 +30,6 @@ export const Readiness = Schema.Struct({
   ...readinessFields,
 }).annotate({
   identifier: "Readiness",
-  description:
-    "Node readiness confirmation: database is readable, container runtime is reachable, and any managed gateway has loaded configuration.",
 });
 export type Readiness = typeof Readiness.Type;
 
@@ -58,7 +50,7 @@ const NodeStatus = Schema.Struct({
   gatewayUp: Schema.Boolean,
   degraded: Schema.Boolean.annotate({
     description:
-      "True when the container runtime or gateway is down, or a node health check is degraded. Detailed findings require `node.read` via Node Health.",
+      "True when runtime, gateway or a health check is degraded. Details need `node.read`.",
   }),
   headroom: Schema.Struct({
     cpuMillis: Headroom,
@@ -66,27 +58,26 @@ const NodeStatus = Schema.Struct({
     diskMiB: Headroom,
   }).annotate({
     description:
-      "Approximate remaining node capacity, rounded down to doubling buckets (CPU: 250, 500, 1000… millicores; memory: 256, 512, 1024… MiB; disk: 1024, 2048, 4096… MiB; 0 below the first step). `null` if currently unknown. Organisation budgets may impose lower limits.",
+      "Coarse remaining node capacity in doubling buckets (CPU: 250+ millicores; memory: 256+ MiB; disk: 1024+ MiB; 0 below first step; `null` if unknown).",
   }),
-  checkedAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
-    description: "Timestamp of the last node health check run, or `null` before the first run.",
-  }),
+  checkedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   observedAt: Schema.DateTimeUtcFromString,
 }).annotate({
   identifier: "NodeStatus",
-  description:
-    "Node availability and coarse capacity summary as of `observedAt`, omitting paths, diagnostics, fixes, and organisation data. Accessible to any authenticated member with any role on any scope of this node; tokens are limited to their owner's access (returns 403 otherwise).",
+  description: "Availability and coarse capacity for any authenticated node member.",
 });
 export type NodeStatus = typeof NodeStatus.Type;
 
-export const NodeStatusSnapshot = cursorSnapshot("NodeStatusSnapshot", "status", NodeStatus);
+export const NodeStatusSnapshot = Schema.Struct({
+  cursor: Cursor,
+  status: NodeStatus,
+}).annotate({ identifier: "NodeStatusSnapshot" });
 
 export class HealthGroup extends HttpApiGroup.make("health")
-  .add(HttpApiEndpoint.get("live", "/live", { success: Liveness }))
-  .add(HttpApiEndpoint.get("ready", "/ready", { success: Readiness, error: NotReady }))
+  .add(get("live", "/live", { success: Liveness }))
+  .add(get("ready", "/ready", { success: Readiness, error: NotReady }))
   .add(
-    HttpApiEndpoint.get("nodeStatus", "/node/status", {
+    get("nodeStatus", "/node/status", {
       success: NodeStatusSnapshot,
-      error: SharedRefusals,
     }).middleware(Authentication),
   ) {}

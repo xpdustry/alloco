@@ -1,15 +1,16 @@
-import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
+import { HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
+import { EngineOffline } from "../Errors.ts";
 import { OperationState } from "../Events.ts";
 import * as Ids from "../Ids.ts";
 import * as Runtime from "../Runtime.ts";
 import { Authentication } from "./Authentication.ts";
-import { EngineRefusals, OperationParams, Query, SharedRefusals } from "./Endpoints.ts";
+import { OperationParams, Query, get, post } from "./Endpoints.ts";
 
 export class OperationsGroup extends HttpApiGroup.make("operations")
   .add(
-    HttpApiEndpoint.get("listOperations", "/operations", {
+    get("listOperations", "/operations", {
       query: {
         scope: Schema.optional(Runtime.Place),
         state: Schema.optional(OperationState),
@@ -17,29 +18,25 @@ export class OperationsGroup extends HttpApiGroup.make("operations")
         limit: Schema.optional(Query.pageLimit),
       },
       success: Runtime.OperationList,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("getOperation", "/operations/:operationId", {
+    get("getOperation", "/operations/:operationId", {
       params: OperationParams,
       success: Runtime.OperationSnapshot,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("readOperationLog", "/operations/:operationId/log", {
+    get("readOperationLog", "/operations/:operationId/log", {
       params: OperationParams,
       query: { after: Schema.optional(Runtime.OperationOutputCursor) },
       success: Runtime.OperationLog,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("recoverOperation", "/operations/:operationId/recover", {
+    post("recoverOperation", "/operations/:operationId/recover", {
       params: OperationParams,
       payload: Runtime.OperationRecover,
       success: Runtime.Operation,
-      error: EngineRefusals,
+      error: EngineOffline,
     }),
-    HttpApiEndpoint.post("cancelOperation", "/operations/:operationId/cancel", {
+    post("cancelOperation", "/operations/:operationId/cancel", {
       params: OperationParams,
       success: Runtime.Operation,
-      error: SharedRefusals,
     }),
   )
   .middleware(Authentication) {}

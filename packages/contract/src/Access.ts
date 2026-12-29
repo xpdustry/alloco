@@ -2,21 +2,21 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
+import * as Struct from "effect/Struct";
 
+import * as Actions from "./Actions.ts";
 import * as BuiltInRoles from "./BuiltInRoles.ts";
-import { Cursor, cursorList, cursorSnapshot } from "./Events.ts";
-import type { IdPrefixes } from "./Ids.ts";
+import { MAX_MIB, MiB } from "./Bytes.ts";
+import { Cursor } from "./Events.ts";
+import type * as IdPrefixes from "./IdPrefixes.ts";
 import * as Ids from "./Ids.ts";
 import * as Permissions from "./Permissions.ts";
-import { Bytes, FilePath, Name, Port, Revision, listingChoices } from "./Scalars.ts";
-
-const { MAX_MIB, MiB } = Bytes;
+import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
 
 export const Permission = Schema.Literals(Permissions.PERMISSION_IDS)
   .annotate({
     identifier: "Permission",
-    description:
-      "Named permission from the catalog. Node-scoped permissions can only be granted on the `node` scope.",
+    description: "Node-scoped permissions can only be granted on `node`.",
   })
   .pipe(listingChoices);
 export type Permission = typeof Permission.Type;
@@ -57,8 +57,7 @@ export const NODE_SCOPE = "node";
 
 export const Scope = Schema.Union([Schema.Literal(NODE_SCOPE), ...TenantScope.members]).annotate({
   identifier: "Scope",
-  description:
-    "Authorization scope: `node`, `org:<id>`, `project:<id>`, or `unit:<id>`. Each scope includes its children (`node` includes all organisations, an organisation includes its projects, and a project includes its servers).",
+  description: "`node`, `org:<id>`, `project:<id>`, or `unit:<id>`. Includes child scopes.",
 });
 export type Scope = typeof Scope.Type;
 
@@ -68,7 +67,7 @@ export const Actor = Schema.Union([
   Schema.Literal("system"),
 ]).annotate({
   identifier: "Actor",
-  description: "Actor that performed an action: `person:<id>`, `token:<id>`, or `system`.",
+  description: "`person:<id>`, `token:<id>`, or `system`.",
 });
 export type Actor = typeof Actor.Type;
 
@@ -78,7 +77,7 @@ type ScopeIds = {
 
 type ScopeOf<K extends IdPrefixes.ScopeKind> = `${K}:${ScopeIds[K]}`;
 
-export type ScopeRef =
+type ScopeRef =
   | { readonly kind: "node" }
   | {
       readonly [K in IdPrefixes.ScopeKind]: { readonly kind: K; readonly id: ScopeIds[K] };
@@ -103,106 +102,9 @@ export const parseScope = (scope: Scope): ScopeRef => {
   return { kind: "unit", id: Ids.UnitId.make(id) };
 };
 
-export const Action = Schema.Literals([
-  "node.settings.update",
-  "node.health.read",
-  "node.operations.read",
-  "node.alerts.update",
-  "recipe.write",
-  "org.create",
-  "org.read",
-  "org.update",
-  "org.delete",
-  "org.setBudget",
-  "org.addPortRange",
-  "org.releasePortRange",
-  "org.setPortRanges",
-  "org.setRecipePolicy",
-  "org.setDomainVerification",
-  "role.list",
-  "role.create",
-  "role.update",
-  "role.delete",
-  "member.list",
-  "member.grant",
-  "member.update",
-  "member.remove",
-  "invite.list",
-  "invite.create",
-  "invite.withdraw",
-  "invite.remove",
-  "invite.accept",
-  "session.revoke",
-  "pin.update",
-  "token.list",
-  "token.mint",
-  "token.update",
-  "token.revoke",
-  "share.list",
-  "share.create",
-  "share.revoke",
-  "project.create",
-  "project.update",
-  "project.delete",
-  "unit.create",
-  "unit.custom",
-  "unit.update",
-  "unit.resize",
-  "unit.delete",
-  "unit.forward",
-  "volume.create",
-  "volume.read",
-  "volume.update",
-  "volume.setBackupPolicy",
-  "volume.delete",
-  "volume.restore",
-  "backup.list",
-  "backup.create",
-  "backup.delete",
-  "backup.download",
-  "backupPolicy.update",
-  "backupPolicy.delete",
-  "build.list",
-  "build.create",
-  "build.cancel",
-  "console.read",
-  "console.write",
-  "console.exec",
-  "power.read",
-  "power.start",
-  "power.stop",
-  "power.restart",
-  "power.update",
-  "power.startNew",
-  "alert.update",
-  "alert.updateOwn",
-  "files.read",
-  "files.write",
-  "files.remove",
-  "files.saveAndRestart",
-  "config.read",
-  "config.write",
-  "secret.reveal",
-  "secret.write",
-  "network.read",
-  "network.write",
-  "integration.write",
-  "gateway.reconcile",
-  "access.read",
-  "person.list",
-  "person.create",
-  "person.update",
-  "person.resetPassword",
-  "person.view",
-  "person.revokeSessions",
-  "system.read",
-  "system.update",
-  "system.builds.read",
-  "system.builds.update",
-  "systemBackup.create",
-  "systemBackup.delete",
-  "masterKey.manage",
-]).annotate({ identifier: "Action", description: "Action checked by authorization rules." });
+export const Action = Schema.Literals(Struct.keys(Actions.ACTIONS)).annotate({
+  identifier: "Action",
+});
 export type Action = typeof Action.Type;
 
 export const MissingRight = Schema.Union([
@@ -211,8 +113,7 @@ export const MissingRight = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("person") }),
 ]).annotate({
   identifier: "MissingRight",
-  description:
-    "Required permission on a scope, required membership on a scope, or requirement to authenticate as a signed-in person rather than a token.",
+  description: "Missing permission, membership, or signed-in person requirement.",
 });
 export type MissingRight = typeof MissingRight.Type;
 
@@ -222,12 +123,11 @@ export const CapabilityDecision = Schema.Struct({
   missing: Schema.Array(MissingRight),
   extendUrl: Schema.NullOr(Schema.String).annotate({
     description:
-      "Link for the token owner to review and grant the `missing` permissions. Present when the owner has the permissions the token lacks.",
+      "Link for the token owner to grant `missing` permissions, when the owner has them.",
   }),
 }).annotate({
   identifier: "CapabilityDecision",
-  description:
-    "Authorization check result. A token can only perform actions permitted for both the token and its owner.",
+  description: "Tokens require permission on both the token and its owner.",
 });
 export type CapabilityDecision = typeof CapabilityDecision.Type;
 
@@ -248,7 +148,7 @@ export const Budget = Schema.Struct({
 }).annotate({
   identifier: "Budget",
   description:
-    "Combined resource limits for an organisation's servers and volumes. Requires `node.orgs` to edit. `null` leaves that resource unlimited so only individual server and volume limits apply.",
+    "Combined organisation limits (millicores, MiB). Needs `node.orgs` to edit. `null` is unlimited.",
 });
 export type Budget = typeof Budget.Type;
 
@@ -257,13 +157,11 @@ export const BudgetUpdate = Schema.Struct({
   revision: Revision,
 }).annotate({
   identifier: "BudgetUpdate",
-  description:
-    "Updates the budget. Returns `stale_revision` if the organisation changed since `revision`.",
 });
 export type BudgetUpdate = typeof BudgetUpdate.Type;
 
 /** Resource budget in stored/enforced units: memory and disk in bytes, or `null` for unlimited. */
-export interface BudgetBytes {
+interface BudgetBytes {
   readonly cpuMillis: number | null;
   readonly memoryBytes: number | null;
   readonly diskBytes: number | null;
@@ -294,22 +192,22 @@ export const PortRange = Schema.Struct({
   toPort: Port,
 }).annotate({
   identifier: "PortRange",
-  description: "Public ports an organisation may publish; ranges never overlap on the node.",
+  description: "Public ports an organisation may publish; non-overlapping on the node.",
 });
 export type PortRange = typeof PortRange.Type;
 
 export const RecipePolicy = Schema.Struct({
   recipesOnly: Schema.Boolean.annotate({
     description:
-      "Restricts new servers to recipes. Blocks registry images, custom processes, and Git builds (`unit.custom`, `build.create`) for all callers. Existing custom servers keep running and can still be deleted.",
+      "Restricts new servers to recipes (blocks custom images and Git builds). Existing custom servers keep running.",
   }),
   allowedRecipeIds: Schema.NullOr(Schema.Array(Ids.RecipeId)).annotate({
     description:
-      "Recipe IDs allowed for new servers, or `null` to allow all recipes. Deleted recipes drop out automatically. Existing servers on an excluded recipe keep running and stay editable while pinned to their revision.",
+      "Allowed recipe IDs for new servers, or `null` for all. Existing servers keep running.",
   }),
 }).annotate({
   identifier: "RecipePolicy",
-  description: "Controls which workloads an organisation may run. Requires `node.orgs` to edit.",
+  description: "Needs `node.orgs` to edit.",
 });
 export type RecipePolicy = typeof RecipePolicy.Type;
 
@@ -321,8 +219,6 @@ export const RecipePolicyUpdate = Schema.Struct({
   revision: Revision,
 }).annotate({
   identifier: "RecipePolicyUpdate",
-  description:
-    "Replaces the recipe policy. Every listed recipe must exist. Returns `stale_revision` if the organisation changed since `revision`.",
 });
 export type RecipePolicyUpdate = typeof RecipePolicyUpdate.Type;
 
@@ -342,8 +238,7 @@ export const Role = Schema.Struct({
   organisationId: Schema.NullOr(Ids.OrgId),
   name: Name,
   permissions: Schema.Array(Permission).annotate({
-    description:
-      "Expanded permissions granted by this role in catalog order. The base `status.read` permission is implicit on every role and is not listed.",
+    description: "Expanded permissions in catalog order (`status.read` is implicit).",
   }),
   builtIn: Schema.Boolean,
   revision: Revision,
@@ -351,15 +246,14 @@ export const Role = Schema.Struct({
 }).annotate({
   identifier: "Role",
   description:
-    "Built-in roles are read-only and can only be duplicated. Custom roles with `organisationId: null` are node roles and can only be assigned on the `node` scope. `holders` counts memberships and token grants referencing this role.",
+    "Built-in roles are read-only. `organisationId: null` means a node role (only assignable on `node`).",
 });
 export type Role = typeof Role.Type;
 
-export const MembershipPerson = Schema.Struct({
+const MembershipPerson = Schema.Struct({
   ...PersonSummary.fields,
   disabled: Schema.Boolean.annotate({
-    description:
-      "True when the account is disabled. Disabled accounts retain their memberships in records but cannot sign in or perform actions.",
+    description: "Disabled accounts keep memberships but cannot sign in or act.",
   }),
 }).annotate({ identifier: "MembershipPerson" });
 
@@ -376,13 +270,13 @@ const LinkState = Schema.Literals(["pending", "used", "withdrawn", "expired"]);
 
 const AdditionalScopes = Schema.Array(Scope).check(Schema.isMaxLength(19)).annotate({
   description:
-    "Additional project or unit scopes granted with the same role alongside `scope`, up to 20 total scopes. Omitted when empty.",
+    "Extra project or unit scopes with the same role (up to 20 total). Omitted if empty.",
 });
 
 export const Invite = Schema.Struct({
   id: Ids.InviteId,
   organisationId: Schema.NullOr(Ids.OrgId).annotate({
-    description: "Organisation that owns the target scope, or `null` for a node invite.",
+    description: "`null` for a node invite.",
   }),
   roleId: Ids.RoleId,
   scope: Scope,
@@ -392,7 +286,7 @@ export const Invite = Schema.Struct({
   expiresAt: Schema.DateTimeUtcFromString,
   state: LinkState,
   usedBy: Schema.NullOr(Ids.PersonId).annotate({
-    description: "Person who accepted the invite, or `null` when nobody has.",
+    description: "`null` if unused.",
   }),
 }).annotate({ identifier: "Invite" });
 export type Invite = typeof Invite.Type;
@@ -402,7 +296,7 @@ export const InviteCreated = Schema.Struct({
   code: Schema.String,
 }).annotate({
   identifier: "InviteCreated",
-  description: "Created invite and its one-time redemption code. The code is never returned again.",
+  description: "One-time `code` is never returned again.",
 });
 export type InviteCreated = typeof InviteCreated.Type;
 
@@ -413,27 +307,24 @@ export const InvitePreview = Schema.Struct({
   roleName: Schema.String,
   scope: Scope,
   scopeName: Schema.NullOr(Schema.String).annotate({
-    description:
-      "Human-readable scope path such as `org / project / server`, or `null` for `node` or a deleted resource.",
+    description: "Scope path, or `null` for `node` or a deleted resource.",
   }),
   additionalScopes: Schema.optionalKey(AdditionalScopes),
   additionalScopeNames: Schema.NullOr(Schema.String)
     .pipe(Schema.Array, Schema.optionalKey)
     .annotate({
-      description: "Human-readable paths corresponding to `additionalScopes`, in the same order.",
+      description: "Paths for `additionalScopes` in order.",
     }),
   expiresAt: Schema.DateTimeUtcFromString,
 }).annotate({
   identifier: "InvitePreview",
-  description: "Summary of the role and scopes an invite grants before redemption.",
 });
 export type InvitePreview = typeof InvitePreview.Type;
 
 export const TokenRoleGrant = Schema.Struct({
   scope: Scope,
   roleId: Ids.RoleId,
-}).annotate({ identifier: "TokenRoleGrant", description: "Role grant on a scope." });
-export type TokenRoleGrant = typeof TokenRoleGrant.Type;
+}).annotate({ identifier: "TokenRoleGrant" });
 
 const NODE_ONLY: ReadonlySet<string> = Permissions.NODE_ONLY;
 
@@ -447,15 +338,14 @@ export const TokenPermissionGrant = Schema.Struct({ scope: Scope, permission: Pe
   )
   .annotate({
     identifier: "TokenPermissionGrant",
-    description:
-      "Direct permission grant on a scope without assigning a role, such as one added via an extension link. Node-scoped permissions can only be granted on `node`.",
+    description: "Direct permission grant. Node permissions require scope `node`.",
   });
 export type TokenPermissionGrant = typeof TokenPermissionGrant.Type;
 
 export const TokenGrant = Schema.Union([TokenRoleGrant, TokenPermissionGrant]).annotate({
   identifier: "TokenGrant",
   description:
-    "Role or permission grant on a scope. At most one role applies per scope (when two role grants target the same scope, the last one wins). A token can only use permissions that both the token and its owner have.",
+    "Role or permission grant. Last role grant per scope wins. Tokens need both token and owner permission.",
 });
 export type TokenGrant = typeof TokenGrant.Type;
 
@@ -466,7 +356,7 @@ export const AgentToken = Schema.Struct({
   grants: Schema.Array(TokenGrant),
   followsOwner: Schema.Boolean.annotate({
     description:
-      "If true, the token inherits its owner's current permissions until it expires or is revoked. It has no separate grants. Actions that require a signed-in person remain unavailable.",
+      "If true, inherits owner's permissions with no separate grants. Person-only actions stay unavailable.",
   }),
   createdAt: Schema.DateTimeUtcFromString,
   lastUsedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -480,7 +370,7 @@ export const AgentTokenCreated = Schema.Struct({
   secret: Schema.String,
 }).annotate({
   identifier: "AgentTokenCreated",
-  description: "Created token and its secret value. The secret is never returned again.",
+  description: "`secret` is never returned again.",
 });
 export type AgentTokenCreated = typeof AgentTokenCreated.Type;
 
@@ -493,7 +383,7 @@ export const Targets = Schema.Struct({
   origin: Schema.optionalKey(Scope),
   role: Schema.optionalKey(Ids.RoleId),
   permissions: Schema.optionalKey(Schema.Array(Permission)).annotate({
-    description: "Proposed permission set when checking `role.update`.",
+    description: "Proposed permissions when checking `role.update`.",
   }),
   grants: Schema.Array(TokenGrant).pipe(Schema.optionalKey),
   resource: Schema.optionalKey(Ids.AnyId),
@@ -502,13 +392,12 @@ export type Targets = typeof Targets.Type;
 
 export const Check = Schema.Struct({ action: Action, targets: Targets }).annotate({
   identifier: "Check",
-  description: "Single authorization check pairing an action with its target resources.",
 });
 export type Check = typeof Check.Type;
 
 const SharedScope = Schema.TemplateLiteral(["unit:", Ids.UnitId]).annotate({
   identifier: "SharedScope",
-  description: "`unit:<id>` identifying the shared server.",
+  description: "`unit:<id>` of the shared server.",
 });
 
 export const Share = Schema.Struct({
@@ -523,28 +412,28 @@ export const Share = Schema.Struct({
 }).annotate({
   identifier: "Share",
   description:
-    "Allows servers in the receiving organisation to declare start-order dependencies on the shared server. Grants no access to the shared server's state, logs, or configuration.",
+    "Allows receiving org servers to depend on this server's start order. Grants no other access.",
 });
 export type Share = typeof Share.Type;
 
 export const CheckRequest = Schema.Struct({
   checks: Schema.Array(Check),
 }).annotate({ identifier: "CheckRequest" });
-export type CheckRequest = typeof CheckRequest.Type;
 
-export const CheckResult = cursorList(
-  "CheckResult",
-  "decisions",
-  CapabilityDecision,
-  "Authorization decisions in request order as of `cursor`. No actions are executed.",
-);
+export const CheckResult = Schema.Struct({
+  cursor: Cursor,
+  decisions: Schema.Array(CapabilityDecision),
+}).annotate({
+  identifier: "CheckResult",
+  description: "Decisions in request order. Executes nothing.",
+});
 export type CheckResult = typeof CheckResult.Type;
 
 const Secret = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024));
 export const Password = Schema.String.check(
   Schema.isMinLength(12),
   Schema.isMaxLength(1024),
-).annotate({ identifier: "Password", description: "Write-only: stored as an Argon2id hash." });
+).annotate({ identifier: "Password", description: "Write-only (Argon2id hash)." });
 export const Username = Schema.Trimmed.check(
   Schema.isPattern(/^[a-z0-9][a-z0-9._-]{1,31}$/u),
 ).annotate({ identifier: "Username" });
@@ -557,8 +446,7 @@ export const Bootstrap = Schema.Struct({
   budget: Budget,
 }).annotate({
   identifier: "Bootstrap",
-  description:
-    "Consumes the one-time bootstrap token to create the initial node admin and organisation.",
+  description: "Consumes the one-time bootstrap token to create the initial admin and org.",
 });
 
 export const Bootstrapped = Schema.Struct({
@@ -572,8 +460,7 @@ export const Login = Schema.Struct({
   username: LoginName,
   password: Secret,
   remember: Schema.optionalKey(Schema.Boolean).annotate({
-    description:
-      "If `false`, the session ends after 12 hours and its cookie is a browser-session cookie. If `true` or omitted, the session lasts 30 days.",
+    description: "`false` for a 12h browser-session cookie; `true` or omitted for 30 days.",
   }),
 }).annotate({
   identifier: "Login",
@@ -585,14 +472,13 @@ export const SignedIn = Schema.Struct({
   expiresAt: Schema.DateTimeUtcFromString,
 }).annotate({
   identifier: "SignedIn",
-  description: "Session metadata. The session token is set only in an `HttpOnly` cookie.",
+  description: "Session token is set only in an `HttpOnly` cookie.",
 });
 
 export const Viewing = Schema.Struct({
-  by: PersonSummary.annotate({ description: "Admin who owns the underlying session." }),
+  by: PersonSummary.annotate({ description: "Admin owning the session." }),
   until: Schema.DateTimeUtcFromString.annotate({
-    description:
-      "Timestamp when read-only impersonation ends automatically if not stopped earlier.",
+    description: "When read-only impersonation ends automatically.",
   }),
 }).annotate({ identifier: "Viewing" });
 
@@ -602,23 +488,19 @@ export const Me = Schema.Struct({
   sessionId: Schema.NullOr(Ids.SessionId),
   tokenId: Schema.NullOr(Ids.TokenId),
   followsOwner: Schema.Boolean.annotate({
-    description:
-      "True if the token inherits its owner's current permissions. False for a session or a token with explicit grants.",
+    description: "True if the token inherits its owner's permissions.",
   }),
   node: Schema.Array(Permission).annotate({
-    description:
-      "Effective permissions on the `node` scope in catalog order. For tokens, intersected with the owner's permissions.",
+    description: "Effective `node` permissions (intersected with owner for tokens).",
   }),
   viewing: Schema.NullOr(Viewing)
     .annotate({
-      description:
-        "Present while this session is viewing the node read-only as `person`. `null` otherwise.",
+      description: "Present while viewing read-only as `person`, else `null`.",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
 }).annotate({
   identifier: "Me",
-  description:
-    "Authenticated caller details for the current session or agent token. While `viewing` is set, `person` is the impersonated user.",
+  description: "While `viewing` is set, `person` is the impersonated user.",
 });
 
 export const OrganisationCreate = Schema.Struct({ name: Name, budget: Budget }).annotate({
@@ -639,22 +521,23 @@ export const PortRangesSet = Schema.Struct({
   revision: Revision,
 }).annotate({
   identifier: "PortRangesSet",
-  description:
-    "Replaces all port ranges for the organisation. Unchanged ranges retain their IDs. Every published port must remain within a range. Returns `stale_revision` if the organisation or its ranges changed since `revision`.",
+  description: "Replaces all org port ranges. Published ports must stay within a range.",
 });
 export type PortRangesSet = typeof PortRangesSet.Type;
 
-export const OrganisationList = cursorList("OrganisationList", "organisations", Organisation);
+export const OrganisationList = Schema.Struct({
+  cursor: Cursor,
+  organisations: Schema.Array(Organisation),
+}).annotate({ identifier: "OrganisationList" });
 
-export const OrganisationSnapshot = cursorSnapshot(
-  "OrganisationSnapshot",
-  "organisation",
-  Organisation,
-);
+export const OrganisationSnapshot = Schema.Struct({
+  cursor: Cursor,
+  organisation: Organisation,
+}).annotate({ identifier: "OrganisationSnapshot" });
 
 const RolePermissions = Schema.Array(Permission).annotate({
   description:
-    "Permissions granted by the role, automatically expanded with any implied permissions. The base `status.read` permission is always included. Organisation roles cannot include node permissions.",
+    "Expanded with implied permissions (`status.read` is always included). Org roles cannot include node permissions.",
 });
 
 export const RoleInput = Schema.Struct({ name: Name, permissions: RolePermissions }).annotate({
@@ -671,7 +554,9 @@ export const RoleUpdate = Schema.Struct({
   revision: Revision,
 }).annotate({ identifier: "RoleUpdate" });
 
-export const RoleList = cursorList("RoleList", "roles", Role);
+export const RoleList = Schema.Struct({ cursor: Cursor, roles: Schema.Array(Role) }).annotate({
+  identifier: "RoleList",
+});
 
 export const MembershipGrant = Schema.Struct({
   personId: Ids.PersonId,
@@ -696,14 +581,13 @@ export const MembershipPlace = Schema.Struct({
   scope: Scope,
   kind: Schema.Literals(["node", "org", "project", "unit"]),
   orgId: Schema.NullOr(Ids.OrgId).annotate({
-    description: "Owning organisation ID, or `null` for `node` or a deleted resource.",
+    description: "`null` for `node` or deleted resource.",
   }),
   projectId: Schema.NullOr(Ids.ProjectId).annotate({
-    description: "Owning project ID, or `null` for `node`, organisations, or a deleted resource.",
+    description: "`null` for `node`, orgs, or deleted resource.",
   }),
   path: Schema.NullOr(Schema.Array(Schema.String)).annotate({
-    description:
-      "Display names from organisation to target: `[org]`, `[org, project]`, or `[org, project, server]`. Empty for `node`; `null` for a deleted resource.",
+    description: "Display names from org to target; empty for `node`, `null` if deleted.",
   }),
 }).annotate({ identifier: "MembershipPlace" });
 export type MembershipPlace = typeof MembershipPlace.Type;
@@ -711,12 +595,8 @@ export type MembershipPlace = typeof MembershipPlace.Type;
 export const MembershipList = Schema.Struct({
   cursor: Cursor,
   memberships: Schema.Array(Membership),
-  roles: Schema.Array(MembershipRole).annotate({
-    description: "Role definitions referenced by the returned memberships.",
-  }),
-  places: Schema.Array(MembershipPlace).annotate({
-    description: "Scope metadata for each scope referenced by the returned memberships.",
-  }),
+  roles: Schema.Array(MembershipRole),
+  places: Schema.Array(MembershipPlace),
 }).annotate({ identifier: "MembershipList" });
 
 export const InviteCreate = Schema.Struct({
@@ -742,16 +622,19 @@ export const InviteCreate = Schema.Struct({
   .annotate({
     identifier: "InviteCreate",
     description:
-      "Creates an invite for a role on one or more scopes. On `node`, the role must be a built-in role or a custom node role. The creator must have every permission granted by the role on every listed scope at both creation and redemption time. `additionalScopes` only accepts distinct project and unit scopes within the same organisation as `scope`. Redeeming the invite grants all listed scopes atomically.",
+      "Node invites require a built-in or node role. Creator must hold all granted permissions at creation and redemption. `additionalScopes` takes distinct project and unit scopes in the same org.",
   });
 
-export const InviteList = cursorList("InviteList", "invites", Invite);
+export const InviteList = Schema.Struct({
+  cursor: Cursor,
+  invites: Schema.Array(Invite),
+}).annotate({ identifier: "InviteList" });
 
 export const InvitesCleared = Schema.Struct({
-  removed: Schema.Int.annotate({ description: "Number of finished invites removed." }),
+  removed: Schema.Int,
 }).annotate({
   identifier: "InvitesCleared",
-  description: "Result of removing every used, withdrawn and expired invite. Pending invites stay.",
+  description: "Removes used, withdrawn and expired invites; pending invites stay.",
 });
 export type InvitesCleared = typeof InvitesCleared.Type;
 
@@ -763,7 +646,7 @@ export const InviteSignUp = Schema.Struct({
   password: Password,
 }).annotate({
   identifier: "InviteSignUp",
-  description: "Creates a new user account and redeems the invite in one request.",
+  description: "Creates an account and redeems the invite atomically.",
 });
 
 export const TokenMint = Schema.Struct({
@@ -771,11 +654,10 @@ export const TokenMint = Schema.Struct({
   grants: Schema.Array(TokenGrant),
   followsOwner: Schema.optionalKey(Schema.Boolean).annotate({
     description:
-      "Set at creation only. If true, the token inherits its owner's permissions on each request. Send an empty `grants` list. Actions that require a signed-in person remain unavailable.",
+      "Creation-only. Inherits owner's permissions; send empty `grants`. Person-only actions stay unavailable.",
   }),
   expiresAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
-    description:
-      "Required. Use a future timestamp, or `null` for a token that stays valid until revoked.",
+    description: "Future timestamp, or `null` until revoked.",
   }),
 })
   .check(
@@ -793,8 +675,7 @@ export const TokenUpdate = Schema.Struct({
   grants: Schema.optionalKey(Schema.Array(TokenGrant)),
   expiresAt: Schema.optionalKey(
     Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
-      description:
-        "New expiry timestamp, or `null` for no expiry. Only active tokens can be updated.",
+      description: "New expiry, or `null` for none.",
     }),
   ),
 })
@@ -811,7 +692,7 @@ export const TokenUpdate = Schema.Struct({
   .annotate({
     identifier: "TokenUpdate",
     description:
-      "Renames an active token, replaces its grants, or updates its expiry. Newly added grants must be permitted for the owner. Existing grants are kept even if the owner lost those permissions, but they cannot be used without owner permission. Tokens with `followsOwner: true` cannot be assigned explicit grants.",
+      "Updates an active token. New grants must be permitted for the owner. `followsOwner` tokens cannot take explicit grants.",
   });
 export type TokenUpdate = typeof TokenUpdate.Type;
 
@@ -821,26 +702,23 @@ export const Session = Schema.Struct({
   createdAt: Schema.DateTimeUtcFromString,
   lastSeenAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
-  userAgent: Schema.NullOr(Schema.String).annotate({
-    description: "Trimmed `User-Agent` header recorded at sign-in.",
-  }),
-  ip: Schema.NullOr(Schema.String).annotate({
-    description: "Client IP address recorded at sign-in.",
-  }),
+  userAgent: Schema.NullOr(Schema.String),
+  ip: Schema.NullOr(Schema.String),
 }).annotate({
   identifier: "Session",
-  description: "Active sign-in session. `current` is true for the session making this request.",
+  description: "`current` is true for the calling session.",
 });
 export type Session = typeof Session.Type;
 
-export const SessionList = cursorList(
-  "SessionList",
-  "sessions",
-  Session,
-  "Active sessions, newest first.",
-);
+export const SessionList = Schema.Struct({
+  cursor: Cursor,
+  sessions: Schema.Array(Session),
+}).annotate({ identifier: "SessionList", description: "Active sessions, newest first." });
 
-export const TokenList = cursorList("TokenList", "tokens", AgentToken);
+export const TokenList = Schema.Struct({
+  cursor: Cursor,
+  tokens: Schema.Array(AgentToken),
+}).annotate({ identifier: "TokenList" });
 
 export const SharesOverview = Schema.Struct({
   cursor: Cursor,
@@ -848,7 +726,6 @@ export const SharesOverview = Schema.Struct({
   incoming: Schema.Array(Share),
 }).annotate({
   identifier: "SharesOverview",
-  description: "Outgoing and incoming server shares for an organisation.",
 });
 
 export const ShareCreate = Schema.Struct({
@@ -856,35 +733,6 @@ export const ShareCreate = Schema.Struct({
   receivingOrgId: Ids.OrgId,
 }).annotate({
   identifier: "ShareCreate",
-  description: "Requires `shares.manage` on both the shared server and the receiving organisation.",
+  description: "Requires `shares.manage` on both the server and receiving org.",
 });
 export type ShareCreate = typeof ShareCreate.Type;
-
-const PinnedFile = Schema.Struct({ unitId: Ids.UnitId, path: FilePath }).annotate({
-  identifier: "PinnedFile",
-});
-
-const Pinned = Schema.Struct({
-  projects: Schema.Array(Ids.ProjectId),
-  files: Schema.Array(PinnedFile),
-}).annotate({ identifier: "Pinned" });
-
-const PinList = Schema.Struct({
-  cursor: Cursor,
-  ...Pinned.fields,
-}).annotate({
-  identifier: "PinList",
-  description: "Caller's pinned projects and server files, in pinned order.",
-});
-
-const PinUpdate = Schema.Struct({
-  pin: Schema.Union([Schema.Struct({ projectId: Ids.ProjectId }), PinnedFile]),
-  pinned: Schema.Boolean.annotate({ description: "Set to `true` to pin or `false` to unpin." }),
-}).annotate({ identifier: "PinUpdate" });
-
-export namespace Pins {
-  export type PinList = typeof PinList.Type;
-  export type PinUpdate = typeof PinUpdate.Type;
-}
-
-export const Pins = { PinnedFile, Pinned, PinList, PinUpdate };

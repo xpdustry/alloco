@@ -22,17 +22,17 @@ export interface Permissions {
   readonly x?: boolean;
 }
 
-export interface Classes {
+interface Classes {
   readonly owner: Permissions;
   readonly group?: Permissions;
   readonly other?: Permissions;
 }
 
-export interface DirectoryClasses extends Classes {
+interface DirectoryClasses extends Classes {
   readonly setgid?: boolean;
 }
 
-export interface TmpfsClasses extends Classes {
+interface TmpfsClasses extends Classes {
   readonly sticky?: boolean;
 }
 

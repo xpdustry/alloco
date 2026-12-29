@@ -21,9 +21,9 @@ export type Token =
 const OPEN = "{{";
 const CLOSE = "}}";
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-export const PORT_PREFIX = "ALLOCO_PORT_";
+const PORT_PREFIX = "ALLOCO_PORT_";
 
-export const portKey = (name: string) => Str.replaceAll("-", "_")(Str.toUpperCase(name));
+const portKey = (name: string) => Str.replaceAll("-", "_")(Str.toUpperCase(name));
 
 export const portBuiltin = (name: string) => `${PORT_PREFIX}${portKey(name)}`;
 

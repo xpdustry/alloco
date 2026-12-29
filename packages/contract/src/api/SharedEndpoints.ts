@@ -1,66 +1,53 @@
-import { HttpApiEndpoint } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Access from "../Access.ts";
 import * as Catalog from "../Catalog.ts";
+import { EngineOffline } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
-import {
-  accepted,
-  EngineRefusals,
-  OrgParams,
-  ProjectParams,
-  SharedRefusals,
-  UnitParams,
-} from "./Endpoints.ts";
+import { OrgParams, ProjectParams, UnitParams, accepted, del, get, patch } from "./Endpoints.ts";
 
-export const listOrganisations = HttpApiEndpoint.get("listOrganisations", "/orgs", {
+export const listOrganisations = get("listOrganisations", "/orgs", {
   success: Access.OrganisationList,
-  error: SharedRefusals,
 });
 
-export const getFleet = HttpApiEndpoint.get("getFleet", "/orgs/:orgId/fleet", {
+export const getFleet = get("getFleet", "/orgs/:orgId/fleet", {
   params: OrgParams,
   success: Catalog.Fleet,
-  error: SharedRefusals,
 });
 
-export const listProjects = HttpApiEndpoint.get("listProjects", "/orgs/:orgId/projects", {
+export const listProjects = get("listProjects", "/orgs/:orgId/projects", {
   params: OrgParams,
   success: Catalog.ProjectList,
-  error: SharedRefusals,
 });
 
-export const listUnits = HttpApiEndpoint.get("listUnits", "/projects/:projectId/units", {
+export const listUnits = get("listUnits", "/projects/:projectId/units", {
   params: ProjectParams,
   success: Catalog.UnitList,
-  error: SharedRefusals,
 });
 
-export const getUnit = HttpApiEndpoint.get("getUnit", "/units/:unitId", {
+export const getUnit = get("getUnit", "/units/:unitId", {
   params: UnitParams,
   success: Catalog.UnitSnapshot,
-  error: SharedRefusals,
 });
 
-export const updateUnit = HttpApiEndpoint.patch("updateUnit", "/units/:unitId", {
+export const updateUnit = patch("updateUnit", "/units/:unitId", {
   params: UnitParams,
   payload: Catalog.UnitUpdate,
   success: Catalog.UnitChange,
-  error: EngineRefusals,
+  error: EngineOffline,
 });
 
-export const deleteUnit = HttpApiEndpoint.delete("deleteUnit", "/units/:unitId", {
+export const deleteUnit = del("deleteUnit", "/units/:unitId", {
   params: UnitParams,
   success: accepted,
-  error: EngineRefusals,
+  error: EngineOffline,
 });
 
-export const listRecipes = HttpApiEndpoint.get("listRecipes", "/recipes", {
+export const listRecipes = get("listRecipes", "/recipes", {
   query: {
     organisationId: Schema.optional(Ids.OrgId).annotate({
-      description: "Filter to recipes allowed by this organisation's recipe policy.",
+      description: "Filter to recipes allowed by this organisation.",
     }),
   },
   success: Catalog.RecipeList,
-  error: SharedRefusals,
 });

@@ -9,9 +9,8 @@ export const MAX_OUTPUT_LIMIT = 5000;
 
 export const ConsoleStream = Schema.Literals(["stdout", "stderr", "stdin"]).annotate({
   identifier: "ConsoleStream",
-  description: "`stdin` lines echo the commands sent to the console.",
+  description: "`stdin` echoes commands sent to the console.",
 });
-export type ConsoleStream = typeof ConsoleStream.Type;
 
 export const ConsoleLine = Schema.Struct({
   seq: Seq,
@@ -20,7 +19,6 @@ export const ConsoleLine = Schema.Struct({
   text: Schema.String,
 }).annotate({
   identifier: "ConsoleLine",
-  description: "Single unit console line. `seq` increases monotonically across runs and restarts.",
 });
 export type ConsoleLine = typeof ConsoleLine.Type;
 
@@ -28,8 +26,7 @@ const CommandLine = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isPattern(/^[^\r\n]+$/u),
 ).annotate({
-  description:
-    "Single command line without line breaks. At most 4096 UTF-8 bytes including the newline added by the server.",
+  description: "Single line without newlines (max 4096 UTF-8 bytes including trailing newline).",
 });
 
 export const ConsoleCommand = Schema.Struct({ command: CommandLine }).annotate({
@@ -39,10 +36,8 @@ export type ConsoleCommand = typeof ConsoleCommand.Type;
 
 export const ConsoleCommandSent = Schema.Struct({ seq: Seq }).annotate({
   identifier: "ConsoleCommandSent",
-  description:
-    "Sequence number of the echoed `stdin` line. Pass it as `after` to read subsequent output.",
+  description: "Echoed `stdin` sequence number; pass as `after` to read replies.",
 });
-export type ConsoleCommandSent = typeof ConsoleCommandSent.Type;
 
 export const ConsoleOutput = Schema.Struct({
   lines: Schema.Array(ConsoleLine),
@@ -52,7 +47,7 @@ export const ConsoleOutput = Schema.Struct({
 }).annotate({
   identifier: "ConsoleOutput",
   description:
-    "`oldestSeq` is the first returned line's sequence number, or `null` if no lines were returned. `latestSeq` is the newest line stored in the console. `truncated` is true when lines after the cursor were pruned before this read.",
+    "`oldestSeq` is `null` when empty. `truncated` is true if lines after cursor were pruned.",
 });
 export type ConsoleOutput = typeof ConsoleOutput.Type;
 
@@ -81,7 +76,7 @@ export const ConsoleServerFrame = Schema.Union([
 ]).annotate({
   identifier: "ConsoleServerFrame",
   description:
-    "Server-to-client WebSocket frame. `gap` indicates lines `from` through `to` were omitted from replay and can be fetched from `/console/output`. `ready` marks the end of replay before live lines stream.",
+    "`gap` marks lines omitted from replay (fetch via `/console/output`). `ready` starts live stream.",
 });
 export type ConsoleServerFrame = typeof ConsoleServerFrame.Type;
 
@@ -89,4 +84,3 @@ export const ConsoleClientFrame = Schema.Struct({
   type: Schema.Literal("command"),
   line: CommandLine,
 }).annotate({ identifier: "ConsoleClientFrame" });
-export type ConsoleClientFrame = typeof ConsoleClientFrame.Type;

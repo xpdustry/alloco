@@ -22,7 +22,6 @@ export type Place =
       readonly unit: string;
     };
 
-/** Returns true if a grant on `held` covers the entirety of `target`. */
 export const covers = (held: Place, target: Place): boolean => {
   if (held.kind === "node") return true;
   if (target.kind === "node" || held.org !== target.org) return false;
@@ -31,7 +30,7 @@ export const covers = (held: Place, target: Place): boolean => {
   return held.kind === "project" || (target.kind === "unit" && held.unit === target.unit);
 };
 
-/** Returns true if `held` and `target` overlap in either direction (ancestor, descendant, or equal). */
+/** Whether one place is at, above or inside the other. */
 export const touches = (held: Place, target: Place): boolean =>
   covers(held, target) || covers(target, held);
 
@@ -46,14 +45,12 @@ export interface Grant<P extends Place = Place> {
 
 const IS_FLOOR: ReadonlySet<PermissionId> = new Set(FLOOR);
 
-/** The kind of place a scope names: `node`, `org:<id>`, `project:<id>` or `unit:<id>`. */
 export const kindOfScope = (scope: string): Place["kind"] => {
   if (scope.startsWith("org:")) return "org";
   if (scope.startsWith("project:")) return "project";
   return scope.startsWith("unit:") ? "unit" : "node";
 };
 
-/** How far out a place is: the node holds every other. */
 const DEPTH: Readonly<Record<Reach, number>> = { node: 0, org: 1, project: 2, unit: 3 };
 
 /**
