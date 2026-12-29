@@ -1,8 +1,7 @@
 /**
- * The node's minimum log level, which changes while it runs. Effect checks `MinimumLogLevel` once
+ * The node's minimum log level, which changes while it runs. Effect reads `MinimumLogLevel` once
  * per fiber, so the node lets every line through there and gates its loggers by this instead.
  */
-import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,33 +21,23 @@ export const gated = <Message, Output>(
 export const gateAll = (level: () => LogLevel.LogLevel) =>
   Layer.effect(
     EffectLogger.CurrentLoggers,
-    Effect.map(Effect.service(EffectLogger.CurrentLoggers), (loggers) => {
-      const all: ReadonlySet<EffectLogger.Logger<unknown, unknown>> = new Set(
-        Arr.map([...loggers], (logger) => gated(logger, level)),
-      );
-      return all;
-    }),
+    EffectLogger.CurrentLoggers.use((loggers) =>
+      Effect.succeed(new Set(Array.from(loggers, (logger) => gated(logger, level)))),
+    ),
   );
 
-interface Shape {
-  readonly get: () => LogLevel.LogLevel;
-  readonly set: (level: LogLevel.LogLevel) => Effect.Effect<void>;
-}
-
-export class LiveLevel extends Context.Service<LiveLevel, Shape>()(
-  "alloco/observability/LiveLevel",
-) {}
-
 /** `info` until the node settings open and set theirs. */
-const make = Effect.sync(() => {
-  let current: LogLevel.LogLevel = "Info";
-  return LiveLevel.of({
-    get: () => current,
-    set: (next) =>
-      Effect.sync(() => {
-        current = next;
-      }),
-  });
-});
+export class LiveLevel extends Context.Service<LiveLevel>()("alloco/observability/LiveLevel", {
+  make: Effect.sync(() => {
+    let current: LogLevel.LogLevel = "Info";
+    return {
+      get: () => current,
+      set: (next: LogLevel.LogLevel) =>
+        Effect.sync(() => {
+          current = next;
+        }),
+    };
+  }),
+}) {}
 
-export const layer = Layer.effect(LiveLevel, make);
+export const layer = Layer.effect(LiveLevel, LiveLevel.make);

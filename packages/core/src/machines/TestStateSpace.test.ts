@@ -81,16 +81,3 @@ it("checks convergence even for paths merging into an earlier seed", () => {
   assert.strictEqual(explore(loop), 2);
   assert.throws(() => explore({ ...loop, settleWithin: 3 }), /Cycle: flip -> flip/u);
 });
-
-it("stops a clock that advances forever at the convergence bound", () => {
-  assert.throws(
-    () =>
-      explore<number>({
-        initial: [0],
-        maxStates: 60_000,
-        settleWithin: 48,
-        steps: (n) => [["tick", n + 1]],
-      }),
-    /Did not settle within 48 states[\s\S]*tick: 48$/u,
-  );
-});

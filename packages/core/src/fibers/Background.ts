@@ -1,15 +1,9 @@
 /**
- * Starts the fibers that outlive what starts them: a loop a layer keeps running, a stream's
- * consumer, a timer, an operation's driver. The only way to start one: lint refuses a raw fork
- * (`alloco/no-raw-fork`).
+ * Starts the fibers that outlive what starts them: a loop a layer keeps running, a timer, an
+ * operation's driver. Each leaves the span and the locks it is started under. With `trace`, it
+ * runs in one span of that name, linked to the span that started it: only for work that ends.
  *
- * A forked fiber inherits the span it is forked under and the locks held there. Long after that
- * span ended, every span the fiber makes would still join its trace, which grows until the tracing
- * backend rejects it. So each fiber started here leaves both behind: the spans it makes start
- * their own traces. With `trace`, the fiber runs in one span of that name instead, linked to the
- * span that started it; only for work that ends, such as an operation.
- *
- * A fiber that ends with the work that starts it belongs in that work's trace: see `Attached`.
+ * A fiber that ends with the work that starts it goes through `Attached`. Lint refuses a raw fork.
  */
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
@@ -21,7 +15,6 @@ import * as LockOrder from "#locks/LockOrder.ts";
 import * as Spans from "./Spans.ts";
 
 interface Trace {
-  /** Runs the fiber in one span of this name, linked to the span that started it. */
   readonly trace?: string | undefined;
 }
 
@@ -36,7 +29,6 @@ interface Run extends Trace {
   readonly startImmediately?: boolean | undefined;
 }
 
-/** `effect` without the span it is started under and the locks held there. */
 const detached = <A, E, R>(effect: Effect.Effect<A, E, R>, options?: Trace) =>
   LockOrder.detached(
     options?.trace === undefined ? Spans.detached(effect) : Spans.ownTrace(options.trace)(effect),
@@ -46,7 +38,6 @@ const detached = <A, E, R>(effect: Effect.Effect<A, E, R>, options?: Trace) =>
 export const forkScoped = <A, E, R>(effect: Effect.Effect<A, E, R>, options?: Fork) =>
   Effect.forkScoped(detached(effect, options), options);
 
-/** Forks `effect` into `scope`. */
 export const forkIn =
   (scope: Scope.Scope, options?: Fork) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>

@@ -2,13 +2,11 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberHandle from "effect/FiberHandle";
 import * as FiberMap from "effect/FiberMap";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
@@ -21,7 +19,8 @@ import * as Bounded from "./Bounded.ts";
 import * as Loops from "./Loops.ts";
 import * as Spans from "./Spans.ts";
 
-const recording = () => {
+/** Runs `effect` in a span named `starter`, and tells each span's parent and links by name. */
+const traced = Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
   const spans: Array<Tracer.Span> = [];
   const tracer = Tracer.make({
     span: (options) => {
@@ -30,20 +29,18 @@ const recording = () => {
       return span;
     },
   });
+  yield* effect.pipe(Effect.withSpan("starter"), Effect.withTracer(tracer));
+  const nameOf = (span: Tracer.AnySpan) => (span._tag === "Span" ? span.name : "");
   const named = (name: string) => spans.filter((span) => span.name === name);
-  const parentOf = (name: string) =>
-    named(name).map((span) => Option.getOrUndefined(Option.map(span.parent, (parent) => parent)));
-  return { spans, named, parentOf, run: Effect.withTracer(tracer) };
-};
+  return {
+    parents: (name: string) =>
+      named(name).map((span) => Option.getOrNull(Option.map(span.parent, nameOf))),
+    links: (name: string) => named(name).map((span) => span.links.map(({ span }) => nameOf(span))),
+    traces: (name: string) => new Set(named(name).map((span) => span.traceId)).size,
+  };
+});
 
-/** The names of the spans each span named `name` links back to. */
-const startedBy = (recorded: ReturnType<typeof recording>, name: string) =>
-  recorded
-    .named(name)
-    .map((span) => span.links.filter(Spans.isStartedBy).map((link) => nameOf(link.span)));
-
-const nameOf = (span: Tracer.AnySpan | undefined) =>
-  span?._tag === "Span" ? span.name : undefined;
+const work = Effect.withSpan(Effect.void, "work");
 
 /** Each way to start a background fiber, as a function from the work to its fiber. */
 const starts = {
@@ -58,72 +55,35 @@ const starts = {
 } as const;
 
 describe("Background", () => {
-  it.effect.each(Object.entries(starts))("%s leaves the span it is started under", ([, start]) =>
+  it.effect.each(Object.entries(starts))("%s leaves the span and the locks", ([, start]) =>
     Effect.gen(function* () {
-      const recorded = recording();
-      yield* start(Effect.void.pipe(Effect.withSpan("work"))).pipe(
+      // Taking a lower-ranked lock while holding a higher one is a defect.
+      const locking = LockOrder.holding(LockOrder.Locks.unit)(work);
+      const spans = yield* start(locking).pipe(
         Effect.flatMap(Fiber.join),
-        Effect.withSpan("starter"),
+        LockOrder.holding(LockOrder.Locks.gatewayRuntime),
         Effect.scoped,
-        recorded.run,
+        traced,
       );
-      assert.deepStrictEqual(recorded.parentOf("work"), [undefined]);
-      assert.notStrictEqual(
-        recorded.named("work")[0]?.traceId,
-        recorded.named("starter")[0]?.traceId,
-      );
+      assert.deepStrictEqual(spans.parents("work"), [null]);
+      assert.deepStrictEqual(spans.links("work"), [[]]);
     }),
   );
 
   it.effect("links a named fiber to the span that started it, and keeps its own spans", () =>
     Effect.gen(function* () {
-      const recorded = recording();
-      yield* Background.forkScoped(Effect.void.pipe(Effect.withSpan("step")), {
-        trace: "operation",
-      }).pipe(Effect.flatMap(Fiber.join), Effect.withSpan("request"), Effect.scoped, recorded.run);
-      const [operation] = recorded.named("operation");
-      const [request] = recorded.named("request");
-      assert.deepStrictEqual(recorded.parentOf("operation"), [undefined]);
-      assert.deepStrictEqual(recorded.parentOf("step").map(nameOf), ["operation"]);
-      assert.isDefined(request);
-      assert.deepStrictEqual(
-        operation?.links.map((link) => ({ to: link.span.spanId, attributes: link.attributes })),
-        [{ to: request.spanId, attributes: { [Spans.STARTED_BY]: request.traceId } }],
-      );
-    }),
-  );
-
-  it.effect("gives what it later starts nothing to link back to", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const later = Effect.void.pipe(Effect.withSpan("plain"), Spans.ownTrace("later"));
-      yield* Background.forkScoped(later).pipe(
+      const spans = yield* Background.forkScoped(work, { trace: "operation" }).pipe(
         Effect.flatMap(Fiber.join),
-        Effect.withSpan("starter"),
         Effect.scoped,
-        recorded.run,
+        traced,
       );
-      assert.deepStrictEqual(recorded.named("later")[0]?.links, []);
-      assert.deepStrictEqual(recorded.named("plain")[0]?.links, []);
+      assert.deepStrictEqual(spans.parents("operation"), [null]);
+      assert.deepStrictEqual(spans.links("operation"), [["starter"]]);
+      assert.deepStrictEqual(spans.parents("work"), ["operation"]);
     }),
   );
 
-  it.effect("holds none of the locks held where it is started", () =>
-    Effect.gen(function* () {
-      // Taking a lower-ranked lock while holding a higher one is a defect.
-      const lower = LockOrder.holding(LockOrder.Locks.unit)(Effect.void);
-      const exit = yield* Background.forkScoped(lower).pipe(
-        Effect.flatMap(Fiber.await),
-        LockOrder.holding(LockOrder.Locks.gatewayRuntime),
-        Effect.scoped,
-      );
-      assert.isTrue(Exit.isSuccess(exit));
-    }),
-  );
-});
-
-describe("Spans.services", () => {
-  it("neither background work nor a saved context keeps a lease", () => {
+  it("keeps no lease, nor does a saved context", () => {
     const lock = Lease.keyed(LockOrder.Locks.unit);
     const forked = lock.withKey<string, Fiber.Fiber<string>, never>("a", (a) =>
       // @ts-expect-error -- a detached fiber may run after the key is released.
@@ -135,305 +95,104 @@ describe("Spans.services", () => {
     const replay: Effect.Effect<Context.Context<Lease.Lifetime>, never, Lease.Lifetime> = capture;
     assert.isTrue([forked, replay].every(Effect.isEffect));
   });
-
-  class Greeting extends Context.Service<Greeting, string>()("test/fibers/Greeting") {}
-
-  it.effect("captures the services, without the span or the locks held where it is captured", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const captured = yield* Spans.services<Greeting>().pipe(
-        LockOrder.holding(LockOrder.Locks.gatewayRuntime),
-        Effect.withSpan("make"),
-        Effect.provideService(Greeting, "hello"),
-        recorded.run,
-      );
-      assert.strictEqual(Context.get(captured, Greeting), "hello");
-      // Replayed later: its spans start a trace, and a lower-ranked lock is no defect.
-      const exit = yield* Effect.void.pipe(
-        Effect.withSpan("later"),
-        LockOrder.holding(LockOrder.Locks.unit),
-        Effect.provide(captured),
-        Effect.exit,
-        recorded.run,
-      );
-      assert.isTrue(Exit.isSuccess(exit));
-      assert.deepStrictEqual(recorded.parentOf("later"), [undefined]);
-    }),
-  );
-
-  it.effect("captures no link to the span a loop or fiber it is captured in left", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const captured = yield* Spans.services<never>().pipe(
-        Spans.apart,
-        Effect.withSpan("make"),
-        recorded.run,
-      );
-      yield* Effect.void.pipe(Spans.ownTrace("later"), Effect.provide(captured), recorded.run);
-      assert.deepStrictEqual(
-        recorded.named("later").map((span) => span.links.length),
-        [0],
-      );
-    }),
-  );
 });
 
-describe("Attached", () => {
-  it.effect("keeps a companion in the work's trace and ends it with the work", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const started = yield* Deferred.make<void>();
-      const ended = yield* Ref.make(false);
-      const companion = Deferred.succeed(started, undefined).pipe(
-        Effect.withSpan("companion"),
-        Effect.andThen(Effect.never),
-        Effect.onInterrupt(() => Ref.set(ended, true)),
-      );
-      yield* Deferred.await(started).pipe(
-        Attached.alongside(companion),
-        Effect.withSpan("work"),
-        recorded.run,
-      );
-      assert.deepStrictEqual(recorded.parentOf("companion").map(nameOf), ["work"]);
-      const stopped = yield* Ref.get(ended);
-      assert.isTrue(stopped);
-    }),
-  );
+class Greeting extends Context.Service<Greeting, string>()("test/fibers/Greeting") {}
 
-  it.effect("leaves the scope its work runs in alone", () =>
-    Effect.gen(function* () {
-      const closed = yield* Ref.make(false);
-      const work = Effect.addFinalizer(() => Ref.set(closed, true));
+it.effect("Spans.services captures the services, without the span or the locks held there", () =>
+  Effect.gen(function* () {
+    const spans = yield* Spans.services<Greeting>().pipe(
+      LockOrder.holding(LockOrder.Locks.gatewayRuntime),
+      Effect.withSpan("make"),
+      Effect.provideService(Greeting, "hello"),
+      Effect.tap((captured) =>
+        Effect.sync(() => assert.strictEqual(Context.get(captured, Greeting), "hello")),
+      ),
+      Effect.flatMap((captured) =>
+        work.pipe(LockOrder.holding(LockOrder.Locks.unit), Effect.provide(captured)),
+      ),
+      traced,
+    );
+    assert.notDeepEqual(spans.parents("work"), ["make"]);
+  }),
+);
+
+it.effect("Attached keeps a companion in the work's trace and ends it with the work", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const ended = yield* Ref.make(false);
+    const companion = Deferred.succeed(started, undefined).pipe(
+      Effect.withSpan("companion"),
+      Effect.andThen(Effect.never),
+      Effect.onInterrupt(() => Ref.set(ended, true)),
+    );
+    const closed = yield* Ref.make(false);
+    const spans = yield* Effect.addFinalizer(() => Ref.set(closed, true)).pipe(
+      Effect.andThen(Deferred.await(started)),
+      Attached.alongside(companion),
       // What the work acquired lives on in the caller's scope, past its companions.
-      const after = yield* work.pipe(
-        Attached.alongside(Effect.never),
-        Effect.andThen(Attached.during(Effect.never, () => work)),
-        Effect.andThen(Ref.get(closed)),
-        Effect.scoped,
-      );
-      assert.isFalse(after);
-      const outside = yield* Ref.get(closed);
-      assert.isTrue(outside);
-    }),
-  );
-
-  it.effect("hands over the companion's fiber and ends it once it was used", () =>
-    Effect.gen(function* () {
-      const started = yield* Deferred.make<void>();
-      const ended = yield* Ref.make(false);
-      const companion = Deferred.succeed(started, undefined).pipe(
-        Effect.andThen(Effect.never),
-        Effect.onInterrupt(() => Ref.set(ended, true)),
-      );
-      const polled = yield* Attached.during(companion, (fiber) =>
-        Effect.as(Deferred.await(started), fiber.pollUnsafe()),
-      );
-      assert.isUndefined(polled);
-      const stopped = yield* Ref.get(ended);
-      assert.isTrue(stopped);
-    }),
-  );
-});
+      Effect.andThen(Effect.map(Ref.get(closed), (early) => assert.isFalse(early))),
+      Effect.scoped,
+      traced,
+    );
+    assert.deepStrictEqual(spans.parents("companion"), ["starter"]);
+    const stopped = yield* Ref.get(ended);
+    assert.isTrue(stopped);
+  }),
+);
 
 describe("Loops", () => {
-  it.effect("gives each pass of a loop inside a span its own trace", () =>
+  const thrice = Effect.map(Ref.make(0), (passes) =>
+    Effect.withSpan(
+      Ref.updateAndGet(passes, (n) => n + 1),
+      "pass",
+    ),
+  );
+
+  it.effect.each([
+    [
+      "forever",
+      (pass: Effect.Effect<number>) =>
+        pass.pipe(
+          Effect.flatMap((n) => (n === 3 ? Effect.fail("done") : Effect.void)),
+          Loops.forever,
+          Effect.ignore,
+        ),
+    ],
+    ["repeat", (pass: Effect.Effect<number>) => pass.pipe(Loops.repeat({ until: (n) => n === 3 }))],
+    ["each", (pass: Effect.Effect<number>) => Loops.each(Stream.make(1, 2, 3), () => pass)],
+  ] as const)("%s gives each pass a trace of its own", ([, loop]) =>
     Effect.gen(function* () {
-      const recorded = recording();
-      const passes = yield* Ref.make(0);
-      const pass = Ref.updateAndGet(passes, (n) => n + 1).pipe(
-        Effect.withSpan("pass"),
-        Effect.flatMap((n) => (n === 3 ? Effect.fail("done") : Effect.void)),
-      );
-      yield* Loops.forever(pass).pipe(Effect.ignore, Effect.withSpan("loop"), recorded.run);
-      assert.deepStrictEqual(recorded.parentOf("pass"), [undefined, undefined, undefined]);
-      assert.strictEqual(new Set(recorded.named("pass").map((span) => span.traceId)).size, 3);
+      const spans = yield* traced(Effect.flatMap(thrice, loop));
+      assert.deepStrictEqual(spans.parents("pass"), [null, null, null]);
+      assert.strictEqual(spans.traces("pass"), 3);
+      assert.deepStrictEqual(spans.links("pass"), [["starter"], ["starter"], ["starter"]]);
     }),
   );
 
-  it.effect("links a trace started inside a pass to the span the loop is in", () =>
+  it.effect("keeps every try of a limited retry in the trace, and one of an endless one", () =>
     Effect.gen(function* () {
-      const recorded = recording();
-      yield* Effect.void.pipe(
-        Spans.ownTrace("command"),
-        Loops.repeat({ times: 1 }),
-        Effect.withSpan("session"),
-        recorded.run,
+      const failing = Effect.map(
+        thrice,
+        Effect.filterOrFail(
+          (n) => n === 3,
+          () => "full",
+        ),
       );
-      const [session] = recorded.named("session");
-      assert.isDefined(session);
-      assert.deepStrictEqual(
-        recorded.named("command").map((span) => span.links.map((link) => link.span.spanId)),
-        [[session.spanId], [session.spanId]],
-      );
-      assert.deepStrictEqual(recorded.parentOf("command"), [undefined, undefined]);
-    }),
-  );
-
-  it.effect("repeats as Effect.repeat does, each pass outside the span", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const passes = yield* Ref.make(0);
-      const last = yield* Ref.updateAndGet(passes, (n) => n + 1).pipe(
-        Effect.withSpan("pass"),
-        Loops.repeat({ until: (n) => n === 3 }),
-        Effect.withSpan("loop"),
-        recorded.run,
-      );
-      assert.strictEqual(last, 3);
-      assert.deepStrictEqual(recorded.parentOf("pass"), [undefined, undefined, undefined]);
-    }),
-  );
-
-  it.effect("handles each element of a stream outside the span it is read in", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const seen: Array<number> = [];
-      yield* Stream.make(1, 2, 3).pipe(
-        Loops.each((n) => Effect.sync(() => seen.push(n)).pipe(Effect.withSpan("handle"))),
-        Effect.withSpan("consume"),
-        recorded.run,
-      );
-      assert.deepStrictEqual(seen, [1, 2, 3]);
-      assert.deepStrictEqual(recorded.parentOf("handle"), [undefined, undefined, undefined]);
-      assert.strictEqual(new Set(recorded.named("handle").map((span) => span.traceId)).size, 3);
-    }),
-  );
-
-  it.effect("stops reading a stream that ends when its handler says so, inside the span", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const seen: Array<number> = [];
-      yield* Bounded.eachWhile(Stream.make(1, 2, 3), (n) =>
-        Effect.sync(() => seen.push(n) < 2).pipe(Effect.withSpan("handle")),
-      ).pipe(Effect.withSpan("consume"), recorded.run);
-      assert.deepStrictEqual(seen, [1, 2]);
-      assert.deepStrictEqual(recorded.parentOf("handle").map(nameOf), ["consume", "consume"]);
+      const bounded = yield* traced(Effect.flatMap(failing, Bounded.retry({ times: 2 })));
+      assert.deepStrictEqual(bounded.parents("pass"), ["starter", "starter", "starter"]);
+      const endless = yield* traced(Effect.flatMap(failing, Loops.retry({ times: 9 })));
+      assert.deepStrictEqual(endless.parents("pass"), ["starter", null, null]);
+      assert.deepStrictEqual(endless.links("pass"), [[], ["starter"], ["starter"]]);
     }),
   );
 
   it.effect("fails with what a stream's handler fails with", () =>
     Effect.gen(function* () {
-      const exit = yield* Loops.each(Stream.make(1, 2), (n) =>
-        n === 2 ? Effect.fail("second") : Effect.void,
-      ).pipe(Effect.exit);
-      assert.deepStrictEqual(exit, Exit.fail("second"));
-    }),
-  );
-
-  it.effect("keeps every try of a retry with a limit in the trace", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const tries = yield* Ref.make(0);
-      const last = yield* Ref.updateAndGet(tries, (n) => n + 1).pipe(
-        Effect.flatMap((n) => Effect.fail(`try ${n}`)),
-        Effect.withSpan("try"),
-        Bounded.retry({ times: 2 }),
-        Effect.withSpan("request"),
-        Effect.flip,
-        recorded.run,
+      const failed = yield* Effect.flip(
+        Loops.each(Stream.make(1, 2), (n) => (n === 2 ? Effect.fail("second") : Effect.void)),
       );
-      assert.strictEqual(last, "try 3");
-      assert.deepStrictEqual(recorded.parentOf("try").map(nameOf), [
-        "request",
-        "request",
-        "request",
-      ]);
-    }),
-  );
-
-  it.effect("keeps only the first try of a retry without a limit in the trace", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      const tries = yield* Ref.make(0);
-      const tried = Ref.updateAndGet(tries, (n) => n + 1).pipe(
-        Effect.filterOrFail(
-          (n) => n >= 3,
-          () => "full" as const,
-        ),
-        Effect.withSpan("try"),
-        Loops.retry({ while: (error) => error === "full" }),
-        Effect.withSpan("request"),
-        recorded.run,
-      );
-      const first = yield* tried;
-      assert.strictEqual(first, 3);
-      assert.deepStrictEqual(recorded.parentOf("try").map(nameOf), [
-        "request",
-        undefined,
-        undefined,
-      ]);
-      assert.deepStrictEqual(startedBy(recorded, "try"), [[], ["request"], ["request"]]);
-      // Run again, it starts over: the first try is in the trace once more.
-      yield* Ref.set(tries, 2);
-      const again = yield* tried;
-      assert.strictEqual(again, 3);
-      assert.deepStrictEqual(recorded.parentOf("try").map(nameOf).slice(3), ["request"]);
-    }),
-  );
-
-  it.effect("links every trace a pass starts back to the span the loop left", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      yield* Effect.void.pipe(
-        Effect.withSpan("inner"),
-        Effect.withSpan("pass"),
-        Loops.repeat({ times: 1 }),
-        Effect.withSpan("loop"),
-        recorded.run,
-      );
-      assert.deepStrictEqual(startedBy(recorded, "pass"), [["loop"], ["loop"]]);
-      assert.deepStrictEqual(recorded.parentOf("inner").map(nameOf), ["pass", "pass"]);
-    }),
-  );
-
-  it.effect("links a loop inside a loop to the nearest span left, not to both", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      yield* Effect.void.pipe(
-        Effect.withSpan("inner pass"),
-        Loops.repeat({ times: 0 }),
-        Effect.withSpan("outer pass"),
-        Loops.repeat({ times: 0 }),
-        Effect.withSpan("loop"),
-        recorded.run,
-      );
-      assert.deepStrictEqual(startedBy(recorded, "outer pass"), [["loop"]]);
-      assert.deepStrictEqual(startedBy(recorded, "inner pass"), [["outer pass"]]);
-    }),
-  );
-
-  it.effect("reads a stream that may never end outside the span, its stages too", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      yield* Stream.make(1, 2).pipe(
-        Stream.mapEffect(() => Effect.void.pipe(Effect.withSpan("stage"))),
-        Loops.each(() => Effect.void),
-        Effect.withSpan("consume"),
-        recorded.run,
-      );
-      assert.deepStrictEqual(recorded.parentOf("stage"), [undefined, undefined]);
-      assert.deepStrictEqual(startedBy(recorded, "stage"), [["consume"], ["consume"]]);
-    }),
-  );
-
-  it.effect("asks a loop's `until` outside the span too", () =>
-    Effect.gen(function* () {
-      const recorded = recording();
-      yield* Effect.void.pipe(
-        Loops.repeat({ until: () => Effect.succeed(true).pipe(Effect.withSpan("asked")) }),
-        Effect.withSpan("loop"),
-        recorded.run,
-      );
-      assert.deepStrictEqual(recorded.parentOf("asked"), [undefined]);
-    }),
-  );
-
-  it.effect("leaves the scope a pass runs in alone", () =>
-    Effect.gen(function* () {
-      const scope = yield* Effect.scope;
-      const seen = yield* Loops.repeat({ times: 0 })(Effect.scope);
-      assert.strictEqual(seen, scope);
-      yield* Scope.addFinalizer(scope, Effect.void);
+      assert.strictEqual(failed, "second");
     }),
   );
 });

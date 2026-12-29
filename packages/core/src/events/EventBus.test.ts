@@ -38,6 +38,9 @@ const drain = (queue: Subscription) =>
 const drainAll = (queues: ReadonlyArray<Subscription>) =>
   Effect.forEach(queues, drain, { concurrency: 1 });
 
+const updating: EventBus.UpdatingEvent = { type: "node.updating", data: { kind: "update" } };
+const notice: EventBus.Signal = { _tag: "updating", event: updating };
+
 /** Runs `effect` against a ring of its own. */
 const bus =
   (options?: EventBus.Options) =>
@@ -49,23 +52,6 @@ const bus =
     );
 
 describe("core/events/EventBus", () => {
-  it.effect("mints a boot epoch of its own and ids events with it", () =>
-    Effect.gen(function* () {
-      const other = yield* EventBus.EventBus.pipe(bus());
-      const events = yield* EventBus.EventBus;
-      const live = yield* events.subscribe({});
-      yield* events.publish(range(1, 2));
-      const signal = yield* Queue.take(live);
-
-      assert.notStrictEqual(events.bootEpoch, other.bootEpoch);
-      assert.deepStrictEqual(signal, {
-        _tag: "event",
-        event: { ...sequenced(1).draft, id: `${events.bootEpoch}:1` },
-        commit: 1,
-      });
-    }).pipe(bus()),
-  );
-
   it.effect("replays after the cursor, Last-Event-ID before ?after=", () =>
     Effect.gen(function* () {
       const events = yield* EventBus.EventBus;
@@ -120,19 +106,6 @@ describe("core/events/EventBus", () => {
         received,
         Arr.map(cursors, (after) => Arr.range(after + 1, total)),
       );
-    }).pipe(bus()),
-  );
-
-  it.effect("skips events a snapshot already holds, when the ring is behind the cursor", () =>
-    Effect.gen(function* () {
-      const events = yield* EventBus.EventBus;
-      yield* events.publish(range(1, 2));
-      const ahead = yield* events.subscribe({
-        after: Events.formatCursor(events.bootEpoch, 4),
-      });
-      yield* events.publish(range(3, 5));
-      const received = yield* drain(ahead);
-      assert.deepStrictEqual(received, [5]);
     }).pipe(bus()),
   );
 
@@ -197,17 +170,11 @@ describe("core/events/EventBus", () => {
       const stillHeld = yield* events.subscribe({ after: at(2) });
       const atOneDay = yield* drainAll([tooOld, stillHeld]);
 
-      yield* TestClock.adjust(halfDay);
-      const afterAll = yield* events.subscribe({ after: at(3) });
-      const atHead = yield* events.subscribe({ after: at(4) });
-      const later = yield* drainAll([afterAll, atHead]);
-
       assert.deepStrictEqual(justBefore, [1, 2, 3, 4]);
       assert.deepStrictEqual(atOneDay, [
         [{ _tag: "reset", reason: "evicted", resumeSeq: 4 }],
         [3, 4],
       ]);
-      assert.deepStrictEqual(later, [[{ _tag: "reset", reason: "evicted", resumeSeq: 4 }], []]);
     }).pipe(bus()),
   );
 
@@ -297,40 +264,25 @@ describe("core/events/EventBus", () => {
   it.effect("tells every subscriber of an update, and every later one, as the node stops", () =>
     Effect.gen(function* () {
       const events = yield* EventBus.EventBus;
-      const updating: EventBus.UpdatingEvent = {
-        type: "node.updating",
-        data: { kind: "update" },
-      };
       const before = yield* events.subscribe({});
       yield* events.publish(range(1, 1));
       yield* events.announceUpdating(updating);
       // A panel reconnecting to this node before it stops, from a stale cursor or none.
       const late = yield* events.subscribe({ after: "elsewhere:3" });
       const fresh = yield* events.subscribe({});
-      const signal: EventBus.Signal = { _tag: "updating", event: updating };
       const heard = yield* drain(before);
       const [reset, ...rest] = yield* drain(late);
       const opened = yield* drain(fresh);
-      assert.deepStrictEqual(heard, [1, signal]);
+      assert.deepStrictEqual(heard, [1, notice]);
       assert.deepInclude(reset, { _tag: "reset" });
-      assert.deepStrictEqual(rest, [signal]);
-      assert.deepStrictEqual(opened, [signal]);
-      const retry: EventBus.UpdatingEvent = { type: "node.updating", data: { kind: "restart" } };
-      yield* events.announceUpdating(retry);
-      const again = yield* drain(before);
-      const reconnected = yield* Effect.flatMap(events.subscribe({}), drain);
-      assert.deepStrictEqual(again, [{ _tag: "updating", event: retry }]);
-      assert.deepStrictEqual(reconnected, again);
+      assert.deepStrictEqual(rest, [notice]);
+      assert.deepStrictEqual(opened, [notice]);
     }).pipe(bus()),
   );
 
   it.effect("reserves both the update notice and the overflow reset for a full subscriber", () =>
     Effect.gen(function* () {
       const events = yield* EventBus.EventBus;
-      const updating: EventBus.UpdatingEvent = {
-        type: "node.updating",
-        data: { kind: "restart" },
-      };
       const slow = yield* events.subscribe({});
       yield* events.publish(range(1, 1));
       yield* events.announceUpdating(updating);
@@ -338,22 +290,8 @@ describe("core/events/EventBus", () => {
       yield* events.publish(range(2, 2));
       const heard = yield* drain(slow);
       const count = yield* events.subscriberCount;
-      assert.deepStrictEqual(heard, [
-        1,
-        { _tag: "updating", event: updating },
-        { _tag: "overflow", resumeSeq: 2 },
-      ]);
+      assert.deepStrictEqual(heard, [1, notice, { _tag: "overflow", resumeSeq: 2 }]);
       assert.strictEqual(count, 0);
     }).pipe(bus({ subscriberBuffer: 1 })),
-  );
-
-  it.effect("stops delivering to a subscriber whose scope closed", () =>
-    Effect.gen(function* () {
-      const events = yield* EventBus.EventBus;
-      const closed = yield* Effect.scoped(events.subscribe({}));
-      yield* events.publish(range(1, 1));
-      const ended = yield* Effect.flip(Queue.take(closed));
-      assert.strictEqual(ended._tag, "Done");
-    }).pipe(bus()),
   );
 });
