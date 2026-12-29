@@ -319,17 +319,6 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: commandNote(detail),
   }),
-  "unit.forward": (detail) => {
-    const port = typeof detail["port"] === "number" ? `port ${detail["port"]}` : "a port";
-    return {
-      before: `Forwarded ${port} of`,
-      beforeLocal: `Forwarded ${port}`,
-      after: "",
-      glyph: "command",
-      tone: "plain",
-      note: "Through the node, from the CLI",
-    };
-  },
   "unit.deploy": (detail) => {
     const undone = detail["undo"] === true;
     return {
@@ -557,10 +546,6 @@ const PLURALS: Readonly<Partial<Record<HistoryVerbs.Verb, Plural>>> = {
       after: "",
     }),
   },
-  "unit.forward": times((detail) => {
-    const port = typeof detail["port"] === "number" ? `port ${detail["port"]}` : "a port";
-    return { before: `Forwarded ${port} of`, beforeLocal: `Forwarded ${port}`, after: "" };
-  }),
   "secret.revealed": times((detail) => ({
     before: `Revealed secret ${text(detail["key"]) ?? ""}`.trim(),
     after: "",

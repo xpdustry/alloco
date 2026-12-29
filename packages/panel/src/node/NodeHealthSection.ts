@@ -57,7 +57,7 @@ const PLACES: Readonly<Record<string, { readonly to: string; readonly label: str
   readiness: { to: paths.node("logs"), label: "Node logs" },
 };
 
-const SYNCED = new Set(["gateway-admin", "gateway-overlay", "gateway-ports"]);
+const SYNCED = new Set(["gateway-admin", "gateway-ports"]);
 
 const linksOf = ({ id, organisations = [], storage }: Check) => {
   const place =

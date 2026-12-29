@@ -49,9 +49,10 @@ describe("the permission outline", () => {
   it("opens every group to a search, keeping what a match hangs under", () => {
     const lines = linesOf(GROUP_IDS, everything, () => false, "edit files");
     expect(lines.map((line) => line.id)).toEqual(["files", "files.read", "files.write"]);
-    expect(linesOf(GROUP_IDS, everything, () => false, "databases").map((line) => line.id)).toEqual(
-      ["network", "network.forward"],
-    );
+    expect(linesOf(GROUP_IDS, everything, () => false, "way in").map((line) => line.id)).toEqual([
+      "node",
+      "people.impersonate",
+    ]);
   });
 
   it("counts a group among what it lists, the floor on wherever anything else is held", () => {

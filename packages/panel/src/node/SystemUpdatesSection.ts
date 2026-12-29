@@ -95,7 +95,6 @@ const LastUpdate = (h: Html.H<Message>, { record, needsRecovery }: Status) => {
 
 const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) => {
   const kind = kindOf(record);
-  const before = kind === "restart" ? "how it ran before" : "the previous release";
   return Callout(h, {
     tone: "warning",
     title: `The ${kind} was interrupted`,
@@ -106,7 +105,6 @@ const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) => {
         hostCommands?.resume,
         "Resume command",
       ),
-      ...hostCommand(h, `Or go back to ${before}.`, hostCommands?.resumeBack, "Go back command"),
     ],
   });
 };
