@@ -36,10 +36,10 @@ export const PORT = 4188;
 const HTTP_PORT = 4189;
 const HTTPS_PORT = 4191;
 const BASE = `http://127.0.0.1:${PORT}`;
-export const LINK = "/usr/local/bin/alloco";
+const LINK = "/usr/local/bin/alloco";
 export const PROJECT = "install";
 /** Host paths outside the root an install once wrote and must not: refused if any already exists. */
-export const OUTSIDE_ROOT = ["/var/log/alloco", "/etc/tmpfiles.d/alloco.conf"];
+const OUTSIDE_ROOT = ["/var/log/alloco", "/etc/tmpfiles.d/alloco.conf"];
 
 interface Shape {
   /** `--root`, which `install.sh` made. */
@@ -137,15 +137,6 @@ const succeeds = Effect.fnUntraced(function* (node: Shape, args: ReadonlyArray<s
 export const stop = (node: Shape) => succeeds(node, ["node", "stop", NAME]);
 export const start = (node: Shape) => succeeds(node, ["node", "start", NAME]);
 
-export const doctorFindsNothing = Effect.fn("Installed.doctorFindsNothing")(function* (
-  node: Shape,
-) {
-  const doctor = yield* run(node, ["recover", "doctor"]);
-  assert.strictEqual(doctor.code, 0, doctor.output);
-  assert.include(doctor.output, "ok: no problems found");
-  assert.include(doctor.output, `${NAME}, restart always`);
-});
-
 const containersWith = (filter: string) =>
   Effect.map(Lab.ctr(["containers", "ls", "-q", filter]), (listed) =>
     Arr.filter(Str.split(listed, "\n"), Str.isNonEmpty),
@@ -188,7 +179,7 @@ const pushed = Effect.fn("Installed.pushed")(function* (image: string, name: str
   return `${ref.slice(0, ref.lastIndexOf(":"))}@${yield* Lab.imageId(ref)}`;
 });
 
-/** The store's installation id, read beside the node as doctor does; none before its first boot. */
+/** The store's installation id, read beside the node; none before its first boot. */
 const installationIn = (data: string) =>
   Effect.sync(() => {
     const store = new BunSqlite.Database(`${data}/alloco.db`, { readonly: true });

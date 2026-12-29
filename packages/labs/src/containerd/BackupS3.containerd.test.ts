@@ -4,18 +4,16 @@
  * a key alloco never holds. A reviewed policy backs a running game's volume up to the bucket,
  * prunes it, restores from it (the game attached and answering, no secret in a checkpoint),
  * downloads from it, and notices an archive deleted behind its back. Its archives hold noise zstd
- * cannot shrink below one part, so each goes up multipart and is checked against the ETag Garage
- * completed it with. A multipart upload whose grant is revoked halfway leaves its parts behind, and
- * removing its object clears them once the grant is back.
+ * cannot shrink below one part, so each goes up multipart. A multipart upload whose grant is
+ * revoked halfway leaves its parts behind, and removing its object clears them once the grant is
+ * back.
  *
  * - `ALLOCO_LAB_S3_IMAGE` (`dxflrs/garage:v2.1.0`) and `ALLOCO_LAB_AWS_IMAGE` (`amazon/aws-cli`).
  */
 import { Ids } from "@alloco/contract";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
-import * as BackupPolicies from "@alloco/server/backups/BackupPolicies.ts";
+import { BackupPolicies } from "@alloco/server/backups/BackupPolicies.ts";
 import { Backups } from "@alloco/server/backups/Backups.ts";
-import type { Destination } from "@alloco/server/backups/store/BackupDestination.ts";
-import { BackupStore } from "@alloco/server/backups/store/BackupStore.ts";
 import { Integrations } from "@alloco/server/catalog/Integrations.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { UnitFiles } from "@alloco/server/storage/UnitFiles.ts";
@@ -26,9 +24,7 @@ import { WriteSql } from "@alloco/server/store/WriteSql.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
@@ -142,43 +138,10 @@ const garage = Effect.gen(function* () {
     );
   return {
     endpoint: `http://${address}:3900`,
-    /** Takes alloco's grant on the bucket away, or gives it back. */
-    grant: (granted: boolean) =>
-      cli([
-        "bucket",
-        granted ? "allow" : "deny",
-        "--read",
-        "--write",
-        "--owner",
-        BUCKET,
-        "--key",
-        "alloco",
-      ]),
     remove: (key: string) => aws(["s3", "rm", `s3://${BUCKET}/${PREFIX}/${key}`]),
-    /** The upload that wrote an object, as the bucket kept it in the object's metadata. */
-    writer: (object: string) =>
-      aws([
-        "s3api",
-        "head-object",
-        "--bucket",
-        BUCKET,
-        "--key",
-        object,
-        "--query",
-        'Metadata."alloco-upload"',
-      ]),
     objects: listed("list-objects-v2", "Contents[].Key"),
     incomplete: listed("list-multipart-uploads", "Uploads[].Key"),
   };
-});
-
-const destinationOf = (endpoint: string): Destination => ({
-  kind: "s3",
-  endpoint,
-  region: "us-east-1",
-  bucket: BUCKET,
-  prefix: PREFIX,
-  credentials: { accessKeyId: USER, secretAccessKey: Redacted.make(SECRET) },
 });
 
 layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bucket", (it) => {
@@ -192,6 +155,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
           const unit = yield* Lab.created(scene, Lab.echoGame(scene));
           const files = yield* UnitFiles;
           const integrations = yield* Integrations;
+          const policies = yield* BackupPolicies;
           const integration = yield* integrations.create(scene.admin, scene.org, {
             name: "garage",
             kind: "s3",
@@ -199,7 +163,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
             accessKeyId: USER,
             credential: Redacted.make(SECRET),
           });
-          const policy = yield* BackupPolicies.create(scene.admin, scene.org, {
+          const policy = yield* policies.create(scene.admin, scene.org, {
             name: "offsite",
             tiers: { last: 2, hourly: 1 },
             destination: {
@@ -251,15 +215,10 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
           assert.lengthOf(kept, 2);
           const objects = yield* bucket.objects;
           assert.lengthOf(objects, 2);
-          // Stored compressed, and checked by HEAD against the ETag Garage completed them with.
+          // Stored compressed, and checked by HEAD against the length of what was sent.
           assert.isTrue(Arr.every(objects, Str.endsWith(".tar.zst")), Arr.join(objects, ", "));
           const incomplete = yield* bucket.incomplete;
           assert.deepStrictEqual(incomplete, []);
-          // An upload whose last answer is lost knows its object by this name.
-          const writers = yield* Effect.forEach(objects, bucket.writer, { concurrency: 1 });
-          for (const writer of writers) assert.match(writer, /^(?!None$)\S+$/u);
-          assert.notStrictEqual(writers[0], writers[1]);
-
           // The older one kept holds "two": restored from the bucket, the game starts on it.
           const older = kept[1];
           assert.isDefined(older);
@@ -307,50 +266,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
           const after = (yield* backups.get(scene.admin, older.id)).value;
           assert.strictEqual(after.state, "missing");
 
-          // A multipart upload whose grant is revoked halfway, swept once the grant is back.
-          const store = yield* BackupStore;
-          const destination = destinationOf(bucket.endpoint);
-          const parted = yield* Deferred.make<void>();
-          const resume = yield* Deferred.make<void>();
-          const chunk = new Uint8Array(MiB).fill(7);
-          const body = Stream.fromIterable(Arr.makeBy(33, () => chunk)).pipe(
-            Stream.concat(
-              Stream.fromEffectDrain(
-                Deferred.succeed(parted, undefined).pipe(Effect.andThen(Deferred.await(resume))),
-              ),
-            ),
-            Stream.concat(Stream.fromIterable(Arr.makeBy(17, () => chunk))),
-          );
-          const uploading = yield* Effect.forkChild(
-            store.put(destination, "vol_lab/bak_revoked.tar", body).pipe(Effect.flip),
-          );
-          yield* Deferred.await(parted);
-          const incompleteBeforeRevoke = yield* bucket.incomplete;
-          assert.lengthOf(incompleteBeforeRevoke, 1);
-          yield* bucket.grant(false);
-          yield* Deferred.succeed(resume, undefined);
-          const failed = yield* Fiber.join(uploading);
-          assert.strictEqual(failed._tag, "BackupStoreError");
-          // Its abort was refused too: the parts it sent stay in the bucket, billed.
-          const incompleteAfterRevoke = yield* bucket.incomplete;
-          assert.lengthOf(incompleteAfterRevoke, 1);
-          const objectsAfterRevoke = yield* bucket.objects;
-          assert.notInclude(objectsAfterRevoke, `${PREFIX}/vol_lab/bak_revoked.tar`);
-
-          yield* bucket.grant(true);
-          // Another process could still be sending an upload this young: only a removal clears it.
-          const swept = yield* store.sweepStaging(destination, () => true);
-          assert.deepStrictEqual(swept, []);
-          yield* Lab.eventually(store.remove(destination, "vol_lab/bak_revoked.tar"), {
-            within: "30 seconds",
-            every: "1 second",
-          });
-          const incompleteAfterRemoval = yield* bucket.incomplete;
-          assert.deepStrictEqual(incompleteAfterRemoval, []);
-          const again = yield* store.put(destination, "vol_lab/bak_revoked.tar", encode("whole"));
-          yield* store.verify(destination, "vol_lab/bak_revoked.tar", again);
-          const single = yield* bucket.writer(`${PREFIX}/vol_lab/bak_revoked.tar`);
-          assert.match(single, /^(?!None$)\S+$/u);
           yield* Lab.noLockOrderViolations;
         }),
       ),

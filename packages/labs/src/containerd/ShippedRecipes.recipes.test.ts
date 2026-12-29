@@ -1,23 +1,17 @@
 import { Backups, Catalog, type Ids } from "@alloco/contract";
 import type { Recipe } from "@alloco/contract/recipe-format";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
-import { as } from "@alloco/server/api/TestHttp.ts";
-import * as BuiltinRecipes from "@alloco/server/app/BuiltinRecipes.ts";
-import * as RecipeRunner from "@alloco/server/recipes/RecipeRunner.ts";
+import { bodyAs } from "@alloco/server/api/TestHttp.ts";
+import { readinessOfRecipe } from "@alloco/server/recipes/format/RecipeReadiness.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import * as TestNode from "#TestNode.ts";
 
 import * as Lab from "./Lab.ts";
 import * as Shipped from "./Shipped.ts";
-
-const GiB = 1024 * 1024 * 1024;
-
-class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
 
 interface RecipeSpec {
   readonly slug: string;
@@ -87,8 +81,12 @@ const ready = Effect.fn("Recipes.ready")(function* (
   afterSeq: number,
 ) {
   const broker = yield* ConsoleBroker;
-  const line = yield* RecipeRunner.awaitReadiness(broker, unitId, recipe.readiness, { afterSeq });
-  assert.isTrue(line._tag === "Some", `${recipe.slug} declares a readiness line`);
+  const { readiness } = readinessOfRecipe(recipe);
+  if (readiness?.type !== "console") {
+    return yield* Effect.die(`${recipe.slug} declares no readiness line`);
+  }
+  const timeoutMs = (readiness.timeoutSeconds ?? 300) * 1000;
+  yield* broker.waitForLine(unitId, readiness.doneLine, { timeoutMs, afterSeq });
 });
 
 const observed = (
@@ -96,15 +94,10 @@ const observed = (
   unitId: Ids.UnitId,
   state: Catalog.Unit["observedState"],
 ) =>
-  Lab.eventually(
-    Lab.unitNow(scene, unitId).pipe(
-      Effect.filterOrElse(
-        (unit) => unit.observedState === state,
-        (unit) => NotYet.make({ detail: `${String(unit.observedState)}, not ${String(state)}` }),
-      ),
-    ),
-    { within: "2 minutes", every: "500 millis" },
-  );
+  Lab.until(Lab.unitNow(scene, unitId), (unit) => unit.observedState === state, {
+    within: "2 minutes",
+    every: "500 millis",
+  });
 
 /** Verifies `doneLine` answered `lifecycle.save`'s command, and tells whether a stop command came after. */
 const saved = Effect.fn("Recipes.saved")(function* (
@@ -182,9 +175,9 @@ const backupOf = Effect.fn("Recipes.backupOf")(function* (
   scene: Pick<TestNode.Node, "send" | "cookie" | "project">,
   volumeId: Ids.VolumeId,
 ) {
-  const listed = yield* scene
-    .send(`/v1/projects/${scene.project.id}/backups`, { cookie: scene.cookie })
-    .pipe(Effect.flatMap((sent) => as(Backups.BackupList)(sent.json)));
+  const listed = yield* scene.send
+    .get(`/v1/projects/${scene.project.id}/backups`, scene.cookie)
+    .pipe(bodyAs(Backups.BackupList));
   const mine = Arr.filter(
     listed.backups,
     (backup) => backup.volume.id === volumeId && backup.kind === "manual",
@@ -201,47 +194,23 @@ const runRecipe = (spec: RecipeSpec) =>
   Shipped.live(() =>
     Effect.gen(function* () {
       const recipe = yield* Shipped.shipped(spec.slug);
-      yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
-      const scene = yield* TestNode.signedIn(`recipe-${spec.slug}`);
-      const revision = yield* Shipped.seededRevision(scene, spec.slug);
-      yield* Lab.imageId(recipe.runtime.image);
-
-      const range = yield* scene.send(`/v1/orgs/${scene.org}/port-ranges`, {
-        method: "POST",
-        cookie: scene.cookie,
-        json: { fromPort: 31_000, toPort: 31_099 },
-      });
-      assert.strictEqual(range.status, 201);
-      const created = yield* TestNode.created(scene, {
-        name: spec.slug,
-        kind: "game",
-        recipeRevisionId: revision,
+      const { scene, unit, volumeId } = yield* Shipped.madeFrom(spec.slug, {
         values: spec.values,
         ports: spec.ports,
-        mounts: Arr.map(recipe.volumes, (volume) => ({
-          create: { name: `${spec.slug}-${volume.name}`, capBytes: 4 * GiB },
-          target: volume.target,
-        })),
-        start: true,
       });
-      const unitId = created.id;
-      const [mount] = created.config?.mounts ?? [];
-      if (mount === undefined) return yield* Effect.die("the server mounts no volume");
+      const unitId = unit.id;
       const broker = yield* ConsoleBroker;
       const attached = yield* broker.awaitAttached(unitId, 60_000);
       assert.isTrue(attached, "the console attached");
       yield* ready(unitId, recipe, 0);
-      yield* Shipped.ready(scene, unitId);
-      yield* Effect.logInfo(`recipe: ${spec.slug} ready`);
 
       const said = yield* Lab.ask(unitId, spec.command, spec.answer);
       assert.include(said, spec.answer);
       yield* Shipped.reachedFromOutside(scene, unitId, { udp: spec.udp ?? {} });
 
-      yield* backedUpWhileConnected(scene, unitId, mount.volumeId, recipe, spec);
+      yield* backedUpWhileConnected(scene, unitId, volumeId, recipe, spec);
       yield* observed(scene, unitId, "running");
-      const backupId = yield* backupOf(scene, mount.volumeId);
-      yield* Effect.logInfo(`recipe: ${spec.slug} backed up`);
+      const backupId = yield* backupOf(scene, volumeId);
 
       const beforeRestore = yield* consoleMark(unitId);
       const restoring = yield* TestNode.restoreOf(scene, backupId);
@@ -252,7 +221,6 @@ const runRecipe = (spec: RecipeSpec) =>
       const again = yield* Lab.ask(unitId, spec.command, spec.answer);
       assert.include(again, spec.answer);
       if (spec.change !== undefined) yield* Lab.ask(unitId, spec.change.show, spec.change.seen);
-      yield* Effect.logInfo(`recipe: ${spec.slug} restored`);
 
       const beforeStop = yield* consoleMark(unitId);
       yield* TestNode.powered(scene, unitId, "stop");

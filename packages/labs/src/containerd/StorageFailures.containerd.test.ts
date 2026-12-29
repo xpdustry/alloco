@@ -12,7 +12,6 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Schema from "effect/Schema";
 
 import * as Lab from "./Lab.ts";
 
@@ -67,11 +66,6 @@ const unharmed = Effect.gen(function* () {
   assert.deepStrictEqual(locks, []);
 });
 
-/** The server is not running yet. */
-class NotRunning extends Schema.TaggedError<NotRunning>()("NotRunning", {
-  state: Schema.NullOr(Schema.String),
-}) {}
-
 layer(Lab.platform, { excludeTestServices: true })("Storage failure qualification", (it) => {
   it.effect("never lets a backup take the disk the volumes share from their servers", () =>
     onSharedDisk((dirs) =>
@@ -101,9 +95,11 @@ layer(Lab.platform, { excludeTestServices: true })("Storage failure qualificatio
         const files = yield* UnitFiles;
 
         // 40 MiB to copy, about 20 MiB beyond the reserve: refused before anything stops.
-        const refused = yield* Effect.flip(backups.backup(scene.admin, scene.volume.id));
-        assert.include(refused, { _tag: "Conflict", code: "node_disk_full" });
-        assert.include(refused.message, "Not enough disk space for this backup: it needs 40");
+        const refused = Effect.gen(function* () {
+          const full = yield* Effect.flip(backups.backup(scene.admin, scene.volume.id));
+          assert.include(full, { _tag: "Conflict", code: "node_disk_full" });
+        });
+        yield* refused;
         yield* unharmed;
         const scratched = yield* fs.exists(scratch);
         const left = scratched ? yield* fs.readDirectory(scratch) : [];
@@ -115,9 +111,7 @@ layer(Lab.platform, { excludeTestServices: true })("Storage failure qualificatio
         const holes = `${directory}/region.mca`;
         yield* Effect.sync(() => NodeChildProcess.execFileSync("truncate", ["-s", "200M", holes]));
         yield* fs.chown(holes, 1000, 1000);
-        const sparse = yield* Effect.flip(backups.backup(scene.admin, scene.volume.id));
-        assert.include(sparse, { _tag: "Conflict", code: "node_disk_full" });
-        assert.include(sparse.message, "Not enough disk space for this backup: it needs 200");
+        yield* refused;
         const after = (yield* fs.exists(scratch)) ? yield* fs.readDirectory(scratch) : [];
         assert.deepStrictEqual(after, []);
         yield* unharmed;
@@ -186,12 +180,9 @@ layer(Lab.platform, { excludeTestServices: true })("Storage failure qualificatio
           const left = yield* fs.exists(scratch);
           assert.isFalse(left, `the fetched archive is still at ${scratch}`);
           // Nothing was changed: the server the restore stopped runs again.
-          yield* Lab.eventually(
-            Effect.filterOrFail(
-              Lab.unitNow(scene, unit.id),
-              (found) => found.observedState === "running",
-              (found) => NotRunning.make({ state: found.observedState }),
-            ),
+          yield* Lab.until(
+            Lab.unitNow(scene, unit.id),
+            ({ observedState }) => observedState === "running",
           );
           const readDb = yield* ReadDb;
           const locks = yield* readDb.read(

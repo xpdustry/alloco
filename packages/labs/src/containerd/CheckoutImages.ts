@@ -44,7 +44,7 @@ RUN apk add --no-cache python3
 export const labImageTag = (name: string, dockerfile: string) =>
   `${name}:${Crypto.sha256Hex(dockerfile).slice(0, 16)}`;
 
-export type CheckoutImage = (typeof CHECKOUT_IMAGES)[keyof typeof CHECKOUT_IMAGES];
+type CheckoutImage = (typeof CHECKOUT_IMAGES)[keyof typeof CHECKOUT_IMAGES];
 
 class BuildFailed extends Schema.TaggedError<BuildFailed>()("BuildFailed", {
   image: Schema.String,

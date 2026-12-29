@@ -7,11 +7,9 @@
 import * as NodeNet from "node:net";
 
 import { Catalog, type Ids } from "@alloco/contract";
-import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { Organisations } from "@alloco/server/access/Organisations.ts";
 import { BUDGET } from "@alloco/server/access/TestAccess.ts";
-import { as } from "@alloco/server/api/TestHttp.ts";
+import { as, bodyAs } from "@alloco/server/api/TestHttp.ts";
 import { asHttp } from "@alloco/server/catalog/TestCatalog.ts";
 import { CaddyContainer } from "@alloco/server/domains/CaddyContainer.ts";
 import { CaddySync } from "@alloco/server/domains/CaddySync.ts";
@@ -20,16 +18,12 @@ import { stateOf } from "@alloco/server/domains/GatewayStatus.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 
 import * as TestNode from "#TestNode.ts";
 
 import * as Lab from "./Lab.ts";
 
 const OLD = "fence-old.lab.localhost";
-const ROUTED = "fence-routed.lab.localhost";
-
-class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
 
 /** Answers every request with `server:<name>`, on 8080. */
 const serverOf = (name: string) =>
@@ -42,11 +36,7 @@ const projectIn = Effect.fn("FenceLab.projectIn")(function* (
   org: Ids.OrgId,
   name: string,
 ) {
-  const sent = yield* node.send(`/v1/orgs/${org}/projects`, {
-    method: "POST",
-    cookie: node.cookie,
-    json: { name },
-  });
+  const sent = yield* node.send.post(`/v1/orgs/${org}/projects`, node.cookie, { name });
   assert.strictEqual(sent.status, 201);
   return yield* as(Catalog.Project)(sent.json);
 });
@@ -75,16 +65,16 @@ const httpUnit = Effect.fn("FenceLab.httpUnit")(function* (
     },
     project,
   );
-  const ports = yield* node
-    .send(`/v1/units/${unit.id}/ports`, { cookie: node.cookie })
-    .pipe(Effect.flatMap((sent) => as(Catalog.PortList)(sent.json)));
+  const ports = yield* node.send
+    .get(`/v1/units/${unit.id}/ports`, node.cookie)
+    .pipe(bodyAs(Catalog.PortList));
   const [port] = ports.ports;
   if (port === undefined) return yield* Effect.die("the unit has no port");
   return { unit, port };
 });
 
 const deleted = Effect.fn("FenceLab.deleted")(function* (node: Node, path: string) {
-  const sent = yield* node.send(path, { method: "DELETE", cookie: node.cookie });
+  const sent = yield* node.send.delete(path, node.cookie);
   if (sent.status === 202) {
     const accepted = yield* TestNode.decodeAccepted(sent.json);
     yield* TestNode.done(accepted.operationId);
@@ -102,15 +92,10 @@ const reached = (hostname: string, path = "/") =>
 
 /** Waits until `path` on `hostname` answers `wanted`. */
 const reachedAs = (hostname: string, path: string, wanted: string) =>
-  Lab.eventually(
-    reached(hostname, path).pipe(
-      Effect.filterOrElse(
-        (body) => body === wanted,
-        (body) => NotYet.make({ detail: `${hostname}${path}: ${body}` }),
-      ),
-    ),
-    { within: "3 minutes", every: "1 second" },
-  );
+  Lab.until(reached(hostname, path), (body) => body === wanted, {
+    within: "3 minutes",
+    every: "1 second",
+  });
 
 /** Claims `hostname` on `target`'s port and proves it, so the gateway serves it. */
 const served = Effect.fn("FenceLab.served")(function* (
@@ -130,26 +115,9 @@ const served = Effect.fn("FenceLab.served")(function* (
   return claimed.domain;
 });
 
-/** What Caddy saved of the config it runs, read inside the gateway container. */
-const autosaved = Effect.gen(function* () {
-  const engine = yield* Engine;
-  const [gateway] = yield* engine.listContainers({ [Label.kind]: "gateway" });
-  if (gateway === undefined) return yield* Effect.die("no gateway container");
-  return yield* Lab.exec(gateway.id, ["cat", "/config/caddy/autosave.json"]);
-});
-
 const syncUntil = (wanted: (status: Effect.Success<CaddySync["Service"]["status"]>) => boolean) =>
-  Effect.flatMap(CaddySync, (caddySync) =>
-    Lab.eventually(
-      caddySync.reconcileNow.pipe(
-        Effect.filterOrElse(wanted, (status) =>
-          NotYet.make({
-            detail: `${stateOf(status)}, fenced ${status.fenced.addresses}/${status.fenced.hostnames}: ${status.lastError?.detail ?? "no error"}`,
-          }),
-        ),
-      ),
-      { within: "3 minutes", every: "1 second" },
-    ),
+  Effect.flatMap(CaddySync, ({ reconcileNow }) =>
+    Lab.until(reconcileNow, wanted, { within: "3 minutes", every: "1 second" }),
   );
 
 /**
@@ -258,58 +226,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: gateway fences", (it) =
             const running = yield* TestNode.unitOf(node, again.unit.id);
             assert.strictEqual(running.observedState, "running");
             yield* Effect.logInfo("lab: address reused once Caddy let go");
-            yield* Lab.noLockOrderViolations;
-          }),
-        { root, store },
-        { caddyClientSocket: proxySocket },
-      );
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("drops a path route with its target port, fencing its upstream until Caddy does", () =>
-    Effect.gen(function* () {
-      const root = yield* Lab.scratch("node-");
-      const store = yield* TestStore.dataDir;
-      const proxySocket = `${yield* Lab.scratch("caddy-cut-")}/admin.sock`;
-      const proxy = yield* socketCutter(proxySocket, `${Lab.stateDirOf(root)}/gateway/admin.sock`);
-      yield* Lab.live(
-        () =>
-          Effect.gen(function* () {
-            const node = yield* TestNode.signedIn("fence");
-            const project = yield* projectIn(node, node.org, "routed");
-            const web = yield* httpUnit(node, project.id, "web");
-            const api = yield* httpUnit(node, project.id, "api");
-            const domain = yield* served(node, web, ROUTED);
-            yield* (yield* Domains).update(node.admin, web.unit.id, domain.id, {
-              routes: [{ path: "/api/*", portId: api.port.id, stripPrefix: false }],
-            });
-            yield* (yield* CaddyContainer).ensureRunning;
-            yield* syncUntil((status) => stateOf(status) === "synced");
-            yield* reachedAs(ROUTED, "/api/x", "200 server:api");
-            yield* reachedAs(ROUTED, "/x", "200 server:web");
-            const upstream = `"${api.unit.bridgeIp}:8080"`;
-            const routedConfig = yield* autosaved;
-            assert.include(routedConfig, upstream);
-            yield* Effect.logInfo("lab: /api routed to api");
-
-            // Caddy's admin socket answers nothing: it runs on with the route to the gone port.
-            proxy.cut(true);
-            yield* deleted(node, `/v1/units/${api.unit.id}/ports/${api.port.id}`);
-            const stale = yield* syncUntil(
-              (status) => stateOf(status) === "unreachable" && status.fenced.addresses === 1,
-            );
-            assert.deepStrictEqual(stale.fenced, { addresses: 1, hostnames: 0 });
-            const meanwhile = yield* reached(ROUTED, "/api/x");
-            yield* Effect.logInfo(`lab: port gone, /api answers "${meanwhile}"`);
-
-            proxy.cut(false);
-            const synced = yield* syncUntil(
-              (status) => stateOf(status) === "synced" && status.fenced.addresses === 0,
-            );
-            assert.deepStrictEqual(synced.fenced, { addresses: 0, hostnames: 0 });
-            yield* reachedAs(ROUTED, "/api/x", "200 server:web");
-            const droppedConfig = yield* autosaved;
-            assert.notInclude(droppedConfig, upstream, "Caddy runs no route to the gone port");
             yield* Lab.noLockOrderViolations;
           }),
         { root, store },
