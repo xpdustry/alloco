@@ -10,8 +10,13 @@ import * as Option from "effect/Option";
 
 import * as ByHand from "./ByHand.ts";
 import { EngineConflict } from "./EngineErrors.ts";
-import type { ContainerInspect, ContainerSummary, EngineShape } from "./EngineTypes.ts";
-import { Label } from "./Labels.ts";
+import {
+  ContainerId,
+  type ContainerInspect,
+  type ContainerSummary,
+  type EngineShape,
+} from "./EngineTypes.ts";
+import { Label, type Labels } from "./Labels.ts";
 
 const CROCKFORD = "0123456789abcdefghjkmnpqrstvwxyz";
 
@@ -93,12 +98,25 @@ export const holdingOf = <C extends ContainerSummary>(
   return { holders, ambiguous, strays: Arr.filter(servers, (container) => !held.has(container)) };
 };
 
+const isServerOf = (unitId: string, labels: Labels) =>
+  labels[Label.unit] === unitId && labels[Label.kind] === "server";
+
+const inspectIfThere = (engine: EngineShape, id: ContainerId) =>
+  engine
+    .inspectContainer(id)
+    .pipe(Effect.asSome, Effect.catchTags({ EngineNotFound: () => Effect.succeedNone }));
+
 /** Inspects the unit's server container; `recorded` is its `applied_container_id`. */
 export const inspectUnitContainer = Effect.fn("UnitContainer.inspect")(function* (
   engine: EngineShape,
   unitId: string,
   recorded: string | null,
 ) {
+  // The recorded one is the holder whatever else is there. A list reads every container on the node.
+  if (recorded !== null) {
+    const pinned = yield* inspectIfThere(engine, ContainerId.make(recorded));
+    if (Option.exists(pinned, ({ labels }) => isServerOf(unitId, labels))) return pinned;
+  }
   const found = yield* engine.listContainers({ [Label.unit]: unitId, [Label.kind]: "server" });
   const known: Recorded = new Map(recorded === null ? [] : [[unitId, recorded]]);
   const { holders, ambiguous } = holdingOf(engine.installation, found, known);
@@ -112,7 +130,5 @@ export const inspectUnitContainer = Effect.fn("UnitContainer.inspect")(function*
   }
   const holder = holders.get(unitId);
   if (holder === undefined) return Option.none<ContainerInspect>();
-  return yield* engine
-    .inspectContainer(holder.id)
-    .pipe(Effect.asSome, Effect.catchTags({ EngineNotFound: () => Effect.succeedNone }));
+  return yield* inspectIfThere(engine, holder.id);
 });
