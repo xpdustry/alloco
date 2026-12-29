@@ -28,18 +28,21 @@ export class Invalid extends Schema.TaggedError<Invalid>()("Invalid", {
   }
 }
 
-// SQLite's actual error message sits several levels down the cause chain.
-export const innermostMessage = (cause: unknown): string | undefined => {
-  let current = cause;
-  let found: string | undefined = typeof cause === "string" && cause !== "" ? cause : undefined;
-  for (let depth = 0; depth < 8 && Predicate.isObject(current); depth++) {
-    if (Predicate.hasProperty(current, "message") && Predicate.isString(current.message)) {
-      if (current.message !== "") found = current.message;
-    }
-    current = Predicate.hasProperty(current, "cause") ? current.cause : undefined;
+/** `cause` and what caused it, outermost first: SQLite's own error lies several levels down. */
+const causesOf = (cause: unknown) => {
+  const chain = [cause];
+  for (let depth = 0; depth < 8; depth++) {
+    const last = chain.at(-1);
+    if (!Predicate.hasProperty(last, "cause")) break;
+    chain.push(last.cause);
   }
-  return found;
+  return chain;
 };
+
+export const innermostMessage = (cause: unknown): string | undefined =>
+  causesOf(cause)
+    .map((each) => (Predicate.hasProperty(each, "message") ? each.message : each))
+    .findLast((message): message is string => typeof message === "string" && message !== "");
 
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
   operation: Schema.String,
@@ -51,18 +54,19 @@ export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
 }
 
 const SQLITE_IOERR = 10;
+const SQLITE_FULL = 13;
 const SQLITE_CANTOPEN = 14;
 
+export const primaryResultCode = (cause: unknown): number | undefined =>
+  Predicate.hasProperty(cause, "errno") && typeof cause.errno === "number"
+    ? cause.errno & 0xff
+    : undefined;
+
 /** Whether the disk below the database failed, rather than the query. */
-export const isDiskFailure = ({ cause }: StoreError) => {
-  let current: unknown = cause;
-  for (let depth = 0; depth < 8 && Predicate.isObject(current); depth++) {
-    const code = primaryResultCode(current);
-    if (code === SQLITE_IOERR || code === SQLITE_CANTOPEN) return true;
-    current = Predicate.hasProperty(current, "cause") ? current.cause : undefined;
-  }
-  return false;
-};
+export const isDiskFailure = ({ cause }: StoreError) =>
+  causesOf(cause)
+    .map(primaryResultCode)
+    .some((code) => code === SQLITE_IOERR || code === SQLITE_CANTOPEN);
 
 const PreflightProblemCode = Schema.Literals([
   "data-directory-mode",
@@ -70,7 +74,6 @@ const PreflightProblemCode = Schema.Literals([
   "database-mode",
   "database-owner",
   "database-not-sqlite",
-  "database-torn",
   "database-corrupt",
   "database-unreadable",
   "database-not-alloco",
@@ -82,7 +85,6 @@ const PreflightProblemCode = Schema.Literals([
   "key-owner",
   "key-mismatch",
   "key-orphaned",
-  "key-staged-unsafe",
 ]);
 
 const PreflightProblem = Schema.Struct({
@@ -100,7 +102,7 @@ export class StoreUnusable extends Schema.TaggedError<StoreUnusable>()("StoreUnu
     return [
       `alloco cannot use the database in ${this.dataDir}:`,
       ...this.problems.map((problem) => `- ${problem.what}\n  fix: ${problem.fix}`),
-      "Run `alloco recover doctor` for the whole picture.",
+      "Run `alloco recover doctor` to check the backups, the disk and the last update too.",
     ].join("\n");
   }
 }
@@ -138,43 +140,31 @@ export class FailpointTriggered extends Schema.TaggedError<FailpointTriggered>()
 
 export type StoreFailure = StoreError | StoreBusy | StoreFull;
 
-const SQLITE_FULL = 13;
-
-export const primaryResultCode = (cause: unknown): number | undefined =>
-  Predicate.hasProperty(cause, "errno") && typeof cause.errno === "number"
-    ? cause.errno & 0xff
-    : undefined;
-
 export const toStoreFailure = (operation: string, error: SqlError.SqlError): StoreFailure => {
-  if (error.reason._tag === "LockTimeoutError") {
-    return StoreBusy.make({ operation });
-  }
-  if (primaryResultCode(error.reason.cause) === SQLITE_FULL) {
-    return StoreFull.make({ operation });
-  }
-  return StoreError.make({ operation, cause: error });
+  if (error.reason._tag === "LockTimeoutError") return StoreBusy.make({ operation });
+  return primaryResultCode(error.reason.cause) === SQLITE_FULL
+    ? StoreFull.make({ operation })
+    : StoreError.make({ operation, cause: error });
 };
-
-export const fromSqlError = (operation: string) => (error: SqlError.SqlError) =>
-  toStoreFailure(operation, error);
 
 export type WithoutSqlError<E> = Exclude<E, Extract<E, SqlError.SqlError>>;
 
 const isSqlErrorOf = <E>(error: E): error is Extract<E, SqlError.SqlError> =>
   SqlError.isSqlError(error);
 
+/** Turns SQLite's errors into `StoreFailure` and leaves the rest of `E` as they are. */
 export const refineSqlError =
   (operation: string) =>
   <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, WithoutSqlError<E> | StoreFailure, R> =>
-    effect.pipe(
-      Effect.catchIf<E, Extract<E, SqlError.SqlError>, never, StoreFailure, never>(
-        isSqlErrorOf,
-        (error) => Effect.fail(toStoreFailure(operation, error)),
-      ),
+    Effect.catchIf<A, E, R, Extract<E, SqlError.SqlError>, never, StoreFailure, never>(
+      effect,
+      isSqlErrorOf,
+      (error) => Effect.fail(toStoreFailure(operation, error)),
     );
 
+/** For the errors a transaction adds around a body `refineSqlError` already went over. */
 export const mapSqlError =
   (operation: string) =>
   <E>(error: E | SqlError.SqlError): E | StoreFailure =>

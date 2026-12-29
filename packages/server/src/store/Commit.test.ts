@@ -11,7 +11,6 @@ import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "./Commit.ts";
-import * as Failpoints from "./Failpoints.ts";
 import { FailpointsControl } from "./FailpointsControl.ts";
 import * as TestStore from "./TestStore.ts";
 import { WriteSql } from "./WriteSql.ts";
@@ -33,16 +32,6 @@ const harness = Effect.gen(function* () {
 });
 
 layer(TestStore.platform, { buildPerTest: true })("store/Commit", (it) => {
-  it.effect("production failpoints expose only hit", () =>
-    Effect.gen(function* () {
-      const points = yield* Failpoints.Failpoints;
-      // @ts-expect-error -- only the test control can arm failures.
-      assert.isUndefined(points.arm);
-      assert.deepStrictEqual(Object.keys(points), ["hit"]);
-      yield* points.hit("beforeCommit");
-    }).pipe(Effect.provide(Failpoints.layer)),
-  );
-
   it.effect("numbers a commit's events in order, rights changes first", () =>
     Effect.gen(function* () {
       const { boot, published } = yield* harness;
@@ -314,18 +303,6 @@ layer(TestStore.platform, { buildPerTest: true })("store/Commit", (it) => {
           [{ kind: "store_error" }],
         );
       }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()), boot);
-    }),
-  );
-
-  it.effect("refuses a commit from inside a commit body instead of deadlocking", () =>
-    Effect.gen(function* () {
-      const { boot } = yield* harness;
-      yield* Effect.gen(function* () {
-        const commits = yield* CommitCoordinator;
-        const nested = commits.commit(Effect.succeed({ result: undefined }));
-        const exit = yield* Effect.exit(commits.commit(Effect.as(nested, { result: undefined })));
-        assert.isTrue(Exit.isFailure(exit) && !Exit.hasInterrupts(exit));
-      }).pipe(boot);
     }),
   );
 

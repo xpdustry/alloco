@@ -1,27 +1,18 @@
 import type { Events, Ids } from "@alloco/contract";
 import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
-import type {
-  WorkerCheckpoint,
-  WorkerError,
-  WorkerHooks,
-  WorkerResult,
-  WorkerResume,
-  WorkerRunner,
-} from "@alloco/runtime/worker/WorkerRunner.ts";
+import type { WorkerError, WorkerResult } from "@alloco/runtime/worker/WorkerRunner.ts";
 import type { WorkerRequest } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql";
 
 import type { CommitFailure, CommitOutcome } from "#store/Commit.ts";
-import type { ReadDb } from "#store/ReadDb.ts";
 import type { WithoutSqlError } from "#store/StoreErrors.ts";
 import type { Tx } from "#store/WriteSql.ts";
 
-import * as Holds from "./Holds.ts";
-import * as Journal from "./Journal.ts";
+import type * as Holds from "./Holds.ts";
+import type * as Journal from "./Journal.ts";
 import { StepFailed } from "./OperationErrors.ts";
 
 type Codec = Schema.Codec<unknown, unknown>;
@@ -32,7 +23,7 @@ export interface StepSpec<Tag extends string, Input extends Codec, State extends
   readonly state: State;
   readonly decodeInput: (raw: unknown) => Effect.Effect<Input["Type"], StepFailed>;
   readonly decodeState: (
-    step: Journal.StepRecord,
+    step: Pick<Journal.StepRecord, "checkpoint">,
   ) => Effect.Effect<Option.Option<State["Type"]>, StepFailed>;
 }
 
@@ -41,15 +32,26 @@ export const spec = <const T extends string, I extends Codec, C extends Codec>(
   input: I,
   state: C,
 ): StepSpec<T, I, C> => {
-  const decode = Schema.decodeUnknownEffect(input);
-  const decodeInput = (raw: unknown) =>
-    decode(raw).pipe(
-      Effect.mapError((error) =>
-        StepFailed.make({ reason: `Invalid step input. ${error.message}` }),
+  const decodeInput = Schema.decodeUnknownEffect(input);
+  const decodeState = Schema.decodeUnknownEffect(state);
+  return {
+    tag,
+    input,
+    state,
+    decodeInput: (raw) =>
+      Effect.mapError(decodeInput(raw), ({ message }) =>
+        StepFailed.make({ reason: `Invalid step input. ${message}` }),
       ),
-    );
-  const decodeState = stateOf(state);
-  return { tag, input, state, decodeInput, decodeState };
+    decodeState: ({ checkpoint }) =>
+      "state" in checkpoint
+        ? decodeState(checkpoint.state).pipe(
+            Effect.asSome,
+            Effect.mapError(({ message }) =>
+              StepFailed.make({ reason: `Cannot read saved step progress. ${message}` }),
+            ),
+          )
+        : Effect.succeedNone,
+  };
 };
 
 export type Spec = StepSpec<string, Codec, Codec>;
@@ -175,10 +177,6 @@ export interface StepHandler {
    * `failed`, once for each of its steps with this tag. Never for a cancelled operation.
    */
   readonly failed?: Failed<unknown>;
-  readonly postcondition?: (
-    context: StepContext,
-    state: JournaledState,
-  ) => Effect.Effect<void, StepError>;
 }
 
 export interface StepRegistry {
@@ -202,228 +200,75 @@ export const combine = <A extends object, B extends object>(
   b: B & Record<Extract<keyof A, keyof B>, never>,
 ) => ({ ...a, ...b });
 
-const storedState = (checkpoint: Journal.StepCheckpoint): Option.Option<unknown> =>
-  "state" in checkpoint ? Option.some(checkpoint.state) : Option.none();
-
-const decodeState = <S, SI>(schema: Schema.Codec<S, SI>) => {
-  const decode = Schema.decodeUnknownEffect(schema);
-  return (stored: Option.Option<unknown>): Effect.Effect<Option.Option<S>, StepFailed> =>
-    Option.isNone(stored)
-      ? Effect.succeedNone
-      : decode(stored.value).pipe(
-          Effect.mapBoth({
-            onFailure: (error) =>
-              StepFailed.make({ reason: `Cannot read saved step progress. ${error.message}` }),
-            onSuccess: Option.some,
-          }),
+const checkpointOf = <I extends Codec, C extends Codec>(
+  { state, decodeState }: StepSpec<string, I, C>,
+  journaled: JournaledState,
+): Checkpoint<C["Type"]> => {
+  const encode = Schema.encodeEffect(state);
+  const commit = <A, E>(body: StepBody<A, C["Type"], E>) =>
+    journaled.commit(
+      Effect.gen(function* () {
+        const { checkpoint, ...committed } = yield* body;
+        if (checkpoint === undefined) return committed;
+        const encoded = yield* Effect.mapError(encode(checkpoint), ({ message }) =>
+          StepFailed.make({ reason: `Cannot save step progress. ${message}` }),
         );
-};
-
-const stateOf = <S, SI>(schema: Schema.Codec<S, SI>) => {
-  const decode = decodeState(schema);
-  return (step: Journal.StepRecord): Effect.Effect<Option.Option<S>, StepFailed> =>
-    decode(storedState(step.checkpoint));
-};
-
-const checkpointCodec = <S, SI>(schema: Schema.Codec<S, SI>) => {
-  const decode = decodeState(schema);
-  const encode = Schema.encodeEffect(schema);
-  return (journaled: JournaledState): Checkpoint<S> => {
-    const commit = <A, E>(body: StepBody<A, S, E>) =>
-      journaled.commit(
-        Effect.flatMap(
-          body,
-          ({ checkpoint, ...committed }): Effect.Effect<Committed<A, unknown>, StepFailed> =>
-            checkpoint === undefined
-              ? Effect.succeed(committed)
-              : encode(checkpoint).pipe(
-                  Effect.mapBoth({
-                    onFailure: (error) =>
-                      StepFailed.make({ reason: `Cannot save step progress. ${error.message}` }),
-                    onSuccess: (encoded) => ({ ...committed, checkpoint: encoded }),
-                  }),
-                ),
-        ),
-      );
-    return {
-      read: Effect.flatMap(journaled.read, decode),
-      write: (state) => commit(Effect.succeed({ result: undefined, checkpoint: state })),
-      commit,
-    };
+        return { ...committed, checkpoint: encoded };
+      }),
+    );
+  return {
+    read: Effect.flatMap(journaled.read, (saved) =>
+      decodeState({
+        checkpoint: {
+          input: journaled.input,
+          ...(Option.isSome(saved) && { state: saved.value }),
+        },
+      }),
+    ),
+    write: (checkpoint) => commit(Effect.succeed({ result: undefined, checkpoint })),
+    commit,
   };
 };
 
-type DefinedBody<A, S> = (
-  context: StepContext,
-  input: A,
-  checkpoint: Checkpoint<S>,
-) => Effect.Effect<void, StepError>;
-
 interface Defined<A, S> {
-  readonly run: DefinedBody<A, S>;
+  readonly run: (
+    context: StepContext,
+    input: A,
+    checkpoint: Checkpoint<S>,
+  ) => Effect.Effect<void, StepError>;
   readonly destructive?: boolean;
+  /** Runs before `cleanup`, and also when the input cannot be read. */
   readonly cleanupContext?: (context: CleanupContext) => Effect.Effect<void, StepError>;
   readonly cleanup?: Cleanup<A>;
   readonly failed?: Failed<A>;
-  readonly postcondition?: DefinedBody<A, S>;
 }
 
 export const define = <T extends string, I extends Codec, C extends Codec>(
   descriptor: StepSpec<T, I, C>,
-  handler: Defined<I["Type"], C["Type"]>,
+  { run, destructive = false, cleanupContext, cleanup, failed }: Defined<I["Type"], C["Type"]>,
 ): Registered<StepSpec<T, I, C>> => {
-  const decode = Schema.decodeUnknownEffect(descriptor.input);
-  const inputOf = (raw: unknown) =>
-    decode(raw).pipe(
-      Effect.mapError((error) =>
-        StepFailed.make({ reason: `Invalid step input. ${error.message}` }),
-      ),
-    );
-  const typedCheckpoint = checkpointCodec<C["Type"], C["Encoded"]>(descriptor.state);
-  const decoded =
-    (body: DefinedBody<I["Type"], C["Type"]>) =>
-    (context: StepContext, journaled: JournaledState) =>
-      Effect.flatMap(inputOf(journaled.input), (input) =>
-        body(context, input, typedCheckpoint(journaled)),
-      );
-  const { cleanupContext, cleanup, failed, postcondition, destructive } = handler;
-  const clean: Cleanup<unknown> = (context, raw) => {
-    const restored = cleanupContext?.(context) ?? Effect.void;
-    return cleanup === undefined
-      ? restored
-      : Effect.andThen(
-          restored,
-          Effect.flatMap(inputOf(raw), (input) => cleanup(context, input)),
-        );
-  };
+  const { decodeInput } = descriptor;
   return {
     spec: descriptor,
-    run: decoded(handler.run),
-    ...(destructive === true ? { destructive } : {}),
-    ...(cleanup === undefined && cleanupContext === undefined ? {} : { cleanup: clean }),
-    ...(failed === undefined
-      ? {}
-      : {
-          failed: (ending, raw) =>
-            Effect.matchEffect(inputOf(raw), {
-              onFailure: () => Effect.succeed([]),
-              onSuccess: (input) => failed(ending, input),
-            }),
+    destructive,
+    run: (context, journaled) =>
+      Effect.flatMap(decodeInput(journaled.input), (input) =>
+        run(context, input, checkpointOf(descriptor, journaled)),
+      ),
+    ...((cleanup !== undefined || cleanupContext !== undefined) && {
+      cleanup: Effect.fnUntraced(function* (context: CleanupContext, raw: unknown) {
+        if (cleanupContext !== undefined) yield* cleanupContext(context);
+        if (cleanup === undefined) return;
+        const input = yield* decodeInput(raw);
+        yield* cleanup(context, input);
+      }),
+    }),
+    ...(failed !== undefined && {
+      failed: (ending: Ending, raw: unknown) =>
+        Effect.matchEffect(decodeInput(raw), {
+          onFailure: () => Effect.succeed([]),
+          onSuccess: (input) => failed(ending, input),
         }),
-    ...(postcondition === undefined ? {} : { postcondition: decoded(postcondition) }),
+    }),
   };
 };
-
-export interface StepEnvironment {
-  readonly readDb: ReadDb["Service"];
-  readonly operationId: Ids.OperationId;
-  readonly commit: StepCommit;
-  readonly worker: WorkerRunner["Service"];
-}
-
-export const makeContext = Effect.fn("Steps.makeContext")(function* (
-  environment: StepEnvironment,
-  step: Journal.StepRecord,
-) {
-  const { operationId, commit, worker } = environment;
-  const stepIdx = step.idx;
-  const current = yield* Ref.make(step.checkpoint);
-
-  const save = Effect.fnUntraced(function* <A>(
-    committed: Committed<A>,
-    change: (checkpoint: Journal.StepCheckpoint) => Journal.StepCheckpoint,
-  ) {
-    const existing = yield* Ref.get(current);
-    const next = change(existing);
-    yield* Journal.writeCheckpoint(operationId, stepIdx, next);
-    return { ...committed, hotUpdates: [Ref.set(current, next), ...(committed.hotUpdates ?? [])] };
-  });
-
-  const record = (change: (checkpoint: Journal.StepCheckpoint) => Journal.StepCheckpoint) =>
-    commit(save({ result: undefined }, change));
-
-  const recordWorker = (worker: WorkerCheckpoint) =>
-    record((checkpoint) => ({ ...checkpoint, worker }));
-
-  const note: StepContext["note"] = (text) =>
-    Effect.flatMap(Ref.get(current), (checkpoint) =>
-      (checkpoint.note ?? null) === text
-        ? Effect.void
-        : record(({ note: _earlier, ...rest }) => (text === null ? rest : { ...rest, note: text })),
-    );
-
-  const resumePoint = Effect.fn("Steps.resumePoint")(function* (
-    recorded: WorkerCheckpoint | undefined,
-  ) {
-    if (recorded !== undefined) return recorded;
-    const found = yield* worker.findContainer(operationId, stepIdx);
-    const from: WorkerResume = Option.isSome(found)
-      ? { phase: "created", containerId: found.value }
-      : { phase: "fresh" };
-    return from;
-  });
-
-  const runWorker: StepContext["runWorker"] = Effect.fn("Steps.runWorker")(function* (request) {
-    const hooks: WorkerHooks<RunWorkerFailure, never> = {
-      onCreated: (containerId) => recordWorker({ phase: "created", containerId }),
-      beforeStart: (containerId, deadlineAt) =>
-        recordWorker({ phase: "started", containerId, deadlineAt }),
-      onExited: (result) =>
-        recordWorker({
-          phase: "exited",
-          containerId: result.containerId,
-          exitCode: result.exitCode,
-          logs: result.logs,
-        }),
-      onTimedOut: (timeout) => recordWorker({ phase: "timed_out", ...timeout }),
-    };
-    const from = yield* resumePoint((yield* Ref.get(current)).worker);
-    return yield* worker.resume({ ...request, operationId, stepIdx }, from, hooks);
-  });
-
-  const createWorker: StepContext["createWorker"] = Effect.fn("Steps.createWorker")(
-    function* (request) {
-      const from = yield* resumePoint((yield* Ref.get(current)).worker);
-      if (from.phase !== "fresh") return from.containerId;
-      const containerId = yield* worker.create({ ...request, operationId, stepIdx });
-      yield* recordWorker({ phase: "created", containerId });
-      return containerId;
-    },
-  );
-
-  const discardWorker: StepContext["discardWorker"] = Effect.gen(function* () {
-    const found = yield* worker.findContainers(operationId, stepIdx);
-    yield* Effect.forEach(found, worker.remove, { concurrency: 1, discard: true });
-    if ((yield* Ref.get(current)).worker === undefined) return;
-    yield* record(({ worker: _discarded, ...rest }) => rest);
-  });
-
-  const commitState: StepCommit<unknown> = (body) =>
-    commit(
-      Effect.gen(function* () {
-        const { checkpoint, ...committed } = yield* body;
-        if (checkpoint === undefined) return committed;
-        return yield* save(committed, (existing) => ({ ...existing, state: checkpoint }));
-      }),
-    );
-
-  const context: StepContext = {
-    operationId,
-    stepIdx,
-    attempt: step.attempts,
-    holdUnit: Holds.holdUnit(environment.readDb, operationId),
-    recordWriterStates: (writers) =>
-      commit(Effect.as(Journal.writeWriters(operationId, stepIdx, writers), { result: undefined })),
-    runWorker,
-    createWorker,
-    discardWorker,
-    note,
-    commitStepData: commit,
-  };
-  const state: JournaledState = {
-    input: step.checkpoint.input,
-    read: Effect.map(Ref.get(current), storedState),
-    commit: commitState,
-  };
-  return { context, state };
-});

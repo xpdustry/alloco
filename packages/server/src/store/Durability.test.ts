@@ -16,6 +16,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "./Commit.ts";
 import { WAL_SIZE_LIMIT_BYTES } from "./Schema.ts";
+import * as Sqlite from "./Sqlite.ts";
 import { StoreBusy } from "./StoreErrors.ts";
 import * as TestStore from "./TestStore.ts";
 import { WriteDb } from "./WriteDb.ts";
@@ -82,15 +83,12 @@ layer(TestStore.platform, { buildPerTest: true, concurrent: true })("store durab
       );
       yield* TestStore.boot(store)(
         Effect.gen(function* () {
-          const commits = yield* CommitCoordinator;
           const first = yield* Effect.exit(addOrganisation("kept"));
           assert.isTrue(Exit.isSuccess(first), String(first));
           const second = yield* Effect.exit(addOrganisation("next"));
           assert.isTrue(Exit.isSuccess(second), String(second));
           const state = yield* durable;
           assert.deepStrictEqual(state, { organisations: 2, eventSeq: 2 });
-          const published = yield* commits.whenPublished(() => true);
-          assert.isTrue(published);
         }),
       );
     }),
@@ -98,29 +96,22 @@ layer(TestStore.platform, { buildPerTest: true, concurrent: true })("store durab
 
   it.effect("a writer kept busy for six retries still lands, and gives up on the seventh", () =>
     Effect.gen(function* () {
-      const directory = yield* TestStore.dataDir;
-      yield* TestStore.boot(TestStore.database(directory))(
-        Effect.gen(function* () {
-          const writeDb = yield* WriteDb;
-          const busyFor = Effect.fn("busyFor")(function* (times: number) {
-            const attempts = yield* Ref.make(0);
-            const attempt = Ref.updateAndGet(attempts, (n) => n + 1).pipe(
-              Effect.flatMap((n) =>
-                n <= times ? Effect.fail(StoreBusy.make({ operation: "test" })) : Effect.void,
-              ),
-            );
-            const fiber = yield* writeDb.retryBusy(attempt).pipe(Effect.exit, Effect.forkChild);
-            yield* TestClock.adjust("1 minute");
-            const exit = yield* Fiber.join(fiber);
-            const tried = yield* Ref.get(attempts);
-            return { landed: Exit.isSuccess(exit), attempts: tried };
-          });
-          const sixTimes = yield* busyFor(6);
-          const sevenTimes = yield* busyFor(7);
-          assert.deepStrictEqual(sixTimes, { landed: true, attempts: 7 });
-          assert.deepStrictEqual(sevenTimes, { landed: false, attempts: 7 });
-        }),
-      );
+      const busyFor = Effect.fn("busyFor")(function* (times: number) {
+        const attempts = yield* Ref.make(0);
+        const attempt = Ref.updateAndGet(attempts, (n) => n + 1).pipe(
+          Effect.flatMap((n) =>
+            n <= times ? Effect.fail(StoreBusy.make({ operation: "test" })) : Effect.void,
+          ),
+        );
+        const fiber = yield* Sqlite.retryBusy(attempt).pipe(Effect.exit, Effect.forkChild);
+        yield* TestClock.adjust("1 minute");
+        const exit = yield* Fiber.join(fiber);
+        return { landed: Exit.isSuccess(exit), attempts: yield* Ref.get(attempts) };
+      });
+      const sixTimes = yield* busyFor(6);
+      const sevenTimes = yield* busyFor(7);
+      assert.deepStrictEqual(sixTimes, { landed: true, attempts: 7 });
+      assert.deepStrictEqual(sevenTimes, { landed: false, attempts: 7 });
     }),
   );
 

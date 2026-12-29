@@ -1,34 +1,54 @@
-import type { Access, Events } from "@alloco/contract";
+import { Access, type Errors, type Events, type Ids, TokenExtension } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
-import type * as Arr from "effect/Array";
+import * as Arr from "effect/Array";
+import * as Brand from "effect/Brand";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql";
 
-import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
+import { type CommitFailure, type CommitOutcome, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
-import type { Invalid, StoreFailure, WithoutSqlError, NotFound } from "#store/StoreErrors.ts";
+import { Invalid, NotFound, type StoreFailure, type WithoutSqlError } from "#store/StoreErrors.ts";
 import type { Tx } from "#store/WriteSql.ts";
 
-import type { Forbidden, GrantCeilingExceeded, Unauthenticated } from "./AccessErrors.ts";
-import * as Policy from "./AccessPolicy.ts";
-import type { ActionTargets, SystemAction } from "./ActionTargets.ts";
+import { Forbidden, GrantCeilingExceeded, type Unauthenticated } from "./AccessErrors.ts";
+import * as PermissionRules from "./PermissionRules.ts";
+import type { ActionTargets } from "./PermissionRules.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
-import * as References from "./ResourceVisibility.ts";
+import type { Caller, Principal } from "./PrincipalLoader.ts";
+import { seenBy } from "./ResourceReads.ts";
 
-export { type Check, type RecordedCheck, recorded, type Viewer } from "./AccessPolicy.ts";
+export type { ActionTargets } from "./PermissionRules.ts";
+
+/** What alloco does by itself, beside the actions a caller asks for. */
+export type SystemAction =
+  | "bootstrap.issue"
+  | "bootstrap.complete"
+  | "session.login"
+  | "credential.used"
+  | "token.revokeSelf";
+
+/** An action paired with its exact targets. */
+export type Need<A extends Access.Action> = {
+  readonly [K in A]: { readonly action: K; readonly targets: ActionTargets[K] };
+}[A];
+export type Check = Need<Access.Action>;
+
+/** A check read back from an operation's row, which was a `Check` when it was stored. */
+export type RecordedCheck = Access.Check & Brand.Brand<"RecordedCheck">;
+export const recorded = Brand.nominal<RecordedCheck>();
+
+type Checks<C> = Arr.NonEmptyReadonlyArray<C>;
 
 const proof: unique symbol = Symbol("alloco/access/Authorized");
 
-/**
- * Opaque capability token proving the authorizer approved `actor` for `action` on `targets`;
- * only this module can mint one.
- */
+/** Proof that `actor` was allowed `action` on `targets`: only this module can make one. */
 export interface Authorized<
   A extends string,
   T,
@@ -40,41 +60,15 @@ export interface Authorized<
   readonly targets: T;
 }
 
-interface Mutation<R> {
-  readonly result: R;
-  readonly events?: ReadonlyArray<Events.EventDraft> | undefined;
-  readonly hotUpdates?: ReadonlyArray<Effect.Effect<void>> | undefined;
-}
-
-interface RunOptions {
-  /** Extra policy checks evaluated in the same transaction; any denial applies to the entire call. */
-  readonly additionalChecks?: ReadonlyArray<Policy.Check | Policy.RecordedCheck> | undefined;
-}
-
-/** An action on its target, as `runNeeding` is told a call takes them. */
-export interface Need<A extends Access.Action> {
-  readonly action: A;
-  readonly targets: ActionTargets[A];
-}
+const mint = <A extends string, T, Who extends PrincipalLoader.Actor>(
+  actor: Who,
+  action: A,
+  targets: T,
+): Authorized<A, T, Who> => ({ [proof]: action, actor, action, targets });
 
 export interface Seen<A> {
   readonly cursor: Events.Cursor;
   readonly value: A;
-}
-
-/** Decides on an action in the snapshot being read, answering a proof for `record` when allowed. */
-type Prove = <A extends Access.Action>(
-  action: A,
-  targets: ActionTargets[A],
-) => Effect.Effect<
-  Option.Option<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>>,
-  SqlError.SqlError,
-  ReadSql
->;
-
-interface Watched<A> extends Seen<A> {
-  /** When the credential the body was read with ends by the clock; `null` for never. */
-  readonly expiresAt: number | null;
 }
 
 export type Refusal = Unauthenticated | Forbidden | GrantCeilingExceeded | NotFound;
@@ -87,23 +81,209 @@ export type ReadFailure<E = never> =
   | WithoutSqlError<E | Unauthenticated | SqlError.SqlError>
   | StoreFailure;
 
-type Body<A extends Access.Action, R, E> = (
-  proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
-) => Effect.Effect<Mutation<R>, E, Tx>;
+/** The page where a token's owner adds what `decision` found it lacks, when adding it would do. */
+const extendUrlOf = (actor: Caller, { extend }: PermissionRules.Decision) =>
+  actor.kind !== "token" || extend === undefined
+    ? undefined
+    : TokenExtension.build({ tokenId: actor.tokenId, add: extend, reason: null });
 
-const mint = <A extends string, T, Who extends PrincipalLoader.Actor>(
-  actor: Who,
-  action: A,
-  targets: T,
-): Authorized<A, T, Who> => ({ [proof]: action, actor, action, targets });
+const reasonOf = ({ extend = [], reason }: PermissionRules.Decision) =>
+  reason === null || TokenExtension.fitsOneLink(extend)
+    ? reason
+    : `${reason} They are more than one approval link carries: if possible, ask for fewer places at once, or the owner can edit the token.`;
 
-export interface RightsChange {
-  readonly scope: Events.EventScope;
-  readonly resourceId: string;
+const capability = (
+  actor: Caller,
+  decision: PermissionRules.Decision,
+): Access.CapabilityDecision => ({
+  status: decision.status,
+  reason: reasonOf(decision),
+  missing: decision.missing,
+  extendUrl: extendUrlOf(actor, decision) ?? null,
+});
+
+interface Decided {
+  readonly check: Access.Check;
+  readonly decision: PermissionRules.Decision;
 }
 
+/**
+ * One refusal for every denied check. The first that no grant would lift decides alone. Otherwise
+ * the token's owner could lift them all, and one link must carry the whole call through.
+ */
+const refusalOf = (denied: Checks<Decided>): Decided => {
+  const [first] = denied;
+  const final = denied.find(({ decision }) => decision.extend === undefined);
+  if (final !== undefined) return final;
+  const sentences = denied.flatMap(({ decision }) => decision.reason?.split(/(?<=\.) /u) ?? []);
+  return {
+    check: first.check,
+    decision: {
+      status: "deny",
+      reason: Arr.dedupe(sentences).join(" "),
+      missing: Arr.dedupe(denied.flatMap(({ decision }) => decision.missing)),
+      extend: Arr.dedupe(denied.flatMap(({ decision }) => decision.extend ?? [])),
+      cause: denied.every(({ decision }) => decision.cause === "ceiling") ? "ceiling" : "rights",
+    },
+  };
+};
+
+const encodeTargets = Schema.encodeEffect(Schema.fromJsonString(Access.Targets));
+
+const notFound = (targets: Access.Targets) =>
+  Effect.flatMap(Effect.orDie(encodeTargets(targets)), (resource) => NotFound.make({ resource }));
+
+const forbidden = (actor: Caller, action: string, decision: PermissionRules.Decision) => {
+  const extendUrl = extendUrlOf(actor, decision);
+  return Forbidden.make({
+    action,
+    reason: reasonOf(decision) ?? "Missing rights.",
+    missing: decision.missing,
+    ...(extendUrl === undefined ? {} : { extendUrl }),
+  });
+};
+
+export interface Reference {
+  readonly id: Ids.AnyId;
+  /** Where the request's body or query names it, for a refusal of that value and not of the call. */
+  readonly field?: { readonly code: Errors.ValidationCode; readonly pointer: string } | undefined;
+}
+
+/** Fails unless the caller may read what `id` names: one it may not is one that does not exist. */
+const seeReference = Effect.fn("Authorizer.seeReference")(function* (
+  viewer: Viewer,
+  { field, id }: Reference,
+) {
+  if ((yield* seenBy(viewer, id)) !== undefined) return;
+  return yield* field === undefined
+    ? NotFound.make({ resource: id })
+    : Invalid.make({ ...field, detail: `${id} was not found.` });
+});
+
+/** The caller in one snapshot of the database. */
+const viewerOn = (sql: ReadSql["Service"], loaded: PrincipalLoader.Loaded, now: number) => {
+  const { actor, subject, viewing } = loaded;
+  const onSnapshot = Effect.provideService(ReadSql, sql);
+
+  const decisionOf = (check: Access.Check) =>
+    Effect.map(onSnapshot(PrincipalLoader.resolveFacts(check, actor.personId, now)), (facts) =>
+      facts === undefined
+        ? PermissionRules.NO_TARGET
+        : PermissionRules.decide(subject, check.action, facts),
+    );
+
+  /** The one refusal for all of `checks`, or nothing when every one of them allows. */
+  const refusedOf = Effect.fn("Authorizer.refusedOf")(function* (
+    checks: ReadonlyArray<Access.Check>,
+  ) {
+    const denied: Array<Decided> = [];
+    for (const check of checks) {
+      const decision = yield* decisionOf(check);
+      if (decision.status === "deny") denied.push({ check, decision });
+    }
+    return Arr.isReadonlyArrayNonEmpty(denied) ? refusalOf(denied) : undefined;
+  });
+
+  const demand = Effect.fn("Authorizer.demand")(function* (checks: ReadonlyArray<Access.Check>) {
+    const refused = yield* refusedOf(checks);
+    if (refused === undefined) return;
+    const { check, decision } = refused;
+    if (decision.cause === "target") return yield* notFound(check.targets);
+    return yield* forbidden(actor, check.action, decision);
+  });
+
+  const reach = (scope: Access.Scope) =>
+    Effect.map(onSnapshot(PrincipalLoader.resolvePlaces([scope])), (places) => {
+      const place = places.get(scope);
+      return place === undefined ? "none" : PermissionRules.reach(subject, place);
+    });
+
+  /**
+   * Fails unless every one of `checks` allows, as every change must, and nobody changes anything
+   * while viewing as someone else. Their own refusal comes first: it is what the viewer looks for.
+   */
+  const admit = Effect.fn("Authorizer.admit")(function* (checks: ReadonlyArray<Access.Check>) {
+    const refused = yield* refusedOf(checks);
+    if (refused !== undefined) {
+      const { check, decision } = refused;
+      if (decision.cause === "target") return yield* notFound(check.targets);
+      if (decision.cause !== "ceiling") return yield* forbidden(actor, check.action, decision);
+      const { action, extendUrl, missing } = forbidden(actor, check.action, decision);
+      return yield* GrantCeilingExceeded.make({
+        action,
+        missing,
+        ...(extendUrl === undefined ? {} : { extendUrl }),
+      });
+    }
+    const [first] = checks;
+    if (first !== undefined) {
+      yield* asThemselves(
+        loaded,
+        first.action,
+        "You are viewing as someone else, which is read-only. Exit the view to make changes.",
+      );
+    }
+  });
+
+  const allows = <A extends Access.Action>(action: A, targets: ActionTargets[A]) =>
+    Effect.map(decisionOf({ action, targets }), ({ status }) => status === "allow");
+
+  return {
+    actor,
+    subject,
+    viewing,
+    /** When what this was read with ends by the clock; `null` for never. */
+    expiresAt: loaded.expiresAt,
+    /** The organisations whose changes can alter what the caller may do. */
+    organisations: PermissionRules.organisationsAffecting(subject),
+    organisationsSeen: PermissionRules.organisationsSeen(subject),
+    /** What the caller holds on the node itself, in catalog order. */
+    node: PermissionRules.nodePermissions(subject),
+    decide: (check: Access.Check) =>
+      Effect.map(decisionOf(check), (decision) => capability(actor, decision)),
+    allows,
+    /** How far the caller's grants reach `scope`: `"none"` too when it is missing. */
+    reach,
+    reached: (scope: Access.Scope) =>
+      Effect.flatMap(reach(scope), (reached) =>
+        reached === "none" ? NotFound.make({ resource: scope }) : Effect.void,
+      ),
+    require: <A extends Access.Action>(action: A, targets: ActionTargets[A]) =>
+      demand([{ action, targets }]),
+    requireAll: (checks: Checks<Check>) => demand(checks),
+    admit,
+    /** A proof for `record`, for a stream that acts too often to be authorized each time. */
+    prove: <A extends Access.Action>(action: A, targets: ActionTargets[A]) =>
+      Effect.map(allows(action, targets), (allowed) =>
+        allowed && viewing === null ? Option.some(mint(actor, action, targets)) : Option.none(),
+      ),
+  };
+};
+
+export type Viewer = ReturnType<typeof viewerOn>;
+
+export const viewerOf = (loaded: PrincipalLoader.Loaded, now: number) =>
+  ReadSql.useSync((sql) => viewerOn(sql, loaded, now));
+
+const loadViewer = Effect.fn("Authorizer.loadViewer")(function* (principal: Principal) {
+  // The clock is read in the snapshot: a credential that ends while it waits for one has ended.
+  const now = yield* Clock.currentTimeMillis;
+  const loaded = yield* PrincipalLoader.loadSubject(principal, now);
+  return yield* viewerOf(loaded, now);
+});
+
+/** Refuses a caller viewing as someone else what only that person may have. */
+export const asThemselves = (
+  { viewing }: Pick<PrincipalLoader.Loaded, "viewing">,
+  action: string,
+  reason: string,
+) => (viewing === null ? Effect.void : Forbidden.make({ action, reason, missing: [] }));
+
 /** The `rights.changed` to publish with a commit that changes what someone may do on `scope`. */
-export const rightsChanged = (change: RightsChange): Effect.Effect<Events.EventDraft> =>
+export const rightsChanged = (change: {
+  readonly scope: Events.EventScope;
+  readonly resourceId: string | null;
+}): Effect.Effect<Events.EventDraft> =>
   Effect.map(Clock.currentTimeMillis, (now) => ({
     type: "rights.changed",
     at: DateTime.makeUnsafe(now),
@@ -113,241 +293,108 @@ export const rightsChanged = (change: RightsChange): Effect.Effect<Events.EventD
     data: {},
   }));
 
-/**
- * Every change passes here, and nobody makes one while viewing as someone else. Their own refusal
- * comes first, so the viewer is told what they would be.
- */
-const decided = Effect.fn("Authorizer.decided")(function* (
-  loaded: PrincipalLoader.Loaded,
-  now: number,
-  checks: Arr.NonEmptyReadonlyArray<Access.Check>,
-) {
-  const { check, decision } = yield* Policy.decideAll(loaded, now, checks);
-  if (decision.status === "deny") return yield* Policy.refuse(loaded.actor, check, decision);
-  yield* Policy.asThemselves(
-    loaded,
-    check.action,
-    "You are viewing as someone else, which is read-only. Exit the view to make changes.",
-  );
-});
+type Proof<A extends Access.Action> = Authorized<A, ActionTargets[A], Caller>;
+type Body<P, R, E> = (proof: P, viewer: Viewer) => Effect.Effect<CommitOutcome<R>, E, Tx>;
+/** What runs without a caller to load. */
+type ProvenBody<P, R, E> = (proof: P) => Effect.Effect<CommitOutcome<R>, E, Tx>;
 
-/** Allows what `decided` does: nobody acts while viewing as someone else. */
-const proverOf =
-  (loaded: PrincipalLoader.Loaded, now: number): Prove =>
-  (action, targets) =>
-    Effect.map(Policy.decisionOf(loaded, now)({ action, targets }), ({ status }) =>
-      status === "allow" && loaded.viewing === null
-        ? Option.some(mint(loaded.actor, action, targets))
-        : Option.none(),
-    );
+export class Authorizer extends Context.Service<Authorizer>()("alloco/access/Authorizer", {
+  make: Effect.gen(function* () {
+    const commits = yield* CommitCoordinator;
+    const readDb = yield* ReadDb;
+    const events = yield* EventBus;
 
-const make = Effect.gen(function* () {
-  const commits = yield* CommitCoordinator;
-  const readDb = yield* ReadDb;
-  const events = yield* EventBus;
-
-  const attempt = Effect.fn("Authorizer.attempt")(function* <A extends Access.Action, R, E>(
-    principal: PrincipalLoader.Principal,
-    action: A,
-    targets: ActionTargets[A],
-    body: Body<A, R, E>,
-    options: RunOptions,
-  ) {
-    const now = yield* Clock.currentTimeMillis;
-    const loaded = yield* PrincipalLoader.loadSubject(principal, now);
-    yield* decided(loaded, now, [{ action, targets }, ...(options.additionalChecks ?? [])]);
-    return yield* body(mint(loaded.actor, action, targets));
-  });
-
-  const run = <A extends Access.Action, R, E>(
-    principal: PrincipalLoader.Principal,
-    action: A,
-    targets: ActionTargets[A],
-    body: Body<A, R, E>,
-    options: RunOptions = {},
-  ): Effect.Effect<R, RunFailure<E>> =>
-    commits.commit(attempt(principal, action, targets, body, options));
-
-  const runRecorded = <R, E>(
-    principal: PrincipalLoader.Principal,
-    checks: Arr.NonEmptyReadonlyArray<Policy.Check | Policy.RecordedCheck>,
-    body: (
-      proof: Authorized<Access.Action, Access.Targets, PrincipalLoader.Caller>,
-    ) => Effect.Effect<Mutation<R>, E, Tx>,
-  ): Effect.Effect<R, RunFailure<E>> =>
-    commits.commit(
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const loaded = yield* PrincipalLoader.loadSubject(principal, now);
-        yield* decided(loaded, now, checks);
-        const [{ action, targets }] = checks;
-        return yield* body(mint(loaded.actor, action, targets));
-      }),
-    );
-
-  const runNeeding = <A extends Access.Action, R, E>(
-    principal: PrincipalLoader.Principal,
-    needs: (
-      viewer: Policy.Viewer,
-    ) => Effect.Effect<Arr.NonEmptyReadonlyArray<Need<A>>, SqlError.SqlError, ReadSql>,
-    body: Body<A, R, E>,
-  ): Effect.Effect<R, RunFailure<E>> =>
-    commits.commit(
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const loaded = yield* PrincipalLoader.loadSubject(principal, now);
-        const checks = yield* Effect.flatMap(Policy.viewerOf(loaded, now), needs);
-        yield* decided(loaded, now, checks);
-        const [{ action, targets }] = checks;
-        return yield* body(mint(loaded.actor, action, targets));
-      }),
-    );
-
-  /** Authorizes a call before external side effects run, returning a proof for `record`. */
-  const authorize = <A extends Access.Action>(
-    principal: PrincipalLoader.Principal,
-    action: A,
-    targets: ActionTargets[A],
-    options?: RunOptions,
-  ): Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, RunFailure> =>
-    run(principal, action, targets, (proof) => Effect.succeed({ result: proof }), options);
-
-  /** Commits database state for an external change already authorized via `authorize`, `vouch` or `watch`. */
-  const record = <A extends Access.Action, R, E>(
-    proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
-    body: Body<A, R, E>,
-  ): Effect.Effect<R, WithoutSqlError<E> | CommitFailure> => commits.commit(body(proof));
-
-  /** Runs `body` as the system actor without caller authorization checks. */
-  const runSystem = <A extends Access.Action | SystemAction, T extends Access.Targets, R, E>(
-    reason: string,
-    action: A,
-    targets: T,
-    body: (proof: Authorized<A, T, PrincipalLoader.System>) => Effect.Effect<Mutation<R>, E, Tx>,
-  ): Effect.Effect<R, WithoutSqlError<E> | CommitFailure> =>
-    commits.commit(body(mint({ kind: "system", reason }, action, targets)));
-
-  const readAs = <A, E>(
-    principal: PrincipalLoader.Principal,
-    body: (loaded: PrincipalLoader.Loaded, now: number) => Effect.Effect<A, E, ReadSql>,
-  ) =>
-    // The clock is read in the snapshot: a credential expiring while it waits for one is expired.
-    readDb.snapshotRead(
-      events.bootEpoch,
-      Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        Effect.flatMap(PrincipalLoader.loadSubject(principal, now), (loaded) => body(loaded, now)),
-      ),
-    );
-
-  /**
-   * As `authorize`, decided in a read snapshot and committing nothing: for a side effect that must
-   * not wait on the disk, as a command stopping a server whose disk is full.
-   */
-  const vouch = <A extends Access.Action>(
-    principal: PrincipalLoader.Principal,
-    action: A,
-    targets: ActionTargets[A],
-  ): Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, ReadFailure<Refusal>> =>
-    Effect.map(
-      readAs(principal, (loaded, now) =>
-        Effect.as(decided(loaded, now, [{ action, targets }]), mint(loaded.actor, action, targets)),
-      ),
-      ({ value }) => value,
-    );
-
-  /**
-   * Reads a stream's standing in one snapshot, and says when its credential ends. A stream that
-   * acts too often to take the write lock each time gets its proof from `prove`.
-   */
-  const watch = <A, E>(
-    principal: PrincipalLoader.Principal,
-    body: (viewer: Policy.Viewer, prove: Prove) => Effect.Effect<A, E, ReadSql>,
-  ): Effect.Effect<Watched<A>, ReadFailure<E>> =>
-    readAs(principal, (loaded, now) =>
-      Effect.flatMap(Policy.viewerOf(loaded, now), (viewer) =>
-        Effect.map(body(viewer, proverOf(loaded, now)), (value) => ({
-          value,
-          expiresAt: loaded.expiresAt,
-        })),
-      ),
-    ).pipe(Effect.map(({ cursor, value: seen }) => ({ cursor, ...seen })));
-
-  /** Reads in one snapshot. */
-  const read = <A, E>(
-    principal: PrincipalLoader.Principal,
-    body: (viewer: Policy.Viewer) => Effect.Effect<A, E, ReadSql>,
-  ): Effect.Effect<Seen<A>, ReadFailure<E>> =>
-    Effect.map(watch(principal, body), ({ cursor, value }) => ({ cursor, value }));
-
-  const seenBy = (
-    loaded: PrincipalLoader.Loaded,
-    now: number,
-    referenced: ReadonlyArray<References.Reference>,
-  ) =>
-    Effect.flatMap(Policy.viewerOf(loaded, now), (viewer) =>
-      Effect.forEach(referenced, (id) => References.seen(viewer, id), {
-        concurrency: 1,
-        discard: true,
-      }),
-    );
-
-  /**
-   * Verifies a change's checks and referenced IDs in a read snapshot before the change is run,
-   * without mutating state, and rejects unseen referenced IDs as nonexistent.
-   */
-  const admits = (
-    principal: PrincipalLoader.Principal,
-    checks: Arr.NonEmptyReadonlyArray<Access.Check>,
-    referenced: ReadonlyArray<References.Reference> = [],
-  ): Effect.Effect<void, Refusal | Invalid | StoreFailure> =>
-    Effect.asVoid(
-      readAs(principal, (loaded, now) =>
-        Effect.andThen(decided(loaded, now, checks), seenBy(loaded, now, referenced)),
-      ),
-    );
-
-  /** Rejects referenced IDs the caller cannot reach as nonexistent without mutating state. */
-  const sees = (
-    principal: PrincipalLoader.Principal,
-    referenced: ReadonlyArray<References.Reference>,
-  ): Effect.Effect<void, Unauthenticated | NotFound | Invalid | StoreFailure> =>
-    referenced.length === 0
-      ? Effect.void
-      : Effect.asVoid(readAs(principal, (loaded, now) => seenBy(loaded, now, referenced)));
-
-  /** Evaluates wire-supplied checks in a single read snapshot without mutating state. */
-  const evaluate = (
-    principal: PrincipalLoader.Principal,
-    checks: ReadonlyArray<Access.Check>,
-  ): Effect.Effect<Access.CheckResult, Unauthenticated | StoreFailure> =>
-    readAs(principal, (loaded, now) => {
-      const decide = Policy.decisionOf(loaded, now);
-      return Effect.forEach(
-        checks,
-        (check) =>
-          Effect.map(decide(check), (decision) => Policy.capability(loaded.actor, decision)),
-        { concurrency: 1 },
+    /** Runs `body` in the transaction that decides on `needs`; the proof is of the first. */
+    const runNeeding = <R, E>(
+      principal: Principal,
+      needs: (
+        viewer: Viewer,
+      ) => Effect.Effect<Checks<Check | RecordedCheck>, SqlError.SqlError, ReadSql>,
+      body: Body<Authorized<Access.Action, Access.Targets, Caller>, R, E>,
+    ) =>
+      commits.commit(
+        Effect.gen(function* () {
+          const viewer = yield* loadViewer(principal);
+          const checks = yield* needs(viewer);
+          yield* viewer.admit(checks);
+          const [{ action, targets }] = checks;
+          return yield* body(mint(viewer.actor, action, targets), viewer);
+        }),
       );
-    }).pipe(Effect.map(({ cursor, value }) => ({ cursor, decisions: value })));
 
-  return {
-    run,
-    runRecorded,
-    runNeeding,
-    authorize,
-    vouch,
-    record,
-    runSystem,
-    admits,
-    sees,
-    evaluate,
-    read,
-    watch,
-  };
-});
+    const run = <A extends Access.Action, R, E>(
+      principal: Principal,
+      action: A,
+      targets: ActionTargets[A],
+      body: Body<Proof<A>, R, E>,
+      options: {
+        readonly additionalChecks?: ReadonlyArray<Check | RecordedCheck> | undefined;
+      } = {},
+    ) =>
+      commits.commit(
+        Effect.gen(function* () {
+          const viewer = yield* loadViewer(principal);
+          yield* viewer.admit([{ action, targets }, ...(options.additionalChecks ?? [])]);
+          return yield* body(mint(viewer.actor, action, targets), viewer);
+        }),
+      );
 
-export class Authorizer extends Context.Service<Authorizer, Effect.Success<typeof make>>()(
-  "alloco/access/Authorizer",
-) {}
+    /** Commits what a proof already allows: a change made outside the database first. */
+    const record = <A extends Access.Action, R, E>(
+      allowed: Proof<A>,
+      body: ProvenBody<Proof<A>, R, E>,
+    ) => commits.commit(body(allowed));
 
-export const layer = Layer.effect(Authorizer, make);
+    /** Runs `body` as alloco itself: no caller, and so no checks. */
+    const runSystem = <A extends Access.Action | SystemAction, T extends Access.Targets, R, E>(
+      reason: string,
+      action: A,
+      targets: T,
+      body: ProvenBody<Authorized<A, T, PrincipalLoader.System>, R, E>,
+    ) => commits.commit(body(mint({ kind: "system", reason }, action, targets)));
+
+    /** Reads in one snapshot. */
+    const read = <A, E>(
+      principal: Principal,
+      body: (viewer: Viewer) => Effect.Effect<A, E, ReadSql>,
+    ): Effect.Effect<Seen<A>, ReadFailure<E>> =>
+      readDb.snapshotRead(events.bootEpoch, Effect.flatMap(loadViewer(principal), body));
+
+    /** Decides before a side effect outside the database, without waiting on the disk. */
+    const authorize = <A extends Access.Action>(
+      principal: Principal,
+      action: A,
+      targets: ActionTargets[A],
+    ) =>
+      read(principal, (viewer) =>
+        Effect.as(viewer.admit([{ action, targets }]), mint(viewer.actor, action, targets)),
+      ).pipe(Effect.map(({ value }) => value));
+
+    /** Refuses what running `checks` would, and names in `referenced` the caller does not see. */
+    const admits = (
+      principal: Principal,
+      checks: ReadonlyArray<Access.Check>,
+      referenced: ReadonlyArray<Reference> = [],
+    ) =>
+      checks.length + referenced.length === 0
+        ? Effect.void
+        : read(principal, (viewer) =>
+            Effect.andThen(
+              viewer.admit(checks),
+              Effect.forEach(referenced, (each) => seeReference(viewer, each), {
+                concurrency: 1,
+                discard: true,
+              }),
+            ),
+          ).pipe(Effect.asVoid);
+
+    const evaluate = (principal: Principal, checks: ReadonlyArray<Access.Check>) =>
+      read(principal, (viewer) => Effect.forEach(checks, viewer.decide, { concurrency: 1 })).pipe(
+        Effect.map(({ cursor, value }): Access.CheckResult => ({ cursor, decisions: value })),
+      );
+
+    return { run, runNeeding, runSystem, authorize, record, admits, evaluate, read };
+  }),
+}) {}
+
+export const layer = Layer.effect(Authorizer, Authorizer.make);

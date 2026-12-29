@@ -1,5 +1,3 @@
-import * as BunSqlite from "bun:sqlite";
-
 import { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -14,11 +12,10 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "./Commit.ts";
-import { checkKeyFile } from "./KeyFile.ts";
 import { type Aad, KeyRing, layer as keyRingLayer } from "./KeyRing.ts";
 import { ReadDb } from "./ReadDb.ts";
 import { ReadSql } from "./ReadSql.ts";
-import { Secrets, type SecretScope } from "./Secrets.ts";
+import { Secrets, type SecretScope, layer as secretsLayer } from "./Secrets.ts";
 import * as TestStore from "./TestStore.ts";
 import { WriteSql } from "./WriteSql.ts";
 
@@ -36,19 +33,6 @@ const refusedFor = (error: { readonly _tag: string }) =>
   "problems" in error && Array.isArray(error.problems)
     ? error.problems.map((problem: { readonly code: string }) => problem.code)
     : [error._tag];
-
-/** The fingerprint a database records, read straight from the file without booting it. */
-const recordedFingerprint = (directory: string) =>
-  Effect.sync(() => {
-    const db = new BunSqlite.Database(TestStore.databaseFile(directory), { readonly: true });
-    try {
-      return db
-        .prepare<Record<string, unknown>, []>("SELECT key_fingerprint FROM installation")
-        .get()?.["key_fingerprint"];
-    } finally {
-      db.close();
-    }
-  });
 
 const sorted = (values: ReadonlyArray<string>) => Arr.sort(values, Order.String);
 
@@ -108,7 +92,8 @@ const digestMatches = Effect.fn("digestMatches")(function* (digest: string) {
 const boot = (directory: string) => TestStore.boot(TestStore.layer(directory));
 
 const readOnlyLayer = (directory: string) =>
-  keyRingLayer({ path: TestStore.keyFile(directory), readOnly: true }).pipe(
+  secretsLayer.pipe(
+    Layer.provideMerge(keyRingLayer({ path: TestStore.keyFile(directory), readOnly: true })),
     Layer.provideMerge(TestStore.database(directory)),
   );
 
@@ -213,78 +198,125 @@ layer(TestStore.platform, { buildPerTest: true })("store/KeyRing", (it) => {
     }),
   );
 
-  it.effect("refuses another, missing or garbled key without replacing it", () =>
+  it.effect("refuses another, missing or garbled key, or a key alone, without replacing it", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const directory = yield* TestStore.dataDir;
       const elsewhere = yield* TestStore.dataDir;
+      const keyFile = TestStore.keyFile(directory);
       const secretId = yield* createSecret("TOKEN", "value").pipe(boot(directory));
       const original = yield* keyText(directory);
       yield* Effect.void.pipe(boot(elsewhere));
       const foreign = yield* keyText(elsewhere);
       const bootWith = (text: string | undefined) =>
         (text === undefined
-          ? fs.remove(TestStore.keyFile(directory))
-          : fs.writeFileString(TestStore.keyFile(directory), text, { mode: 0o600 })
+          ? fs.remove(keyFile)
+          : fs.writeFileString(keyFile, text, { mode: 0o600 })
         ).pipe(Effect.andThen(Effect.flip(Effect.void.pipe(boot(directory)))));
 
-      const swapped = yield* bootWith(foreign);
-      const swappedLeft = yield* keyText(directory);
-      const missing = yield* bootWith(undefined);
-      const regenerated = yield* fs.exists(TestStore.keyFile(directory));
-      const garbled = yield* bootWith("not-a-key\n");
-      const uppercase = yield* bootWith(original.toUpperCase());
+      for (const [text, code, says] of [
+        [foreign, "key-mismatch", "does not match the key that sealed this database"],
+        [undefined, "key-missing", "master.key is missing"],
+        ["not-a-key\n", "key-mismatch", "lowercase hex digits"],
+        [original.toUpperCase(), "key-mismatch", "lowercase hex digits"],
+      ] as const) {
+        const refused = yield* bootWith(text);
+        const left = yield* fs.exists(keyFile);
+        assert.deepStrictEqual(refusedFor(refused), [code]);
+        assert.include(refused.message, says);
+        assert.strictEqual(left ? yield* keyText(directory) : undefined, text, "left as it was");
+      }
 
-      yield* fs.writeFileString(TestStore.keyFile(directory), original, { mode: 0o600 });
+      yield* fs.writeFileString(keyFile, original, { mode: 0o600 });
       const recovered = yield* reveal(secretId).pipe(boot(directory));
-
-      assert.deepStrictEqual(refusedFor(swapped), ["key-mismatch"]);
-      assert.include(swapped.message, "does not match the key that sealed this database");
-      assert.strictEqual(swappedLeft, foreign, "the foreign key is left for the operator");
-      assert.deepStrictEqual(refusedFor(missing), ["key-missing"]);
-      assert.include(missing.message, `master.key is missing`);
-      assert.isFalse(regenerated, "no new key was made");
-      assert.deepStrictEqual(refusedFor(garbled), ["key-mismatch"]);
-      assert.notInclude(garbled.message, "has mode");
-      assert.deepStrictEqual(refusedFor(uppercase), ["key-mismatch"]);
-      assert.notInclude(uppercase.message, "has mode");
       assert.strictEqual(recovered, "value");
 
-      // A leftover temporary hard link from an interrupted creation is cleaned up on boot.
-      const stray = `${TestStore.keyFile(directory)}.deadbeef1234.tmp`;
-      yield* fs.writeFileString(stray, original, { mode: 0o600 });
-      yield* Effect.void.pipe(boot(directory));
-      const strayExists = yield* fs.exists(stray);
-      assert.isFalse(strayExists);
+      yield* fs.writeFile(TestStore.databaseFile(directory), new Uint8Array(), { mode: 0o600 });
+      const emptied = yield* Effect.flip(boot(directory)(Effect.void));
+      const left = yield* keyText(directory);
+      assert.deepStrictEqual(refusedFor(emptied), ["key-orphaned"]);
+      assert.include(emptied.message, "alloco recover restore-db");
+      assert.strictEqual(left, original);
     }),
   );
 
-  it.effect("refuses a key file beside a database that never recorded one", () =>
+  it.effect("finishes a first boot that stopped between the key and its record", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const sealed = yield* TestStore.dataDir;
-      yield* createSecret("TOKEN", "value").pipe(boot(sealed));
-      const kept = yield* keyText(sealed);
+      const elsewhere = yield* TestStore.dataDir;
+      const recorded = yield* fingerprint.pipe(boot(elsewhere));
+      const directory = yield* TestStore.dataDir;
+      yield* TestStore.boot(TestStore.database(directory))(Effect.void);
+      yield* fs.copyFile(TestStore.keyFile(elsewhere), TestStore.keyFile(directory));
+      const resumed = yield* fingerprint.pipe(boot(directory));
+      assert.strictEqual(resumed, recorded);
+    }),
+  );
 
-      // `alloco.db` copied without its `-wal`: a fresh schema beside the old key.
-      const copied = yield* TestStore.dataDir;
-      yield* fs.writeFileString(TestStore.keyFile(copied), kept, { mode: 0o600 });
-      const refused = yield* Effect.flip(Effect.void.pipe(boot(copied)));
+  it.effect("has a new key on disk before the database records it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* TestStore.dataDir;
+      const key = TestStore.keyFile(directory);
+      // What a creation that a crash stopped leaves.
+      yield* fs.writeFileString(`${key}.tmp`, "0a");
+      const log: Array<string> = [];
+      const recording = FileSystem.FileSystem.of({
+        ...fs,
+        open: (path, options) =>
+          Effect.map(
+            fs.open(path, options),
+            (handle) =>
+              new Proxy(handle, {
+                get: (target, property, receiver) =>
+                  property === "sync"
+                    ? Effect.andThen(
+                        Effect.sync(() => log.push(`sync ${path}`)),
+                        target.sync,
+                      )
+                    : Reflect.get(target, property, receiver),
+              }),
+          ),
+        rename: (from, to) =>
+          Effect.andThen(
+            Effect.sync(() => log.push(`rename ${to}`)),
+            fs.rename(from, to),
+          ),
+      });
+      const recorded = yield* fingerprint.pipe(
+        Effect.tap((found) => Effect.sync(() => log.push(`recorded ${found !== null}`))),
+        boot(directory),
+        Effect.provideService(FileSystem.FileSystem, recording),
+      );
+      assert.isNotNull(recorded);
+      assert.deepStrictEqual(log, [
+        `sync ${key}.tmp`,
+        `rename ${key}`,
+        `sync ${directory}`,
+        "recorded true",
+      ]);
+    }),
+  );
 
-      // `alloco.db` truncated to nothing by a crash.
-      const truncated = yield* TestStore.dataDir;
-      yield* fs.writeFile(TestStore.databaseFile(truncated), new Uint8Array(), { mode: 0o600 });
-      yield* fs.writeFileString(TestStore.keyFile(truncated), kept, { mode: 0o600 });
-      const emptied = yield* Effect.flip(Effect.void.pipe(boot(truncated)));
-
-      assert.deepStrictEqual(refusedFor(refused), ["key-orphaned"]);
-      assert.include(refused.message, "alloco recover doctor");
-      assert.include(refused.message, "alloco recover restore-db");
-      const copiedKey = yield* keyText(copied);
-      const truncatedKey = yield* keyText(truncated);
-      assert.strictEqual(copiedKey, kept, "the key is left for the operator");
-      assert.deepStrictEqual(refusedFor(emptied), ["key-orphaned"]);
-      assert.strictEqual(truncatedKey, kept);
+  it.effect("checks the key again after the preflight: it may have changed since", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* TestStore.dataDir;
+      const elsewhere = yield* TestStore.dataDir;
+      yield* boot(directory)(Effect.void);
+      yield* boot(elsewhere)(Effect.void);
+      const key = TestStore.keyFile(directory);
+      yield* Effect.gen(function* () {
+        const refusal = Layer.build(keyRingLayer({ path: key })).pipe(Effect.scoped, Effect.flip);
+        yield* fs.copyFile(TestStore.keyFile(elsewhere), key);
+        const swapped = yield* refusal;
+        assert.include(swapped.message, "it is not the key this database was sealed with");
+        yield* fs.remove(key);
+        const missing = yield* refusal;
+        assert.include(missing.message, "it is missing");
+        const isMade = yield* fs.exists(key);
+        assert.isFalse(isMade, "no new key was made");
+      }).pipe(TestStore.boot(TestStore.database(directory)));
     }),
   );
 
@@ -300,160 +332,18 @@ layer(TestStore.platform, { buildPerTest: true })("store/KeyRing", (it) => {
     }),
   );
 
-  it.effect("puts back a recorded key a crash left in its temporary", () =>
+  it.effect("a read-only ring uses the key on disk, and creates or records none", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const directory = yield* TestStore.dataDir;
-      const secretId = yield* createSecret("TOKEN", "value").pipe(boot(directory));
-      const original = yield* keyText(directory);
-      const staged = `${TestStore.keyFile(directory)}.0123456789ab.tmp`;
-      const stray = `${TestStore.keyFile(directory)}.ba9876543210.tmp`;
-      yield* fs.rename(TestStore.keyFile(directory), staged);
-      yield* fs.writeFileString(stray, "not-a-key\n", { mode: 0o600 });
-
-      const recovered = yield* reveal(secretId).pipe(boot(directory));
-      const files = yield* fs.readDirectory(directory);
-      const restored = yield* keyText(directory);
-
-      assert.strictEqual(recovered, "value");
-      assert.strictEqual(restored, original);
-      assert.deepStrictEqual(sorted(files), ["alloco.db", "master.key"]);
-    }),
-  );
-
-  it.effect("refuses a staged key that is shared, a symlink, or in a shared directory", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const directory = yield* TestStore.dataDir;
-      const secretId = yield* createSecret("TOKEN", "value").pipe(boot(directory));
-      const staged = `${TestStore.keyFile(directory)}.0123456789ab.tmp`;
-      yield* fs.rename(TestStore.keyFile(directory), staged);
-      const restart = Effect.flip(reveal(secretId).pipe(boot(directory)));
-
-      yield* fs.chmod(staged, 0o644);
-      const shared = yield* restart;
-      assert.deepStrictEqual(refusedFor(shared), ["key-staged-unsafe"]);
-      assert.include(shared.message, "mode 0644");
-      yield* fs.chmod(staged, 0o600);
-
-      const elsewhere = `${yield* TestStore.dataDir}/master.key`;
-      yield* fs.rename(staged, elsewhere);
-      yield* fs.symlink(elsewhere, staged);
-      const linked = yield* restart;
-      assert.deepStrictEqual(refusedFor(linked), ["key-staged-unsafe"]);
-      assert.include(linked.message, "symlink");
-      yield* fs.remove(staged);
-      yield* fs.rename(elsewhere, staged);
-
-      yield* fs.chmod(directory, 0o755);
-      const wideDir = yield* restart;
-      yield* fs.chmod(directory, 0o700);
-      assert.deepStrictEqual(refusedFor(wideDir), ["data-directory-mode"]);
-      // The preflight read the database, so SQLite's log and index may sit beside it.
-      const entries = yield* fs.readDirectory(directory);
-      const left = Arr.filter(entries, (name) => !/-(?:wal|shm)$/u.test(name));
-      assert.deepStrictEqual(sorted(left), ["alloco.db", "master.key.0123456789ab.tmp"]);
-
-      const recovered = yield* reveal(secretId).pipe(boot(directory));
-      assert.strictEqual(recovered, "value");
-    }),
-  );
-
-  it.effect("refuses unsafe key-file and data-directory permissions on startup", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const directory = yield* TestStore.dataDir;
-      yield* Effect.void.pipe(boot(directory));
-
-      yield* fs.chmod(TestStore.keyFile(directory), 0o644);
-      const wideKey = yield* Effect.flip(Effect.void.pipe(boot(directory)));
-      yield* fs.chmod(TestStore.keyFile(directory), 0o600);
-
-      yield* fs.chmod(directory, 0o755);
-      const wideDir = yield* Effect.flip(Effect.void.pipe(boot(directory)));
-      yield* fs.chmod(directory, 0o700);
-
-      yield* Effect.void.pipe(boot(directory));
-      assert.deepStrictEqual(refusedFor(wideKey), ["key-mode"]);
-      assert.deepStrictEqual(refusedFor(wideDir), ["data-directory-mode"]);
-    }),
-  );
-
-  it.effect(
-    "in readOnly mode, uses the recorded key on disk without creating or recording one",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const fresh = yield* TestStore.dataDir;
-        const freshRefused = yield* Effect.flip(
-          Effect.void.pipe(TestStore.boot(readOnlyLayer(fresh))),
-        );
-        const createdKey = yield* fs.exists(TestStore.keyFile(fresh));
-
-        const existing = yield* TestStore.dataDir;
-        const sealed = yield* Effect.gen(function* () {
-          const keyRing = yield* KeyRing;
-          return yield* keyRing.seal(AAD, Redacted.make("value"));
-        }).pipe(boot(existing));
-        const opened = yield* Effect.gen(function* () {
-          const keyRing = yield* KeyRing;
-          const value = yield* keyRing.open(AAD, sealed);
-          return Redacted.value(value);
-        }).pipe(TestStore.boot(readOnlyLayer(existing)));
-
-        const unrecorded = yield* TestStore.dataDir;
-        yield* fs.copyFile(TestStore.keyFile(existing), TestStore.keyFile(unrecorded));
-        const orphanRefused = yield* Effect.flip(
-          Effect.void.pipe(TestStore.boot(readOnlyLayer(unrecorded))),
-        );
-        const stillUnrecorded = (yield* fs.exists(TestStore.databaseFile(unrecorded)))
-          ? yield* recordedFingerprint(unrecorded)
-          : null;
-
-        // A crash left the key in its temporary: only a writable ring puts it back.
-        const staged = `${TestStore.keyFile(existing)}.0123456789ab.tmp`;
-        yield* fs.rename(TestStore.keyFile(existing), staged);
-        const stagedRefused = yield* Effect.flip(
-          Effect.void.pipe(TestStore.boot(readOnlyLayer(existing))),
-        );
-        const stagedLeft = [
-          yield* fs.exists(TestStore.keyFile(existing)),
-          yield* fs.exists(staged),
-        ];
-
-        assert.strictEqual(freshRefused._tag, "KeyRingCorrupt");
-        assert.isFalse(createdKey);
-        assert.strictEqual(opened, "value");
-        assert.deepStrictEqual(refusedFor(orphanRefused), ["key-orphaned"]);
-        assert.isNull(stillUnrecorded);
-        assert.strictEqual(stagedRefused._tag, "KeyRingCorrupt");
-        assert.deepStrictEqual(stagedLeft, [false, true], "the staged key stays where it is");
-      }),
-  );
-
-  it.effect("checks a key file against a fingerprint offline", () =>
-    Effect.gen(function* () {
-      const directory = yield* TestStore.dataDir;
-      const elsewhere = yield* TestStore.dataDir;
-      const recorded = yield* fingerprint.pipe(boot(directory));
-      yield* Effect.void.pipe(boot(elsewhere));
-      const nowhere = `${yield* TestStore.dataDir}/master.key`;
-      const check = (path: string, expected: string | null) =>
-        checkKeyFile(path, expected).pipe(
-          Effect.as("ok"),
-          Effect.catchTags({ KeyRingCorrupt: (error) => Effect.succeed(error._tag) }),
-        );
-
-      assert.deepStrictEqual(
-        [
-          yield* check(TestStore.keyFile(directory), recorded),
-          yield* check(TestStore.keyFile(elsewhere), recorded),
-          yield* check(nowhere, recorded),
-          yield* check(nowhere, null),
-          yield* check(TestStore.keyFile(directory), null),
-        ],
-        ["ok", "KeyRingCorrupt", "KeyRingCorrupt", "ok", "KeyRingCorrupt"],
-      );
+      const fresh = yield* TestStore.dataDir;
+      const refused = yield* Effect.flip(TestStore.boot(readOnlyLayer(fresh))(Effect.void));
+      const created = yield* fs.exists(TestStore.keyFile(fresh));
+      const existing = yield* TestStore.dataDir;
+      const id = yield* createSecret("TOKEN", "value").pipe(boot(existing));
+      const opened = yield* TestStore.boot(readOnlyLayer(existing))(reveal(id));
+      assert.strictEqual(refused._tag, "KeyRingCorrupt");
+      assert.isFalse(created);
+      assert.strictEqual(opened, "value");
     }),
   );
 });
@@ -478,6 +368,8 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
           .read(ReadSql.use((sql) => sql`SELECT digest FROM secret_version ORDER BY rowid`))
           .pipe(Effect.flatMap(decodeDigests), Effect.map(Arr.map((row) => row.digest)));
         const missing = yield* Effect.flip(secrets.decryptVersion(unknownId));
+        const empty = yield* Effect.flatMap(createSecret("EMPTY", ""), reveal);
+        assert.strictEqual(empty, "");
 
         assert.match(id, /^scv_/u);
         assert.lengthOf(rows, 1);

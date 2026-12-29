@@ -1,6 +1,8 @@
+import { OperationSteps } from "@alloco/contract";
 import * as Machine from "@alloco/core/machines/Machine.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import type * as Journal from "./Journal.ts";
@@ -13,7 +15,6 @@ const noWork = {
   ReleaseLocks: inactive,
   Started: inactive,
   Verified: inactive,
-  Invalidated: inactive,
   Failed: inactive,
   Refused: inactive,
   Cancelled: inactive,
@@ -68,7 +69,6 @@ const lifecycle = Machine.define({
     ReleaseLocks: { standalone: Schema.Boolean, copied: Schema.Boolean },
     Started: {},
     Verified: {},
-    Invalidated: {},
     Failed: { destructive: Schema.Boolean },
     Refused: {},
     Cancelled: {},
@@ -97,7 +97,6 @@ const lifecycle = Machine.define({
       ],
       Started: { to: "running" },
       Verified: { to: "running" },
-      Invalidated: { to: "running" },
       Failed: [
         {
           if: "destructive work has started",
@@ -177,6 +176,21 @@ export const Operation = Machine.sequence(lifecycle, {
 
 export type Event = Machine.Signal<typeof Operation>;
 export type State = Machine.State<typeof Operation>;
+
+const hasCopied = Schema.is(
+  Schema.Struct({
+    tag: Schema.Literal(OperationSteps.BACKUP.copy),
+    state: Schema.Literal("running"),
+    checkpoint: Schema.Struct({ state: Schema.Struct({ phase: Schema.Literal("copied") }) }),
+  }),
+);
+
+export const releaseRequest = (kind: string, step: Option.Option<Journal.StepRecord>) =>
+  ({
+    _tag: "ReleaseLocks",
+    standalone: kind === "volume.backup",
+    copied: Option.exists(step, hasCopied),
+  }) as const;
 
 export const recoveryOf = (operation: Journal.OperationRecord) => {
   const { phase, steps } = operation;

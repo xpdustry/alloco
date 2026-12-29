@@ -1,385 +1,264 @@
-import { type Access, type HistoryVerbs, Ids, type System } from "@alloco/contract";
+import { type Access, type HistoryVerbs, Ids, System } from "@alloco/contract";
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { NotFound, Conflict } from "#store/StoreErrors.ts";
+import { NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import { Forbidden } from "./AccessErrors.ts";
-import { append } from "./AccessHistory.ts";
 import { Authorizer, rightsChanged } from "./Authorizer.ts";
 import * as Credentials from "./Credentials.ts";
-import * as NodeAdmins from "./NodeAdmins.ts";
-import * as PrincipalLoader from "./PrincipalLoader.ts";
-
-export const PersonRow = Schema.Struct({
-  person_id: Ids.PersonId,
-  username: Schema.String,
-});
-
-export const summaryOf = (row: typeof PersonRow.Type): Access.PersonSummary => ({
-  id: row.person_id,
-  username: row.username,
-});
-
-/** Inserts a new person; usernames must be unique among active (non-deactivated) accounts. */
-export const insert = Effect.fn("Users.insert")(function* (person: {
-  readonly id: Ids.PersonId;
-  readonly username: string;
-  readonly passwordHash: string;
-  readonly now: number;
-}) {
-  const sql = yield* WriteSql;
-  const taken = yield* sql`
-    SELECT id FROM person WHERE username = ${person.username} AND deactivated_at IS NULL
-  `.pipe(Rows.ids);
-  if (taken.length > 0) {
-    return yield* Conflict.make({
-      code: "already_exists",
-      detail: `${person.username} already exists.`,
-    });
-  }
-  yield* sql`
-    INSERT INTO person (id, username, password_hash, created_at, updated_at)
-    VALUES (${person.id}, ${person.username}, ${person.passwordHash}, ${person.now}, ${person.now})
-  `;
-  const summary: Access.PersonSummary = { id: person.id, username: person.username };
-  return summary;
-});
+import { type Actor, actorKey, type Principal } from "./PrincipalLoader.ts";
+import * as Writes from "./Writes.ts";
 
 /** How long a view lasts unless ended: long enough to look into something, too short to forget. */
 const VIEW_TTL_MS = 60 * 60 * 1000;
 
-const PersonListRow = Schema.Struct({
-  ...PersonRow.fields,
-  node_membership_id: Schema.NullOr(Ids.MembershipId),
-  node_role_id: Schema.NullOr(Ids.RoleId),
-  disabled_at: Schema.NullOr(Schema.Int),
-  created_at: Schema.Int,
-  sessions: Schema.Int,
+const PersonRow = Schema.Struct({
+  ...System.Person.fields,
+  nodeMembership: Schema.NullOr(
+    Schema.fromJsonString(Schema.Struct({ id: Ids.MembershipId, roleId: Ids.RoleId })),
+  ),
+  disabled: Schema.BooleanFromBit,
+  createdAt: Schema.DateTimeUtcFromMillis,
 });
 
-const personOf = (row: typeof PersonListRow.Type): System.Person => ({
-  ...summaryOf(row),
-  nodeMembership:
-    row.node_membership_id === null || row.node_role_id === null
-      ? null
-      : { id: row.node_membership_id, roleId: row.node_role_id },
-  disabled: row.disabled_at !== null,
-  createdAt: DateTime.makeUnsafe(row.created_at),
-  activeSessionCount: row.sessions,
+const fetch = Effect.fn("People.fetch")(function* (person: Ids.PersonId | null) {
+  const sql = yield* ReadSql;
+  const now = yield* Clock.currentTimeMillis;
+  return yield* sql`
+    SELECT p.id, p.username, p.disabled_at IS NOT NULL AS disabled, p.created_at AS createdAt,
+      iif(m.id IS NULL, NULL, json_object('id', m.id, 'roleId', m.role_id)) AS nodeMembership,
+      (SELECT count(*) FROM session s WHERE s.person_id = p.id AND s.revoked_at IS NULL
+        AND s.expires_at > ${now}) AS activeSessionCount
+    FROM person p LEFT JOIN membership m ON m.person_id = p.id AND m.scope = 'node'
+    WHERE p.deactivated_at IS NULL AND p.id = coalesce(${person}, p.id)
+    ORDER BY p.created_at, p.id
+  `.pipe(Rows.all(PersonRow));
 });
 
-const OpenViewRow = Schema.Struct({ person_id: Ids.PersonId, viewing_person_id: Ids.PersonId });
-
-const peopleWhere = (now: number, person?: Ids.PersonId) =>
-  ReadSql.use(
-    (sql) => sql`
-      SELECT p.id AS person_id, p.username, p.disabled_at, p.created_at,
-        m.id AS node_membership_id, m.role_id AS node_role_id,
-        (SELECT count(*) FROM session s
-          WHERE s.person_id = p.id AND s.revoked_at IS NULL AND s.expires_at > ${now}) AS sessions
-      FROM person p
-      LEFT JOIN membership m ON m.person_id = p.id AND m.scope = 'node'
-      WHERE p.deactivated_at IS NULL AND ${person === undefined ? sql`1 = 1` : sql`p.id = ${person}`}
-      ORDER BY p.created_at, p.id
-    `,
-  ).pipe(
-    Rows.all(PersonListRow),
-    Effect.map((rows) => rows.map(personOf)),
-  );
-
-const onePerson = (now: number, person: Ids.PersonId) =>
+const fetchOne = (id: Ids.PersonId) =>
   Effect.flatMap(
-    peopleWhere(now, person),
-    Rows.firstOr(() => NotFound.make({ resource: person })),
+    fetch(id),
+    Rows.firstOr(() => NotFound.make({ resource: id })),
   );
 
-export const appendNodeHistory = (entry: {
-  readonly actor: PrincipalLoader.Actor;
-  readonly verb: HistoryVerbs.Verb;
-  readonly detail: Readonly<Record<string, string | boolean>>;
-  readonly at: number;
-}) => append({ ...entry, home: "node", actor: PrincipalLoader.actorKey(entry.actor) });
+export const insert = Effect.fn("People.insert")(function* (person: {
+  readonly id: Ids.PersonId;
+  readonly username: string;
+  readonly passwordHash: string;
+}) {
+  const sql = yield* WriteSql;
+  const { id, passwordHash, username } = person;
+  const now = yield* Clock.currentTimeMillis;
+  yield* sql`
+    INSERT INTO person (id, username, password_hash, created_at, updated_at)
+    VALUES (${id}, ${username}, ${passwordHash}, ${now}, ${now})
+  `.pipe(Writes.orTaken(`${username} already exists.`));
+});
 
-const appendHistory = (entry: {
-  readonly actor: PrincipalLoader.Actor;
+interface Entry {
+  readonly actor: Actor;
   readonly verb: HistoryVerbs.Verb;
-  readonly person: Ids.PersonId;
   readonly detail: Readonly<Record<string, string | boolean>>;
-  readonly at: number;
-}) =>
-  appendNodeHistory({
-    actor: entry.actor,
-    verb: entry.verb,
-    detail: { personId: entry.person, ...entry.detail },
-    at: entry.at,
-  });
+  readonly at?: number;
+}
+
+export const appendNodeHistory = (entry: Entry) =>
+  Writes.file({ ...entry, home: "node", actor: actorKey(entry.actor) });
+
+const file = (
+  actor: Actor,
+  verb: HistoryVerbs.Verb,
+  person: Ids.PersonId,
+  detail: Entry["detail"] = {},
+) => appendNodeHistory({ actor, verb, detail: { personId: person, ...detail } });
 
 const rightsOf = (person: Ids.PersonId) =>
   rightsChanged({ scope: `person:${person}`, resourceId: person });
 
-/** Files that `session` stopped viewing as someone, if it still was; its person is told by the caller. */
-export const endView = Effect.fn("Users.endView")(function* (session: Ids.SessionId, now: number) {
+const ViewRow = Schema.Struct({ person: Ids.PersonId, viewing: Schema.NullOr(Ids.PersonId) });
+
+/** Makes a session its own person's again; does nothing if it already is. */
+export const endView = Effect.fn("People.endView")(function* (session: Ids.SessionId) {
   const sql = yield* WriteSql;
-  const open = yield* sql`
-    SELECT person_id, viewing_person_id FROM session
-    WHERE id = ${session} AND viewing_until > ${now} AND revoked_at IS NULL
-  `.pipe(Rows.all(OpenViewRow));
+  const now = yield* Clock.currentTimeMillis;
+  const [open] = yield* sql`
+    SELECT person_id AS person, iif(viewing_until > ${now}, viewing_person_id, NULL) AS viewing
+    FROM session WHERE id = ${session} AND revoked_at IS NULL
+  `.pipe(Rows.all(ViewRow));
   yield* sql`
     UPDATE session SET viewing_person_id = NULL, viewing_until = NULL WHERE id = ${session}
   `;
-  return yield* Effect.forEach(
-    open,
-    (view) =>
-      appendHistory({
-        actor: { kind: "person", personId: view.person_id, sessionId: session },
-        verb: "person.view.ended",
-        person: view.viewing_person_id,
-        detail: {},
-        at: now,
-      }),
-    { concurrency: 1 },
-  );
+  if (open === undefined) return [];
+  const { person, viewing } = open;
+  const actor = { kind: "person", personId: person, sessionId: session } as const;
+  const ended = viewing === null ? [] : [yield* file(actor, "person.view.ended", viewing)];
+  return [yield* rightsOf(person), ...ended];
 });
 
-const signOut = Effect.fn("Users.signOut")(function* (person: Ids.PersonId, now: number) {
+const signOut = Effect.fn("People.signOut")(function* (person: Ids.PersonId) {
   const sql = yield* WriteSql;
   yield* sql`
-    UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
+    UPDATE session SET revoked_at = ${yield* Clock.currentTimeMillis}, user_agent = NULL, ip = NULL
     WHERE person_id = ${person} AND revoked_at IS NULL
   `;
   return yield* rightsOf(person);
 });
 
-const disable = Effect.fn("Users.disable")(function* (person: Ids.PersonId, now: number) {
+/** Disabling ends every session and token of the account. */
+const setDisabled = Effect.fn("People.setDisabled")(function* (
+  person: Ids.PersonId,
+  isDisabled: boolean,
+) {
   const sql = yield* WriteSql;
+  const now = yield* Clock.currentTimeMillis;
   yield* sql`
-    UPDATE person
-    SET disabled_at = coalesce(disabled_at, ${now}), revision = revision + 1, updated_at = ${now}
+    UPDATE person SET disabled_at = ${isDisabled ? now : null}, revision = revision + 1,
+      updated_at = ${now}
     WHERE id = ${person}
   `;
+  if (!isDisabled) return yield* rightsOf(person);
   yield* sql`
     UPDATE token SET revoked_at = ${now} WHERE person_id = ${person} AND revoked_at IS NULL
   `;
-  return yield* signOut(person, now);
+  return yield* signOut(person);
 });
 
-const enable = Effect.fn("Users.enable")(function* (person: Ids.PersonId, now: number) {
-  const sql = yield* WriteSql;
-  yield* sql`
-    UPDATE person SET disabled_at = NULL, revision = revision + 1, updated_at = ${now}
-    WHERE id = ${person}
-  `;
-  return yield* rightsOf(person);
-});
+export class People extends Context.Service<People>()("alloco/access/People", {
+  make: Effect.gen(function* () {
+    const authorizer = yield* Authorizer;
+    const credentials = yield* Credentials.Credentials;
 
-export const People = Effect.gen(function* () {
-  const authorizer = yield* Authorizer;
-  const credentials = yield* Credentials.Credentials;
+    const list = (principal: Principal) =>
+      authorizer.read(principal, (viewer) =>
+        Effect.andThen(viewer.require("person.list", {}), fetch(null)),
+      );
 
-  // Refuse callers the write would refuse before running Argon2id, so they cannot trigger CPU/memory load.
-  const hashFor = (
-    principal: PrincipalLoader.Principal,
-    check: Access.Check,
-    password: Redacted.Redacted<string>,
-  ) =>
-    authorizer.admits(principal, [check]).pipe(Effect.andThen(credentials.hashPassword(password)));
+    /** Hashes only for a caller the write would allow: hashing costs memory and time. */
+    const hashFor = (
+      principal: Principal,
+      check: Access.Check,
+      password: Redacted.Redacted<string>,
+    ) => Effect.andThen(authorizer.admits(principal, [check]), credentials.hashPassword(password));
 
-  const list = (principal: PrincipalLoader.Principal) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.andThen(
-        viewer.require("person.list", {}),
-        Effect.flatMap(Clock.currentTimeMillis, (now) => peopleWhere(now)),
-      ),
-    );
+    /** A new account holds nothing until it is granted a membership. */
+    const create = Effect.fn("People.create")(function* (
+      principal: Principal,
+      input: { readonly username: string; readonly password: Redacted.Redacted<string> },
+    ) {
+      const { password, username } = input;
+      const check = { action: "person.create", targets: {} } as const;
+      const passwordHash = yield* hashFor(principal, check, password);
+      const id = yield* Ids.make("per");
+      return yield* authorizer.run(
+        principal,
+        "person.create",
+        {},
+        Effect.fn("People.insertPerson")(function* ({ actor }) {
+          yield* insert({ id, username, passwordHash });
+          const filed = yield* file(actor, "person.created", id, { username });
+          return { result: yield* fetchOne(id), events: [filed] };
+        }),
+      );
+    });
 
-  const get = (principal: PrincipalLoader.Principal, person: Ids.PersonId) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.andThen(
-        viewer.require("person.list", {}),
-        Effect.flatMap(Clock.currentTimeMillis, (now) => onePerson(now, person)),
-      ),
-    );
+    const update = (principal: Principal, id: Ids.PersonId, { disabled }: System.PersonUpdate) =>
+      authorizer.run(
+        principal,
+        "person.update",
+        { resource: id },
+        Effect.fn("People.update")(function* ({ actor }) {
+          const before = yield* fetchOne(id);
+          if (before.disabled === disabled) return { result: before };
+          const rights = yield* Writes.keepingAdmin(setDisabled(id, disabled));
+          const filed = yield* file(actor, "person.updated", id, { disabled });
+          return { result: yield* fetchOne(id), events: [rights, filed] };
+        }),
+      );
 
-  const create = Effect.fn("Users.create")(function* (
-    principal: PrincipalLoader.Principal,
-    input: { readonly username: string; readonly password: Redacted.Redacted<string> },
-  ) {
-    const passwordHash = yield* hashFor(
-      principal,
-      { action: "person.create", targets: {} },
-      input.password,
-    );
-    const id = yield* Ids.make("per");
-    return yield* authorizer.run(
-      principal,
-      "person.create",
-      {},
-      Effect.fn("Users.insertPerson")(function* (proof) {
-        const now = yield* Clock.currentTimeMillis;
-        yield* insert({ id, username: input.username, passwordHash, now });
-        const appended = yield* appendHistory({
-          actor: proof.actor,
-          verb: "person.created",
-          person: id,
-          detail: { username: input.username },
-          at: now,
-        });
-        return { result: yield* onePerson(now, id), events: [appended] };
-      }),
-    );
-  });
-
-  const update = (
-    principal: PrincipalLoader.Principal,
-    person: Ids.PersonId,
-    input: System.PersonUpdate,
-  ) =>
-    authorizer.run(
-      principal,
-      "person.update",
-      { resource: person },
-      Effect.fn("Users.update")(function* (proof) {
-        const target = proof.targets.resource;
-        const now = yield* Clock.currentTimeMillis;
-        const before = yield* onePerson(now, target);
-        if (before.disabled === input.disabled) return { result: before };
-        const rights = input.disabled
-          ? yield* NodeAdmins.kept(disable(target, now))
-          : yield* enable(target, now);
-        const appended = yield* appendHistory({
-          actor: proof.actor,
-          verb: "person.updated",
-          person: target,
-          detail: { disabled: input.disabled },
-          at: now,
-        });
-        return { result: yield* onePerson(now, target), events: [rights, appended] };
-      }),
-    );
-
-  const resetPassword = Effect.fn("Users.resetPassword")(function* (
-    principal: PrincipalLoader.Principal,
-    person: Ids.PersonId,
-    password: Redacted.Redacted<string>,
-  ) {
-    const passwordHash = yield* hashFor(
-      principal,
-      { action: "person.resetPassword", targets: { resource: person } },
-      password,
-    );
-    return yield* authorizer.run(
-      principal,
-      "person.resetPassword",
-      { resource: person },
-      Effect.fn("Users.setPassword")(function* (proof) {
-        const sql = yield* WriteSql;
-        const target = proof.targets.resource;
-        const now = yield* Clock.currentTimeMillis;
-        yield* onePerson(now, target);
-        yield* sql`
-            UPDATE person
-            SET password_hash = ${passwordHash}, revision = revision + 1, updated_at = ${now}
-            WHERE id = ${target}
+    /** Ends their sessions too. A new password is a way in as them: it takes all they hold. */
+    const resetPassword = Effect.fn("People.resetPassword")(function* (
+      principal: Principal,
+      id: Ids.PersonId,
+      password: Redacted.Redacted<string>,
+    ) {
+      const targets = { resource: id };
+      const check = { action: "person.resetPassword", targets } as const;
+      const passwordHash = yield* hashFor(principal, check, password);
+      return yield* authorizer.run(
+        principal,
+        "person.resetPassword",
+        targets,
+        Effect.fn("People.setPassword")(function* ({ actor }) {
+          const sql = yield* WriteSql;
+          yield* fetchOne(id);
+          yield* sql`
+            UPDATE person SET password_hash = ${passwordHash}, revision = revision + 1,
+              updated_at = ${yield* Clock.currentTimeMillis}
+            WHERE id = ${id}
           `;
-        const rights = yield* signOut(target, now);
-        const appended = yield* appendHistory({
-          actor: proof.actor,
-          verb: "person.passwordReset",
-          person: target,
-          detail: {},
-          at: now,
-        });
-        return { result: undefined, events: [rights, appended] };
-      }),
-    );
-  });
+          const filed = yield* file(actor, "person.passwordReset", id);
+          return { result: undefined, events: [yield* signOut(id), filed] };
+        }),
+      );
+    });
 
-  const revokeSessions = (principal: PrincipalLoader.Principal, person: Ids.PersonId) =>
-    authorizer.run(
-      principal,
-      "person.revokeSessions",
-      { resource: person },
-      Effect.fn("Users.signOutPerson")(function* (proof) {
-        const target = proof.targets.resource;
-        const now = yield* Clock.currentTimeMillis;
-        yield* onePerson(now, target);
-        const rights = yield* signOut(target, now);
-        const appended = yield* appendHistory({
-          actor: proof.actor,
-          verb: "person.signedOut",
-          person: target,
-          detail: {},
-          at: now,
-        });
-        return { result: undefined, events: [rights, appended] };
-      }),
-    );
+    /** Their agent tokens stay. */
+    const revokeSessions = (principal: Principal, id: Ids.PersonId) =>
+      authorizer.run(
+        principal,
+        "person.revokeSessions",
+        { resource: id },
+        Effect.fn("People.signOutPerson")(function* ({ actor }) {
+          yield* fetchOne(id);
+          const filed = yield* file(actor, "person.signedOut", id);
+          return { result: undefined, events: [yield* signOut(id), filed] };
+        }),
+      );
 
-  const view = (principal: PrincipalLoader.Principal, person: Ids.PersonId) =>
-    authorizer.run(
-      principal,
-      "person.view",
-      { resource: person },
-      Effect.fn("Users.openView")(function* ({ action, actor, targets }) {
-        const refuse = (reason: string) => Forbidden.make({ action, reason, missing: [] });
-        if (actor.kind !== "person")
-          return yield* refuse("Only a signed-in person views as another.");
-        const target = targets.resource;
-        if (target === actor.personId) return yield* refuse("This is your own account.");
-        const sql = yield* WriteSql;
-        const now = yield* Clock.currentTimeMillis;
-        const { disabled } = yield* onePerson(now, target);
-        if (disabled) return yield* refuse("This account is disabled: it sees nothing.");
-        yield* sql`
-          UPDATE session
-          SET viewing_person_id = ${target}, viewing_until = ${now + VIEW_TTL_MS}
-          WHERE id = ${actor.sessionId}
-        `;
-        const rights = yield* rightsOf(actor.personId);
-        const appended = yield* appendHistory({
-          actor,
-          verb: "person.view.started",
-          person: target,
-          detail: {},
-          at: now,
-        });
-        return { result: undefined, events: [rights, appended] };
-      }),
-    );
+    /**
+     * Lets the caller's session see the node as `id`, read-only. The caller must hold all they do,
+     * now and on every request of the view.
+     */
+    const view = (principal: Principal, id: Ids.PersonId) =>
+      authorizer.run(
+        principal,
+        "person.view",
+        { resource: id },
+        Effect.fn("People.openView")(function* ({ action, actor }) {
+          const refuse = (reason: string) => Forbidden.make({ action, reason, missing: [] });
+          if (actor.kind !== "person") {
+            return yield* refuse("Only a signed-in person views as another.");
+          }
+          if (id === actor.personId) return yield* refuse("This is your own account.");
+          const { disabled } = yield* fetchOne(id);
+          if (disabled) return yield* refuse("This account is disabled: it sees nothing.");
+          const sql = yield* WriteSql;
+          const until = (yield* Clock.currentTimeMillis) + VIEW_TTL_MS;
+          yield* sql`
+            UPDATE session SET viewing_person_id = ${id}, viewing_until = ${until}
+            WHERE id = ${actor.sessionId}
+          `;
+          const filed = yield* file(actor, "person.view.started", id);
+          return { result: undefined, events: [yield* rightsOf(actor.personId), filed] };
+        }),
+      );
 
-  // As the system: the session acts as whoever it views as, who may do nothing with it.
-  const stopViewing = (session: Ids.SessionId) =>
-    authorizer.runSystem(
-      "stop viewing",
-      "person.view",
-      { resource: session },
-      Effect.fn("Users.stopViewing")(function* (proof) {
-        const now = yield* Clock.currentTimeMillis;
-        const sql = yield* ReadSql;
-        const owner = yield* sql`
-          SELECT person_id AS id FROM session WHERE id = ${proof.targets.resource}
-        `.pipe(Rows.all(Schema.Struct({ id: Ids.PersonId })));
-        const ended = yield* endView(session, now);
-        const rights = yield* Effect.forEach(owner, ({ id }) => rightsOf(id), { concurrency: 1 });
-        return { result: undefined, events: [...rights, ...ended] };
-      }),
-    );
+    // As the system: the session acts as whoever it views as, who may do nothing with it.
+    const stopViewing = (session: Ids.SessionId) =>
+      authorizer.runSystem("stop viewing", "person.view", { resource: session }, () =>
+        Effect.map(endView(session), (events) => ({ result: undefined, events })),
+      );
 
-  return {
-    list,
-    get,
-    create,
-    update,
-    resetPassword,
-    view,
-    stopViewing,
-    revokeSessions,
-  };
-});
+    return { list, create, update, resetPassword, view, stopViewing, revokeSessions };
+  }),
+}) {}
+
+export const layer = Layer.effect(People, People.make);
