@@ -2,98 +2,67 @@ import type { Catalog } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 
-export const SCHEDULED_BACKUPS = "scheduled-backups";
-export const UNPROTECTED_VOLUMES = "unprotected-volumes";
+type Volumes = ReadonlyArray<Catalog.HealthVolume>;
 
-const named = (parts: ReadonlyArray<string>) => Arr.join(parts, ", ");
-
-export interface ScheduledBackups {
-  /** Volumes whose policy schedules backups. */
-  readonly paced: number;
-  /** Paced volumes with no successful scheduled backup yet. */
-  readonly waiting: ReadonlyArray<string>;
-  /** Late volumes whose last scheduled backup failed. Their note says why. */
-  readonly failed: ReadonlyArray<Catalog.HealthVolume>;
-  /** The other late volumes. */
-  readonly late: ReadonlyArray<Catalog.HealthVolume>;
-  /** Volumes whose policy has no tier that schedules a backup. */
-  readonly unscheduled: ReadonlyArray<Catalog.HealthVolume>;
-}
-
-const FAILED_FIX =
-  "Open the failed backup of each volume. Check the destination, its credentials and the free space.";
-const LATE_FIX =
-  "A late volume whose last backup did not fail waits for its turn. Open the running operations: one of them may keep it busy.";
-const UNSCHEDULED_FIX =
-  "Choose a policy with a schedule, or add an hourly, daily, weekly or monthly tier to this one.";
 const NAMED = 3;
 
-const namesOf = (volumes: ReadonlyArray<Catalog.HealthVolume>) => {
+const namesOf = (volumes: Volumes) => {
+  const names = Arr.map(Arr.take(volumes, NAMED), ({ name }) => name);
   const more = volumes.length - NAMED;
-  const names = named(Arr.map(Arr.take(volumes, NAMED), ({ name }) => name));
-  return more > 0 ? `${names} and ${more} more` : names;
+  return `${Arr.join(names, ", ")}${more > 0 ? ` and ${more} more` : ""}`;
 };
 
-const passing = ({ paced, waiting }: ScheduledBackups) => {
-  if (paced === 0) {
+/** The volumes that follow a policy. `waiting` names those without a scheduled backup so far. */
+export interface Scheduled {
+  readonly count: number;
+  readonly waiting: ReadonlyArray<string>;
+  readonly late: Volumes;
+}
+
+const onTime = ({ count, waiting }: Scheduled) => {
+  if (count === 0) {
     return {
       found: "No volume follows a backup policy.",
       effect: "No volume is backed up on a schedule.",
     };
   }
-  return waiting.length > 0
+  return waiting.length === 0
     ? {
-        found: `No scheduled backup is overdue. Still waiting for a first backup: ${named(waiting)}.`,
-        effect: "The waiting volumes have no scheduled backup to restore yet.",
+        found: "No scheduled backup is overdue.",
+        effect: "Volumes that follow a backup policy can be restored to their latest backup.",
       }
     : {
-        found: "Every volume following a backup policy has a recent successful backup.",
-        effect: "These volumes can be restored to their latest backup.",
+        found: `No scheduled backup is overdue. Still waiting for a first backup: ${Arr.join(waiting, ", ")}.`,
+        effect: "The waiting volumes have no scheduled backup to restore yet.",
       };
 };
 
-export const scheduledBackups = (
-  volumes: ScheduledBackups,
-  wall: number,
-): Catalog.NodeHealthCheck => {
-  const { failed, late, unscheduled } = volumes;
-  const base = {
-    id: SCHEDULED_BACKUPS,
-    title: "Scheduled backups",
-    ranAt: DateTime.makeUnsafe(wall),
-  };
-  const listed = [...failed, ...late, ...unscheduled];
-  if (listed.length === 0) {
-    return { ...base, status: "pass", ...passing(volumes), fix: null };
-  }
-  const fixes = [
-    ...(failed.length === 0 ? [] : [FAILED_FIX]),
-    ...(late.length === 0 ? [] : [LATE_FIX]),
-    ...(unscheduled.length === 0 ? [] : [UNSCHEDULED_FIX]),
-  ];
-  return {
-    ...base,
-    status: "degraded",
-    title: listed.length === unscheduled.length ? "Backups never run" : "Backups are late",
-    found: `No recent scheduled backup of ${namesOf(listed)}.`,
-    effect: "A restore of these volumes brings back older data, or none.",
-    fix: Arr.map(fixes, (text) => ({ text })),
-    volumes: listed,
-  };
+export const scheduledBackups = (scheduled: Scheduled, now: number): Catalog.NodeHealthCheck => {
+  const base = { id: "scheduled-backups", ranAt: DateTime.makeUnsafe(now) };
+  const { late } = scheduled;
+  return late.length === 0
+    ? { ...base, title: "Scheduled backups", status: "pass", ...onTime(scheduled), fix: null }
+    : {
+        ...base,
+        title: "Backups are late",
+        status: "degraded",
+        found: `No recent scheduled backup of ${namesOf(late)}.`,
+        effect: "A restore of these volumes brings back older data, or none.",
+        fix: [
+          {
+            text: "Open the last backup of each volume. If it failed, check the destination, its credentials and the free space. If not, a running operation may keep the volume busy.",
+          },
+        ],
+        volumes: late,
+      };
 };
 
-export const unprotectedVolumes = (
-  volumes: ReadonlyArray<Catalog.HealthVolume>,
-  wall: number,
-): Catalog.NodeHealthCheck => {
-  const base = {
-    id: UNPROTECTED_VOLUMES,
-    title: "Backup choices",
-    ranAt: DateTime.makeUnsafe(wall),
-  };
+export const unprotectedVolumes = (volumes: Volumes, now: number): Catalog.NodeHealthCheck => {
+  const base = { id: "unprotected-volumes", ranAt: DateTime.makeUnsafe(now) };
   return volumes.length === 0
     ? {
         ...base,
+        title: "Backup choices",
         status: "pass",
         found: "Every volume in use has a backup policy or a reason to have none.",
         effect: "No volume is left out of backups by accident.",
@@ -101,11 +70,11 @@ export const unprotectedVolumes = (
       }
     : {
         ...base,
-        status: "report",
         title:
           volumes.length === 1
             ? "1 volume has no automatic backups"
             : `${volumes.length} volumes have no automatic backups`,
+        status: "report",
         found: "If the disk fails, everything since the last manual backup is lost.",
         effect: "Alloco backs up a volume only once it has a policy with a schedule.",
         fix: [{ text: "Choose a backup policy, or say why the volume needs none from Alloco." }],

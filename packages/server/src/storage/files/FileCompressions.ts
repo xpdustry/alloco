@@ -1,9 +1,6 @@
 /**
- * The compressions running now: how far each is, and whether a person asked it to stop. Kept in
- * memory only: a restart forgets a request not delivered yet, and the resumed step registers again.
- *
- * A request only ever becomes SIGTERMs to the step's worker. The worker alone decides whether it
- * stopped with nothing made or had its archive in place first, and its result ends the operation.
+ * The compressions running now: how far each is, and whether a person asked it to stop. The worker
+ * decides whether it stopped in time, and its result ends the operation.
  */
 import { Access, type Ids, type Runtime } from "@alloco/contract";
 import * as Attached from "@alloco/core/fibers/Attached.ts";
@@ -26,18 +23,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { Conflict } from "#store/StoreErrors.ts";
 
-interface Compression {
-  readonly stopAsked: Deferred.Deferred<void>;
-  progress: Option.Option<AllocoWorker.Progress>;
-}
-
-type Step = Pick<StepDefinitions.StepContext, "operationId" | "stepIdx">;
-
-/** A worker's output as it is shown once it ended: its progress only meant something while it ran. */
 export const shownOutput = AllocoWorker.withoutProgress;
-
-/** A signal can come before the worker listens, or be lost with the engine: it is sent until it ends. */
-const AGAIN = Schedule.spaced("1 second");
 
 const isTenantScope = Schema.is(Access.TenantScope);
 
@@ -45,59 +31,67 @@ const make = Effect.gen(function* () {
   const engine = yield* Engine;
   const workers = yield* WorkerRunner;
   const authorizer = yield* Authorizer;
-  const running = new Map<Ids.OperationId, Compression>();
+  const running = new Map<
+    Ids.OperationId,
+    {
+      readonly stopAsked: Deferred.Deferred<void>;
+      progress: Option.Option<AllocoWorker.Progress>;
+    }
+  >();
 
-  /** Does `act` to the step's worker, whenever there is one, over and over. */
-  const toWorker = <E>(step: Step, act: (id: ContainerId) => Effect.Effect<void, E>) =>
-    workers.findContainer(step.operationId, step.stepIdx).pipe(
-      // Looked for once a second for as long as the compression runs, up to hours: untraced, as
-      // the looks only add noise. What is done to the worker is traced, each round on its own.
-      Effect.withTracerEnabled(false),
-      Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: act })),
-      Effect.ignore,
-      Loops.repeat({ schedule: AGAIN }),
-    );
-
-  const following = (step: Step, compression: Compression) =>
-    toWorker(step, (id) =>
-      engine.logs(id, { follow: true }).pipe(
-        Stream.map((output) => output.chunk),
-        Stream.decodeText,
-        Stream.splitLines,
-        Loops.each((line) =>
-          Effect.sync(() => {
-            const told = AllocoWorker.progressOf(line);
-            if (Option.isSome(told)) compression.progress = told;
-          }),
-        ),
-      ),
-    );
-
-  const stopping = (step: Step, compression: Compression) =>
-    Effect.andThen(
-      Deferred.await(compression.stopAsked),
-      toWorker(step, (id) => engine.killContainer(id, "SIGTERM")),
-    );
-
-  /** Runs a step's `work`, reading its worker's progress and passing it a stop meanwhile. */
-  const during = <A, E, R>(step: Step, work: Effect.Effect<A, E, R>) =>
-    Effect.acquireUseRelease(
+  /** Runs a step's `work`, meanwhile reading its worker's progress and passing on a stop. */
+  const during = <A, E, R>(
+    { operationId, stepIdx }: Pick<StepDefinitions.StepContext, "operationId" | "stepIdx">,
+    work: Effect.Effect<A, E, R>,
+  ) => {
+    /** Again each second: the worker may not be there yet, or not listen yet. */
+    const withWorker = <E2>(act: (id: ContainerId) => Effect.Effect<void, E2>) =>
+      workers
+        .findContainer(operationId, stepIdx)
+        .pipe(
+          Effect.withTracerEnabled(false),
+          Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: act })),
+          Effect.ignore,
+          Loops.repeat({ schedule: Schedule.spaced("1 second") }),
+        );
+    return Effect.acquireUseRelease(
       Effect.map(Deferred.make<void>(), (stopAsked) => {
-        const compression: Compression = { stopAsked, progress: Option.none() };
-        running.set(step.operationId, compression);
+        const compression = { stopAsked, progress: Option.none<AllocoWorker.Progress>() };
+        running.set(operationId, compression);
         return compression;
       }),
-      (compression) =>
-        work.pipe(Attached.alongside(following(step, compression), stopping(step, compression))),
-      () => Effect.sync(() => running.delete(step.operationId)),
+      (compression) => {
+        const following = withWorker((id) =>
+          engine.logs(id, { follow: true }).pipe(
+            Stream.map(({ chunk }) => chunk),
+            Stream.decodeText,
+            Stream.splitLines,
+            Loops.each((line) =>
+              Effect.sync(() => {
+                const progress = AllocoWorker.progressOf(line);
+                if (Option.isSome(progress)) compression.progress = progress;
+              }),
+            ),
+          ),
+        );
+        const stopping = Effect.andThen(
+          Deferred.await(compression.stopAsked),
+          withWorker((id) => engine.killContainer(id, "SIGTERM")),
+        );
+        return work.pipe(Attached.alongside(following, stopping));
+      },
+      () => Effect.sync(() => running.delete(operationId)),
     );
+  };
 
-  /** Asks a running compression to stop, and returns before it has: how it ends says whether it did. */
+  const progressOf = (operationId: Ids.OperationId) =>
+    Effect.sync(() => running.get(operationId)?.progress ?? Option.none());
+
+  /** Answers before the compression has stopped: how its operation ends tells if it did. */
   const stop = Effect.fn("Compressions.stop")(function* (
     principal: Principal,
-    operation: Pick<Runtime.Operation, "id" | "scope" | "state">,
+    { id, scope, state }: Pick<Runtime.Operation, "id" | "scope" | "state">,
   ) {
-    const { id, scope, state } = operation;
     const place = isTenantScope(scope) ? Access.parseScope(scope) : undefined;
     if (place?.kind === "unit") {
       yield* authorizer.authorize(principal, "files.write", { unit: place.id });
@@ -115,22 +109,14 @@ const make = Effect.gen(function* () {
     yield* Deferred.succeed(compression.stopAsked, undefined);
   });
 
-  return {
-    during,
-    progressOf: (operationId: Ids.OperationId) =>
-      Effect.sync(() =>
-        Option.flatMap(
-          Option.fromUndefinedOr(running.get(operationId)),
-          (compression) => compression.progress,
-        ),
-      ),
-    stop,
-  };
+  return { during, progressOf, stop };
 });
 
-export class FileCompressions extends Context.Service<
-  FileCompressions,
-  Effect.Success<typeof make>
->()("alloco/storage/FileCompressions") {}
+export class FileCompressions extends Context.Service<FileCompressions>()(
+  "alloco/storage/FileCompressions",
+  {
+    make,
+  },
+) {}
 
-export const layer = Layer.effect(FileCompressions, make);
+export const layer = Layer.effect(FileCompressions, FileCompressions.make);

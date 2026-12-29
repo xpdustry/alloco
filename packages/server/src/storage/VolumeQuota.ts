@@ -18,41 +18,26 @@ import * as Rows from "#store/Rows.ts";
 import type { StoreFailure } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import { PreparationSchema, recordPreparation } from "./VolumeRows.ts";
+import { recordPreparation, selectVolumes, type VolumeRecord } from "./VolumeRows.ts";
 
 /** Reserves project IDs below 1000 for non-alloco workloads sharing the filesystem. */
 export const FIRST_QUOTA_PROJECT = 1000;
 
 export type QuotaFailure = QuotaError | StoreFailure | CommitFailure;
 
-const QuotaIdRow = Schema.Struct({ quota_project_id: Schema.Int });
-const QuotaStateRow = Schema.Struct({
-  volume_id: Ids.VolumeId,
-  cap_bytes: Schema.Int,
-  revision: Schema.Int,
-  allocation_id: Ids.AllocationId,
-  directory: Schema.String,
-  quota_project_id: Schema.NullOr(Schema.Int),
-  preparation_json: Schema.fromJsonString(PreparationSchema),
-});
-type QuotaState = typeof QuotaStateRow.Type;
-
-const quotaStates = (volume: Ids.VolumeId | null) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT v.id AS volume_id, v.cap_bytes, v.revision, a.id AS allocation_id, a.directory,
-        a.quota_project_id, a.preparation_json
-      FROM volume v JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
-      WHERE v.deleted_at IS NULL ${volume === null ? sql`` : sql`AND v.id = ${volume}`}
-      ORDER BY v.id
-    `.pipe(Rows.all(QuotaStateRow)),
+const QuotaIdRow = Schema.Struct({ id: Schema.Int });
+/** The volume, if the kernel holds it to its cap. */
+const heldByKernel = (volume: Ids.VolumeId) =>
+  Effect.map(
+    ReadSql.use((sql) => selectVolumes(sql`v.id = ${volume}`)),
+    ([found]) => (found?.allocation?.preparation.quota === "hard" ? found : undefined),
   );
 
-const quotaPending = (state: QuotaState) =>
-  state.preparation_json.quota === "hard" &&
-  state.quota_project_id !== null &&
-  (state.preparation_json.appliedCapBytes !== state.cap_bytes ||
-    state.preparation_json.appliedCapRevision !== state.revision);
+const isPending = ({ allocation, capBytes, revision }: VolumeRecord) =>
+  allocation?.preparation.quota === "hard" &&
+  // The revision tells apart a cap that was changed and changed back while the kernel was asked.
+  (allocation.preparation.appliedCapBytes !== capBytes ||
+    allocation.preparation.appliedCapRevision !== revision);
 
 /** Where `installation.settings_json` keeps the lowest project ID new volumes may take. */
 const FLOOR_PATH = "$.volumes.firstQuotaProject";
@@ -64,11 +49,11 @@ export const nextQuotaProject = Effect.gen(function* () {
     SELECT json_extract(settings_json, ${FLOOR_PATH}) AS first FROM installation
   `.pipe(Rows.all(FloorRow));
   const taken = yield* sql`
-    SELECT quota_project_id FROM volume_allocation
+    SELECT quota_project_id AS id FROM volume_allocation
     WHERE released_at IS NULL AND quota_project_id IS NOT NULL ORDER BY quota_project_id
   `.pipe(Rows.all(QuotaIdRow));
   return lowestFree(
-    taken.map((row) => row.quota_project_id),
+    taken.map(({ id }) => id),
     Math.max(FIRST_QUOTA_PROJECT, floor[0]?.first ?? 0),
   );
 });
@@ -108,46 +93,33 @@ export const make = Effect.gen(function* () {
 
   const quotaLocks = Lease.keyed(LockOrder.Locks.volumeQuota);
 
-  /** Applies a cap to the volume whose quota lock `locked` lends. */
-  const applyQuota = Effect.fn("Volumes.applyQuota")(function* <S>(
-    locked: Lease.Locked<typeof LockOrder.Locks.volumeQuota, Ids.VolumeId, S>,
-    state: QuotaState,
-  ) {
-    yield* locked.value;
-    if (state.quota_project_id === null || !(yield* quotaGuard.hardQuotasAllowed)) return false;
+  /** Gives the kernel the volume's cap. Returns whether it took it. */
+  const apply = Effect.fn("Volumes.applyQuota")(function* (volume: VolumeRecord) {
+    const { allocation, capBytes, revision } = volume;
+    if (allocation?.quotaProjectId == null || !(yield* quotaGuard.hardQuotasAllowed)) return false;
+    const { directory, id, quotaProjectId: projectId } = allocation;
+    const limit = { projectId, bytesCap: capBytes, inodesCap: inodeCapOf(capBytes) };
     const applied = yield* host
-      .setVolumeQuota(state.directory, {
-        projectId: state.quota_project_id,
-        bytesCap: state.cap_bytes,
-        inodesCap: inodeCapOf(state.cap_bytes),
-      })
+      .setVolumeQuota(directory, limit)
       .pipe(Effect.as(true), Effect.catchTags({ QuotaUnavailable: () => Effect.succeed(false) }));
-    yield* host.invalidateDiskUsageCache(state.directory);
-    if (!applied || !quotaPending(state)) return applied;
-    yield* commits.commit(
-      Effect.as(
-        recordPreparation(state.allocation_id, {
-          appliedCapBytes: state.cap_bytes,
-          appliedCapRevision: state.revision,
-        }),
-        { result: undefined },
-      ),
-    );
+    yield* host.invalidateDiskUsageCache(directory);
+    if (!applied || !isPending(volume)) return applied;
+    const done = { appliedCapBytes: capBytes, appliedCapRevision: revision };
+    yield* commits.commit(Effect.as(recordPreparation(id, done), { result: undefined }));
     return true;
   });
 
+  /** Gives the kernel the cap that was last committed, also one committed while it was asked. */
   const reconcileQuota = (volume: Ids.VolumeId): Effect.Effect<void, QuotaFailure> =>
-    quotaLocks.withKey(volume, (locked) =>
+    quotaLocks.withKey(
+      volume,
       Effect.gen(function* () {
-        // Loop until no newer cap revision commits while the kernel call is in flight.
-        let previousRevision: number | undefined;
-        while (true) {
-          const [state] = yield* readDb.read(quotaStates(volume));
-          if (state === undefined || !quotaPending(state) || state.revision === previousRevision) {
-            return;
-          }
-          previousRevision = state.revision;
-          yield* applyQuota(locked, state);
+        let tried: number | undefined;
+        for (;;) {
+          const found = yield* readDb.read(heldByKernel(volume));
+          if (found === undefined || !isPending(found) || found.revision === tried) return;
+          tried = found.revision;
+          yield* apply(found);
         }
       }),
     );
@@ -157,12 +129,11 @@ export const make = Effect.gen(function* () {
    * still says they were applied. Returns whether the kernel enforces them.
    */
   const reapplyQuota = (volume: Ids.VolumeId): Effect.Effect<boolean, QuotaFailure> =>
-    quotaLocks.withKey(volume, (locked) =>
-      Effect.gen(function* () {
-        const [state] = yield* readDb.read(quotaStates(volume));
-        if (state?.preparation_json.quota !== "hard") return false;
-        return yield* applyQuota(locked, state);
-      }),
+    quotaLocks.withKey(
+      volume,
+      Effect.flatMap(readDb.read(heldByKernel(volume)), (found) =>
+        found === undefined ? Effect.succeed(false) : apply(found),
+      ),
     );
 
   /** The errno each volume's last failed sweep logged, so a lasting failure logs once. */
@@ -189,12 +160,9 @@ export const make = Effect.gen(function* () {
     );
 
   /** Applies every pending cap; a volume whose kernel call fails waits for the next sweep. */
-  const reconcilePendingQuotas: Effect.Effect<
-    ReadonlyArray<Ids.VolumeId>,
-    StoreFailure | CommitFailure
-  > = Effect.gen(function* () {
-    const states = yield* readDb.read(quotaStates(null));
-    const pending = Arr.map(Arr.filter(states, quotaPending), (state) => state.volume_id);
+  const reconcilePendingQuotas = Effect.gen(function* () {
+    const volumes = yield* readDb.read(ReadSql.use((sql) => selectVolumes(sql`true`)));
+    const pending = Arr.map(Arr.filter(volumes, isPending), ({ id }) => id);
     for (const volume of failing.keys()) if (!pending.includes(volume)) failing.delete(volume);
     yield* Effect.forEach(pending, sweepQuota, { concurrency: 1, discard: true });
     return pending;

@@ -1,6 +1,5 @@
 import { Access, type Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { PROGRESS_PREFIX } from "@alloco/runtime/worker/AllocoWorker.ts";
 import * as TestWorker from "@alloco/runtime/worker/TestWorker.ts";
@@ -19,7 +18,7 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as TestFiles from "../TestFiles.ts";
-import * as UnitFiles from "../UnitFiles.ts";
+import { UnitFiles } from "../UnitFiles.ts";
 import { FileCompressions } from "./FileCompressions.ts";
 
 const locksHeld = ReadDb.use((readDb) =>
@@ -41,7 +40,7 @@ const compressing = Effect.fn("compressing")(function* <A, E, R>(
   return yield* TestFiles.onNode(
     (scene) =>
       Effect.gen(function* () {
-        const files = yield* UnitFiles.UnitFiles;
+        const files = yield* UnitFiles;
         const id = yield* files.compressArchive(
           scene.admin,
           scene.unit,
@@ -85,7 +84,7 @@ const STOPPED = {
   detail: "Stopped. Nothing was created.",
 };
 
-layer(TestStore.platform, { buildPerTest: true })("Compressions", (it) => {
+layer(TestStore.platform, { buildPerTest: true })("FileCompressions", (it) => {
   it.effect("only signals the worker, and holds its locks until it has exited", () =>
     compressing(({ admin, running }) =>
       Effect.gen(function* () {
@@ -119,62 +118,62 @@ layer(TestStore.platform, { buildPerTest: true })("Compressions", (it) => {
         const late = yield* Effect.flip(
           compressions.stop(admin, { ...operation, state: "failed" }),
         );
-        assert.strictEqual(late._tag, "Conflict");
-      }),
-    ),
-  );
-
-  it.effect.each([0, 137])("ends done when the archive was there first, exiting %i", (exitCode) =>
-    compressing(({ admin, running }) =>
-      Effect.gen(function* () {
-        const compressions = yield* FileCompressions;
-        yield* compressions.stop(admin, running.operation);
-        yield* running.results("ok");
-        yield* TestWorker.exit(running.worker, exitCode);
-        const ended = yield* running.end;
-        assert.strictEqual(ended.state, "done");
-      }),
-    ),
-  );
-
-  it.effect(
-    "says a compression its deadline stopped ran out of time, not that it was cancelled",
-    () =>
-      compressing(({ running }) =>
-        Effect.gen(function* () {
-          yield* running.results("stopped");
-          yield* TestClock.adjust("2 hours");
-          const ended = yield* running.end;
-          assert.strictEqual(ended.state, "failed");
-          assert.deepInclude(ended.problem, { code: "files_command_failed" });
-          assert.match(ended.error ?? "", /deadline\. Nothing was created\.$/u);
-        }),
-      ),
-  );
-
-  it.effect("ends done when the archive landed while its deadline stopped the worker", () =>
-    compressing(({ running }) =>
-      Effect.gen(function* () {
-        yield* running.results("ok");
-        yield* TestClock.adjust("2 hours");
-        const ended = yield* running.end;
-        assert.strictEqual(ended.state, "done");
+        assert.deepInclude(late, { code: "operation_not_stoppable" });
       }),
     ),
   );
 
   it.effect.each([
-    ["dies", (worker: ContainerId) => TestWorker.exit(worker, 137)],
-    ["vanishes", (worker: ContainerId) => TestWorker.vanish(worker)],
-  ] as const)("does not claim nothing was created when the worker %s", ([, ends]) =>
+    { name: "a stop, once it said it was done", stops: true, says: "ok", ends: 0, state: "done" },
+    {
+      name: "a stop, though killed after it was done",
+      stops: true,
+      says: "ok",
+      ends: 137,
+      state: "done",
+    },
+    {
+      name: "its deadline, once it was done",
+      stops: false,
+      says: "ok",
+      ends: "deadline",
+      state: "done",
+    },
+    {
+      name: "its deadline",
+      stops: false,
+      says: "stopped",
+      ends: "deadline",
+      state: "files_command_failed",
+    },
+    {
+      name: "a stop it died in",
+      stops: true,
+      says: null,
+      ends: 137,
+      state: "compression_unconfirmed",
+    },
+    {
+      name: "a stop it vanished in",
+      stops: true,
+      says: null,
+      ends: "vanished",
+      state: "compression_unconfirmed",
+    },
+  ] as const)("ends as its worker says after $name: $state", ({ ends, says, state, stops }) =>
     compressing(({ admin, running }) =>
       Effect.gen(function* () {
         const compressions = yield* FileCompressions;
-        yield* compressions.stop(admin, running.operation);
-        yield* ends(running.worker);
+        if (stops) yield* compressions.stop(admin, running.operation);
+        if (says !== null) yield* running.results(says);
+        if (ends === "deadline") yield* TestClock.adjust("2 hours");
+        else if (ends === "vanished") yield* TestWorker.vanish(running.worker);
+        else yield* TestWorker.exit(running.worker, ends);
         const ended = yield* running.end;
-        assert.strictEqual(ended.state, "failed");
-        assert.deepInclude(ended.problem, { code: "compression_unconfirmed" });
+        if (state === "done") return assert.strictEqual(ended.state, "done");
+        assert.deepInclude(ended.problem, { code: state });
+        if (ends === "deadline")
+          assert.match(ended.error ?? "", /deadline\. Nothing was created\.$/u);
       }),
     ),
   );

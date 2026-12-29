@@ -5,12 +5,7 @@ import type * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
-import { BackupDestinationInvalid } from "./BackupStoreErrors.ts";
-
-export interface S3Credentials {
-  readonly accessKeyId: string;
-  readonly secretAccessKey: Redacted.Redacted<string>;
-}
+import { BackupCorrupt, BackupDestinationInvalid } from "./BackupStoreErrors.ts";
 
 export type Destination =
   | { readonly kind: "local"; readonly root: string }
@@ -20,59 +15,66 @@ export type Destination =
       readonly region: string;
       readonly bucket: string;
       readonly prefix: string;
-      readonly credentials: S3Credentials;
+      readonly credentials: {
+        readonly accessKeyId: string;
+        readonly secretAccessKey: Redacted.Redacted<string>;
+      };
     };
 
 export interface ObjectInfo {
   readonly key: string;
   readonly bytes: number;
-  /** The bucket's opaque object version tag (S3 `ETag`), when it names one. */
-  readonly etag?: string;
 }
 
 export interface Written {
   readonly bytes: number;
   readonly sha256: string;
-  /** The S3 `ETag` the bucket gave the object `put` wrote, when it named one. */
-  readonly etag?: string;
+  /** What the bucket named the object. */
+  readonly etag?: string | undefined;
 }
 
 export type Body<E> = Uint8Array | Stream.Stream<Uint8Array, E>;
 
-export const streamOf = <E>(body: Body<E>): Stream.Stream<Uint8Array, E> =>
-  body instanceof Uint8Array ? Stream.succeed(body) : body;
-
 const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/u;
 const MAX_KEY_LENGTH = 512;
 
+/** `/`-separated safe path segments: no `.`, `..`, empty or hidden one, so it stays below the root. */
 export const isKey = (key: string) =>
-  key.length > 0 &&
   key.length <= MAX_KEY_LENGTH &&
-  Arr.every(Str.split(key, "/"), (segment) => SEGMENT.test(segment) && segment !== "..");
+  Arr.every(Str.split(key, "/"), (segment) => SEGMENT.test(segment));
 
 const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/u;
 
 export const isBucket = (name: string) => BUCKET.test(name);
 
-/** Validates `key` as `/`-separated safe path segments (no `.`, `..`, empty, or leading slash) so it stays below the destination root. */
-export const segmentsOf = (
-  key: string,
-): Effect.Effect<ReadonlyArray<string>, BackupDestinationInvalid> =>
+export const requireKey = (key: string) =>
   isKey(key)
-    ? Effect.succeed(Str.split(key, "/"))
-    : Effect.fail(BackupDestinationInvalid.make({ detail: `invalid backup key: ${key}` }));
+    ? Effect.void
+    : BackupDestinationInvalid.make({ detail: `invalid backup key: ${key}` });
 
 export const prefixed = (prefix: string, key: string) =>
   prefix === "" ? key : `${Str.endsWith("/")(prefix) ? prefix : `${prefix}/`}${key}`;
 
-export const digester = () => {
+/** `body`, failing at its end unless it was `expected`. `written` is set once it was read whole. */
+export const digested = <E>(key: string, body: Body<E>, expected?: Partial<Written>) => {
   const hash = Crypto.sha256Stream();
-  let bytes = 0;
-  return {
-    update: (chunk: Uint8Array) => {
+  const seen: { bytes: number; written: Written | undefined } = { bytes: 0, written: undefined };
+  const read = Stream.tap(body instanceof Uint8Array ? Stream.succeed(body) : body, (chunk) =>
+    Effect.sync(() => {
       hash.update(chunk);
-      bytes += chunk.length;
-    },
-    finish: (): Written => ({ bytes, sha256: hash.digestHex() }),
-  };
+      seen.bytes += chunk.length;
+    }),
+  );
+  const checked = Effect.suspend(() => {
+    const { bytes } = seen;
+    const sha256 = hash.digestHex();
+    const said = (it: Written) => `${it.bytes} bytes, sha256 ${it.sha256}`;
+    const wanted = { bytes, sha256, ...expected };
+    if (wanted.bytes !== bytes || wanted.sha256 !== sha256) {
+      return BackupCorrupt.make({ key, expected: said(wanted), actual: said({ bytes, sha256 }) });
+    }
+    seen.written = { bytes, sha256 };
+    return Effect.void;
+  });
+  return { seen, stream: Stream.concat(read, Stream.fromEffectDrain(checked)) };
 };

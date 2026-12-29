@@ -1,13 +1,7 @@
 /**
- * Admission control for node disk space outside volume quotas (backup scratch/archives, restore
- * staging, upload staging, system backups, and soft-quota volume archives).
- *
- * Operations declare their required bytes per path and are admitted only if every touched
- * filesystem stays above the node reserve after accounting for other active claims and unfinished
- * uploads. Claims release automatically when their scope closes or on process restart.
- *
- * The reserve (5% of filesystem size, clamped to 256 MiB–8 GiB) protects SQLite, logs, and
- * containers writing between usage samples when the shared disk fills up.
+ * The disk space the node itself needs, outside the caps of volumes: archives, scratch and upload
+ * parts. Work says what it needs before it starts, and is refused if that would leave the disk
+ * less than its reserve, which keeps SQLite, logs and containers going.
  */
 import { Bytes } from "@alloco/contract";
 import * as Lease from "@alloco/core/locks/Lease.ts";
@@ -32,69 +26,70 @@ import { Conflict } from "#store/StoreErrors.ts";
 
 import { DEFAULT_VOLUMES_DIR } from "./VolumeRows.ts";
 
-const RESERVE_SHARE = 0.05;
-const RESERVE_MIN = 256 * Bytes.MiB;
-const RESERVE_MAX = 8 * Bytes.GiB;
-
+/** 5% of a filesystem, at least 256 MiB and at most 8 GiB. */
 export const reserveOf = (totalBytes: number) =>
-  Math.min(RESERVE_MAX, Math.max(RESERVE_MIN, Math.ceil(totalBytes * RESERVE_SHARE)));
+  Math.min(8 * Bytes.GiB, Math.max(256 * Bytes.MiB, Math.ceil(totalBytes * 0.05)));
 
-/**
- * The node's one rule for a low disk, shared by Node Health and `alloco recover doctor`: less is
- * free than the reserve, so alloco refuses its own backups and uploads there.
- */
+/** The one rule for a low disk, which Node Health shows too. */
 export const belowReserve = (storage: Pick<Storage, "availableBytes" | "totalBytes">) =>
   storage.availableBytes < reserveOf(storage.totalBytes);
 
 export const uploadsRootOf = (volumesDir: string) => `${volumesDir}/.uploads`;
 
 export class NoDiskRoom extends Schema.TaggedError<NoDiskRoom>()("NoDiskRoom", {
-  /** Human-readable operation label (e.g. `"this backup"`). */
   what: Schema.String,
   neededBytes: Schema.Finite,
-  /** Space available to admit: `max(0, availableBytes - reserveBytes - heldBytes)`. */
   freeBytes: Schema.Finite,
-  availableBytes: Schema.Finite,
-  reserveBytes: Schema.Finite,
-  /** Bytes claimed by active admissions and unfinished uploads on this filesystem. */
+  /** What running jobs and unfinished uploads have still to write. */
   heldBytes: Schema.Finite,
+  reservedBytes: Schema.Finite,
 }) {
-  override get message() {
-    const held =
-      this.heldBytes > 0 ? `, ${Bytes.format(this.heldBytes)} held by other operations` : "";
-    const usable =
-      this.freeBytes > 0 ? `only ${Bytes.format(this.freeBytes)} is usable` : "none is usable";
-    return `Not enough disk space for ${this.what}: it needs ${Bytes.format(this.neededBytes)}, and ${usable} (${Bytes.format(this.availableBytes)} free, ${Bytes.format(this.reserveBytes)} reserved for the host${held}). Free up space on the node and try again.`;
+  private say(why: string) {
+    const needed = Bytes.format(this.neededBytes);
+    return `Not enough disk space for ${this.what}: it needs ${needed}.${why} Free up space on the node and try again.`;
   }
 
-  /**
-   * As told to a caller who may not read Node Health: the host's free bytes, its reserve and what
-   * other organisations' uploads and backups hold are the node's, not theirs.
-   */
+  /** For anyone: what is free and held would tell them about the node and other organisations. */
   get general() {
-    return `Not enough disk space for ${this.what}: it needs ${Bytes.format(this.neededBytes)}. Free up space on the node and try again.`;
+    return this.say("");
+  }
+
+  override get message() {
+    const [free, held, reserved] = [this.freeBytes, this.heldBytes, this.reservedBytes].map(
+      (bytes) => Bytes.format(bytes),
+    );
+    return this.say(` ${free} is free: running jobs hold ${held}, and ${reserved} stays reserved.`);
   }
 }
 
-/** The refusal as told to anyone who may not read Node Health, and of the node's own work. */
-const refusedInGeneral = (refusal: NoDiskRoom) =>
-  Conflict.make({ code: "node_disk_full", detail: refusal.general });
-
-/** The refusal as `principal` is told it: in full only to a reader of Node Health. */
+/** The refusal as `principal` may read it: in full only with the right to read Node Health. */
 export const refusedFor =
   (authorizer: Authorizer["Service"], principal: Principal) => (refusal: NoDiskRoom) =>
     Effect.flatMap(
       authorizer.evaluate(principal, [{ action: "node.health.read", targets: {} }]),
-      ({ decisions: [decision] }) =>
-        decision?.status === "allow"
-          ? Conflict.make({ code: "node_disk_full", detail: refusal.message })
-          : refusedInGeneral(refusal),
+      ({ decisions: [decision] }) => {
+        const detail = decision?.status === "allow" ? refusal.message : refusal.general;
+        return Conflict.make({ code: "node_disk_full", detail });
+      },
     );
 
-export interface Claim {
+interface Claim {
   readonly path: string;
   readonly bytes: number;
+  /** How many of them are on the disk by now, which its free space no longer has. */
+  readonly written?: () => number;
 }
+
+interface Held extends Omit<Claim, "path"> {
+  readonly device: string;
+}
+
+const sumOn = (device: string, held: Iterable<Held>) =>
+  Arr.fromIterable(held).reduce(
+    (sum, each) =>
+      each.device === device ? sum + Math.max(0, each.bytes - (each.written?.() ?? 0)) : sum,
+    0,
+  );
 
 const SumRow = Schema.Struct({ bytes: Schema.Finite });
 
@@ -102,123 +97,87 @@ export interface Options {
   readonly volumesDir?: string;
 }
 
-const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
+const make = Effect.fn("DiskRoom.make")(function* ({ volumesDir = DEFAULT_VOLUMES_DIR }: Options) {
   const host = yield* Host;
   const readDb = yield* ReadDb;
-  const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
-  const uploadsRoot = uploadsRootOf(volumesDir);
   const deciding = yield* Lease.mutex(LockOrder.Locks.diskRoom);
-  const held = new Map<string, Map<symbol, number>>();
-  const heldOn = (device: string) =>
-    Arr.reduce([...(held.get(device)?.values() ?? [])], 0, (sum, bytes) => sum + bytes);
+  const held = new Set<Held>();
 
-  /** Resolves the filesystem for `path` via its nearest existing ancestor. */
+  /** The filesystem `path` will be on: that of the nearest folder there is. */
   const storageNear = (path: string): Effect.Effect<Storage, HostFsError> =>
     host.storageOf(path).pipe(
       Effect.catchTags({
         HostFsError: (error) => {
           const parent = path.slice(0, path.lastIndexOf("/"));
-          return parent === "" || parent === path ? Effect.fail(error) : storageNear(parent);
+          return parent === "" ? Effect.fail(error) : storageNear(parent);
         },
       }),
     );
 
-  const uploadsOwed = Effect.gen(function* () {
+  /** What unfinished uploads have still to receive. */
+  const owed = Effect.gen(function* () {
+    const storage = yield* Effect.option(storageNear(uploadsRootOf(volumesDir)));
     const now = yield* Clock.currentTimeMillis;
-    const [row] = yield* readDb.read(
+    const { bytes } = yield* readDb.read(
       ReadSql.use((sql) =>
         sql`
           SELECT coalesce(sum(total_bytes - offset_bytes), 0) AS bytes FROM upload
           WHERE completed_at IS NULL AND expires_at > ${now}
-        `.pipe(Rows.all(SumRow)),
+        `.pipe(Rows.one(SumRow)),
       ),
     );
-    return row?.bytes ?? 0;
+    return Option.toArray(Option.map(storage, ({ device }): Held => ({ device, bytes })));
   }).pipe(Effect.orDie);
 
-  const standingOn = (storage: Storage, uploads: Option.Option<Storage>, owed: number) => {
-    const staged = Option.isSome(uploads) && uploads.value.device === storage.device ? owed : 0;
-    const reserve = reserveOf(storage.totalBytes);
-    const heldBytes = heldOn(storage.device) + staged;
-    return { reserve, heldBytes, room: storage.availableBytes - reserve - heldBytes };
-  };
+  const standingOn = (storage: Storage) =>
+    Effect.map(owed, (uploads) => {
+      const freeBytes = storage.availableBytes;
+      const heldBytes = sumOn(storage.device, [...held, ...uploads]);
+      const reservedBytes = reserveOf(storage.totalBytes);
+      return { freeBytes, heldBytes, reservedBytes, room: freeBytes - reservedBytes - heldBytes };
+    });
 
   const decide = Effect.fn("DiskRoom.decide")(function* (
     what: string,
     claims: ReadonlyArray<Claim>,
   ) {
-    const placed = yield* Effect.forEach(
-      claims,
-      (claim) => Effect.map(storageNear(claim.path), (storage) => ({ claim, storage })),
-      { concurrency: 1 },
-    );
-    const uploads = yield* storageNear(uploadsRoot).pipe(Effect.option);
-    const owed = yield* uploadsOwed;
-    const needs = new Map<string, number>();
-    for (const { claim, storage } of placed) {
-      needs.set(storage.device, (needs.get(storage.device) ?? 0) + Math.max(0, claim.bytes));
-    }
-    const decided = new Set<string>();
-    for (const { storage } of placed) {
-      if (decided.has(storage.device)) continue;
-      decided.add(storage.device);
-      const { heldBytes, reserve, room } = standingOn(storage, uploads, owed);
-      const needed = needs.get(storage.device) ?? 0;
+    const wanted: Array<Held> = [];
+    for (const { bytes, path, ...claim } of claims) {
+      const storage = yield* storageNear(path);
+      wanted.push({ ...claim, device: storage.device, bytes: Math.max(0, bytes) });
+      const needed = sumOn(storage.device, wanted);
+      const { room, ...standing } = yield* standingOn(storage);
       if (needed > room) {
-        return yield* NoDiskRoom.make({
-          what,
-          neededBytes: needed,
-          freeBytes: Math.max(0, room),
-          availableBytes: storage.availableBytes,
-          reserveBytes: reserve,
-          heldBytes,
-        });
+        return yield* NoDiskRoom.make({ what, neededBytes: needed, ...standing });
       }
     }
-    return needs;
+    return wanted;
   });
 
-  /** Admits `claims` and holds them until the scope closes, or fails without holding any. */
+  /** Holds the room `claims` need until the scope closes. */
   const admit = (what: string, claims: ReadonlyArray<Claim>) =>
     Effect.acquireRelease(
       deciding.use(
-        Effect.map(decide(what, claims), (needs) => {
-          const token = Symbol(what);
-          for (const [device, bytes] of needs) {
-            const claimed = held.get(device) ?? new Map<symbol, number>();
-            claimed.set(token, bytes);
-            held.set(device, claimed);
-          }
-          return { token, devices: [...needs.keys()] };
-        }),
+        Effect.tap(decide(what, claims), (wanted) =>
+          Effect.sync(() => wanted.forEach((each) => held.add(each))),
+        ),
       ),
-      ({ token, devices }) =>
-        Effect.sync(() => {
-          for (const device of devices) {
-            const claimed = held.get(device);
-            claimed?.delete(token);
-            if (claimed?.size === 0) held.delete(device);
-          }
-        }),
+      (wanted) => Effect.sync(() => wanted.forEach((each) => held.delete(each))),
     ).pipe(Effect.asVoid);
 
-  /** Checks whether `claims` fit right now without holding a reservation. */
+  /** Refuses as `admit` does, and holds nothing. */
   const check = (what: string, claims: ReadonlyArray<Claim>) =>
-    deciding.use(decide(what, claims).pipe(Effect.asVoid));
+    deciding.use(Effect.asVoid(decide(what, claims)));
 
-  /** Bytes a new claim on the volumes filesystem could still take: free space past the reserve and what is held. */
-  const room = Effect.gen(function* () {
-    const storage = yield* storageNear(volumesDir);
-    const uploads = yield* storageNear(uploadsRoot).pipe(Effect.option);
-    const owed = yield* uploadsOwed;
-    return Math.max(0, standingOn(storage, uploads, owed).room);
-  });
+  /** What more could be admitted now beside the volumes. */
+  const room = storageNear(volumesDir).pipe(
+    Effect.flatMap(standingOn),
+    Effect.map(({ room: bytes }) => Math.max(0, bytes)),
+  );
 
   return { admit, check, room };
 });
 
-export class DiskRoom extends Context.Service<DiskRoom, Effect.Success<ReturnType<typeof make>>>()(
-  "alloco/storage/DiskRoom",
-) {}
+export class DiskRoom extends Context.Service<DiskRoom>()("alloco/storage/DiskRoom", { make }) {}
 
-export const layer = (options: Options = {}) => Layer.effect(DiskRoom, make(options));
+export const layer = (options: Options = {}) => Layer.effect(DiskRoom, DiskRoom.make(options));

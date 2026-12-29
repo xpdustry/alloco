@@ -1,55 +1,66 @@
-import { Ids, OperationSteps } from "@alloco/contract";
+import { Backups, Ids, OperationSteps } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 
-import { CopySource, Measured, StorePhase, Unsaved } from "./BackupMachines.ts";
-import { BackupKind } from "./BackupRecords.ts";
-import { StoredDestination } from "./BackupTargets.ts";
-
 export const STEPS = OperationSteps.BACKUP;
 
-export const CopyInput = Schema.Struct({
+const CopyInput = Schema.Struct({
   volumeId: Ids.VolumeId,
   backupId: Ids.BackupId,
-  kind: BackupKind,
+  kind: Backups.BackupKind,
   workerImage: Schema.String,
-  /**
-   * A restore's safety copy stops readers too, and leaves every mounter stopped for `replace`.
-   * `false` for a recipe run's safety copy, which quiesces only the writers it locked. Absent: a
-   * restore's, for kind `safety`.
-   */
+  /** `false` for the safety copy of a recipe run, which stopped the servers it locked itself. */
   stopsReaders: Schema.optionalKey(Schema.Boolean),
 });
+export type CopyInput = typeof CopyInput.Type;
 
-export const StoreInput = Schema.Struct({
+const StoreInput = Schema.Struct({
   volumeId: Ids.VolumeId,
   backupId: Ids.BackupId,
-  kind: BackupKind,
+  kind: Backups.BackupKind,
   policyId: Schema.NullOr(Ids.BackupPolicyId),
-  destination: StoredDestination,
+  destination: Backups.BackupDestination,
 });
+export type StoreInput = typeof StoreInput.Type;
+
+/**
+ * The volume as `copy` found it. A standalone backup lets go of the volume then, so it may be gone
+ * before its archive is stored.
+ */
+const CopySource = Schema.Struct({
+  id: Ids.VolumeId,
+  name: Schema.String,
+  projectId: Ids.ProjectId,
+  organisationId: Ids.OrgId,
+  managedFiles: Schema.Boolean,
+  /** Whether a server that saves for backups did not confirm that it had. */
+  unsaved: Schema.optionalKey(Schema.Boolean),
+  seq: Schema.Int,
+  capturedAt: Schema.Int,
+  /** What `store` packs first: how large its tar gets, and the most disk it can hold. */
+  snapshot: Schema.optionalKey(
+    Schema.Struct({ tarBytes: Schema.Int, heldBytes: Schema.Int, workerImage: Schema.String }),
+  ),
+});
+export type CopySource = typeof CopySource.Type;
+
+/** Without a `source`, a copy that began: its servers were or will be asked to save. */
+const CopyState = Schema.Struct({
+  phase: Schema.String,
+  source: Schema.optionalKey(CopySource),
+});
+
+const StoreState = Schema.Struct({ phase: Schema.Literals(["packed", "done"]) });
 
 const VolumeInput = Schema.Struct({ volumeId: Ids.VolumeId });
 
-export const ReplaceInput = Schema.Struct({
+const RestoreInput = Schema.Struct({
   volumeId: Ids.VolumeId,
   backupId: Ids.BackupId,
   workerImage: Schema.String,
 });
-
-const StartInput = Schema.Struct({ volumeId: Ids.VolumeId, keepStopped: Schema.Boolean });
-
-export const CopyState = Schema.Union([
-  Schema.TaggedStruct("saving", { unsaved: Unsaved }).pipe(Schema.encodeKeys({ _tag: "phase" })),
-  Schema.TaggedStruct("measured", { measured: Measured }).pipe(
-    Schema.encodeKeys({ _tag: "phase" }),
-  ),
-  Schema.TaggedStruct("copied", { source: CopySource }).pipe(Schema.encodeKeys({ _tag: "phase" })),
-]);
-
-/** The backup row can be deleted while the store step is still pruning older backups. */
-export const StoreState = Schema.Struct({ phase: StorePhase });
+export type RestoreInput = typeof RestoreInput.Type;
 
 /** Every mounter that wants to run, as `stop` found it: `stopped` had no live container. */
 const StopState = Schema.Struct({
@@ -57,26 +68,29 @@ const StopState = Schema.Struct({
     Schema.Struct({ unit: Ids.UnitId, state: Schema.Literals(["running", "paused", "stopped"]) }),
   ),
 });
-
 export type Mounter = (typeof StopState.Type)["mounters"][number];
 
-const ReplaceState = Schema.Union([
-  Schema.TaggedStruct("fetched", {}).pipe(Schema.encodeKeys({ _tag: "phase" })),
-  Schema.TaggedStruct("replaced", {}).pipe(Schema.encodeKeys({ _tag: "phase" })),
-  Schema.TaggedStruct("writing", { attempt: Schema.Int }).pipe(
-    Schema.encodeKeys({ _tag: "phase" }),
-  ),
-]);
+const StartInput = Schema.Struct({ volumeId: Ids.VolumeId, keepStopped: Schema.Boolean });
 
-export type ReplacePhase = (typeof ReplaceState.Type)["_tag"];
-
-const CheckState = Schema.Struct({ phase: Schema.Literal("checked") });
+/**
+ * `writing` is committed before the worker can start: from then on the volume may hold anything.
+ * `attempt` is the one that first wrote.
+ */
+const ReplaceState = Schema.Struct({
+  phase: Schema.Literals(["fetched", "writing", "replaced"]),
+  attempt: Schema.optionalKey(Schema.Int),
+});
+export type ReplaceState = typeof ReplaceState.Type;
 
 export const specs = {
   copy: StepDefinitions.spec(STEPS.copy, CopyInput, CopyState),
   store: StepDefinitions.spec(STEPS.store, StoreInput, StoreState),
   stop: StepDefinitions.spec(STEPS.stop, VolumeInput, StopState),
   start: StepDefinitions.spec(STEPS.start, StartInput, Schema.Never),
-  check: StepDefinitions.spec(STEPS.check, ReplaceInput, CheckState),
-  replace: StepDefinitions.spec(STEPS.replace, ReplaceInput, ReplaceState),
+  check: StepDefinitions.spec(
+    STEPS.check,
+    RestoreInput,
+    Schema.Struct({ phase: Schema.Literal("checked") }),
+  ),
+  replace: StepDefinitions.spec(STEPS.replace, RestoreInput, ReplaceState),
 };

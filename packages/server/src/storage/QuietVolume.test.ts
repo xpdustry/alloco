@@ -7,6 +7,7 @@ import { ContainerId, type LiveMounter } from "@alloco/runtime/engine/EngineType
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
 import { unitContainerName } from "@alloco/runtime/engine/UnitContainer.ts";
 import { assert, describe, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 
 import * as QuietVolume from "./QuietVolume.ts";
@@ -187,6 +188,44 @@ describe("QuietVolume", () => {
       assert.deepStrictEqual(
         QuietVolume.judge(found, policy([UNIT])).blockers.map((mounter) => mounter.name),
         [objectName(INSTALLATION, UNIT)],
+      );
+    }),
+  );
+
+  it.effect("leaves the node's own container out, and nobody else's", () =>
+    Effect.gen(function* () {
+      const found = yield* QuietVolume.liveMounters(
+        engine([container("alloco", [bind("/srv/alloco")]), container("other", [bind("/srv")])]),
+        [TARGET],
+        RECORDED,
+      ).pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ALLOCO_NODE_CONTAINER: "alloco" })),
+        ),
+      );
+      assert.deepStrictEqual(
+        found.map(({ name }) => name),
+        ["other"],
+      );
+    }),
+  );
+
+  it.effect("lets a step's own worker write, not the one of another step", () =>
+    Effect.gen(function* () {
+      const worker = (step: string): LiveMounter => ({
+        ...container(step, [volume(TARGET.engineVolume)]),
+        name: objectName(INSTALLATION, OPERATION, step),
+        labels: { [Label.installation]: INSTALLATION, [Label.kind]: "helper" },
+      });
+      const found = yield* QuietVolume.liveMounters(
+        engine([worker("0"), worker("1")]),
+        [TARGET],
+        RECORDED,
+        { operationId: OPERATION, stepIdx: 0 },
+      );
+      assert.deepStrictEqual(
+        QuietVolume.judge(found, policy([])).blockers.map(({ name }) => name),
+        [objectName(INSTALLATION, OPERATION, "1")],
       );
     }),
   );

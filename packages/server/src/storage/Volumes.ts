@@ -1,4 +1,4 @@
-import { Access, Ids, Ownership, Retention, type Runtime } from "@alloco/contract";
+import { Access, Ids, Retention, type Runtime } from "@alloco/contract";
 import { resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import * as ByHand from "@alloco/runtime/engine/ByHand.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
@@ -13,23 +13,21 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import type { Check } from "#access/AccessPolicy.ts";
 import { Authorizer } from "#access/Authorizer.ts";
-import type { Principal } from "#access/PrincipalLoader.ts";
+import { actorKey, type Principal } from "#access/PrincipalLoader.ts";
 import { backupsHolding, claimDeletion } from "#backups/BackupRecords.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
+import { fileHistory } from "#ops/HistoryEntries.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationBusy } from "#ops/OperationErrors.ts";
-import { fileHistory } from "#ops/OperationHistory.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as EndedAlerts from "#store/EndedAlerts.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { NotFound, Conflict, Invalid } from "#store/StoreErrors.ts";
+import { NotFound, Conflict } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as QuietVolume from "./QuietVolume.ts";
@@ -37,7 +35,6 @@ import { type Unmeasured, VolumeHasBackups, VolumeUnmeasurable } from "./Storage
 import * as VolumeQuota from "./VolumeQuota.ts";
 import {
   activeAllocation,
-  allocationDirectoryOf,
   bumpVolume,
   clearWrite,
   checkBudget,
@@ -50,17 +47,8 @@ import {
   volumeChanged,
 } from "./VolumeRows.ts";
 
-/** Fallback root entry for an unprepared volume whose directory has not been created yet. */
+/** The root of a volume whose directory is not there yet. */
 const EMPTY_ROOT = { type: "directory", size: 0, uid: 0, gid: 0, nlink: 2, inode: "" } as const;
-
-export interface VolumeCreate {
-  readonly name: string;
-  readonly capBytes: number;
-  /** Optional initial owner UID; if omitted, the first mounting unit adopts the volume. */
-  readonly ownerUid?: number | undefined;
-  readonly ownerGid?: number | undefined;
-  readonly shareGroupGid?: number | null | undefined;
-}
 
 export interface Usage {
   readonly volumeId: Ids.VolumeId;
@@ -68,9 +56,9 @@ export interface Usage {
   readonly bytesUsed: number;
   readonly inodesUsed: number;
   readonly capBytes: number;
-  /** `"quota"` from kernel project quotas, `"walk"` from the cached soft-limit walk. */
+  /** Whether the kernel counted, or alloco walked the files, perhaps some time ago. */
   readonly source: "quota" | "walk";
-  /** Present when the walk hit a limit; counts are partial and the volume is treated as full. */
+  /** Why the walk stopped early. The counts are then partial, and the volume counts as full. */
   readonly unmeasured?: Unmeasured;
 }
 
@@ -79,7 +67,11 @@ const usageOverCap = (usage: Usage) =>
   usage.bytesUsed > usage.capBytes ||
   usage.inodesUsed > inodeCapOf(usage.capBytes);
 
-const CapRow = Schema.Struct({ id: Ids.VolumeId, cap_bytes: Schema.Int });
+const VolumeIdRow = Schema.Struct({ id: Ids.VolumeId });
+const CapRow = Schema.Struct({ id: Ids.VolumeId, capBytes: Schema.Int });
+const NameRow = Schema.Struct({ name: Schema.String });
+const OrgRow = Schema.Struct({ organisationId: Ids.OrgId });
+const ProjectRow = Schema.Struct({ projectId: Ids.ProjectId });
 
 /**
  * Which of the `measured` volumes are over the caps saved now. The saved mounts have no say: a
@@ -88,16 +80,16 @@ const CapRow = Schema.Struct({ id: Ids.VolumeId, cap_bytes: Schema.Int });
 export const stillOverCap = (measured: ReadonlyArray<Usage>) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT id, cap_bytes FROM volume
+      SELECT id, cap_bytes AS "capBytes" FROM volume
       WHERE deleted_at IS NULL AND ${sql.in(
         "id",
-        Arr.map(measured, (usage) => usage.volumeId),
+        measured.map((usage) => usage.volumeId),
       )}
     `.pipe(
       Rows.all(CapRow),
       Effect.map((volumes) => {
-        const caps = new Map(Arr.map(volumes, (volume) => [volume.id, volume.cap_bytes]));
-        return Arr.filter(measured, (usage) => {
+        const caps = new Map(volumes.map((volume) => [volume.id, volume.capBytes]));
+        return measured.filter((usage) => {
           const capBytes = caps.get(usage.volumeId);
           return capBytes !== undefined && usageOverCap({ ...usage, capBytes });
         });
@@ -105,21 +97,7 @@ export const stillOverCap = (measured: ReadonlyArray<Usage>) =>
     ),
   );
 
-const VolumeIdRow = Schema.Struct({ id: Ids.VolumeId });
-
-const unitNames = (units: ReadonlyArray<Ids.UnitId>) =>
-  units.length === 0
-    ? Effect.succeed(new Map<Ids.UnitId, string>())
-    : ReadSql.use((sql) =>
-        sql`SELECT id, name FROM unit WHERE ${sql.in("id", units)}`.pipe(
-          Rows.all(Schema.Struct({ id: Ids.UnitId, name: Schema.String })),
-          Effect.map((rows) => new Map(Arr.map(rows, (row) => [row.id, row.name] as const))),
-        ),
-      );
-
-const encodeAcceptance = Schema.encodeEffect(
-  Schema.fromJsonString(Schema.Struct({ volume: Ids.VolumeId })),
-);
+const inUse = (detail: string) => Conflict.make({ code: "volume_in_use", detail });
 
 const requireIdle = Effect.fnUntraced(function* (id: Ids.VolumeId) {
   const sql = yield* ReadSql;
@@ -136,39 +114,25 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
   now: number,
 ) {
   if (current.mounters.length > 0) {
-    const mounters = Arr.dedupeWith(current.mounters, (a, b) => a.unitId === b.unitId);
-    return yield* Conflict.make({
-      code: "volume_in_use",
-      detail: `The volume is still mounted by ${Arr.join(
-        Arr.map(mounters, (mounter) => mounter.unitName),
-        ", ",
-      )}. Unmount it first.`,
-    });
+    const units = current.mounters.map((mounter) => mounter.unitName);
+    return yield* inUse(`The volume is still mounted by ${units.join(", ")}. Unmount it first.`);
   }
   yield* requireIdle(current.id);
   const backups = yield* backupsHolding(current.id);
   if (backups.some((backup) => backup.kind === "uploaded" && backup.state === "running")) {
-    return yield* Conflict.make({
-      code: "volume_in_use",
-      detail: "An archive is being uploaded into this volume. Wait for it, or cancel it, first.",
-    });
+    return yield* inUse(
+      "An archive is being uploaded into this volume. Wait for it, or cancel it, first.",
+    );
   }
-  const kept = Arr.filter(
-    backups,
-    (backup) => !Retention.isTransfer(backup.kind) && backup.state !== "failed",
-  );
+  // Exports and uploads always go with their volume.
+  const isTransfer = ({ kind }: (typeof backups)[number]) => Retention.isTransfer(kind);
+  const kept = backups.filter((backup) => !isTransfer(backup) && backup.state !== "failed");
   if (kept.length > 0 && !deleteBackups) {
     return yield* VolumeHasBackups.make({ backups: kept.length });
   }
-  // Exports and uploads always go with their volume.
-  const doomed = deleteBackups
-    ? backups
-    : Arr.filter(backups, (backup) => Retention.isTransfer(backup.kind));
+  const doomed = deleteBackups ? backups : backups.filter(isTransfer);
   if (doomed.some((backup) => backup.state === "running")) {
-    return yield* Conflict.make({
-      code: "volume_in_use",
-      detail: "A backup is running. Wait for it to finish before deleting the volume.",
-    });
+    return yield* inUse("A backup is running. Wait for it to finish before deleting the volume.");
   }
   if (doomed.some((backup) => backup.pinned > 0)) {
     return yield* Conflict.make({
@@ -176,9 +140,8 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
       detail: "A restore is using a backup. Wait for it to finish before deleting the volume.",
     });
   }
-  yield* WriteSql.use(
-    (write) => write`UPDATE volume SET restore_safety_id = NULL WHERE id = ${current.id}`,
-  );
+  const sql = yield* WriteSql;
+  yield* sql`UPDATE volume SET restore_safety_id = NULL WHERE id = ${current.id}`;
   const claims = yield* Effect.forEach(doomed, (backup) => claimDeletion(backup, now), {
     concurrency: 1,
   });
@@ -188,40 +151,42 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
   };
 });
 
-const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
-const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
+interface NewVolume {
+  readonly volumeId: Ids.VolumeId;
+  readonly name: string;
+  readonly capBytes: number;
+  readonly ownerUid?: number | undefined;
+  readonly ownerGid?: number | undefined;
+  readonly shareGroupGid?: number | null | undefined;
+}
 
-const checkSizes = (input: { readonly capBytes: number }) =>
-  Number.isSafeInteger(input.capBytes) && input.capBytes > 0
-    ? Effect.void
-    : Effect.fail(
-        Invalid.make({
-          code: "invalid_volume",
-          detail: "The volume cap must be a positive whole number of bytes.",
-        }),
-      );
-
-const checkOwner = (input: VolumeCreate) => {
-  const unowned = input.ownerUid === undefined && input.ownerGid === undefined;
-  const owned =
-    input.ownerUid !== undefined &&
-    input.ownerGid !== undefined &&
-    Ownership.isContainerUid(input.ownerUid) &&
-    Ownership.isContainerGid(input.ownerGid);
-  const shared =
-    input.shareGroupGid === undefined ||
-    input.shareGroupGid === null ||
-    Ownership.isContainerGid(input.shareGroupGid);
-  return (unowned || owned) && shared
-    ? Effect.void
-    : Effect.fail(
-        Invalid.make({
-          code: "invalid_volume",
-          detail:
-            "Set both the owner UID and GID, or leave both blank. Owner and share group IDs must be valid unsigned container IDs.",
-        }),
-      );
-};
+/** Records a volume and where its files will be. An operation prepares the directory later. */
+export const insertVolume = Effect.fn("Volumes.insertVolume")(function* (
+  project: { readonly id: Ids.ProjectId; readonly organisationId: Ids.OrgId },
+  volume: NewVolume,
+  volumesDir: string,
+  now: number,
+) {
+  const sql = yield* WriteSql;
+  yield* refuseTakenName(project.id, volume.name);
+  yield* checkBudget(project.organisationId, volume.capBytes, null);
+  yield* sql`
+    INSERT INTO volume
+      (id, project_id, name, cap_bytes, owner_uid, owner_gid, share_group_gid, created_at, updated_at)
+    VALUES (${volume.volumeId}, ${project.id}, ${volume.name}, ${volume.capBytes},
+      ${volume.ownerUid ?? null}, ${volume.ownerGid ?? null}, ${volume.shareGroupGid ?? null},
+      ${now}, ${now})
+  `;
+  const allocation = yield* Ids.make("val");
+  const quotaProject = yield* VolumeQuota.nextQuotaProject;
+  // The nonce keeps it apart from a directory made for the same IDs before the node was rolled back.
+  const nonce = yield* Ids.nonce;
+  yield* sql`
+    INSERT INTO volume_allocation (id, volume_id, directory, quota_project_id, created_at)
+    VALUES (${allocation}, ${volume.volumeId}, ${`${volumesDir}/${volume.volumeId}.${allocation}.${nonce}`},
+      ${quotaProject}, ${now})
+  `;
+});
 
 export interface Options {
   readonly volumesDir?: string;
@@ -235,15 +200,15 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
   const host = yield* Host;
   const quotaGuard = yield* QuotaGuard;
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
+  const quotas = yield* VolumeQuota.make;
 
   const list = (principal: Principal, project: Ids.ProjectId) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
+        const sql = yield* ReadSql;
         const scope = Access.projectScope(project);
         yield* viewer.reached(scope);
-        const found = yield* ReadSql.use((sql) =>
-          selectVolumes(sql.and([sql`v.project_id = ${project}`])),
-        );
+        const found = yield* selectVolumes(sql`v.project_id = ${project}`);
         const whole = yield* viewer.decide({ action: "config.read", targets: { scope } });
         if (whole.status === "allow") return found;
         return yield* Effect.filter(found, (volume) =>
@@ -255,7 +220,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
       }),
     );
 
-  const get = Effect.fnUntraced(function* (
+  const get = Effect.fn("Volumes.get")(function* (
     principal: Principal,
     volume: Ids.VolumeId,
     preview: boolean = false,
@@ -275,100 +240,84 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     return { ...seen, value: { ...seen.value, incomplete: { ...incomplete, files } } };
   });
 
-  const create = (principal: Principal, project: Ids.ProjectId, input: VolumeCreate) =>
+  const create = (
+    principal: Principal,
+    project: Ids.ProjectId,
+    input: Omit<NewVolume, "volumeId">,
+  ) =>
     authorizer.run(
       principal,
       "volume.create",
       { project },
-      Effect.fn("Volumes.create")(function* (proof) {
-        const sql = yield* WriteSql;
-        const target = proof.targets.project;
-        yield* checkSizes(input);
-        yield* checkOwner(input);
-        const owning = yield* sql`
-          SELECT organisation_id FROM project WHERE id = ${target} AND deleted_at IS NULL
-        `.pipe(Rows.oneOr(OrgRow, () => NotFound.make({ resource: target })));
-        yield* refuseTakenName(target, input.name);
-        yield* checkBudget(owning.organisation_id, input.capBytes, null);
+      Effect.fn("Volumes.create")(function* () {
+        const sql = yield* ReadSql;
+        const { organisationId } = yield* sql`
+          SELECT organisation_id AS "organisationId" FROM project
+          WHERE id = ${project} AND deleted_at IS NULL
+        `.pipe(Rows.oneOr(OrgRow, () => NotFound.make({ resource: project })));
         const id = yield* Ids.make("vol");
-        const allocation = yield* Ids.make("val");
-        const quotaProject = yield* VolumeQuota.nextQuotaProject;
         const now = yield* Clock.currentTimeMillis;
-        yield* sql`
-          INSERT INTO volume
-            (id, project_id, name, cap_bytes, owner_uid, owner_gid, share_group_gid, created_at,
-              updated_at)
-          VALUES (${id}, ${target}, ${input.name}, ${input.capBytes}, ${input.ownerUid ?? null},
-            ${input.ownerGid ?? null}, ${input.shareGroupGid ?? null}, ${now}, ${now})
-        `;
-        const directory = yield* allocationDirectoryOf(volumesDir, id, allocation);
-        yield* sql`
-          INSERT INTO volume_allocation (id, volume_id, directory, quota_project_id, created_at)
-          VALUES (${allocation}, ${id}, ${directory}, ${quotaProject}, ${now})
-        `;
+        yield* insertVolume(
+          { id: project, organisationId },
+          { ...input, volumeId: id },
+          volumesDir,
+          now,
+        );
         const created = yield* fetchVolume(id);
-        return {
-          result: created,
-          events: [volumeChanged(target, id, created.revision, now)],
-        };
+        return { result: created, events: [volumeChanged(project, id, created.revision, now)] };
       }),
     );
 
   const allocated = Effect.fn("Volumes.allocated")(function* (id: Ids.VolumeId) {
     const volume = yield* readDb.read(fetchVolume(id));
-    const allocation = volume.allocation;
+    const { allocation } = volume;
     if (allocation === null) return yield* NotFound.make({ resource: id });
     return { volume, allocation };
   });
 
-  /**
-   * The volume's usage, and whether alloco itself holds its cap. It does not for a volume the kernel
-   * caps, nor for a hard one while the quota verdict is pending: the kernel may hold that cap.
-   */
+  /** The usage of a volume, and whether alloco has to hold its cap: the kernel does not and may not. */
   const measured = Effect.fn("Volumes.measured")(function* (id: Ids.VolumeId) {
     const verdict = yield* quotaGuard.verdict;
     const { volume, allocation } = yield* allocated(id);
+    const { preparation, quotaProjectId } = allocation;
     const base = { volumeId: id, name: volume.name, capBytes: volume.capBytes };
-    // Before preparation creates the directory, nothing exists on disk yet; once prepared, a
-    // missing directory must surface as a HostFsError rather than reading as zero.
-    if (allocation.preparation.directory !== true) {
+    // A directory that preparation made and is gone is a fault, not an empty volume.
+    if (preparation.directory !== true) {
       const usage: Usage = { ...base, bytesUsed: 0, inodesUsed: 0, source: "walk" };
       return { usage, enforced: true };
     }
-    const hard = allocation.preparation.quota === "hard" && allocation.quotaProjectId !== null;
+    const hard = preparation.quota === "hard" && quotaProjectId !== null;
     if (hard && Option.getOrElse(verdict, () => false)) {
-      const quota = yield* host
-        .getVolumeQuotaUsage(allocation.directory, allocation.quotaProjectId)
+      const counted = yield* host
+        .getVolumeQuotaUsage(allocation.directory, quotaProjectId)
         .pipe(Effect.asSome, Effect.catchTags({ QuotaUnavailable: () => Effect.succeedNone }));
-      if (Option.isSome(quota)) {
-        const { bytesUsed, inodesUsed } = quota.value;
+      if (Option.isSome(counted)) {
+        const { bytesUsed, inodesUsed } = counted.value;
         const usage: Usage = { ...base, bytesUsed, inodesUsed, source: "quota" };
         return { usage, enforced: false };
       }
     }
-    const walked = yield* host.walkDiskUsage(allocation.directory);
+    const { bytesUsed, inodesUsed, unmeasured } = yield* host.walkDiskUsage(allocation.directory);
     const usage: Usage = {
       ...base,
-      bytesUsed: walked.bytesUsed,
-      inodesUsed: walked.inodesUsed,
+      bytesUsed,
+      inodesUsed,
       source: "walk",
-      ...(walked.unmeasured === undefined ? {} : { unmeasured: walked.unmeasured }),
+      ...(unmeasured === undefined ? {} : { unmeasured }),
     };
     return { usage, enforced: !hard || Option.isSome(verdict) };
   });
 
   const sizes = new Map<Ids.VolumeId, number>();
 
-  const measureUsage = (id: Ids.VolumeId) =>
-    measured(id).pipe(
-      Effect.map(({ usage }) => usage),
-      Effect.tap((usage) =>
-        Effect.sync(() =>
-          usage.unmeasured === undefined ? sizes.set(id, usage.bytesUsed) : sizes.delete(id),
-        ),
-      ),
-    );
+  const measureUsage = Effect.fn("Volumes.measureUsage")(function* (id: Ids.VolumeId) {
+    const { usage } = yield* measured(id);
+    if (usage.unmeasured === undefined) sizes.set(id, usage.bytesUsed);
+    else sizes.delete(id);
+    return usage;
+  });
 
+  /** The most bytes an archive of the volume can take, with sparse files at their full size. */
   const measureArchive = Effect.fn("Volumes.measureArchive")(function* (id: Ids.VolumeId) {
     const { allocation } = yield* allocated(id);
     const tally = archiveTally();
@@ -376,96 +325,101 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
       tally.visit(Buffer.alloc(0), EMPTY_ROOT);
       return tally.bytes();
     }
-    const walked = yield* host.walkTree(allocation.directory, tally.visit);
-    if (walked.unmeasured !== undefined) {
-      return yield* VolumeUnmeasurable.make({ volumeId: id, unmeasured: walked.unmeasured });
+    const { unmeasured } = yield* host.walkTree(allocation.directory, tally.visit);
+    if (unmeasured !== undefined) {
+      return yield* VolumeUnmeasurable.make({ volumeId: id, unmeasured });
     }
     return tally.bytes();
   });
 
-  const isOverCap = (id: Ids.VolumeId) => Effect.map(measureUsage(id), usageOverCap);
-
+  /** The volumes `unit` can write to that are over a cap alloco itself has to hold. */
   const overCapVolumes = Effect.fn("Volumes.overCapVolumes")(function* (unit: Ids.UnitId) {
     const writable = yield* readDb.read(
       ReadSql.use((sql) =>
         sql`
-            SELECT m.volume_id AS id FROM mount m JOIN volume v ON v.id = m.volume_id
-            WHERE m.unit_id = ${unit} AND m.read_only = 0 AND v.deleted_at IS NULL
-            ORDER BY v.name
-          `.pipe(Rows.all(VolumeIdRow)),
+          SELECT v.id FROM mount m JOIN volume v ON v.id = m.volume_id
+          WHERE m.unit_id = ${unit} AND m.read_only = 0 AND v.deleted_at IS NULL ORDER BY v.name
+        `.pipe(Rows.all(VolumeIdRow)),
       ),
     );
-    const usages = yield* Effect.forEach(writable, ({ id }) => measured(id), {
-      concurrency: 1,
-    });
-    return Arr.filterMap(usages, ({ usage, enforced }) =>
-      enforced && usageOverCap(usage) ? Result.succeed(usage) : Result.failVoid,
-    );
+    const usages = yield* Effect.forEach(writable, ({ id }) => measured(id), { concurrency: 1 });
+    return usages
+      .filter(({ usage, enforced }) => enforced && usageOverCap(usage))
+      .map(({ usage }) => usage);
   });
 
-  const { reconcileQuota, reconcilePendingQuotas, reapplyQuota } = yield* VolumeQuota.make;
-
+  /** Commits the cap, then gives it to the kernel. Setting the same cap again repeats only that. */
   const updateCap = Effect.fn("Volumes.updateCap")(function* (
     principal: Principal,
     volume: Ids.VolumeId,
-    input: { readonly capBytes: number; readonly revision: number },
+    { capBytes, revision }: { readonly capBytes: number; readonly revision: number },
   ) {
-    yield* checkSizes(input);
-    // Authorize before touching host disk so unauthorized callers cannot trigger a walk. Resizing
-    // is decided by itself: whoever may resize a volume need not read its servers' settings.
+    // Decided before the walk, so nobody without the right makes the disk work.
     yield* authorizer.admits(principal, [{ action: "volume.update", targets: { volume } }]);
     const usage = yield* measureUsage(volume);
-    const ran = yield* authorizer.run(
+    const inodesCap = inodeCapOf(capBytes);
+    const refuse = (detail: string) => Conflict.make({ code: "cap_below_usage", detail });
+    const updated = yield* authorizer.run(
       principal,
       "volume.update",
       { volume },
-      Effect.fn("Volumes.updateCapBody")(function* (proof) {
+      Effect.fn("Volumes.updateCapBody")(function* () {
         const sql = yield* ReadSql;
-        const found = yield* fetchVolume(proof.targets.volume);
-        if (found.capBytes === input.capBytes) return { result: found };
-        const current = yield* fetchCurrent(proof.targets.volume, input.revision);
-        if (input.capBytes < usage.bytesUsed) {
-          return yield* Conflict.make({
-            code: "cap_below_usage",
-            detail: `The volume uses ${usage.bytesUsed} bytes. Choose a cap of at least that size.`,
-          });
+        const found = yield* fetchVolume(volume);
+        if (found.capBytes === capBytes) return { result: found };
+        const current = yield* fetchCurrent(volume, revision);
+        if (capBytes < usage.bytesUsed) {
+          return yield* refuse(
+            `The volume uses ${usage.bytesUsed} bytes. Choose a cap of at least that size.`,
+          );
         }
-        const inodesCap = inodeCapOf(input.capBytes);
         if (inodesCap < usage.inodesUsed) {
-          return yield* Conflict.make({
-            code: "cap_below_usage",
-            detail: `The volume has ${usage.inodesUsed} entries. A ${input.capBytes} byte cap allows ${inodesCap}. Increase the cap or remove files.`,
-          });
+          return yield* refuse(
+            `The volume has ${usage.inodesUsed} entries. A ${capBytes} byte cap allows ${inodesCap}. Increase the cap or remove files.`,
+          );
         }
-        yield* checkBudget(current.organisationId, input.capBytes, current.id);
-        return yield* bumpVolume(current, sql`cap_bytes = ${input.capBytes}`);
+        yield* checkBudget(current.organisationId, capBytes, volume);
+        return yield* bumpVolume(current, sql`cap_bytes = ${capBytes}`);
       }),
     );
-    yield* reconcileQuota(volume);
-    return ran;
+    yield* quotas.reconcileQuota(volume);
+    return updated;
   });
+
+  /** Any server of the project may render its secrets into the volume, and so into its backups. */
+  const revealIn = (volume: Ids.VolumeId) =>
+    readDb
+      .read(
+        ReadSql.use((sql) =>
+          sql`SELECT project_id AS "projectId" FROM volume WHERE id = ${volume}`.pipe(
+            Rows.all(ProjectRow),
+          ),
+        ),
+      )
+      .pipe(
+        Effect.map(
+          Arr.map(({ projectId }) => ({
+            action: "secret.reveal" as const,
+            targets: { scope: Access.projectScope(projectId) },
+          })),
+        ),
+      );
 
   const setBackupPolicy = Effect.fn("Volumes.setBackupPolicy")(function* (
     principal: Principal,
     volume: Ids.VolumeId,
-    input: {
-      readonly backupPolicyId: Ids.BackupPolicyId | null;
-      readonly backupsSkipped?: Runtime.BackupsSkipped | null | undefined;
-      readonly includeManagedFiles?: boolean | undefined;
-      readonly revision: number;
-    },
+    input: Runtime.VolumeBackupPolicyUpdate,
   ) {
-    const includes = input.includeManagedFiles;
-    const reveal = includes === true ? yield* revealIn(volume) : [];
+    const policy = input.backupPolicyId;
+    const additionalChecks = input.includeManagedFiles === true ? yield* revealIn(volume) : [];
     return yield* authorizer.run(
       principal,
       "volume.setBackupPolicy",
       { volume },
-      Effect.fn("Volumes.setBackupPolicyBody")(function* (proof) {
+      Effect.fn("Volumes.setBackupPolicyBody")(function* () {
         const sql = yield* ReadSql;
-        const policy = input.backupPolicyId;
-        const found = yield* fetchVolume(proof.targets.volume);
-        const include = includes ?? found.includeManagedFiles;
+        const found = yield* fetchVolume(volume);
+        const { includeManagedFiles: include = found.includeManagedFiles } = input;
         const { backupsSkipped = found.backupsSkipped } = input;
         const skipped = policy === null ? backupsSkipped : null;
         if (
@@ -475,163 +429,159 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
         ) {
           return { result: found };
         }
-        const current = yield* fetchCurrent(proof.targets.volume, input.revision);
+        const current = yield* fetchCurrent(volume, input.revision);
         if (policy !== null) {
-          // Treat another organization's policy as not found to avoid leaking its existence.
-          const owning = yield* sql`
-            SELECT organisation_id FROM backup_policy WHERE id = ${policy} AND deleted_at IS NULL
-          `.pipe(Rows.oneOption(OrgRow));
-          if (Option.isNone(owning) || owning.value.organisation_id !== current.organisationId) {
-            return yield* NotFound.make({ resource: policy });
-          }
+          // Another organisation's policy is not found, so nobody learns that it exists.
+          yield* sql`
+            SELECT count(*) AS count FROM backup_policy WHERE id = ${policy}
+              AND organisation_id = ${current.organisationId} AND deleted_at IS NULL
+          `.pipe(
+            Rows.count,
+            Effect.filterOrFail(
+              (count) => count > 0,
+              () => NotFound.make({ resource: policy }),
+            ),
+          );
         }
         return yield* bumpVolume(
           current,
           sql`backup_policy_id = ${policy}, backups_not_needed = ${skipped === null ? 0 : 1},
-              backups_elsewhere = ${skipped === "elsewhere" ? 1 : 0},
-              backup_managed_files = ${include ? 1 : 0}`,
+            backups_elsewhere = ${skipped === "elsewhere" ? 1 : 0},
+            backup_managed_files = ${include ? 1 : 0}`,
         );
       }),
-      { additionalChecks: reveal },
+      { additionalChecks },
     );
   });
 
-  /**
-   * Extra checks required to enable `includeManagedFiles`: caller must be able to reveal secrets
-   * for the volume's project, since any unit in the project may render secrets into it.
-   */
-  const revealIn = (volume: Ids.VolumeId) =>
-    readDb
-      .read(
-        ReadSql.use((sql) =>
-          sql`SELECT project_id FROM volume WHERE id = ${volume}`.pipe(Rows.all(ProjectRow)),
-        ),
-      )
-      .pipe(
-        Effect.map(
-          Arr.map((row): Check => ({
-            action: "secret.reveal",
-            targets: { scope: Access.projectScope(row.project_id) },
-          })),
-        ),
-      );
+  const acceptFiles = (
+    principal: Principal,
+    volume: Ids.VolumeId,
+    revision: number,
+    wake: (id: Ids.UnitId) => Effect.Effect<void>,
+  ) =>
+    authorizer.run(
+      principal,
+      "volume.restore",
+      { volume },
+      Effect.fn("Volumes.acceptFiles")(function* (proof) {
+        const current = yield* fetchCurrent(volume, revision);
+        yield* requireIdle(volume);
+        if (current.incomplete === undefined) return { result: current };
+        const { result, events } = yield* clearWrite(current);
+        const history = yield* fileHistory({
+          scope: Access.projectScope(current.projectId),
+          actor: actorKey(proof.actor),
+          verb: "volume.acceptFiles",
+          detail: { volume },
+          at: yield* Clock.currentTimeMillis,
+        });
+        return {
+          result,
+          events: [...events, history],
+          hotUpdates: current.mounters.filter((m) => m.wantsRun).map((m) => wake(m.unitId)),
+        };
+      }),
+    );
 
-  const targetOf = Effect.fn("Volumes.targetOf")(function* (volume: Ids.VolumeId) {
-    const allocation = yield* readDb.read(activeAllocation(volume));
-    if (allocation === null) return null;
-    return {
-      allocation,
-      target: {
-        volumeId: volume,
-        engineVolume:
-          allocation.preparation.engineVolume ?? objectName(engine.installation, volume),
-        directory: allocation.directory,
-      },
-    };
-  });
+  const engineVolumeOf = (
+    volume: Ids.VolumeId,
+    { preparation }: NonNullable<VolumeRecord["allocation"]>,
+  ) => preparation.engineVolume ?? objectName(engine.installation, volume);
 
   const refuseLiveMounters = Effect.fn("Volumes.refuseLiveMounters")(function* (
-    volume: Ids.VolumeId,
+    volumeId: Ids.VolumeId,
   ) {
-    const backing = yield* targetOf(volume);
-    if (backing === null) return;
-    // `ALLOCO_NODE_CONTAINER` comes from node configuration; a malformed value is a defect.
+    const allocation = yield* readDb.read(activeAllocation(volumeId));
+    if (allocation === null) return;
+    const engineVolume = engineVolumeOf(volumeId, allocation);
+    const target = { volumeId, engineVolume, directory: allocation.directory };
     const recorded = yield* readDb.read(AppliedContainers.all);
-    const mounters = yield* QuietVolume.liveMounters(engine, [backing.target], recorded).pipe(
+    const mounters = yield* QuietVolume.liveMounters(engine, [target], recorded).pipe(
       Effect.catchTags({ ConfigError: Effect.die }),
     );
     if (mounters.length === 0) return;
-    const units = Arr.dedupe(
-      Arr.filterMap(mounters, (m) => Result.fromNullishOr(m.unit, () => undefined)),
-    );
-    const names = yield* readDb.read(unitNames(units));
-    const servers = Arr.map(units, (unit) => names.get(unit) ?? unit);
-    const others = Arr.filter(mounters, (mounter) => mounter.unit === null);
-    return yield* Conflict.make({
-      code: "volume_in_use",
-      detail:
-        servers.length > 0
-          ? `${Arr.join(servers, ", ")} still ${servers.length === 1 ? "uses" : "use"} this volume. Restart ${servers.length === 1 ? "it" : "them"}, then delete the volume.`
-          : `Container ${Arr.join(
-              Arr.map(others, (mounter) => mounter.name),
-              ", ",
-            )} has this volume mounted. Remove it, then delete the volume: ${ByHand.removal(Arr.map(others, (mounter) => mounter.containerId))}`,
-    });
-  });
-
-  // Remove engine volume and host directory before releasing the allocation so failures retry cleanly.
-  const finishDelete = Effect.fn("Volumes.finishDelete")(function* (volume: Ids.VolumeId) {
-    const backing = yield* targetOf(volume);
-    if (backing === null) return;
-    const { allocation } = backing;
-    const name = backing.target.engineVolume;
-    yield* engine.removeVolume(name).pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
-    yield* host.removeTree(allocation.directory);
-    yield* host.invalidateDiskUsageCache(allocation.directory);
-    const now = yield* Clock.currentTimeMillis;
-    yield* commits.commit(
-      WriteSql.use((sql) =>
-        Effect.as(
-          sql`
-            UPDATE volume_allocation SET released_at = ${now}
-            WHERE id = ${allocation.id} AND released_at IS NULL
-          `,
-          { result: undefined },
+    const units = Arr.flatMap(mounters, ({ unit }) => (unit === null ? [] : [unit]));
+    if (units.length > 0) {
+      const servers = yield* readDb.read(
+        ReadSql.use((sql) =>
+          sql`SELECT name FROM unit WHERE ${sql.in("id", units)}`.pipe(Rows.all(NameRow)),
         ),
-      ),
+      );
+      const names = servers.map(({ name }) => name).join(", ");
+      return yield* inUse(
+        servers.length === 1
+          ? `${names} still uses this volume. Restart it, then delete the volume.`
+          : `${names} still use this volume. Restart them, then delete the volume.`,
+      );
+    }
+    const names = mounters.map((mounter) => mounter.name).join(", ");
+    const removal = ByHand.removal(mounters.map((mounter) => mounter.containerId));
+    return yield* inUse(
+      `Container ${names} has this volume mounted. Remove it, then delete the volume: ${removal}`,
     );
   });
 
+  /** Removes what a deleted volume left. The allocation goes last, so a failure is tried again. */
+  const finishDelete = Effect.fn("Volumes.finishDelete")(
+    function* (volume: Ids.VolumeId) {
+      const allocation = yield* readDb.read(activeAllocation(volume));
+      if (allocation === null) return true;
+      yield* engine
+        .removeVolume(engineVolumeOf(volume, allocation))
+        .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
+      yield* host.removeTree(allocation.directory);
+      yield* host.invalidateDiskUsageCache(allocation.directory);
+      const now = yield* Clock.currentTimeMillis;
+      yield* commits.commit(
+        WriteSql.use((sql) =>
+          Effect.as(
+            sql`UPDATE volume_allocation SET released_at = ${now} WHERE id = ${allocation.id}`,
+            { result: undefined },
+          ),
+        ),
+      );
+      return true;
+    },
+    Effect.catch((error) =>
+      Effect.as(
+        Effect.logWarning("a deleted volume's data stays until the next sweep", error),
+        false,
+      ),
+    ),
+  );
+
+  /** Deletes a volume nothing uses, and answers the backups its caller has to purge. */
   const remove = Effect.fn("Volumes.delete")(function* (
     principal: Principal,
     volume: Ids.VolumeId,
     input: { readonly deleteBackups: boolean },
   ) {
-    // Authorize first so rejected callers do not learn which containers mount the volume.
+    // Decided first, so nobody without the right learns which containers mount the volume.
     yield* authorizer.admits(principal, [{ action: "volume.delete", targets: { volume } }]);
     yield* refuseLiveMounters(volume);
     const claimed = yield* authorizer.run(
       principal,
       "volume.delete",
       { volume },
-      Effect.fn("Volumes.deleteBody")(function* (proof) {
+      Effect.fn("Volumes.deleteBody")(function* () {
         const sql = yield* WriteSql;
-        const current = yield* fetchVolume(proof.targets.volume);
+        const current = yield* fetchVolume(volume);
         const now = yield* Clock.currentTimeMillis;
         const claims = yield* claimForDelete(current, input.deleteBackups, now);
         const [, alerts] = yield* EndedAlerts.during(sql`
-            UPDATE volume SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${current.id}
-          `);
-        return {
-          result: claims.ids,
-          events: [
-            ...claims.events,
-            ...alerts,
-            resourceDeleted({
-              scope: Access.projectScope(current.projectId),
-              resourceId: current.id,
-              now,
-            }),
-          ],
-        };
+          UPDATE volume SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${volume}
+        `);
+        const scope = Access.projectScope(current.projectId);
+        const deleted = resourceDeleted({ scope, resourceId: volume, now });
+        return { result: claims.ids, events: [...claims.events, ...alerts, deleted] };
       }),
     );
-    // Best-effort cleanup; any leftover engine/host state is retried by `finishDeletes`.
-    yield* finishOrLeave(volume);
+    yield* finishDelete(volume);
     return claimed;
   });
 
-  const finishOrLeave = (volume: Ids.VolumeId) =>
-    finishDelete(volume).pipe(
-      Effect.as(true),
-      Effect.catch((error) =>
-        Effect.as(
-          Effect.logWarning("a deleted volume's data stays until the next sweep", error),
-          false,
-        ),
-      ),
-    );
-
+  /** Tries again to remove what deleted volumes left. One that fails does not keep the others. */
   const finishDeletes = Effect.gen(function* () {
     const pending = yield* readDb.read(
       ReadSql.use((sql) =>
@@ -641,65 +591,28 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
         `.pipe(Rows.all(VolumeIdRow)),
       ),
     );
-    // Process independently so one busy volume does not block cleaning up the rest.
-    const finished = yield* Effect.filter(pending, ({ id }) => finishOrLeave(id), {
-      concurrency: 1,
-    });
-    return Arr.map(finished, ({ id }) => id);
+    const ids = pending.map(({ id }) => id);
+    return yield* Effect.filter(ids, finishDelete, { concurrency: 1 });
   });
 
   return {
+    ...quotas,
     list,
     get,
     create,
     updateCap,
-    acceptFiles: (
-      principal: Principal,
-      volume: Ids.VolumeId,
-      revision: number,
-      wake: (id: Ids.UnitId) => Effect.Effect<void>,
-    ) =>
-      authorizer.run(
-        principal,
-        "volume.restore",
-        { volume },
-        Effect.fnUntraced(function* (proof) {
-          const current = yield* fetchCurrent(proof.targets.volume, revision);
-          yield* requireIdle(current.id);
-          if (current.incomplete === undefined) return { result: current };
-          const { result, events } = yield* clearWrite(current);
-          const now = yield* Clock.currentTimeMillis;
-          const detail = yield* encodeAcceptance({ volume }).pipe(Effect.orDie);
-          const history = yield* fileHistory(
-            proof.actor,
-            { id: null, scope: Access.projectScope(current.projectId) },
-            "volume.acceptFiles",
-            detail,
-            now,
-          );
-          return {
-            result,
-            events: [...events, history],
-            hotUpdates: current.mounters.filter((m) => m.wantsRun).map((m) => wake(m.unitId)),
-          };
-        }),
-      ),
+    acceptFiles,
     setBackupPolicy,
-    reconcileQuota,
-    reconcilePendingQuotas,
-    reapplyQuota,
     delete: remove,
     finishDeletes,
-    lastSizes: Effect.sync((): ReadonlyMap<Ids.VolumeId, number> => new Map(sizes)),
+    /** The size of each volume when `measureUsage` last counted all of it. */
+    lastSizes: Effect.sync(() => new Map(sizes)),
     measureUsage,
     measureArchive,
-    isOverCap,
     overCapVolumes,
   };
 });
 
-export class Volumes extends Context.Service<Volumes, Effect.Success<ReturnType<typeof make>>>()(
-  "alloco/storage/Volumes",
-) {}
+export class Volumes extends Context.Service<Volumes>()("alloco/storage/Volumes", { make }) {}
 
-export const layer = (options?: Options) => Layer.effect(Volumes, make(options));
+export const layer = (options?: Options) => Layer.effect(Volumes, Volumes.make(options));
