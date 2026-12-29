@@ -371,7 +371,11 @@ export const makeDomainChecks = Effect.gen(function* () {
     );
     const checked = yield* Effect.forEach(
       ids,
-      ({ id }) => check(id).pipe(Effect.catchTags({ NotFound: () => Effect.succeed(null) })),
+      ({ id }) =>
+        check(id).pipe(
+          Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
+          Spans.ownTrace("Domains.checkOne"),
+        ),
       { concurrency: 4 },
     );
     return Arr.filter(checked, (claim) => claim?.kind === "http");
