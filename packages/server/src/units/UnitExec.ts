@@ -67,6 +67,12 @@ const RESERVED = Invalid.make({
   detail: `${MARKER} is set by alloco and may not be given.`,
 });
 
+const notRunnable = (program: string, workdir: string | undefined) =>
+  Invalid.make({
+    code: "invalid_exec",
+    detail: `The server cannot run ${program}${workdir === undefined ? "" : ` in ${workdir}`}. Check that its image has it and that the server's user may use it.`,
+  });
+
 /** What history keeps of a command: never its arguments or values, which may hold secrets. */
 const filedDetail = (request: Exec.ExecRequest) => {
   const program = request.cmd[0] ?? "";
@@ -198,6 +204,7 @@ const make = Effect.gen(function* () {
         Effect.catchTags({
           EngineConflict: () => Effect.fail(NOT_RUNNING),
           EngineNotFound: () => Effect.fail(NOT_RUNNING),
+          EngineBadRequest: () => Effect.fail(notRunnable(cmd[0] ?? "", workdir)),
         }),
         // Without the exec's ID, the marker is all that finds a command the engine may yet start.
         Effect.onError(() => kill(containerId, marker)),

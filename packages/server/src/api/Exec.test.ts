@@ -279,6 +279,16 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     );
 
     it.effect(
+      "answers 422 for a program the container cannot run",
+      withRunning(function* (scene) {
+        yield* script(() => ({ output: [], exitCode: null, refused: "not in $PATH" }));
+        const refused = yield* exec(scene, { cmd: ["sh"] });
+        assert.strictEqual(refused.status, 422);
+        assert.strictEqual((yield* as(Coded)(refused.json)).code, "invalid_exec");
+      }),
+    );
+
+    it.effect(
       "keeps the first maxOutputBytes of each stream and says it dropped the rest",
       withRunning(function* (scene) {
         yield* script(() => ({
