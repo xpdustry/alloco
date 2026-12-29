@@ -12,15 +12,9 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 
 import { EngineError, type EngineFailure, EngineOffline } from "../EngineErrors.ts";
-import type { EngineEvent, EngineShape, EventFilters } from "../EngineTypes.ts";
-import { carries, isOwnedEvent, type Labels } from "../Labels.ts";
-import {
-  type Envelope,
-  Events,
-  TaskEvent,
-  TaskExit,
-  type Timestamp,
-} from "./ContainerdMessages.ts";
+import { type EngineEvent, type EngineShape, passes } from "../EngineTypes.ts";
+import { isOwned, type Labels } from "../Labels.ts";
+import * as Api from "./ContainerdMessages.ts";
 import * as Grpc from "./Grpc.ts";
 
 const OPERATION = "events";
@@ -35,60 +29,33 @@ const ACTIONS: Readonly<Record<string, string>> = {
   "/tasks/resumed": "unpause",
 };
 
-/** Something alloco did or saw itself, which containerd has no event for. */
-export interface LocalEvent {
-  readonly id: string;
-  readonly action: string;
-  readonly attributes: Labels;
-  readonly timeNano: bigint;
-}
+/** Something that happened to a container, seen by containerd or by alloco itself. */
+export type Seen = Omit<EngineEvent, "type">;
 
-const nanosOf = (time: Timestamp | undefined) =>
+const nanosOf = (time: Api.Timestamp | undefined) =>
   BigInt(time?.seconds ?? 0) * 1_000_000_000n + BigInt(time?.nanos ?? 0);
 
 /** What `envelope` says of a container; `null` for anything else, as the end of a command in one. */
-const readEnvelope = ({ topic, event, timestamp }: Envelope): LocalEvent | null => {
+const readEnvelope = ({ topic, event, timestamp }: Api.Envelope): Seen | null => {
   const action = ACTIONS[topic];
-  if (action === undefined) return null;
   const value = event?.value ?? new Uint8Array();
-  if (action !== "die") {
-    // Container events have the ID in the same field as task events.
-    return Result.match(TaskEvent.decode(value), {
-      onFailure: () => null,
-      onSuccess: ({ container_id: id }) => ({
-        id,
-        action,
-        attributes: {},
-        timeNano: nanosOf(timestamp),
-      }),
-    });
-  }
-  return Result.match(TaskExit.decode(value), {
-    onFailure: () => null,
-    onSuccess: ({ id, container_id, exit_status, exited_at }) =>
-      id === container_id
-        ? {
-            id,
-            action,
-            attributes: { exitCode: String(exit_status) },
-            timeNano: nanosOf(exited_at),
-          }
-        : null,
-  });
+  const id = Result.getOrNull(Api.ContainerEvent.decode(value))?.container_id;
+  if (action === undefined || id === undefined) return null;
+  if (action !== "die") return { id, action, attributes: {}, timeNano: nanosOf(timestamp) };
+  const exit = Result.getOrNull(Api.TaskExit.decode(value));
+  if (exit?.id !== id) return null;
+  const attributes = { exitCode: String(exit.exit_status) };
+  return { id, action, attributes, timeNano: nanosOf(exit.exited_at) };
 };
-
-const passes = ({ type, event, labels }: EventFilters, found: EngineEvent) =>
-  (type === undefined || type.some((each) => each === found.type)) &&
-  (event === undefined || event.includes(found.action)) &&
-  (labels === undefined || carries(found.attributes, labels));
 
 export const make = (dependencies: {
   readonly connection: Grpc.Connection;
   readonly installation: string;
-  readonly local: PubSub.PubSub<LocalEvent>;
-  readonly describeAll: Effect.Effect<ReadonlyMap<string, Labels>, EngineFailure>;
+  /** What containerd has no event for. */
+  readonly local: PubSub.PubSub<Seen>;
+  readonly describeAll: Effect.Effect<Map<string, Labels>, EngineFailure>;
   readonly describe: (id: string) => Effect.Effect<Labels, EngineFailure>;
-}) => {
+}): EngineShape["events"] => {
   const { connection, installation, local, describeAll, describe } = dependencies;
 
   /**
@@ -98,15 +65,11 @@ export const make = (dependencies: {
   const subscribe = Effect.gen(function* () {
     const probe = Crypto.randomHex(16);
     const ready = yield* Deferred.make<void, EngineFailure>();
-    const queue = yield* Queue.unbounded<LocalEvent, EngineFailure | Cause.Done>();
+    const queue = yield* Queue.unbounded<Seen, EngineFailure | Cause.Done>();
     const filters = [`namespace==${Grpc.NAMESPACE}`];
-    yield* connection.stream(Events.Subscribe, { filters }, { operation: OPERATION }).pipe(
+    yield* connection.stream(Api.Events.Subscribe, { filters }, { operation: OPERATION }).pipe(
       Loops.each((envelope) => {
-        if (envelope.topic === PROBE_TOPIC) {
-          return envelope.event?.type_url === probe
-            ? Deferred.succeed(ready, undefined)
-            : Effect.void;
-        }
+        if (envelope.event?.type_url === probe) return Deferred.succeed(ready, undefined);
         const event = readEnvelope(envelope);
         return event === null ? Effect.void : Queue.offer(queue, event);
       }),
@@ -125,7 +88,7 @@ export const make = (dependencies: {
       Background.forkScoped,
     );
     const publish = connection.call(
-      Events.Publish,
+      Api.Events.Publish,
       { topic: PROBE_TOPIC, event: { type_url: probe } },
       { operation: OPERATION },
     );
@@ -139,11 +102,10 @@ export const make = (dependencies: {
     return queue;
   });
 
-  const events: EngineShape["events"] = Effect.fn("Engine.events")(function* (filters = {}) {
+  return Effect.fn("Engine.events")(function* (filters = {}) {
     const queue = yield* subscribe;
-    const described = yield* describeAll;
-    const known = new Map(described);
-    const attributesOf = Effect.fnUntraced(function* ({ id, action }: LocalEvent) {
+    const known = yield* describeAll;
+    const attributesOf = Effect.fnUntraced(function* ({ id, action }: Seen) {
       const kept = known.get(id);
       if (action === "destroy") known.delete(id);
       if (kept !== undefined || action === "destroy") return kept ?? {};
@@ -156,16 +118,14 @@ export const make = (dependencies: {
     return Stream.fromQueue(queue).pipe(
       Stream.mapEffect((event) =>
         Effect.map(attributesOf(event), (attributes): EngineEvent => ({
+          ...event,
           type: "container",
-          action: event.action,
-          id: event.id,
           attributes: { ...attributes, ...event.attributes },
-          timeNano: event.timeNano,
         })),
       ),
-      Stream.filter((event) => isOwnedEvent(installation, event) && passes(filters, event)),
+      Stream.filter(
+        (event) => isOwned("container", installation, event.attributes) && passes(filters, event),
+      ),
     );
   });
-
-  return { events };
 };

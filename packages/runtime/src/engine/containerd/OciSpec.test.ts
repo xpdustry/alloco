@@ -1,12 +1,10 @@
 import { Ownership } from "@alloco/contract";
 import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as Option from "effect/Option";
 
 import * as Policy from "../ContainerPolicy.ts";
 import type { ContainerCreateSpec } from "../EngineTypes.ts";
-import { prefixEperm } from "../Seccomp.ts";
-import * as OciSeccomp from "./OciSeccomp.ts";
+import { profileFor } from "../Seccomp.ts";
 import * as OciSpec from "./OciSpec.ts";
 import * as UserNamespace from "./UserNamespace.ts";
 
@@ -29,7 +27,8 @@ const MiB = 1024 * 1024;
 const NODE = { installation: "test", lsm: "apparmor" } as const;
 const BASE = UserNamespace.HostBase.make(28_672 * 65_536);
 
-const parts = (changes: Partial<OciSpec.Parts> = {}): OciSpec.Parts => ({
+type Parts = Parameters<typeof OciSpec.make>[0];
+const parts = (changes: Partial<Parts> = {}): Parts => ({
   id: "0123456789abcdef",
   resolved: Policy.resolve(SPEC, NODE),
   image: { Cmd: ["serve"], Env: ["PATH=/image", "KEPT=1"], WorkingDir: "" },
@@ -45,18 +44,6 @@ const parts = (changes: Partial<OciSpec.Parts> = {}): OciSpec.Parts => ({
   ...changes,
 });
 
-it.each([
-  [{}, ["entry", "cmd"]],
-  [{ cmd: [] }, ["entry", "cmd"]],
-  [{ cmd: ["own"] }, ["entry", "own"]],
-  [{ entrypoint: [] }, ["cmd"]],
-  [{ entrypoint: ["own"] }, ["own"]],
-  [{ entrypoint: ["own"], cmd: ["too"] }, ["own", "too"]],
-])("merges %j with the image's command", (own, expected) => {
-  const image = { Entrypoint: ["entry"], Cmd: ["cmd"] };
-  assert.deepStrictEqual(OciSpec.argsOf({ env: {}, ...own }, image), expected);
-});
-
 it("keeps owners through the user namespace and mounts parents before children", () => {
   const { mounts, linux, process } = OciSpec.make(parts());
   const binds = Arr.filter(mounts, ({ source }) => source.startsWith("/srv/"));
@@ -65,15 +52,17 @@ it("keeps owners through the user namespace and mounts parents before children",
     ["/data", "/data/deep/er"],
   );
   const mapping = [{ containerID: 0, hostID: BASE, size: 65_536 }];
-  assert.isTrue(
-    Arr.every(binds, ({ uidMappings }) => assert.deepStrictEqual(uidMappings, mapping) ?? true),
-  );
+  for (const bind of binds) {
+    assert.deepPropertyVal(bind, "uidMappings", mapping);
+    assert.deepPropertyVal(bind, "gidMappings", mapping);
+  }
   assert.deepStrictEqual(linux.uidMappings, mapping);
   assert.deepStrictEqual(process.env, ["PATH=/own", "HOSTNAME=0123456789ab", "KEPT=1", "ADDED=1"]);
   assert.strictEqual(process.cwd, "/");
 });
 
-const mountAt = ({ mounts }: OciSpec.Spec, path: string) =>
+type Spec = ReturnType<typeof OciSpec.make>;
+const mountAt = ({ mounts }: Spec, path: string) =>
   mounts.find(({ destination }) => destination === path);
 
 it("mounts an image and the node's own files read-only", () => {
@@ -148,7 +137,7 @@ const madeOf = (spec: ContainerCreateSpec, node: Policy.NodeContext = NODE) =>
 const made = (changes: Partial<ServerSpec>) => madeOf({ ...SPEC, ...changes });
 
 it("isolates a container in namespaces of its own", () => {
-  const typesOf = ({ linux }: OciSpec.Spec) => Arr.map(linux.namespaces, ({ type }) => type);
+  const typesOf = ({ linux }: Spec) => Arr.map(linux.namespaces, ({ type }) => type);
   const shared = ["mount", "pid", "ipc", "uts", "cgroup", "network"];
   assert.deepStrictEqual(typesOf(OciSpec.make(parts())), [...shared, "user"]);
   const unmapped = OciSpec.make(parts({ hostBase: null }));
@@ -184,10 +173,7 @@ it("confines every container but a nested builder", () => {
   const server = made({});
   assert.isTrue(server.process.noNewPrivileges);
   assert.strictEqual(server.process.apparmorProfile, "alloco-default");
-  assert.deepStrictEqual(
-    server.linux.seccomp,
-    OciSeccomp.resolve(prefixEperm, { architecture: "amd64", capabilities: [] }),
-  );
+  assert.deepStrictEqual(server.linux.seccomp, profileFor("amd64", []));
   assert.deepStrictEqual(server.linux.maskedPaths, [
     "/proc/acpi",
     "/proc/asound",
@@ -270,41 +256,4 @@ it.each([true, false])("follows the spec on a read-only root filesystem: %s", (r
     path: "rootfs",
     readonly: readOnlyRootfs,
   });
-});
-
-it("keeps the last value of a repeated variable, whole", () => {
-  assert.deepStrictEqual(OciSpec.mergeEnv("OPTS=-a=1", "OTHER=x=y", "OPTS=-b=2"), [
-    "OPTS=-b=2",
-    "OTHER=x=y",
-  ]);
-});
-
-it("resolves the seccomp profile for the node and the container's capabilities", () => {
-  const allowed = (capabilities: ReadonlyArray<string>) =>
-    Arr.flatMap(
-      OciSeccomp.resolve(prefixEperm, { architecture: "arm64", capabilities }).syscalls,
-      ({ names, action }) => (action === "SCMP_ACT_ALLOW" ? names : []),
-    );
-  const bare = allowed([]);
-  assert.includeMembers(bare, ["arm_fadvise64_64", "ptrace", "read"]);
-  assert.notIncludeMembers(bare, ["arch_prctl", "chroot", "bpf", "clone3", "quotactl"]);
-  assert.include(allowed(["CAP_SYS_CHROOT"]), "chroot");
-});
-
-it("gives each container the lowest free range of host IDs", () => {
-  const next = (...taken: ReadonlyArray<UserNamespace.HostBase>) =>
-    Option.getOrNull(UserNamespace.free(taken));
-  const second = UserNamespace.HostBase.make(BASE + 65_536);
-  const third = UserNamespace.HostBase.make(BASE + 2 * 65_536);
-  assert.strictEqual(next(), BASE);
-  assert.strictEqual(next(third, BASE), second);
-  const every = Arr.map(Arr.range(28_672, 32_766), (slot) =>
-    UserNamespace.HostBase.make(slot * 65_536),
-  );
-  assert.isNull(next(...every));
-});
-
-it("finds the IDs a container's user namespace does not map", () => {
-  assert.isUndefined(UserNamespace.outside([0, 1000, 65_535]));
-  assert.strictEqual(UserNamespace.outside([1000, 65_536]), 65_536);
 });

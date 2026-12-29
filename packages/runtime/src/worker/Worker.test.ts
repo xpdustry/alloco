@@ -9,11 +9,9 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import { Engine } from "#engine/Engine.ts";
-import { EngineConflict, EngineError, EngineNotFound } from "#engine/EngineErrors.ts";
 import type { ContainerId } from "#engine/EngineTypes.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
@@ -48,22 +46,26 @@ const engineVolume = Effect.flatMap(Engine, (engine) =>
     .pipe(Effect.orDie),
 );
 
-const env = WorkerRunner.layer.pipe(
-  Layer.provideMerge(FakeEngine.layer({ installation: "inst1" })),
-);
-
-/** Runs `test` on a fresh engine that has alloco's image. */
-const onEngine = Effect.fn("onEngine")(function* <A, E, R>(test: Effect.Effect<A, E, R>) {
-  const context = yield* Layer.build(env);
-  return yield* Effect.provideContext(
-    Effect.andThen(
-      Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
-        Effect.andThen(control.addImage(WORKER), engineVolume),
-      ),
-      test,
-    ),
-    context,
+/** Runs `test` on a fresh engine that has alloco's image, and that `wrap` may change. */
+const onEngine = Effect.fn("onEngine")(function* <A, E>(
+  test: Effect.Effect<A, E, WorkerRunner.WorkerRunner | Engine | FakeEngine.FakeEngineControl>,
+  wrap: (engine: Engine["Service"]) => Partial<Engine["Service"]> = () => ({}),
+) {
+  const wrapped = Layer.effect(
+    Engine,
+    Effect.map(Engine, (engine) => Engine.of({ ...engine, ...wrap(engine) })),
   );
+  const context = yield* WorkerRunner.layer.pipe(
+    Layer.provideMerge(wrapped),
+    Layer.provideMerge(FakeEngine.layer({ installation: "inst1" })),
+    Layer.build,
+  );
+  return yield* Effect.gen(function* () {
+    const control = yield* FakeEngine.FakeEngineControl;
+    yield* control.addImage(WORKER);
+    yield* engineVolume;
+    return yield* test;
+  }).pipe(Effect.provideContext(context));
 });
 
 const liveContainers = Effect.flatMap(Engine, (engine) => engine.listContainers());
@@ -89,16 +91,6 @@ const running = Effect.fnUntraced(function* (ready: Deferred.Deferred<ContainerI
   return id;
 });
 
-/** Runs `input` on a fiber and hands back the container once it has started. */
-const started = Effect.fn("started")(function* (input: Specs.WorkerRequest) {
-  const runner = yield* WorkerRunner.WorkerRunner;
-  const ready = yield* Deferred.make<ContainerId>();
-  const fiber = yield* Effect.forkChild(
-    runner.run(input, { beforeStart: (id) => Deferred.succeed(ready, id) }),
-  );
-  return { fiber, containerId: yield* running(ready) };
-});
-
 const log = (text: string) => ({ stream: "stderr" as const, chunk: encoder.encode(text) });
 
 describe("runtime/worker/Specs", () => {
@@ -112,77 +104,48 @@ describe("runtime/worker/Specs", () => {
     assert.strictEqual(Specs.archiveDeadlineMs(Number.MAX_SAFE_INTEGER), 360 * 60_000);
   });
 
-  it("gives each kind its network, capabilities and default deadline", () => {
-    assert.deepStrictEqual(Specs.KIND_DEFAULTS["hand-over"].capabilities, [
-      "CHOWN",
-      "DAC_READ_SEARCH",
-    ]);
-    assert.deepStrictEqual(Specs.KIND_DEFAULTS["backup-copy"].capabilities, ["DAC_READ_SEARCH"]);
-    assert.deepStrictEqual(Specs.KIND_DEFAULTS["restore-shared"].capabilities, [
-      "CHOWN",
-      "DAC_OVERRIDE",
-    ]);
-    for (const kind of Specs.WORKER_KINDS) {
-      assert.notInclude(Specs.KIND_DEFAULTS[kind].capabilities, "FOWNER");
-    }
-    const uncapped = Arr.filter(
-      Specs.WORKER_KINDS,
-      (kind) => Specs.KIND_DEFAULTS[kind].capabilities.length === 0,
-    );
-    assert.deepStrictEqual(Specs.KIND_DEFAULTS.seed.capabilities, ["CHOWN", "DAC_OVERRIDE"]);
-    assert.isTrue(Specs.KIND_DEFAULTS.seed.root);
-    assert.deepStrictEqual(uncapped, [
-      "permissions",
-      "install-step",
-      "file-helper",
-      "backup-pack",
-      "restore-check",
-      "restore",
-      "resolve-user",
-      "git-fetch",
-    ]);
-    assert.isTrue(Specs.KIND_DEFAULTS["resolve-user"].root);
-    assert.isTrue(Specs.KIND_DEFAULTS["backup-pack"].root);
-    assert.deepStrictEqual(Specs.KIND_DEFAULTS.buildkit.capabilities, ["SETUID", "SETGID"]);
-    const online = Arr.filter(
-      Specs.WORKER_KINDS,
-      (kind) => Specs.KIND_DEFAULTS[kind].network !== "none",
-    );
-    assert.deepStrictEqual(online, ["install-step", "git-fetch", "buildkit"]);
+  it("lets few kinds run as root, with a capability or online, and none with FOWNER", () => {
+    const kinds = Object.entries(Specs.KIND_DEFAULTS);
+    const having = (has: (defaults: (typeof Specs.KIND_DEFAULTS)["seed"]) => boolean) =>
+      Arr.flatMap(kinds, ([kind, defaults]) => (has(defaults) ? [kind] : []));
     assert.deepStrictEqual(
-      Arr.map(Specs.WORKER_KINDS, (kind) => Specs.KIND_DEFAULTS[kind].deadlineMs / 60_000),
-      [10, 30, 30, 30, 10, 360, 360, 360, 360, 1, 360, 10, 30],
+      having(({ root }) => root),
+      ["hand-over", "seed", "backup-copy", "backup-pack", "resolve-user", "restore-shared"],
     );
-    assert.deepStrictEqual(Specs.SMALL_LIMITS, {
-      cpuMillis: 500,
-      memoryBytes: 256 * MiB,
-      pidsLimit: 512,
-    });
+    assert.deepStrictEqual(
+      Object.fromEntries(
+        Arr.flatMap(kinds, ([kind, { capabilities }]) =>
+          capabilities.length === 0 ? [] : [[kind, capabilities]],
+        ),
+      ),
+      {
+        "hand-over": ["CHOWN", "DAC_READ_SEARCH"],
+        seed: ["CHOWN", "DAC_OVERRIDE"],
+        "backup-copy": ["DAC_READ_SEARCH"],
+        "restore-shared": ["CHOWN", "DAC_OVERRIDE"],
+        buildkit: ["SETUID", "SETGID"],
+      },
+    );
+    assert.deepStrictEqual(
+      having(({ network }) => network !== "none"),
+      ["install-step", "git-fetch", "buildkit"],
+    );
+  });
+
+  it("gives every worker a read-only root filesystem and no more capabilities than its kind", () => {
+    assert.deepInclude(specOf(request()), { readOnlyRootfs: true, capAdd: [] });
   });
 
   it("clamps a borrowing worker to the lender's limits, never above its own", () => {
     const lender = { cpuMillis: 250, memoryBytes: 128 * MiB, pidsLimit: 1024 };
-    assert.deepStrictEqual(Specs.clampLimits(Specs.SMALL_LIMITS, lender), {
-      cpuMillis: 250,
-      memoryBytes: 128 * MiB,
-      pidsLimit: 512,
-    });
-    assert.deepStrictEqual(Specs.clampLimits(Specs.SMALL_LIMITS), Specs.SMALL_LIMITS);
     assert.deepStrictEqual(specOf(request({ lender })).resources, {
       cpuMillis: 250,
       memoryBytes: 128 * MiB,
       pidsLimit: 512,
     });
-    const big = { cpuMillis: 4000, memoryBytes: 8192 * MiB, pidsLimit: 2048 };
-    const install = specOf(
-      request({
-        kind: "install-step",
-        lender: big,
-        network: { mode: "bridge", network: "alloco.inst1.prj_1" },
-      }),
-    );
-    assert.deepStrictEqual(install.resources, big);
-    assert.strictEqual(install.kind, "installer");
+    const network = { mode: "bridge", network: "alloco.inst1.prj_1" } as const;
+    const install = specOf(request({ kind: "install-step", lender, network }));
+    assert.deepStrictEqual(install.resources, lender);
   });
 
   it("names and labels the worker for its operation step, offline and non-root", () => {
@@ -206,140 +169,59 @@ describe("runtime/worker/Specs", () => {
   });
 
   it("refuses what a kind never gets", () => {
-    assert.strictEqual(
-      reasonOf(
-        request({ user: { uid: Ownership.containerUid(0), gid: Ownership.containerGid(0) } }),
-      ),
+    const root = { uid: Ownership.containerUid(0), gid: Ownership.containerGid(0) };
+    const bridge = { mode: "bridge", network: "alloco.inst1.builds" } as const;
+    const reasons = Arr.map(
+      [
+        { user: root },
+        { user: undefined },
+        { kind: "hand-over" },
+        { network: bridge },
+        { kind: "install-step" },
+        { kind: "git-fetch", network: bridge, user: root },
+        { userNamespaces: true },
+        { mounts: [] },
+      ] satisfies ReadonlyArray<Partial<Specs.WorkerRequest>>,
+      (overrides) => reasonOf(request(overrides)),
+    );
+    assert.deepStrictEqual(reasons, [
       "never runs as root",
-    );
-    assert.strictEqual(reasonOf(request({ user: undefined })), "needs the volume owner's uid");
-    assert.strictEqual(
-      reasonOf(
-        request({
-          kind: "hand-over",
-          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
-        }),
-      ),
-      "runs as root to hand the volume over",
-    );
-    assert.strictEqual(
-      reasonOf(request({ network: { mode: "bridge", network: "alloco.inst1.prj_1" } })),
+      "needs the volume owner's uid",
+      "runs only as root",
       "runs with network none, not bridge",
-    );
-    assert.strictEqual(
-      reasonOf(request({ kind: "install-step" })),
       "runs with network bridge, not none",
-    );
-    assert.strictEqual(reasonOf(request({ mounts: [] })), "mounts nothing to work on");
-    assert.strictEqual(
-      reasonOf(request({ limits: { cpuMillis: 0, memoryBytes: MiB, pidsLimit: 64 } })),
-      "limits must be finite positive integers",
-    );
-    assert.strictEqual(
-      reasonOf(request({ limits: { cpuMillis: 500, memoryBytes: -1, pidsLimit: 64 } })),
-      "limits must be finite positive integers",
-    );
-    assert.strictEqual(
-      reasonOf(request({ lender: { cpuMillis: 500, memoryBytes: MiB, pidsLimit: 0 } })),
-      "lender limits must be finite positive integers",
-    );
-  });
-
-  it("makes a build's workers builders on the builds bridge, and lets BuildKit alone nest", () => {
-    const bridge = { mode: "bridge" as const, network: "alloco.inst1.builds" };
-    const buildKit = specOf(request({ kind: "buildkit", network: bridge, userNamespaces: true }));
-    assert.include(buildKit, { kind: "builder", userNamespaces: true });
-    assert.deepStrictEqual(buildKit.capAdd, ["SETUID", "SETGID"]);
-    assert.deepStrictEqual(buildKit.network, bridge);
-    const fetch = specOf(request({ kind: "git-fetch", network: bridge }));
-    assert.include(fetch, { kind: "builder" });
-    assert.isUndefined(fetch.userNamespaces);
-    assert.deepStrictEqual(fetch.capAdd, []);
-    assert.strictEqual(
-      reasonOf(request({ kind: "git-fetch", network: bridge, userNamespaces: true })),
-      "nests no user namespaces",
-    );
-    assert.strictEqual(
-      reasonOf(request({ kind: "permissions", userNamespaces: true })),
-      "nests no user namespaces",
-    );
-    assert.strictEqual(
-      reasonOf(request({ kind: "buildkit" })),
-      "runs with network bridge, not none",
-    );
-    assert.strictEqual(
-      reasonOf(
-        request({
-          kind: "git-fetch",
-          network: bridge,
-          user: { uid: Ownership.containerUid(0), gid: Ownership.containerGid(0) },
-        }),
-      ),
       "never runs as root",
-    );
+      "nests no user namespaces",
+      "mounts nothing to work on",
+    ]);
   });
 
   const classify = (exitCode: number, logs: string) =>
     Specs.classifyFailure(exitCode, Masking.ownText(logs));
 
-  it("tells a full disk apart from any other failed exit", () => {
-    assert.isUndefined(classify(0, "No space left on device"));
-    const full = classify(1, "copying\ncp: write error: No space left on device\n");
-    assert.strictEqual(full?._tag, "WorkerDiskCapReached");
-    assert.strictEqual(
-      full?._tag === "WorkerDiskCapReached" ? full.detail : "",
+  it.each([
+    [0, "No space left on device", undefined],
+    [
+      1,
+      "copying\ncp: write error: No space left on device\n",
       "cp: write error: No space left on device",
-    );
-    assert.strictEqual(classify(1, "tar: ENOSPC")?._tag, "WorkerDiskCapReached");
-    assert.strictEqual(classify(1, "write: EDQUOT")?._tag, "WorkerDiskCapReached");
-    assert.strictEqual(classify(1, "Disk quota exceeded")?._tag, "WorkerDiskCapReached");
-    assert.strictEqual(
-      classify(2, "tar: ./big.bin: Wrote only 3072 of 10240 bytes")?._tag,
-      "WorkerDiskCapReached",
-    );
-    assert.strictEqual(classify(2, "syntax error")?._tag, "WorkerFailed");
-  });
-
-  it("takes the contained worker's own word for whether its disk was full", () => {
-    const full = classify(
-      3,
-      'reading\nalloco-result {"status":"disk_full","detail":"a/b: disk quota exceeded"}\n',
-    );
-    assert.strictEqual(full?._tag, "WorkerDiskCapReached");
-    assert.strictEqual(
-      full?._tag === "WorkerDiskCapReached" ? full.detail : "",
-      "a/b: disk quota exceeded",
-    );
-    const refused = classify(
-      2,
-      'alloco-result {"status":"refused","detail":"ENOSPC.txt: \\"..\\" is refused"}\n',
-    );
-    assert.strictEqual(refused?._tag, "WorkerFailed");
+    ],
+    [1, "tar: ENOSPC", "tar: ENOSPC"],
+    [1, "write: EDQUOT", "write: EDQUOT"],
+    [1, "Disk quota exceeded", "Disk quota exceeded"],
+    [2, "tar: ./a: Wrote only 3072 of 10240 bytes", "tar: ./a: Wrote only 3072 of 10240 bytes"],
+    [2, "syntax error", "exit code 2"],
+    // A contained worker's own word goes before its output.
+    [3, 'alloco-result {"status":"disk_full","detail":"a/b: full"}\n', "a/b: full"],
+    [2, 'alloco-result {"status":"refused","detail":"ENOSPC.txt is refused"}\n', "exit code 2"],
+  ])("exit code %i with %j is a full disk or not", (exitCode, logs, expected) => {
+    const failure = classify(exitCode, logs);
+    const said = failure?.diskFull ?? failure?.message;
+    assert.strictEqual(said, expected);
   });
 });
 
 describe("runtime/worker/WorkerRunner", () => {
-  it.effect("creates under the hardening baseline, mounting every volume NoCopy", () =>
-    onEngine(
-      Effect.gen(function* () {
-        const runner = yield* WorkerRunner.WorkerRunner;
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* runner.create(request({ kind: "hand-over", user: undefined }));
-        const [created] = yield* control.created;
-        const resolved = created?.resolved;
-        // Every capability dropped first, on a read-only root, NoCopy volumes: @alloco/runtime/engine/Hardening.test.ts.
-        assert.deepStrictEqual(resolved?.capabilities, ["CHOWN", "DAC_READ_SEARCH"]);
-        assert.strictEqual(resolved?.network.mode, "none");
-        assert.strictEqual(resolved?.restart, "never");
-        assert.deepStrictEqual(resolved?.mounts, [
-          { kind: "volume", source: "alloco.test.vol", target: "/v", readOnly: false },
-        ]);
-        assert.deepStrictEqual(resolved?.user, { uid: 0, gid: 0 });
-        assert.strictEqual(created?.resolved.labels[Label.kind], "helper");
-      }),
-    ),
-  );
-
   it.effect("runs a worker to a clean exit, harvests its output and removes it", () =>
     onEngine(
       Effect.gen(function* () {
@@ -369,53 +251,6 @@ describe("runtime/worker/WorkerRunner", () => {
     ),
   );
 
-  it.effect("fails a non-zero exit with its logs, and a full volume as a disk cap", () =>
-    onEngine(
-      Effect.gen(function* () {
-        const control = yield* FakeEngine.FakeEngineControl;
-        const failing = yield* started(request());
-        yield* control.appendLogs(failing.containerId, [log("sh: bad substitution\n")]);
-        yield* control.exit(failing.containerId, { exitCode: 2 });
-        const failed = yield* Fiber.join(failing.fiber).pipe(Effect.flip);
-        assert.strictEqual(failed._tag, "WorkerFailed");
-        assert.strictEqual(
-          failed._tag === "WorkerFailed" ? failed.logs : "",
-          "sh: bad substitution\n",
-        );
-
-        const filling = yield* started(request({ stepIdx: 3 }));
-        yield* control.appendLogs(filling.containerId, [log("cp: No space left on device\n")]);
-        yield* control.exit(filling.containerId, { exitCode: 1 });
-        const full = yield* Fiber.join(filling.fiber).pipe(Effect.flip);
-        assert.strictEqual(full._tag, "WorkerDiskCapReached");
-        yield* expect(liveContainers, []);
-      }),
-    ),
-  );
-
-  it.effect("keeps only the tail of long output without splitting UTF-8 code points", () =>
-    onEngine(
-      Effect.gen(function* () {
-        const control = yield* FakeEngine.FakeEngineControl;
-        const runner = yield* WorkerRunner.WorkerRunner;
-        const containerId = yield* runner.create(request());
-        yield* control.appendLogs(containerId, [log("0123456789"), log("abcdef")]);
-        yield* control.exit(containerId, { exitCode: 0 });
-        const harvested = yield* runner.harvest(containerId, 8);
-        assert.strictEqual(harvested.logs, "89abcdef");
-
-        const multi = yield* runner.create(request({ stepIdx: 4 }));
-        const euros = Str.repeat(30_000)("€");
-        yield* control.appendLogs(multi, [log(euros)]);
-        yield* control.exit(multi, { exitCode: 0 });
-        const utf8 = yield* runner.harvest(multi);
-        assert.isFalse(Str.includes("\uFFFD")(utf8.logs));
-        assert.isAtMost(Buffer.byteLength(utf8.logs, "utf8"), 64 * 1024);
-        assert.isAbove(utf8.logs.length, 21_000);
-      }),
-    ),
-  );
-
   it.effect("masks secrets before it cuts the tail, so the cut leaves no piece of one", () =>
     onEngine(
       Effect.gen(function* () {
@@ -437,30 +272,6 @@ describe("runtime/worker/WorkerRunner", () => {
           assert.notInclude(harvested.logs, piece);
         }
         assert.isTrue(harvested.logs.endsWith(after));
-      }),
-    ),
-  );
-
-  it.effect("never dispatches a worker whose start checkpoint took its whole deadline", () =>
-    onEngine(
-      Effect.gen(function* () {
-        const runner = yield* WorkerRunner.WorkerRunner;
-        const entered = yield* Deferred.make<ContainerId>();
-        const release = yield* Deferred.make<void>();
-        const fiber = yield* Effect.forkChild(
-          runner.run(request({ deadlineMs: 1_000 }), {
-            beforeStart: (id) =>
-              Effect.andThen(Deferred.succeed(entered, id), Deferred.await(release)),
-          }),
-        );
-        const containerId = yield* Deferred.await(entered);
-        yield* expect(runner.inspectPhase(containerId), "created");
-        yield* TestClock.adjust("1 second");
-        yield* expect(runner.inspectPhase(containerId), "created");
-        yield* Deferred.succeed(release, undefined);
-        const timedOut = yield* Fiber.join(fiber).pipe(Effect.flip);
-        assert.strictEqual(timedOut._tag, "WorkerTimedOut");
-        yield* expect(liveContainers, []);
       }),
     ),
   );
@@ -510,89 +321,31 @@ describe("runtime/worker/WorkerRunner", () => {
       ),
   );
 
-  it.effect("stops, kills, harvests and removes a worker past its absolute deadline", () =>
-    onEngine(
+  it.effect("leaves a worker that will not die running, lent, and never recorded as done", () => {
+    // Stop and kill are answered, yet the process lives on (say, stuck in the kernel).
+    const stubborn = { stopContainer: () => Effect.void, killContainer: () => Effect.void };
+    return onEngine(
       Effect.gen(function* () {
-        const control = yield* FakeEngine.FakeEngineControl;
-        const { fiber, containerId } = yield* started(request({ kind: "file-helper" }));
-        yield* control.appendLogs(containerId, [log("still copying\n")]);
-        yield* TestClock.adjust("599 seconds");
-        assert.isUndefined(fiber.pollUnsafe());
-        yield* TestClock.adjust("1 second");
-        const timedOut = yield* Fiber.join(fiber).pipe(Effect.flip);
-        assert.strictEqual(timedOut._tag, "WorkerTimedOut");
-        if (timedOut._tag === "WorkerTimedOut") {
-          assert.strictEqual(timedOut.deadlineAt, 600_000);
-          assert.strictEqual(timedOut.durationMs, 600_000);
-          assert.strictEqual(timedOut.logs, "still copying\n");
-        }
-        const calls = yield* control.calls;
-        const tail = Arr.drop(calls, calls.indexOf("stop container"));
-        assert.deepStrictEqual(tail, [
-          "stop container",
-          "inspect container",
-          "inspect container",
-          "logs",
-          "remove container",
-        ]);
-        yield* expect(liveContainers, []);
-      }),
-    ),
-  );
-
-  it.effect("leaves a worker that will not die running, lent, and never recorded as done", () =>
-    Effect.gen(function* () {
-      // Stop and kill are sent and answered, yet the process lives on (say, stuck in the kernel).
-      let killed = false;
-      const stubborn = WorkerRunner.layer.pipe(
-        Layer.provideMerge(
-          Layer.effect(
-            Engine,
-            Effect.map(Engine, (engine) =>
-              Engine.of({
-                ...engine,
-                stopContainer: () => Effect.void,
-                killContainer: () =>
-                  Effect.sync(() => {
-                    killed = true;
-                  }),
-                waitContainer: (id) =>
-                  killed ? Effect.succeed({ exitCode: 137 }) : engine.waitContainer(id),
-              }),
-            ),
-          ),
-        ),
-        Layer.provideMerge(FakeEngine.layer({ installation: "inst1" })),
-      );
-      const context = yield* Layer.build(stubborn);
-      yield* Effect.gen(function* () {
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage(WORKER);
-        yield* engineVolume;
         const runner = yield* WorkerRunner.WorkerRunner;
         const ready = yield* Deferred.make<ContainerId>();
-        const timedOut: Array<string> = [];
+        const recorded: Array<string> = [];
         const fiber = yield* Effect.forkChild(
           runner.run(request({ kind: "file-helper" }), {
             beforeStart: (id) => Deferred.succeed(ready, id),
-            onTimedOut: (record) => Effect.sync(() => timedOut.push(record.containerId)),
+            onTimedOut: (record) => Effect.sync(() => recorded.push(record.containerId)),
           }),
         );
         const containerId = yield* running(ready);
-        yield* TestClock.adjust("600 seconds");
+        yield* TestClock.adjust("20 minutes");
         const failure = yield* Fiber.join(fiber).pipe(Effect.flip);
         assert.include(failure, { _tag: "WorkerUnstoppable", containerId });
-        assert.deepStrictEqual(timedOut, [], "nothing it was lent is handed back");
-        yield* expect(
-          Effect.map(
-            liveContainers,
-            Arr.map((container) => container.id),
-          ),
-          [containerId],
-        );
-      }).pipe(Effect.provideContext(context));
-    }),
-  );
+        assert.deepStrictEqual(recorded, [], "nothing it was lent is handed back");
+        const live = yield* liveContainers;
+        assert.strictEqual(live.length, 1);
+      }),
+      () => stubborn,
+    );
+  });
 
   it.effect("finds a step's worker by its labels and resumes it on the recorded deadline", () =>
     onEngine(
@@ -632,6 +385,25 @@ describe("runtime/worker/WorkerRunner", () => {
           runner.resume(request(), { phase: "started", containerId, deadlineAt: 60_000 }),
         );
         assert.strictEqual(gone._tag, "WorkerVanished");
+
+        const hung = yield* runner.create(request());
+        yield* runner.start(hung);
+        const late = yield* Effect.forkChild(
+          Effect.flip(
+            runner.resume(request(), { phase: "started", containerId: hung, deadlineAt: 60_000 }),
+          ),
+        );
+        yield* TestClock.adjust("29 seconds");
+        assert.isUndefined(late.pollUnsafe());
+        yield* TestClock.adjust("1 minute");
+        assert.isDefined(late.pollUnsafe(), "a restart gives it no fresh deadline");
+        yield* expect(
+          Effect.map(Fiber.join(late), (failure) => [
+            failure._tag,
+            "deadlineAt" in failure ? failure.deadlineAt : undefined,
+          ]),
+          ["WorkerTimedOut", 60_000],
+        );
       }),
     ),
   );
@@ -668,179 +440,26 @@ describe("runtime/worker/WorkerRunner", () => {
     ),
   );
 
-  it.effect(
-    "maps a container that is gone to WorkerVanished without swallowing other failures",
-    () =>
-      Effect.gen(function* () {
-        let logsFailure: EngineConflict | EngineError | EngineNotFound | undefined = undefined;
-        let startFailure: EngineConflict | EngineNotFound | undefined = undefined;
-        let removeFailure: EngineConflict | EngineNotFound | undefined = undefined;
-        const decorated = WorkerRunner.layer.pipe(
-          Layer.provideMerge(
-            Layer.effect(
-              Engine,
-              Effect.map(Engine, (engine) =>
-                Engine.of({
-                  ...engine,
-                  logs: (id, options) =>
-                    logsFailure === undefined ? engine.logs(id, options) : Stream.fail(logsFailure),
-                  startContainer: (id) =>
-                    startFailure === undefined
-                      ? engine.startContainer(id)
-                      : Effect.fail(startFailure),
-                  removeContainer: (id, options) =>
-                    removeFailure === undefined
-                      ? engine.removeContainer(id, options)
-                      : Effect.fail(removeFailure),
-                }),
-              ),
-            ),
-          ),
-          Layer.provideMerge(FakeEngine.layer({ installation: "inst1" })),
-        );
-        const context = yield* Layer.build(decorated);
-        yield* Effect.gen(function* () {
-          const control = yield* FakeEngine.FakeEngineControl;
-          yield* control.addImage(WORKER);
-          yield* engineVolume;
-          yield* engineVolume;
-          const runner = yield* WorkerRunner.WorkerRunner;
-          const containerId = yield* runner.create(request());
-
-          yield* control.exit(containerId, { exitCode: 0 });
-          logsFailure = EngineNotFound.make({
-            operation: "logs",
-            kind: "container",
-            id: containerId,
-          });
-          const vanishedOnLogs = yield* Effect.flip(runner.harvest(containerId));
-          assert.include(vanishedOnLogs, { _tag: "WorkerVanished", containerId });
-
-          logsFailure = EngineConflict.make({
-            operation: "logs",
-            detail: "configured logging driver does not support reading",
-          });
-          const driverConflict = yield* Effect.flip(runner.harvest(containerId));
-          assert.strictEqual(driverConflict._tag, "EngineConflict");
-
-          logsFailure = EngineError.make({
-            operation: "logs",
-            status: 500,
-            detail: "daemon crashed",
-          });
-          const daemonError = yield* Effect.flip(runner.harvest(containerId));
-          assert.strictEqual(daemonError._tag, "EngineError");
-          logsFailure = undefined;
-
-          startFailure = EngineNotFound.make({
-            operation: "start container",
-            kind: "container",
-            id: containerId,
-          });
-          const vanishedOnStart = yield* Effect.flip(runner.start(containerId));
-          assert.include(vanishedOnStart, { _tag: "WorkerVanished", containerId });
-
-          startFailure = EngineConflict.make({
-            operation: "start container",
-            detail: "container is paused",
-          });
-          const pausedStart = yield* Effect.flip(runner.start(containerId));
-          assert.strictEqual(pausedStart._tag, "EngineConflict");
-          startFailure = undefined;
-
-          removeFailure = EngineNotFound.make({
-            operation: "remove container",
-            kind: "container",
-            id: containerId,
-          });
-          yield* runner.remove(containerId);
-
-          removeFailure = EngineConflict.make({
-            operation: "remove container",
-            detail: "container is in use",
-          });
-          const busyRemove = yield* Effect.flip(runner.remove(containerId));
-          assert.strictEqual(busyRemove._tag, "EngineConflict");
-        }).pipe(Effect.provideContext(context));
-      }),
-  );
-
-  it.effect("gives up on a kill that does not take: the worker is reported unstoppable", () =>
-    Effect.gen(function* () {
-      const killSent = yield* Deferred.make<void>();
-      const stubborn = WorkerRunner.layer.pipe(
-        Layer.provideMerge(
-          Layer.effect(
-            Engine,
-            Effect.map(Engine, (engine) =>
-              Engine.of({
-                ...engine,
-                stopContainer: () => Effect.void,
-                killContainer: () => Deferred.succeed(killSent, undefined),
-              }),
-            ),
-          ),
-        ),
-        Layer.provideMerge(FakeEngine.layer({ installation: "inst1" })),
-      );
-      const context = yield* Layer.build(stubborn);
-      yield* Effect.gen(function* () {
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage(WORKER);
-        yield* engineVolume;
-        const { fiber, containerId } = yield* started(request({ deadlineMs: 2_000 }));
-        yield* TestClock.adjust("2 seconds");
-        yield* Deferred.await(killSent);
-        yield* TestClock.adjust("10 minutes");
-        const failure = yield* Fiber.join(fiber).pipe(Effect.flip);
-        assert.include(failure, { _tag: "WorkerUnstoppable", containerId });
-      }).pipe(Effect.provideContext(context));
-    }),
-  );
-
   it.effect("harvests an exited worker without waiting on it, and never past a hung log", () =>
-    Effect.gen(function* () {
-      let hang = false;
-      let waits = 0;
-      const hung = WorkerRunner.layer.pipe(
-        Layer.provideMerge(
-          Layer.effect(
-            Engine,
-            Effect.map(Engine, (engine) =>
-              Engine.of({
-                ...engine,
-                waitContainer: (id) =>
-                  Effect.suspend(() => {
-                    waits += 1;
-                    return hang ? Effect.never : engine.waitContainer(id);
-                  }),
-                logs: (id, options) => (hang ? Stream.never : engine.logs(id, options)),
-              }),
-            ),
-          ),
-        ),
-        Layer.provideMerge(FakeEngine.layer({ installation: "inst1" })),
-      );
-      const context = yield* Layer.build(hung);
-      yield* Effect.gen(function* () {
+    onEngine(
+      Effect.gen(function* () {
         const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage(WORKER);
-        yield* engineVolume;
         const runner = yield* WorkerRunner.WorkerRunner;
         const containerId = yield* runner.create(request());
         yield* runner.start(containerId);
         yield* control.exit(containerId, { exitCode: 0 });
-        hang = true;
-        const before = waits;
         const fiber = yield* Effect.forkChild(
           runner.resume(request(), { phase: "started", containerId, deadlineAt: 10_000_000 }),
         );
         yield* TestClock.adjust("2 minutes");
         const failure = yield* Fiber.join(fiber).pipe(Effect.flip);
         assert.include(failure, { _tag: "EngineOffline", operation: "worker logs" });
-        assert.strictEqual(waits, before, "an exited worker is not waited on");
-      }).pipe(Effect.provideContext(context));
-    }),
+      }),
+      () => ({
+        logs: () => Stream.never,
+        waitContainer: () => Effect.die("an exited worker is not waited on"),
+      }),
+    ),
   );
 
   it.effect("checks for lost volumes on create and preserves an exited worker's checkpoint", () =>

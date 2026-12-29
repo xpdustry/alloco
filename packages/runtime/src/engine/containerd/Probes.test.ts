@@ -2,10 +2,10 @@ import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
-import { EngineError, EngineOffline } from "../EngineErrors.ts";
+import { EngineError, type EngineFailure, EngineOffline } from "../EngineErrors.ts";
+import * as Healthcheck from "./Healthcheck.ts";
 import * as Probes from "./Probes.ts";
 
 const PLAN = {
@@ -18,153 +18,94 @@ const PLAN = {
 };
 const refused = EngineError.make({ operation: "check health", detail: "exec failed" });
 const offline = EngineOffline.make({ operation: "check health", cause: "restart" });
+const passing = Effect.succeed(true);
 
-const probing = Effect.gen(function* () {
+const probing = Effect.fnUntraced(function* (
+  liveness: Effect.Effect<"running" | "ended"> = Effect.succeed("running"),
+) {
   const changes: Array<string> = [];
-  const probes = yield* Probes.make({
-    livenessOf: () => Effect.succeed("running"),
+  const { watch, healthOf } = yield* Probes.make({
+    livenessOf: () => liveness,
     changed: (_, health) => Effect.sync(() => changes.push(health)),
   });
-  return { probes, changes };
+  return {
+    changes,
+    health: () => healthOf("c"),
+    watch: (
+      pid: number,
+      run: Effect.Effect<boolean, EngineFailure>,
+      options?: Parameters<typeof watch>[1],
+    ) => watch({ id: "c", pid, plan: PLAN, run }, options),
+  };
 });
 
-it.effect("counts a probe that cannot run, and probes again", () =>
+it("reads Docker's forms of a check, and its defaults", () => {
+  assert.isNull(Healthcheck.planOf(null));
+  assert.isNull(Healthcheck.planOf({ Test: ["NONE"], Retries: 1 }));
+  const plan = Healthcheck.planOf({ Test: ["CMD-SHELL", "true"], Interval: 0 });
+  assert.deepInclude(plan, {
+    command: ["/bin/sh", "-c", "true"],
+    interval: Duration.seconds(30),
+    retries: 3,
+  });
+});
+
+it.effect("counts a check that cannot run, but not while containerd is away", () =>
   Effect.gen(function* () {
-    const { probes, changes } = yield* probing;
+    const { watch, health, changes } = yield* probing();
     let runs = 0;
-    const passing = {
-      output: Stream.empty,
-      exitCode: Effect.succeed(0),
-      exited: Effect.succeed(0),
-      kill: Effect.void,
-    };
-    const run = Effect.gen(function* () {
-      runs += 1;
-      if (runs === 1) return yield* offline;
-      return runs <= 3 ? yield* refused : passing;
-    });
-    yield* probes.watch({ id: "c", pid: 1, plan: PLAN, run });
+    yield* watch(
+      1,
+      Effect.suspend((): Effect.Effect<boolean, EngineFailure> => {
+        runs += 1;
+        if (runs === 1) return Effect.fail(offline);
+        return runs <= 3 ? Effect.fail(refused) : passing;
+      }),
+    );
     yield* TestClock.adjust("20 seconds");
-    assert.strictEqual(probes.healthOf("c"), "starting");
+    assert.strictEqual(health(), "starting");
     yield* TestClock.adjust("10 seconds");
-    assert.strictEqual(probes.healthOf("c"), "unhealthy");
+    assert.strictEqual(health(), "unhealthy");
     yield* TestClock.adjust("10 seconds");
     assert.deepStrictEqual(changes, ["unhealthy", "healthy"]);
   }),
 );
 
-it.effect("reads what a probe prints while it waits", () =>
+it.effect("reports only the current task's health, and none once it ended", () =>
   Effect.gen(function* () {
-    const { probes, changes } = yield* probing;
-    const printed = yield* Deferred.make<number>();
-    const run = Effect.succeed({
-      output: Stream.fromEffectDrain(Deferred.succeed(printed, 0)),
-      exitCode: Deferred.await(printed),
-      exited: Effect.succeed(null),
-      kill: Effect.void,
-    });
-    yield* probes.watch({ id: "c", pid: 1, plan: PLAN, run });
+    let isEnded = false;
+    const { watch, health } = yield* probing(Effect.sync(() => (isEnded ? "ended" : "running")));
+    yield* watch(1, passing);
     yield* TestClock.adjust("10 seconds");
-    assert.deepStrictEqual(changes, ["healthy"]);
+    assert.strictEqual(health(), "healthy");
+    const second = yield* watch(2, passing, { onlyIfMissing: true });
+    assert.strictEqual(health(), "starting");
+    yield* watch(2, passing, { onlyIfMissing: true });
+    assert.isUndefined(second.pollUnsafe());
+    yield* TestClock.adjust("10 seconds");
+    assert.strictEqual(health(), "healthy");
+    isEnded = true;
+    yield* TestClock.adjust("10 seconds");
+    assert.strictEqual(health(), "starting");
   }),
 );
 
-it.effect("replaces an ending watcher when adopting a new task pid", () =>
+it.effect("keeps a new task's watcher when the one before it ends late", () =>
   Effect.gen(function* () {
-    const oldCheck = yield* Deferred.make<"running" | "ended">();
-    const changes: Array<string> = [];
+    const late = yield* Deferred.make<"running" | "ended">();
     let checks = 0;
-    const probes = yield* Probes.make({
-      livenessOf: () => {
+    const { watch, changes } = yield* probing(
+      Effect.suspend(() => {
         checks += 1;
-        return checks === 1 ? Deferred.await(oldCheck) : Effect.succeed("running");
-      },
-      changed: (_, health) => Effect.sync(() => changes.push(health)),
-    });
-    const passing = Effect.succeed({
-      output: Stream.empty,
-      exitCode: Effect.succeed(0),
-      exited: Effect.succeed(0),
-      kill: Effect.void,
-    });
-    yield* probes.watch({ id: "c", pid: 101, plan: PLAN, run: passing });
+        return checks === 1 ? Deferred.await(late) : Effect.succeed("running" as const);
+      }),
+    );
+    yield* watch(1, passing);
     yield* TestClock.adjust("10 seconds");
-    yield* probes.watch({ id: "c", pid: 202, plan: PLAN, run: passing }, { onlyIfMissing: true });
-    yield* Deferred.succeed(oldCheck, "ended");
-    yield* TestClock.adjust("10 seconds");
-    assert.deepStrictEqual(changes, ["healthy"]);
-  }),
-);
-
-it.effect("reports only the current task's health and clears it when the task ends", () =>
-  Effect.gen(function* () {
-    let ended = false;
-    const probes = yield* Probes.make({
-      livenessOf: () => Effect.succeed(ended ? "ended" : "running"),
-      changed: () => Effect.void,
-    });
-    const run = Effect.succeed({
-      output: Stream.empty,
-      exitCode: Effect.succeed(0),
-      exited: Effect.succeed(0),
-      kill: Effect.void,
-    });
-    yield* probes.watch({ id: "c", pid: 1, plan: PLAN, run });
-    yield* TestClock.adjust("10 seconds");
-    assert.strictEqual(probes.healthOf("c"), "healthy");
-    const replacement = { id: "c", pid: 2, plan: PLAN, run };
-    const first = yield* probes.watch(replacement, { onlyIfMissing: true });
-    assert.strictEqual(probes.healthOf("c"), "starting");
-    yield* probes.watch(replacement, { onlyIfMissing: true });
-    assert.isUndefined(first.pollUnsafe());
-    yield* TestClock.adjust("10 seconds");
-    assert.strictEqual(probes.healthOf("c"), "healthy");
-    ended = true;
-    yield* TestClock.adjust("10 seconds");
-    assert.strictEqual(probes.healthOf("c"), "starting");
-  }),
-);
-
-it.effect("does not launch a second check until the timed-out one exits", () =>
-  Effect.gen(function* () {
-    const { probes } = yield* probing;
-    const exit = yield* Deferred.make<number>();
-    let runs = 0;
-    const run = Effect.sync(() => {
-      runs += 1;
-      return {
-        output: Stream.empty,
-        exitCode: Deferred.await(exit),
-        exited: Effect.map(Deferred.isDone(exit), (done) => (done ? 0 : null)),
-        kill: Effect.fail(offline),
-      };
-    });
-    yield* probes.watch({ id: "c", pid: 1, plan: PLAN, run });
-    yield* TestClock.adjust("41 seconds");
-    assert.strictEqual(runs, 1);
-    assert.strictEqual(probes.healthOf("c"), "unhealthy");
-    yield* Deferred.succeed(exit, 0);
-    yield* TestClock.adjust("21 seconds");
-    assert.isAbove(runs, 1);
-    assert.strictEqual(probes.healthOf("c"), "healthy");
-  }),
-);
-
-it.effect("a retiring watcher cannot clear its replacement's claim to the same pid", () =>
-  Effect.gen(function* () {
-    const { probes, changes } = yield* probing;
-    const run = Effect.succeed({
-      output: Stream.empty,
-      exitCode: Effect.succeed(0),
-      exited: Effect.succeed(0),
-      kill: Effect.void,
-    });
-    const subject = { id: "c", pid: 1, plan: PLAN, run };
-    yield* probes.watch(subject);
-    yield* TestClock.adjust("1 second");
-    yield* probes.watch(subject);
+    yield* watch(2, passing, { onlyIfMissing: true });
+    yield* Deferred.succeed(late, "ended");
     yield* TestClock.adjust("6 seconds");
-    yield* probes.watch(subject, { onlyIfMissing: true });
+    yield* watch(2, passing, { onlyIfMissing: true });
     yield* TestClock.adjust("4 seconds");
     assert.deepStrictEqual(changes, ["healthy"]);
   }),

@@ -10,8 +10,7 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
 import * as FakeHost from "../../host/FakeHost.ts";
-import * as DnsRegistry from "../../net/DnsRegistry.ts";
-import * as FakeCgroupMetrics from "../../net/FakeCgroupMetrics.ts";
+import * as CgroupMetrics from "../../net/CgroupMetrics.ts";
 import * as FakeKernel from "../../net/FakeKernel.ts";
 import * as NetworkRuntime from "../../net/NetworkRuntime.ts";
 import { ContainerId } from "../EngineTypes.ts";
@@ -29,10 +28,9 @@ const ID = ContainerId.make("c1");
 
 const platform = Layer.mergeAll(
   NetworkRuntime.layerWithRelay({ installation: INSTALLATION }).pipe(
-    Layer.provide(DnsRegistry.layer),
     Layer.provide(FakeKernel.layer),
   ),
-  FakeCgroupMetrics.layer,
+  CgroupMetrics.layer,
   KnownSecrets.layerNone,
   Client.layer,
   BunCrypto.layerSecureRandom,

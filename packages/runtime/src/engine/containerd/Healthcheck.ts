@@ -5,8 +5,6 @@ import * as Schema from "effect/Schema";
 
 import type * as Oci from "./Oci.ts";
 
-export type Health = State["_tag"];
-
 /** An image's `HEALTHCHECK` with Docker's defaults filled in. */
 export interface Plan {
   readonly command: ReadonlyArray<string>;
@@ -17,10 +15,9 @@ export interface Plan {
   readonly retries: number;
 }
 
-const commandOf = ([kind, ...rest]: ReadonlyArray<string>): ReadonlyArray<string> | null => {
-  if (rest.length === 0) return null;
+const commandOf = ([kind, ...rest]: ReadonlyArray<string>): ReadonlyArray<string> => {
   if (kind === "CMD") return rest;
-  return kind === "CMD-SHELL" ? ["/bin/sh", "-c", Arr.join(rest, " ")] : null;
+  return kind === "CMD-SHELL" && rest.length > 0 ? ["/bin/sh", "-c", Arr.join(rest, " ")] : [];
 };
 
 const orDefault = (nanos: number | undefined, seconds: number) =>
@@ -28,19 +25,16 @@ const orDefault = (nanos: number | undefined, seconds: number) =>
 
 export const planOf = (healthcheck: Oci.Healthcheck | null | undefined): Plan | null => {
   const command = commandOf(healthcheck?.Test ?? []);
-  if (command === null) return null;
+  if (command.length === 0) return null;
   return {
     command,
     interval: orDefault(healthcheck?.Interval, 30),
     timeout: orDefault(healthcheck?.Timeout, 30),
     startPeriod: orDefault(healthcheck?.StartPeriod, 0),
     startInterval: orDefault(healthcheck?.StartInterval, 5),
-    retries: healthcheck?.Retries === undefined ? 3 : Math.max(healthcheck.Retries, 1),
+    retries: Math.max(healthcheck?.Retries ?? 3, 1),
   };
 };
-
-export const enabled = (healthcheck: Oci.Healthcheck | null | undefined) =>
-  planOf(healthcheck) === null ? null : (healthcheck ?? null);
 
 const probe = { data: { failing: Schema.Int }, waits: "next health probe" };
 const Passed = { to: "healthy", data: () => ({ failing: 0 }) } as const;

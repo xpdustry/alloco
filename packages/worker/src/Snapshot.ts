@@ -1,44 +1,26 @@
 /**
- * A volume's snapshot in scratch: every non-empty regular file cloned with `FICLONERANGE` (its
- * extents shared until either copy changes, so it costs no data copy), and every entry the walk
- * visited in `entries.jsonl`, ended by a line counting them. A backup takes one while the volume's
- * writers are quiet and archives it (`replay`) after they resume.
+ * A volume's snapshot in scratch: each regular file cloned, sharing its blocks until either copy
+ * changes, and the entries in `entries.jsonl`, ended by a line that counts them. A backup takes one
+ * while the volume's writers are paused and archives it once they run again. The worker has no
+ * right to give the clones their owners, so the owners are only in the list.
  */
 import * as NodeFS from "node:fs";
+import * as NodeReadline from "node:readline";
 
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import type { Entry } from "./ArchiveChecker.ts";
 import { STAGED_DIR, STAGED_FILE } from "./FileModeBits.ts";
-import { libc } from "./Libc.ts";
-import { errnoError, type Item, readExactly } from "./SafeDirectoryTree.ts";
+import { ioctl } from "./Libc.ts";
+import { CREATE_FILE, type Item, READ_FILE, writeAll } from "./SafeDirectoryTree.ts";
+import { errnoCode, onEntry } from "./WorkerRefusals.ts";
 
-const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, S_IFMT, S_IFREG } = NodeFS.constants;
+const listOf = (directory: string) => `${directory}/entries.jsonl`;
 
-const ENTRIES = "entries.jsonl";
-
-/** `_IOW(0x94, 13, struct file_clone_range)` from `linux/fs.h`. */
-const FICLONERANGE = 0x40_20_94_0dn;
-
-/**
- * What `FICLONERANGE` fails with when the filesystem cannot share extents between these two files
- * (ext4, tmpfs, overlayfs, or another filesystem), rather than because the clone itself failed.
- */
-const NO_REFLINK = new Set(["EOPNOTSUPP", "ENOTSUP", "EXDEV", "EINVAL", "ENOTTY", "ENOSYS"]);
-
-class NoReflink extends Error {}
-
-const clone = (to: number, from: number, name: string) => {
-  // `struct file_clone_range { s64 src_fd; u64 src_offset, src_length, dest_offset; }`: a zero
-  // length clones to the end of the source.
-  const range = Buffer.alloc(32);
-  range.writeBigInt64LE(BigInt(from), 0);
-  const said = libc().ioctl(to, FICLONERANGE, range);
-  if (said === "ok") return;
-  const error = errnoError(Number(said), `${name}: clone`, "ioctl");
-  throw NO_REFLINK.has(error.code) ? new NoReflink(error.message) : error;
-};
+/** `_IOW(0x94, 9, int)` from `linux/fs.h`. */
+const FICLONE = 0x40_04_94_09n;
+/** What `FICLONE` fails with where files cannot share blocks: ext4, tmpfs, another filesystem. */
+const NO_CLONES = new Set(["EOPNOTSUPP", "ENOTSUP", "EXDEV", "EINVAL", "ENOTTY", "ENOSYS"]);
 
 const Line = Schema.Struct({
   name: Schema.String,
@@ -49,151 +31,85 @@ const Line = Schema.Struct({
   size: Schema.Int,
   link: Schema.String,
   mtime: Schema.NullOr(Schema.Finite),
-  /** The clone holding a regular file's data, `null` when it is empty. */
+  /** The clone with a regular file's data, `null` when it is empty. */
   clone: Schema.NullOr(Schema.Int),
 });
-type Line = typeof Line.Type;
 const End = Schema.Struct({ end: Schema.Int });
-const decodeResult = Schema.decodeResult(Schema.fromJsonString(Schema.Union([Line, End])));
-const decodeLine = (text: string) =>
-  Result.getOrThrowWith(
-    decodeResult(text),
-    (error) => new Error(`the volume's snapshot is unreadable: ${error.message}`),
-  );
+const decodeLine = Schema.decodeResult(Schema.fromJsonString(Schema.Union([Line, End])));
 
-type Visit = (item: Item) => Promise<void>;
+const FLUSH_CHARS = 1024 * 1024;
 
-const FLUSH_BYTES = 1024 * 1024;
-
-const writeFully = (fd: number, text: string) => {
-  const bytes = Buffer.from(text);
-  let written = 0;
-  while (written < bytes.length) written += NodeFS.writeSync(fd, bytes, written);
-};
-
-/** The lines of `fd`'s file, read a chunk at a time: a large volume's entries outgrow a string. */
-const linesOf = function* (fd: number) {
-  const buffer = Buffer.allocUnsafe(FLUSH_BYTES);
-  let partial: Buffer = Buffer.alloc(0);
-  for (;;) {
-    const read = NodeFS.readSync(fd, buffer, 0, buffer.length, null);
-    if (read === 0) break;
-    let chunk = Buffer.concat([partial, buffer.subarray(0, read)]);
-    let newline = chunk.indexOf(0x0a);
-    while (newline !== -1) {
-      yield chunk.toString("utf8", 0, newline);
-      chunk = chunk.subarray(newline + 1);
-      newline = chunk.indexOf(0x0a);
+const cloneOf = (item: Item, path: string) => {
+  const from = item.open();
+  try {
+    const to = NodeFS.openSync(path, CREATE_FILE, STAGED_FILE);
+    try {
+      ioctl(to, FICLONE, from);
+    } finally {
+      NodeFS.closeSync(to);
     }
-    partial = Buffer.from(chunk);
+  } finally {
+    NodeFS.closeSync(from);
   }
-  if (partial.length > 0) yield partial.toString("utf8");
 };
 
-/**
- * Clones every item `produce` visits into `directory`, replacing whatever an earlier attempt left
- * there. Removes `directory` if it fails, and returns `undefined` if the filesystem cannot clone:
- * the caller archives the volume directly instead.
- */
-export const snapshot = async <A>(
-  directory: string,
-  produce: (visit: Visit) => Promise<A>,
-): Promise<A | undefined> => {
+/** Whether the filesystem could clone `items` into `directory`. Leaves nothing there if not. */
+export const snapshot = (directory: string, items: Iterable<Item>): boolean => {
   NodeFS.rmSync(directory, { recursive: true, force: true });
   NodeFS.mkdirSync(directory, { mode: STAGED_DIR });
-  let entries: number | undefined;
+  const list = NodeFS.openSync(listOf(directory), CREATE_FILE, STAGED_FILE);
   try {
-    entries = NodeFS.openSync(`${directory}/${ENTRIES}`, O_WRONLY | O_CREAT | O_EXCL, STAGED_FILE);
-    const out = entries;
-    let pending = "";
-    const write = (line: string) => {
-      pending += `${line}\n`;
-      if (pending.length < FLUSH_BYTES) return;
-      writeFully(out, pending);
-      pending = "";
-    };
-    let clones = 0;
+    let lines = "";
     let count = 0;
-    const produced = await produce(async ({ entry, open }) => {
-      let index: number | null = null;
-      if (open !== undefined && entry.size > 0) {
-        index = clones;
-        const from = open();
-        try {
-          const to = NodeFS.openSync(
-            `${directory}/${index}`,
-            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
-            STAGED_FILE,
-          );
-          try {
-            clone(to, from, entry.name);
-          } finally {
-            NodeFS.closeSync(to);
-          }
-        } finally {
-          NodeFS.closeSync(from);
-        }
-        clones += 1;
-      }
-      const line: Line = { ...entry, mtime: entry.mtime?.getTime() ?? null, clone: index };
-      write(JSON.stringify(line));
+    for (const item of items) {
+      const { entry } = item;
+      const clone = entry.kind === "regular file" && entry.size > 0 ? count : null;
+      if (clone !== null) onEntry(entry.name, () => cloneOf(item, `${directory}/${clone}`));
+      const line: typeof Line.Type = { ...entry, mtime: entry.mtime?.getTime() ?? null, clone };
+      lines += `${JSON.stringify(line)}\n`;
       count += 1;
-    });
-    write(JSON.stringify({ end: count }));
-    writeFully(out, pending);
-    return produced;
+      if (lines.length < FLUSH_CHARS) continue;
+      writeAll(list, Buffer.from(lines));
+      lines = "";
+    }
+    writeAll(list, Buffer.from(`${lines}${JSON.stringify({ end: count })}\n`));
+    return true;
   } catch (error) {
     NodeFS.rmSync(directory, { recursive: true, force: true });
-    if (error instanceof NoReflink) return undefined;
+    if (NO_CLONES.has(errnoCode(error) ?? "")) return false;
     throw error;
   } finally {
-    if (entries !== undefined) NodeFS.closeSync(entries);
+    NodeFS.closeSync(list);
   }
 };
 
-/** Opens a clone only if it is still the regular file of `size` bytes the snapshot took. */
-const openClone = (directory: string, index: number, line: Line) => {
-  const fd = NodeFS.openSync(`${directory}/${index}`, O_RDONLY | O_NOFOLLOW);
+const openClone = (path: string, name: string, size: number) => {
+  const fd = NodeFS.openSync(path, READ_FILE);
   const stat = NodeFS.fstatSync(fd);
-  if ((stat.mode & S_IFMT) !== S_IFREG || stat.size !== line.size) {
-    NodeFS.closeSync(fd);
-    throw new Error(`the snapshot of ${line.name} is not the file it took`);
-  }
-  return fd;
+  if (stat.isFile() && stat.size === size) return fd;
+  NodeFS.closeSync(fd);
+  throw new Error(`the snapshot of ${name} is not the file it took`);
 };
 
-/**
- * Visits the snapshot in `directory` as its walk did, each regular file's data read from its
- * clone. Fails if the snapshot is incomplete.
- */
-export const replay =
-  (directory: string) =>
-  async (visit: Visit): Promise<void> => {
-    const fd = NodeFS.openSync(`${directory}/${ENTRIES}`, O_RDONLY | O_NOFOLLOW);
-    try {
-      let count = 0;
-      for (const text of linesOf(fd)) {
-        const line = decodeLine(text);
-        if ("end" in line) {
-          if (line.end !== count) break;
-          return;
-        }
-        const { clone: index, mtime, ...rest } = line;
-        const entry: Entry = { ...rest, mtime: mtime === null ? undefined : new Date(mtime) };
-        await visit(
-          index === null
-            ? { entry }
-            : {
-                entry,
-                contents: function* () {
-                  yield* readExactly(openClone(directory, index, line), line.size, line.name);
-                },
-              },
-        );
-        count += 1;
-      }
-      throw new Error("the volume's snapshot is incomplete");
-    } finally {
-      NodeFS.closeSync(fd);
+/** The items a snapshot took. Fails if it is incomplete. */
+export const replay = async function* (directory: string): AsyncGenerator<Item> {
+  const input = NodeFS.createReadStream(listOf(directory));
+  let count = 0;
+  for await (const text of NodeReadline.createInterface({ input })) {
+    const line = Result.getOrThrowWith(
+      decodeLine(text),
+      (error) => new Error(`the volume's snapshot is unreadable: ${error.message}`),
+    );
+    if ("end" in line) {
+      if (line.end === count) return;
+      break;
     }
-  };
+    const { clone, mtime, ...entry } = line;
+    yield {
+      entry: { ...entry, mtime: mtime === null ? undefined : new Date(mtime) },
+      open: () => openClone(`${directory}/${clone}`, entry.name, entry.size),
+    };
+    count += 1;
+  }
+  throw new Error("the volume's snapshot is incomplete");
+};

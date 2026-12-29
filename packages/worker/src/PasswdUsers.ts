@@ -1,93 +1,30 @@
-/** Resolves an image's `USER` spec against the read-only mounted image's `/etc/passwd` and `/etc/group`. */
+/** Resolves an image's `USER` against the `/etc/passwd` and `/etc/group` in it. */
 import * as NodeFS from "node:fs";
 
-import { openRegular, Root } from "./SafeDirectoryTree.ts";
-import { resolveInImage } from "./Seed.ts";
+import { openInRoot } from "./Libc.ts";
+import { Root } from "./SafeDirectoryTree.ts";
 import type { ResolveUserJob } from "./WorkerJobs.ts";
 import { isMissing, reasonOf, Refused } from "./WorkerRefusals.ts";
 
-export const MAX_DATABASE_BYTES = 1024 * 1024;
+const MAX_DATABASE_BYTES = 1024 * 1024;
 const MAX_ID = 0xffff_fffe;
-
 const NUMERIC = /^\d+$/u;
+const EXPLICIT = "run the server as an explicit numeric uid and gid instead";
 
-/** Parsed image `USER` spec (`""` -> root; numeric uid without group still requires `/etc/passwd` lookup for primary gid). */
+/** `named` needs the image's files: a numeric uid without a group takes its primary group there. */
 export type UserSpec =
   | { readonly kind: "root" }
   | { readonly kind: "ids"; readonly uid: number; readonly gid: number }
   | { readonly kind: "named"; readonly user: string; readonly group: string | undefined };
 
 export const parseUserSpec = (raw: string): UserSpec => {
-  const spec = raw.trim();
-  const colon = spec.indexOf(":");
-  const user = colon === -1 ? spec : spec.slice(0, colon);
-  const given = colon === -1 ? "" : spec.slice(colon + 1);
-  const group = given === "" ? undefined : given;
-  if (user === "" || user === "root" || (NUMERIC.test(user) && Number(user) === 0)) {
-    return { kind: "root" };
-  }
-  if (NUMERIC.test(user) && group !== undefined && NUMERIC.test(group)) {
-    return { kind: "ids", uid: Number(user), gid: Number(group) };
-  }
-  return { kind: "named", user, group };
+  const [user = "", ...rest] = raw.trim().split(":");
+  const group = rest.join(":");
+  if (user === "" || user === "root" || /^0+$/u.test(user)) return { kind: "root" };
+  return NUMERIC.test(user) && NUMERIC.test(group)
+    ? { kind: "ids", uid: Number(user), gid: Number(group) }
+    : { kind: "named", user, group: group === "" ? undefined : group };
 };
-
-interface Account {
-  readonly name: string;
-  readonly id: number;
-  readonly gid: number;
-}
-
-const isId = (field: string | undefined): field is string =>
-  field !== undefined && NUMERIC.test(field) && Number(field) <= MAX_ID;
-
-const entriesOf = (text: string, primary: boolean): ReadonlyArray<Account> =>
-  text.split("\n").flatMap((raw): Array<Account> => {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    if (line === "" || line.startsWith("#") || line.startsWith("+") || line.startsWith("-")) {
-      return [];
-    }
-    const [name = "", , id, gid] = line.split(":");
-    if (name === "" || !isId(id)) return [];
-    if (!primary) return [{ name, id: Number(id), gid: Number(id) }];
-    return isId(gid) ? [{ name, id: Number(id), gid: Number(gid) }] : [];
-  });
-
-const readDatabaseFile = (fd: number, path: string): string => {
-  const stat = NodeFS.fstatSync(fd);
-  if (!stat.isFile()) throw new Refused(`${path} is not a regular file in the image`);
-  const tooLarge = () => new Refused(`${path} holds more than ${MAX_DATABASE_BYTES} bytes`);
-  if (stat.size > MAX_DATABASE_BYTES) throw tooLarge();
-  const buffer = Buffer.alloc(MAX_DATABASE_BYTES + 1);
-  let length = 0;
-  while (length < buffer.length) {
-    const read = NodeFS.readSync(fd, buffer, length, buffer.length - length, null);
-    if (read === 0) break;
-    length += read;
-  }
-  if (length > MAX_DATABASE_BYTES) throw tooLarge();
-  return buffer.subarray(0, length).toString("utf8");
-};
-
-const readDatabase = (image: Root, path: string): string => {
-  let found: string;
-  try {
-    found = resolveInImage(image, path);
-  } catch (error) {
-    if (error instanceof Refused) throw error;
-    if (isMissing(error)) return "";
-    throw new Refused(`${path} cannot be read in the image: ${reasonOf(error)}`);
-  }
-  const fd = openRegular(image, found);
-  if (fd === undefined) throw new Refused(`${path} is not a regular file in the image`);
-  try {
-    return readDatabaseFile(fd, path);
-  } finally {
-    NodeFS.closeSync(fd);
-  }
-};
-
-const EXPLICIT = "run the server as an explicit numeric uid and gid instead";
 
 export type Databases = (path: "/etc/passwd" | "/etc/group") => string;
 
@@ -96,51 +33,77 @@ export interface UserIds {
   readonly gid: number;
 }
 
-const idOf = (value: number, what: string): number => {
-  if (value > MAX_ID) throw new Refused(`the image's ${what} is out of the id range: ${EXPLICIT}`);
-  return value;
-};
+const idOf = (text: string | undefined) =>
+  text !== undefined && NUMERIC.test(text) && Number(text) <= MAX_ID ? Number(text) : undefined;
 
-const userOf = (user: string, read: Databases): { readonly uid: number; readonly gid?: number } => {
-  if (NUMERIC.test(user)) {
-    const uid = idOf(Number(user), `user ${user}`);
-    const account = entriesOf(read("/etc/passwd"), true).find((entry) => entry.id === uid);
-    return account === undefined ? { uid } : { uid, gid: account.gid };
-  }
-  const account = entriesOf(read("/etc/passwd"), true).find((entry) => entry.name === user);
-  if (account === undefined) {
-    throw new Refused(`the image's /etc/passwd does not have a user ${user}: ${EXPLICIT}`);
-  }
-  return { uid: account.id, gid: account.gid };
-};
+/** Both files hold `name:password:id`, and `passwd` the primary group after it. */
+const accountsOf = (text: string) =>
+  text.split("\n").flatMap((line) => {
+    const [name = "", , id, gid] = line.trimEnd().split(":");
+    const found = idOf(id);
+    return /^[^#+-]/u.test(name) && found !== undefined
+      ? [{ name, id: found, gid: idOf(gid) }]
+      : [];
+  });
 
-const groupOf = (group: string, read: Databases): number => {
-  if (NUMERIC.test(group)) return idOf(Number(group), `group ${group}`);
-  const named = entriesOf(read("/etc/group"), false).find((entry) => entry.name === group);
-  if (named === undefined) {
-    throw new Refused(`the image's /etc/group does not have a group ${group}: ${EXPLICIT}`);
+const lookUp = (wanted: string, path: "/etc/passwd" | "/etc/group", read: Databases) => {
+  const numeric = NUMERIC.test(wanted);
+  const id = idOf(wanted);
+  if (numeric && id === undefined) {
+    throw new Refused(`the image's id ${wanted} is out of range: ${EXPLICIT}`);
   }
-  return named.id;
+  if (numeric && path === "/etc/group") return { id: Number(wanted), gid: undefined };
+  const account = accountsOf(read(path)).find((entry) =>
+    numeric ? entry.id === id : entry.name === wanted,
+  );
+  if (account !== undefined) return account;
+  if (id !== undefined) return { id, gid: undefined };
+  const what = path === "/etc/passwd" ? "user" : "group";
+  throw new Refused(`the image's ${path} does not have a ${what} ${wanted}: ${EXPLICIT}`);
 };
 
 export const resolveUserWith = (raw: string, read: Databases): UserIds => {
   const spec = parseUserSpec(raw);
   if (spec.kind === "root") return { uid: 0, gid: 0 };
   if (spec.kind === "ids") {
-    return { uid: idOf(spec.uid, `user ${raw}`), gid: idOf(spec.gid, `group ${raw}`) };
+    const none = () => "";
+    return {
+      uid: lookUp(String(spec.uid), "/etc/passwd", none).id,
+      gid: lookUp(String(spec.gid), "/etc/group", none).id,
+    };
   }
-  const user = userOf(spec.user, read);
-  const gid = spec.group === undefined ? (user.gid ?? user.uid) : groupOf(spec.group, read);
-  return { uid: user.uid, gid };
+  const user = lookUp(spec.user, "/etc/passwd", read);
+  const gid =
+    spec.group === undefined ? (user.gid ?? user.id) : lookUp(spec.group, "/etc/group", read).id;
+  return { uid: user.id, gid };
+};
+
+const { O_RDONLY, O_NONBLOCK } = NodeFS.constants;
+
+const readDatabase = (image: Root, path: string): string => {
+  let fd: number | undefined;
+  try {
+    fd = openInRoot(image.fd, path, O_RDONLY | O_NONBLOCK);
+    const stat = NodeFS.fstatSync(fd);
+    if (!stat.isFile()) throw new Refused(`${path} is not a regular file in the image`);
+    if (stat.size > MAX_DATABASE_BYTES) {
+      throw new Refused(`${path} holds more than ${MAX_DATABASE_BYTES} bytes`);
+    }
+    return NodeFS.readFileSync(fd, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return "";
+    if (error instanceof Refused) throw error;
+    throw new Refused(`${path} cannot be read in the image: ${reasonOf(error)}`);
+  } finally {
+    if (fd !== undefined) NodeFS.closeSync(fd);
+  }
 };
 
 export const resolveUser = (job: ResolveUserJob): UserIds => {
-  let image: Root | undefined;
+  const image = new Root(job.image);
   try {
-    return resolveUserWith(job.user, (path) =>
-      readDatabase((image ??= Root.open(job.image)), path),
-    );
+    return resolveUserWith(job.user, (path) => readDatabase(image, path));
   } finally {
-    image?.close();
+    image.close();
   }
 };

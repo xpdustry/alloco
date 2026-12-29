@@ -4,7 +4,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
-import type { Lsm } from "../ContainerPolicy.ts";
+import type { Lsm } from "../../host/HostResults.ts";
 import { EngineError } from "../EngineErrors.ts";
 
 export const PROFILE = "alloco-default";

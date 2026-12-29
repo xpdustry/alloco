@@ -8,7 +8,6 @@ import type * as Scope from "effect/Scope";
 
 import * as Host from "../host/Host.ts";
 import * as CgroupMetrics from "../net/CgroupMetrics.ts";
-import * as DnsRegistry from "../net/DnsRegistry.ts";
 import * as DnsServer from "../net/DnsServer.ts";
 import type * as Firewall from "../net/Firewall.ts";
 import * as Kernel from "../net/Kernel.ts";
@@ -32,7 +31,6 @@ const networks = ({ installation, stateDir, hostPorts }: Options) =>
           Kernel.layer({ installation, stateDir: path.join(stateDir, "net"), hostPorts }),
         ),
         Layer.provide(DnsServer.layer()),
-        Layer.provide(Layer.fresh(DnsRegistry.layer)),
       ),
     ),
   );

@@ -1,3 +1,4 @@
+/** Proof that a volume is there: no container starts on an engine volume that was not looked up. */
 import type { Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -10,7 +11,7 @@ import type {
   RuntimeContainer,
   VolumeCreateSpec,
 } from "./EngineTypes.ts";
-import { Label, type Labels, carries } from "./Labels.ts";
+import { carries, Label, type Labels } from "./Labels.ts";
 
 export class VolumeLost extends Schema.TaggedError<VolumeLost>()("VolumeLost", {
   engineVolume: Schema.String,
@@ -22,16 +23,21 @@ export class VolumeLost extends Schema.TaggedError<VolumeLost>()("VolumeLost", {
   }
 }
 
+class VolumeUnprepared extends Schema.TaggedError<VolumeUnprepared>()("VolumeUnprepared", {
+  volumeId: Schema.String,
+}) {}
+
 export const Preparation = Schema.Struct({
   engineVolume: Schema.optionalKey(Schema.String),
   seed: Schema.optionalKey(Schema.Literals(["started", "done", "skipped"])),
   handOver: Schema.optionalKey(Schema.Boolean),
   permissions: Schema.optionalKey(Schema.Literals(["done", "skipped"])),
 });
+type Preparation = typeof Preparation.Type;
 
 export const isPrepared = (
-  done: typeof Preparation.Type,
-): done is typeof Preparation.Type & { readonly engineVolume: string } =>
+  done: Preparation,
+): done is Preparation & { readonly engineVolume: string } =>
   done.engineVolume !== undefined &&
   done.seed !== "started" &&
   done.handOver === true &&
@@ -39,37 +45,32 @@ export const isPrepared = (
 
 type VolumeKind = VolumeCreateSpec["kind"];
 
+/** The private field makes it nominal: only this module can say that a volume is there. */
 class PresentVolume<K extends VolumeKind> {
-  readonly kind: K;
-  readonly #name: string;
-  readonly #installation: string;
-
+  readonly #found: { readonly kind: K; readonly installation: string; readonly name: string };
   constructor(kind: K, installation: string, name: string) {
-    this.kind = kind;
-    this.#name = name;
-    this.#installation = installation;
+    this.#found = { kind, installation, name };
   }
-
+  get kind() {
+    return this.#found.kind;
+  }
   get name() {
-    return this.#name;
+    return this.#found.name;
   }
   get installation() {
-    return this.#installation;
+    return this.#found.installation;
   }
 }
 
-class PreparedVolume {
-  readonly #present: PresentVolume<"volume">;
-  readonly volumeId: Ids.VolumeId;
-  constructor(present: PresentVolume<"volume">, volumeId: Ids.VolumeId) {
-    this.volumeId = volumeId;
-    this.#present = present;
+/** One that a server can start on: seeded, and handed over to its user. */
+class PreparedVolume extends PresentVolume<"volume"> {
+  readonly #volumeId: Ids.VolumeId;
+  constructor({ installation, name }: PresentVolume<"volume">, volumeId: Ids.VolumeId) {
+    super("volume", installation, name);
+    this.#volumeId = volumeId;
   }
-  get name() {
-    return this.#present.name;
-  }
-  get installation() {
-    return this.#present.installation;
+  get volumeId() {
+    return this.#volumeId;
   }
 }
 
@@ -81,30 +82,27 @@ export interface VolumeMount<V> {
   readonly target: string;
   readonly readOnly?: boolean;
 }
-
 export type PreparedMount = VolumeMount<PreparedVolume>;
-export type OtherMount = Exclude<Mount, { readonly type: "volume" }>;
+type Planned = Extract<Mount, { readonly type: "volume" }>;
+export type OtherMount = Exclude<Mount, Planned>;
 
 const present = <K extends VolumeKind>(
   engine: EngineShape,
   kind: K,
   name: string,
   expected: Labels,
-  volumeId: Ids.VolumeId | null,
+  volumeId: Ids.VolumeId | null = null,
 ) => {
-  const lost = Effect.fail(VolumeLost.make({ engineVolume: name, volumeId }));
+  const { installation } = engine;
+  const lost = VolumeLost.make({ engineVolume: name, volumeId });
+  const labels = { [Label.installation]: installation, [Label.kind]: kind, ...expected };
   return engine.inspectVolume(name).pipe(
+    Effect.catchTags({ EngineNotFound: () => Effect.fail(lost) }),
     Effect.flatMap((found) =>
-      found.name === name &&
-      carries(found.labels, {
-        [Label.installation]: engine.installation,
-        [Label.kind]: kind,
-        ...expected,
-      })
-        ? Effect.succeed(new PresentVolume(kind, engine.installation, name))
-        : lost,
+      found.name === name && carries(found.labels, labels)
+        ? Effect.succeed(new PresentVolume(kind, installation, name))
+        : Effect.fail(lost),
     ),
-    Effect.catchTags({ EngineNotFound: () => lost }),
   );
 };
 
@@ -117,15 +115,11 @@ export const isPresent = (engine: EngineShape, name: string, volumeId: Ids.Volum
     Effect.catchTags({ VolumeLost: () => Effect.succeed(false) }),
   );
 
-class VolumeUnprepared extends Schema.TaggedError<VolumeUnprepared>()("VolumeUnprepared", {
-  volumeId: Schema.String,
-}) {}
-
 export const preparedMount = Effect.fn("VolumePresence.preparedMount")(function* (
   engine: EngineShape,
   mount: {
     readonly volumeId: Ids.VolumeId;
-    readonly preparation: typeof Preparation.Type;
+    readonly preparation: Preparation;
     readonly target: string;
     readonly readOnly: boolean;
   },
@@ -133,42 +127,29 @@ export const preparedMount = Effect.fn("VolumePresence.preparedMount")(function*
   const { volumeId, preparation, target, readOnly } = mount;
   if (!isPrepared(preparation)) return yield* VolumeUnprepared.make({ volumeId });
   const found = yield* ownedVolume(engine, preparation.engineVolume, volumeId);
-  const checked: PreparedMount = {
-    type: "volume",
-    volume: new PreparedVolume(found, volumeId),
-    target,
-    readOnly,
-  };
-  return checked;
+  const volume = new PreparedVolume(found, volumeId);
+  return { type: "volume", volume, target, readOnly } satisfies PreparedMount;
 });
 
-type Planned = Extract<Mount, { readonly type: "volume" }>;
-
-const checkMounts = <K extends VolumeKind>(
+const checkMounts = <V, E>(
   mounts: ReadonlyArray<Mount>,
-  check: (mount: Planned) => ReturnType<typeof present<K>>,
+  check: (mount: Planned) => Effect.Effect<V, E>,
 ) =>
   Effect.forEach(
     mounts,
-    Effect.fnUntraced(function* (mount) {
-      if (mount.type !== "volume") return mount;
-      const volume = yield* check(mount);
-      const { target, readOnly } = mount;
-      return {
-        type: "volume" as const,
-        volume,
-        target,
-        ...(readOnly === undefined ? {} : { readOnly }),
-      };
-    }),
+    (mount): Effect.Effect<OtherMount | VolumeMount<V>, E> => {
+      if (mount.type !== "volume") return Effect.succeed(mount);
+      const { name: _name, volumeId: _volumeId, ...fields } = mount;
+      return Effect.map(check(mount), (volume) => ({ ...fields, volume }));
+    },
     { concurrency: 1 },
   );
 
 export const gatewayMounts = (engine: EngineShape, mounts: ReadonlyArray<Mount>) =>
-  checkMounts(mounts, ({ name }) => present(engine, "gateway-volume", name, {}, null));
+  checkMounts(mounts, ({ name }) => present(engine, "gateway-volume", name, {}));
 
 const recipeVolume = (engine: EngineShape, name: string, operation: Ids.OperationId) =>
-  present(engine, "recipe-volume", name, { [Label.operation]: operation }, null);
+  present(engine, "recipe-volume", name, { [Label.operation]: operation });
 
 export const recipeMounts = (
   engine: EngineShape,
@@ -184,31 +165,33 @@ export const workerMounts = (
     readonly operationId: Ids.OperationId;
   },
 ) =>
-  checkMounts<"volume" | "recipe-volume">(request.mounts, (mount) => {
-    const id = mount.volumeId ?? request.volume;
-    return id === undefined
-      ? recipeVolume(engine, mount.name, request.operationId)
-      : ownedVolume(engine, mount.name, id);
-  });
+  checkMounts(
+    request.mounts,
+    ({ name, volumeId = request.volume }): ReturnType<typeof present<"volume" | "recipe-volume">> =>
+      volumeId === undefined
+        ? recipeVolume(engine, name, request.operationId)
+        : ownedVolume(engine, name, volumeId),
+  );
 
-export const backendSpec = (installation: string, { mounts, ...spec }: RuntimeContainer) => {
-  if (mounts === undefined) return Effect.succeed<ContainerCreateSpec>(spec);
-  if (
-    mounts.some((mount) => mount.type === "volume" && mount.volume.installation !== installation)
-  ) {
-    return Effect.fail(
-      EngineBadRequest.make({
-        operation: "create container",
-        detail: "The volume belongs to a different installation.",
-      }),
-    );
+/** The spec with its volumes by name, for the engine of `installation`. */
+export const backendSpec = Effect.fn("VolumePresence.backendSpec")(function* (
+  installation: string,
+  { mounts, ...spec }: RuntimeContainer,
+) {
+  const isForeign = mounts?.some(
+    (each) => each.type === "volume" && each.volume.installation !== installation,
+  );
+  if (isForeign === true) {
+    return yield* EngineBadRequest.make({
+      operation: "create container",
+      detail: "The volume belongs to a different installation.",
+    });
   }
-  return Effect.succeed<ContainerCreateSpec>({
-    ...spec,
-    mounts: mounts.map((mount): Mount => {
-      if (mount.type !== "volume") return mount;
-      const { volume, ...fields } = mount;
-      return { ...fields, name: volume.name };
-    }),
+  const named = mounts?.map((mount): Mount => {
+    if (mount.type !== "volume") return mount;
+    const { volume, ...fields } = mount;
+    return { ...fields, name: volume.name };
   });
-};
+  const made: ContainerCreateSpec = { ...spec, ...(named === undefined ? {} : { mounts: named }) };
+  return made;
+});

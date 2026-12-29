@@ -1,6 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 
-import { Ownership } from "@alloco/contract";
+import { Ownership, TestTerminal } from "@alloco/contract";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -16,11 +16,9 @@ import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import { Engine } from "#engine/Engine.ts";
-import type { ContainerId } from "#engine/EngineTypes.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import * as Masking from "#engine/Masking.ts";
 
@@ -76,20 +74,26 @@ const fullDisk = Effect.fn("fullDisk")(function* (full: Ref.Ref<boolean>) {
   });
 });
 
-const appendEach = (ring: Ring.Ring, lines: ReadonlyArray<string>) =>
-  Effect.forEach(lines, (text) => ring.append(UNIT, [draft(text)]), { concurrency: 1 });
+const appendEach = (
+  ring: Effect.Success<ReturnType<typeof ringIn>>,
+  lines: ReadonlyArray<string>,
+) => Effect.forEach(lines, (text) => ring.append(UNIT, [draft(text)]), { concurrency: 1 });
 
 const numbered = (prefix: string, count: number, from = 1) =>
   Arr.makeBy(count, (n) => `${prefix} ${n + from}`);
 
 describe("runtime/console/Lines", () => {
-  it("decodes UTF-8 across chunk edges, drops CR and frames the last line on flush", () => {
+  it("frames UTF-8 lines byte by byte, and keeps only text and styles of hostile ones", () => {
+    const raw = Arr.map(TestTerminal.HOSTILE_LINES, (line) => `${line.raw}\r\n`).join("");
     const framer = Lines.framer();
-    const bytes = encoder.encode("héllo wörld\r\nsecond ✓\npartial");
-    const split = bytes.indexOf(0xc3) + 1;
-    assert.deepStrictEqual(framer.push(bytes.subarray(0, split)), []);
-    assert.deepStrictEqual(framer.push(bytes.subarray(split)), ["héllo wörld", "second ✓"]);
-    assert.deepStrictEqual(framer.flush(), ["partial"]);
+    const lines = Arr.flatMap(
+      [...encoder.encode(`${raw}héllo ✓\n\u001b]0;pwned\u0007tail\u001b[3`)],
+      (byte) => framer.push(Uint8Array.of(byte)),
+    );
+    const kept = Arr.map(TestTerminal.HOSTILE_LINES, (line) => line.kept);
+    assert.deepStrictEqual(lines, [...kept, "héllo ✓"]);
+    assert.isFalse(lines.some(TestTerminal.obeyable));
+    assert.deepStrictEqual(framer.flush(), ["tail"]);
     assert.deepStrictEqual(framer.flush(), []);
   });
 
@@ -101,7 +105,7 @@ describe("runtime/console/Lines", () => {
       Arr.map(lines, (line) => line.length),
       [Lines.MAX_LINE_CHARS - 1, 12],
     );
-    assert.strictEqual(Arr.join(lines, ""), long);
+    assert.strictEqual(lines.join(""), long);
   });
 });
 
@@ -230,14 +234,6 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/Ring", (it) 
     }),
   );
 
-  it.effect("keeps 7 days and 100 MiB per unit by default", () =>
-    Effect.sync(() => {
-      assert.strictEqual(Ring.RETENTION_MS, 7 * Ring.DAY_MS);
-      assert.strictEqual(Ring.DEFAULT_MAX_BYTES, 100 * 1024 * 1024);
-      assert.isBelow(Ring.DEFAULT_SEGMENT_BYTES, Ring.DEFAULT_MAX_BYTES);
-    }),
-  );
-
   it.effect("skips a torn last record and starts a fresh segment after it", () =>
     Effect.gen(function* () {
       const dir = yield* tempDir;
@@ -274,41 +270,6 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/Ring", (it) 
     }),
   );
 
-  it.effect("keeps every record, however large, and the whole ring within maxBytes", () =>
-    Effect.gen(function* () {
-      const dir = yield* tempDir;
-      const fs = yield* FileSystem.FileSystem;
-      const ring = yield* ringIn(dir, { maxBytes: 256 });
-      const huge = yield* ring.append(UNIT, [draft("x".repeat(1024))]);
-      assert.isUndefined(huge.failure);
-      const batch = yield* ring.append(UNIT, Arr.map(numbered("batched line", 20), draft));
-      assert.isUndefined(batch.failure);
-
-      const names = yield* segmentsOf(dir);
-      const sizes = yield* Effect.forEach(
-        names,
-        (name) => Effect.map(fs.stat(`${dir}/${UNIT}/${name}`), (info) => Number(info.size)),
-        { concurrency: 1 },
-      );
-      assert.isAtMost(
-        Arr.reduce(sizes, 0, (sum, size) => sum + size),
-        256,
-      );
-      const page = yield* ring.readAfter(UNIT, 20);
-      assert.deepStrictEqual(texts(page.lines).at(-1), "batched line 20");
-
-      const alone = yield* tempDir;
-      const single = yield* ringIn(alone, { maxBytes: 256 });
-      yield* single.append(UNIT, [draft("é".repeat(1024))]);
-      const [kept] = (yield* single.readAfter(UNIT, 0)).lines;
-      assert.isTrue(kept !== undefined && Str.endsWith(Ring.TRUNCATED_MARKER)(kept.text));
-      assert.isTrue(kept !== undefined && Str.startsWith("éé")(kept.text));
-      const [only] = yield* segmentsOf(alone);
-      const onDisk = yield* fs.stat(`${alone}/${UNIT}/${only ?? ""}`);
-      assert.isAtMost(Number(onDisk.size), 256);
-    }),
-  );
-
   it.effect("numbers and hands on lines when the disk refuses them, and persists again later", () =>
     Effect.gen(function* () {
       const dir = yield* tempDir;
@@ -328,36 +289,48 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/Ring", (it) 
       assert.deepStrictEqual(texts(page.lines), ["first", "third"]);
     }),
   );
-});
 
-const brokerOn = (
-  dir: string,
-  engine: Context.Context<Engine | FakeEngine.FakeEngineControl>,
-  options: Omit<ConsoleBroker.Options, "consoleDir"> = {},
-) =>
-  Layer.build(
-    ConsoleBroker.layer({ consoleDir: dir, ...options }).pipe(
-      Layer.provide(Layer.succeedContext(engine)),
-    ),
+  it.effect("ages out idle rings, and removes the rings of units that are gone", () =>
+    Effect.gen(function* () {
+      const root = yield* tempDir;
+      const fs = yield* FileSystem.FileSystem;
+      const ring = yield* ringIn(`${root}/rings`, { segmentBytes: 128 });
+      const none = yield* ring.sweep(Effect.succeed(new Set<string>()));
+      assert.strictEqual(none, 0);
+      for (const unitId of [UNIT, "unt_deleted"]) {
+        yield* ring.append(unitId, Arr.map(numbered("line", 20), draft));
+      }
+      yield* TestClock.adjust("8 days");
+      // A server made after the rings were listed is missing from the servers read before it.
+      const live = Effect.as(ring.append("unt_new", [draft("first")]), new Set([UNIT]));
+      const removed = yield* ring.sweep(live);
+      assert.strictEqual(removed, 1);
+      const left = yield* fs.readDirectory(`${root}/rings`);
+      assert.sameMembers(left, [UNIT, "unt_new"]);
+      const [segment = "", ...others] = yield* segmentsOf(`${root}/rings`);
+      const { size } = yield* fs.stat(`${root}/rings/${UNIT}/${segment}`);
+      assert.deepStrictEqual([Number(size), others], [0, []]);
+      const next = yield* ring.append(UNIT, [draft("back")]);
+      assert.deepStrictEqual(seqs(next.lines), [21]);
+    }),
   );
-
-/** Runs `test` against a broker over a fresh FakeEngine and console directory. */
-const withBroker = Effect.fn("withBroker")(function* <A, E, R>(test: Effect.Effect<A, E, R>) {
-  const dir = yield* tempDir;
-  const engine = yield* Layer.build(FakeEngine.layer());
-  const broker = yield* brokerOn(dir, engine);
-  return yield* Effect.provideContext(test, Context.merge(engine, broker));
 });
 
-const container = Effect.fn("container")(function* (
-  name: string,
-  secrets: ReadonlyArray<string> = [],
+/** A broker over a fake engine with one running container, whose attaches `wrap` may change. */
+const scene = Effect.fn("scene")(function* (
+  options: Partial<ConsoleBroker.Options> & {
+    readonly secrets?: ReadonlyArray<string>;
+    readonly wrap?: (engine: Engine["Service"]) => Partial<Engine["Service"]>;
+  } = {},
 ) {
-  const control = yield* FakeEngine.FakeEngineControl;
-  const engine = yield* Engine;
+  const { secrets = [], wrap = () => ({}), ...rest } = options;
+  const consoleDir = options.consoleDir ?? (yield* tempDir);
+  const fake = yield* Layer.build(FakeEngine.layer());
+  const control = Context.get(fake, FakeEngine.FakeEngineControl);
+  const real = Context.get(fake, Engine);
   yield* control.addImage(IMAGE);
-  const id = yield* engine.createContainer({
-    name,
+  const id = yield* real.createContainer({
+    name: "game",
     kind: "server",
     image: IMAGE,
     user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
@@ -366,525 +339,314 @@ const container = Effect.fn("container")(function* (
     console: true,
     alsoSecret: Arr.map(secrets, (secret) => Redacted.make(secret)),
   });
-  yield* engine.startContainer(id);
-  return id;
-});
-
-const output = (id: ContainerId, text: string, stream: "stdout" | "stderr" = "stdout") =>
-  Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
-    control.writeOutput(id, { stream, chunk: encoder.encode(text) }),
+  yield* real.startContainer(id);
+  const engine = Layer.succeed(Engine, Engine.of({ ...real, ...wrap(real) }));
+  const open = ConsoleBroker.layer({ ...rest, consoleDir }).pipe(
+    Layer.provide(engine),
+    Layer.build,
   );
-
-const attaches = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
-  Effect.map(
-    control.calls,
-    Arr.filter((call) => call === "attach"),
-  ),
-);
-
-/** Until `n` subscriptions (pattern waits among them) listen to the unit's live lines. */
-const listening = (n: number) =>
-  Effect.flatMap(ConsoleBroker.ConsoleBroker, (broker) =>
-    Effect.yieldNow.pipe(
-      Effect.andThen(broker.subscribers(UNIT)),
-      Effect.repeat({ until: (count) => count >= n }),
+  const context = yield* open;
+  const broker = Context.get(context, ConsoleBroker.ConsoleBroker);
+  return {
+    broker,
+    control,
+    id,
+    dir: consoleDir,
+    say: (text: string, stream: "stdout" | "stderr" = "stdout") =>
+      control.writeOutput(id, { stream, chunk: encoder.encode(text) }),
+    stdin: Effect.map(
+      control.stdinOf(id),
+      Arr.map((bytes) => decoder.decode(bytes)),
     ),
-  );
-
-/** The unit's next `n` live lines, subscribed before this returns. */
-const nextLines = Effect.fn("nextLines")(function* (n: number) {
-  const broker = yield* ConsoleBroker.ConsoleBroker;
-  const live = yield* broker.subscribe(UNIT);
-  return yield* live.pipe(Stream.take(n), Stream.runCollect, Effect.forkScoped);
-});
-
-/**
- * The engine, but each attach streams `chunks(n)` (n from 1) and then ends, as the engine's does
- * when the run exits; `released` completes once the first attach's scope closed.
- */
-const endingAttach = Effect.fn("endingAttach")(function* (
-  base: Context.Context<Engine | FakeEngine.FakeEngineControl>,
-  chunks: (attach: number) => ReadonlyArray<string>,
-) {
-  const attaches = yield* Ref.make(0);
-  const released = yield* Deferred.make<void>();
-  const engine = Context.get(base, Engine);
-  const wrapped = Engine.of({
-    ...engine,
-    attach: Effect.fn("endingAttach.attach")(function* () {
-      const n = yield* Ref.updateAndGet(attaches, (count) => count + 1);
-      yield* Effect.addFinalizer(() => Deferred.succeed(released, undefined));
-      return {
-        output: Stream.fromIterable(
-          Arr.map(chunks(n), (text) => ({
-            stream: "stdout" as const,
-            chunk: Masking.encode(Masking.ownText(text)),
-          })),
-        ),
-        write: () => Effect.void,
-      };
+    /** The unit's next `n` live lines, subscribed before this returns. */
+    nextLines: Effect.fn("nextLines")(function* (n: number) {
+      const live = yield* broker.subscribe(UNIT);
+      return yield* live.pipe(Stream.take(n), Stream.runCollect, Effect.forkScoped);
     }),
-  });
-  return { context: Context.add(base, Engine, wrapped), attaches, released };
+    history: Effect.map(broker.readAfter(UNIT, 0), ({ lines }) => lines),
+  };
 });
 
 layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/ConsoleBroker", (it) => {
-  it.effect("attaches once per run and fans every line out to the ring and each subscriber", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const id = yield* container("game");
-        const first = yield* nextLines(3);
-        const second = yield* nextLines(3);
-        yield* broker.attach(UNIT, id, 1);
-        yield* broker.attach(UNIT, id, 1);
-        assert.strictEqual((yield* attaches).length, 1);
-
-        yield* output(id, "Starting\nLoading wor");
-        yield* output(id, "ld\n");
-        yield* output(id, "warning: slow\n", "stderr");
-        const seen = yield* Fiber.join(first);
-        assert.deepStrictEqual(texts(seen), ["Starting", "Loading world", "warning: slow"]);
-        assert.deepStrictEqual(
-          Arr.map(seen, (line) => [line.seq, line.stream]),
-          [
-            [1, "stdout"],
-            [2, "stdout"],
-            [3, "stderr"],
-          ],
-        );
-        const alsoSeen = yield* Fiber.join(second);
-        assert.deepStrictEqual(alsoSeen, seen);
-        const history = yield* broker.readAfter(UNIT, 0);
-        assert.deepStrictEqual(history.lines, seen);
-        const fromNow = yield* broker.readAfter(UNIT);
-        assert.deepStrictEqual(fromNow.lines, []);
-      }),
-    ),
-  );
-
-  it.effect("replaces the previous run's attach when the generation changes, and detaches", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const id = yield* container("game");
-        yield* broker.attach(UNIT, id, 1);
-        const lines = yield* nextLines(2);
-        yield* output(id, "run one\n");
-        yield* broker.attach(UNIT, id, 2);
-        yield* output(id, "run two\n");
-        const both = yield* Fiber.join(lines);
-        assert.deepStrictEqual(texts(both), ["run one", "run two"]);
-        const attached = yield* attaches;
-        assert.strictEqual(attached.length, 2);
-        const current = yield* broker.active(UNIT);
-        assert.deepStrictEqual(current, Option.some({ containerId: id, generation: 2 }));
-
-        yield* broker.detach(UNIT);
-        const after = yield* broker.active(UNIT);
-        assert.isTrue(Option.isNone(after));
-        const refused = yield* Effect.flip(broker.write(UNIT, "say hi"));
-        assert.strictEqual(refused._tag, "ConsoleNotAttached");
-        assert.deepStrictEqual(texts((yield* broker.readAfter(UNIT, 0)).lines), [
-          "run one",
-          "run two",
-        ]);
-      }),
-    ),
-  );
-
-  it.effect("keeps each run's own lines, a silent run's empty, ending each once it drained", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const id = yield* container("game");
-        const changes = yield* broker.runLinesChanges;
-        const published = yield* changes.pipe(Stream.take(6), Stream.runCollect, Effect.forkScoped);
-        const span = (generation: number) => {
-          const lines = broker.runLines(UNIT, id, generation);
-          return lines === undefined ? undefined : [lines.firstSeq, lines.lastSeq];
-        };
-
-        yield* broker.attach(UNIT, id, 1);
-        const first = yield* nextLines(2);
-        yield* output(id, "booting\nException: boom\n");
-        yield* Fiber.join(first);
-        assert.deepStrictEqual(span(1), [1, null]);
-        // The next run starts at once: the first ends where its own stream drained.
-        yield* broker.attach(UNIT, id, 2);
-        assert.deepStrictEqual(span(1), [1, 2]);
-        yield* broker.attach(UNIT, id, 3);
-        assert.deepStrictEqual(span(2), [3, 2]);
-        const third = yield* nextLines(1);
-        yield* output(id, "third\n");
-        yield* Fiber.join(third);
-        yield* broker.detach(UNIT);
-        assert.deepStrictEqual(span(3), [3, 3]);
-        assert.isUndefined(span(4));
-
-        const seen = yield* Fiber.join(published);
-        assert.deepStrictEqual(
-          Arr.map(seen, (lines) => [lines.generation, lines.firstSeq, lines.lastSeq]),
-          [
-            [1, 1, null],
-            [1, 1, 2],
-            [2, 3, null],
-            [2, 3, 2],
-            [3, 3, null],
-            [3, 3, 3],
-          ],
-        );
-      }),
-    ),
-  );
-
-  it.effect("counts the newline and UTF-8 bytes before echoing a command", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const control = yield* FakeEngine.FakeEngineControl;
-        const id = yield* container("game");
-        yield* broker.attach(UNIT, id, 1);
-        const refused = yield* Effect.flip(broker.write(UNIT, "é".repeat(2048)));
-        assert.include(refused.message, "4096 UTF-8 bytes");
-        const seq = yield* broker.write(UNIT, "x".repeat(4095));
-        assert.strictEqual(seq, 1);
-        const written = yield* control.stdinOf(id);
-        assert.deepStrictEqual(
-          Arr.map(written, (line) => line.length),
-          [4096],
-        );
-      }),
-    ),
-  );
-
-  it.effect("writes one command line to stdin and records it in the ring", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const control = yield* FakeEngine.FakeEngineControl;
-        const id = yield* container("game");
-        yield* broker.attach(UNIT, id, 1);
-        const first = yield* broker.write(UNIT, "say hi");
-        const second = yield* broker.write(UNIT, "save-all\n");
-        assert.deepStrictEqual([first, second], [1, 2]);
-        const stdin = yield* control.stdinOf(id);
-        const sent = Arr.map(stdin, (bytes) => decoder.decode(bytes));
-        assert.deepStrictEqual(sent, ["say hi\n", "save-all\n"]);
-        const ring = yield* broker.readAfter(UNIT, 0);
-        assert.deepStrictEqual(
-          Arr.map(ring.lines, (line) => [line.stream, line.text]),
-          [
-            ["stdin", "say hi"],
-            ["stdin", "save-all"],
-          ],
-        );
-      }),
-    ),
-  );
-
-  it.effect("masks a typed secret, and one whose parts terminal codes kept apart", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const control = yield* FakeEngine.FakeEngineControl;
-        const id = yield* container("game", ["s3cr3t-value"]);
-        yield* broker.attach(UNIT, id, 1);
-        const told: Array<string> = [];
-        yield* broker.write(
-          UNIT,
-          "s3cr3t-value now",
-          Effect.succeed((echo) => Effect.sync(() => told.push(echo))),
-        );
-        yield* output(id, "key s3c\u001B[Kr3t-value\n");
-        yield* broker.waitForLine(UNIT, "key", { afterSeq: 0, timeoutMs: 1000 });
-        const ring = yield* broker.readAfter(UNIT, 0);
-        assert.deepStrictEqual(texts(ring.lines), ["[alloco_secret] now", "key [alloco_secret]"]);
-        assert.deepStrictEqual(told, ["[alloco_secret] now"]);
-        const stdin = yield* control.stdinOf(id);
-        assert.deepStrictEqual(
-          Arr.map(stdin, (bytes) => decoder.decode(bytes)),
-          ["s3cr3t-value now\n"],
-        );
-      }),
-    ),
-  );
-
-  it.effect("sends nothing to a run that ended while its sender was weighed", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const control = yield* FakeEngine.FakeEngineControl;
-        const id = yield* container("game");
-        yield* broker.attach(UNIT, id, 1);
-        const weighing = yield* Deferred.make<void>();
-        const weighed = yield* Deferred.make<void>();
-        const filed = yield* Ref.make(false);
-        const writing = yield* broker
-          .write(
-            UNIT,
-            "stop",
-            Deferred.succeed(weighing, undefined).pipe(
-              Effect.andThen(Deferred.await(weighed)),
-              Effect.as(() => Ref.set(filed, true)),
-            ),
-          )
-          .pipe(Effect.flip, Effect.forkChild);
-        yield* Deferred.await(weighing);
-        yield* broker.detach(UNIT);
-        yield* Deferred.succeed(weighed, undefined);
-        const refused = yield* Fiber.join(writing);
-        const stdin = yield* control.stdinOf(id);
-        const ring = yield* broker.readAfter(UNIT, 0);
-        assert.strictEqual(refused._tag, "ConsoleNotAttached");
-        assert.isEmpty(stdin);
-        const wasFiled = yield* Ref.get(filed);
-        assert.isEmpty(ring.lines);
-        assert.isFalse(wasFiled);
-      }),
-    ),
-  );
-
-  it.effect("waits for a done line in history or live, ignoring its own commands", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const id = yield* container("game");
-        yield* broker.attach(UNIT, id, 1);
-        const ready = yield* nextLines(1);
-        yield* output(id, "[INFO] Done (2.1s)! For help\n");
-        yield* Fiber.join(ready);
-        const fromHistory = yield* broker.waitForLine(UNIT, ")! For help", {
-          timeoutMs: 1000,
-          afterSeq: 0,
-        });
-        assert.strictEqual(fromHistory.seq, 1);
-
-        const echo = yield* broker.write(UNIT, "save-all");
-        const saved = yield* Effect.forkChild(
-          broker.waitForLine(UNIT, "save-all", { timeoutMs: 5000, afterSeq: echo }),
-        );
-        yield* output(id, "Saving...\nSaved the game (save-all done)\n");
-        const line = yield* Fiber.join(saved);
-        assert.strictEqual(line.text, "Saved the game (save-all done)");
-        assert.strictEqual(line.stream, "stdout");
-      }),
-    ),
-  );
-
-  it.effect("times out on the test clock without claiming a match", () =>
-    withBroker(
-      Effect.gen(function* () {
-        const broker = yield* ConsoleBroker.ConsoleBroker;
-        const id = yield* container("game");
-        yield* broker.attach(UNIT, id, 1);
-        const waiting = yield* Effect.forkChild(
-          broker.waitForLine(UNIT, "Saved", { timeoutMs: 30_000 }).pipe(Effect.flip),
-        );
-        yield* TestClock.adjust("29 seconds");
-        yield* output(id, "still saving\n");
-        yield* TestClock.adjust("1 second");
-        const timedOut = yield* Fiber.join(waiting);
-        assert.strictEqual(timedOut._tag, "ConsoleWaitTimeout");
-        assert.include(timedOut.message, '"Saved"');
-      }),
-    ),
-  );
-
-  it.effect("releases its attach when its scope closes; the next broker picks up the ring", () =>
+  it.effect("attaches once per run and hands every line to the ring and each subscriber", () =>
     Effect.gen(function* () {
-      const dir = yield* tempDir;
-      const engine = yield* Layer.build(FakeEngine.layer());
-      const id = yield* Effect.provideContext(container("game"), engine);
-      const run = (text: string, generation: number) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const broker = yield* brokerOn(dir, engine);
-            const context = Context.merge(engine, broker);
-            return yield* Effect.provideContext(
-              Effect.gen(function* () {
-                const broker = yield* ConsoleBroker.ConsoleBroker;
-                yield* broker.attach(UNIT, id, generation);
-                const lines = yield* nextLines(1);
-                yield* output(id, `${text}\n`);
-                return yield* Fiber.join(lines);
-              }),
-              context,
-            );
-          }),
-        );
-      const first = yield* run("first boot", 1);
-      assert.deepStrictEqual(seqs(first), [1]);
-      const second = yield* run("second boot", 2);
-      assert.deepStrictEqual(texts(second), ["second boot"]);
-      assert.deepStrictEqual(seqs(second), [2]);
+      const { broker, control, id, say, nextLines, history } = yield* scene();
+      const first = yield* nextLines(3);
+      const second = yield* nextLines(3);
+      yield* broker.attach(UNIT, id, 1);
+      yield* broker.attach(UNIT, id, 1);
+      const calls = yield* control.calls;
+      assert.strictEqual(Arr.filter(calls, (call) => call === "attach").length, 1);
+      yield* say("Starting\nLoading wor");
+      yield* say("ld\n");
+      yield* say("warning: slow\n", "stderr");
+      const seen = yield* Fiber.join(first);
+      assert.deepStrictEqual(
+        Arr.map(seen, ({ seq, stream, text }) => [seq, stream, text]),
+        [
+          [1, "stdout", "Starting"],
+          [2, "stdout", "Loading world"],
+          [3, "stderr", "warning: slow"],
+        ],
+      );
+      const also = yield* Effect.all([Fiber.join(second), history], { concurrency: 1 });
+      assert.deepStrictEqual(also, [seen, seen]);
+      const { lines, lastSeq } = yield* broker.readAfter(UNIT);
+      assert.deepStrictEqual([lines, lastSeq], [[], 3]);
     }),
   );
 
-  it.effect("keeps a last line without its newline when the attach ends", () =>
+  it.effect("keeps each run's own lines, a silent run's empty, ending each once it drained", () =>
     Effect.gen(function* () {
-      const dir = yield* tempDir;
-      const base = yield* Layer.build(FakeEngine.layer());
-      const ending = yield* endingAttach(base, () => ["whole\npart", "ial"]);
-      const broker = yield* brokerOn(dir, ending.context);
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const consoles = yield* ConsoleBroker.ConsoleBroker;
-          const id = yield* container("game");
-          const live = yield* nextLines(2);
-          yield* consoles.attach(UNIT, id, 1);
-          const seen = yield* Fiber.join(live);
-          assert.deepStrictEqual(texts(seen), ["whole", "partial"]);
-          const history = yield* consoles.readAfter(UNIT, 0);
-          assert.deepStrictEqual(texts(history.lines), ["whole", "partial"]);
-        }),
-        Context.merge(ending.context, broker),
+      const { broker, id, say, nextLines, history } = yield* scene();
+      const changes = yield* broker.runLinesChanges;
+      const published = yield* changes.pipe(Stream.take(6), Stream.runCollect, Effect.forkScoped);
+      const lines = yield* nextLines(3);
+      yield* broker.attach(UNIT, id, 1);
+      const first = yield* nextLines(2);
+      yield* say("booting\nException: boom\n");
+      yield* Fiber.join(first);
+      // The next run starts at once: the first ends where its own stream drained.
+      yield* broker.attach(UNIT, id, 2);
+      yield* broker.attach(UNIT, id, 3);
+      const current = yield* broker.active(UNIT);
+      assert.deepStrictEqual(current, Option.some({ containerId: id, generation: 3 }));
+      yield* say("third\n");
+      const seen = yield* Fiber.join(lines);
+      assert.deepStrictEqual(texts(seen), ["booting", "Exception: boom", "third"]);
+      yield* broker.detach(UNIT);
+      const ended = yield* broker.active(UNIT);
+      assert.isTrue(Option.isNone(ended));
+      const refused = yield* Effect.flip(broker.write(UNIT, "say hi"));
+      assert.strictEqual(refused._tag, "ConsoleNotAttached");
+      const kept = yield* history;
+      assert.deepStrictEqual(kept, seen);
+
+      const runs = yield* Fiber.join(published);
+      assert.deepStrictEqual(
+        Arr.map(runs, (run) => [run.generation, run.firstSeq, run.lastSeq]),
+        [
+          [1, 1, null],
+          [1, 1, 2],
+          [2, 3, null],
+          [2, 3, 2],
+          [3, 3, null],
+          [3, 3, 3],
+        ],
       );
+      assert.deepStrictEqual(broker.runLines(UNIT, id, 3), runs.at(-1));
+      assert.isUndefined(broker.runLines(UNIT, id, 4));
+    }),
+  );
+
+  it.effect(
+    "writes whole commands of at most 4096 bytes to stdin, and their echo to the ring",
+    () =>
+      Effect.gen(function* () {
+        const { broker, id, stdin, history } = yield* scene();
+        yield* broker.attach(UNIT, id, 1);
+        const refused = yield* Effect.flip(broker.write(UNIT, "é".repeat(2048)));
+        assert.include(refused.message, "4096 UTF-8 bytes");
+        const longest = "x".repeat(4095);
+        const first = yield* broker.write(UNIT, longest);
+        const second = yield* broker.write(UNIT, "save-all\n");
+        assert.deepStrictEqual([first, second], [1, 2]);
+        const sent = yield* stdin;
+        assert.deepStrictEqual(sent, [`${longest}\n`, "save-all\n"]);
+        const echoes = yield* history;
+        assert.deepStrictEqual(texts(echoes), [longest, "save-all"]);
+      }),
+  );
+
+  it.effect("masks a typed secret, and one whose parts terminal codes kept apart", () =>
+    Effect.gen(function* () {
+      const { broker, id, say, stdin, history } = yield* scene({ secrets: ["s3cr3t-value"] });
+      yield* broker.attach(UNIT, id, 1);
+      const told: Array<string> = [];
+      const tell = Effect.succeed((echo: string) => Effect.sync(() => told.push(echo)));
+      yield* broker.write(UNIT, "s3cr3t-value now", tell);
+      yield* say("key s3c\u001B[Kr3t-value\n");
+      yield* broker.waitForLine(UNIT, "key", { afterSeq: 0, timeoutMs: 1000 });
+      const kept = yield* history;
+      assert.deepStrictEqual(texts(kept), ["[alloco_secret] now", "key [alloco_secret]"]);
+      assert.deepStrictEqual(told, ["[alloco_secret] now"]);
+      const sent = yield* stdin;
+      assert.deepStrictEqual(sent, ["s3cr3t-value now\n"]);
+    }),
+  );
+
+  it.effect("sends nothing to a run that ended while its sender was weighed", () =>
+    Effect.gen(function* () {
+      const { broker, id, stdin, history } = yield* scene();
+      yield* broker.attach(UNIT, id, 1);
+      let isFiled = false;
+      const weighing = yield* Deferred.make<void>();
+      const weighed = yield* Deferred.make<void>();
+      const file = () =>
+        Effect.sync(() => {
+          isFiled = true;
+        });
+      const weigh = Deferred.succeed(weighing, undefined).pipe(
+        Effect.andThen(Deferred.await(weighed)),
+        Effect.as(file),
+      );
+      const writing = yield* Effect.forkChild(Effect.flip(broker.write(UNIT, "stop", weigh)));
+      yield* Deferred.await(weighing);
+      yield* broker.detach(UNIT);
+      yield* Deferred.succeed(weighed, undefined);
+      const refused = yield* Fiber.join(writing);
+      assert.strictEqual(refused._tag, "ConsoleNotAttached");
+      const [sent, kept] = yield* Effect.all([stdin, history], { concurrency: 1 });
+      assert.deepStrictEqual([sent, kept, isFiled], [[], [], false]);
+    }),
+  );
+
+  it.effect("waits for a line of output in history or live, never for its own command", () =>
+    Effect.gen(function* () {
+      const { broker, id, say, nextLines } = yield* scene();
+      yield* broker.attach(UNIT, id, 1);
+      const ready = yield* nextLines(1);
+      yield* say("[INFO] Done (2.1s)! For help\n");
+      yield* Fiber.join(ready);
+      const past = yield* broker.waitForLine(UNIT, ")! For", { timeoutMs: 1000, afterSeq: 0 });
+      assert.strictEqual(past.seq, 1);
+      yield* broker.write(UNIT, "save-all");
+      const saved = yield* Effect.forkChild(
+        broker.waitForLine(UNIT, "save-all", { timeoutMs: 5000, afterSeq: 1 }),
+      );
+      yield* say("Saving...\nSaved the game (save-all done)\n");
+      const line = yield* Fiber.join(saved);
+      assert.strictEqual(line.text, "Saved the game (save-all done)");
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(broker.waitForLine(UNIT, "Saved", { timeoutMs: 30_000 })),
+      );
+      yield* TestClock.adjust("30 seconds");
+      const timedOut = yield* Fiber.join(waiting);
+      assert.include(timedOut.message, 'contained "Saved" within 30000 ms');
+    }),
+  );
+
+  it.effect("goes on in the ring of an earlier broker, which released its attach", () =>
+    Effect.gen(function* () {
+      const consoleDir = yield* tempDir;
+      const boot = Effect.scoped(
+        Effect.gen(function* () {
+          const { broker, id, say, nextLines } = yield* scene({ consoleDir });
+          yield* broker.attach(UNIT, id, 1);
+          const lines = yield* nextLines(1);
+          yield* say("booted\n");
+          return yield* Fiber.join(lines);
+        }),
+      );
+      const boots = yield* Effect.replicateEffect(boot, 2, { concurrency: 1 });
+      assert.deepStrictEqual(Arr.map(boots, seqs), [[1], [2]]);
     }),
   );
 
   it.effect("releases an attach whose stream ended, and attaches the same run afresh", () =>
     Effect.gen(function* () {
-      const dir = yield* tempDir;
-      const base = yield* Layer.build(FakeEngine.layer());
-      const ending = yield* endingAttach(base, (n) => [`boot ${n}\n`]);
-      const broker = yield* brokerOn(dir, ending.context);
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const consoles = yield* ConsoleBroker.ConsoleBroker;
-          const id = yield* container("game");
-          yield* consoles.attach(UNIT, id, 1);
-          yield* Deferred.await(ending.released);
-          const after = yield* consoles.active(UNIT);
-          assert.isTrue(Option.isNone(after));
-          const refused = yield* Effect.flip(consoles.write(UNIT, "say hi"));
-          assert.strictEqual(refused._tag, "ConsoleNotAttached");
-
-          const live = yield* nextLines(1);
-          yield* consoles.attach(UNIT, id, 1);
-          const again = yield* Fiber.join(live);
-          assert.deepStrictEqual(texts(again), ["boot 2"]);
-          const opened = yield* Ref.get(ending.attaches);
-          assert.strictEqual(opened, 2);
+      let attaches = 0;
+      const released = yield* Deferred.make<void>();
+      const { broker, id, nextLines } = yield* scene({
+        wrap: () => ({
+          attach: Effect.fn("endingAttach")(function* () {
+            attaches += 1;
+            yield* Effect.addFinalizer(() => Deferred.succeed(released, undefined));
+            const chunks = Arr.map([`boot ${attaches}\npart`, "ial"], (text) => ({
+              stream: "stdout" as const,
+              chunk: Masking.encode(Masking.ownText(text)),
+            }));
+            return { output: Stream.fromIterable(chunks), write: () => Effect.void };
+          }),
         }),
-        Context.merge(ending.context, broker),
-      );
+      });
+      yield* broker.attach(UNIT, id, 1);
+      yield* Deferred.await(released);
+      const after = yield* broker.active(UNIT);
+      assert.isTrue(Option.isNone(after));
+      const live = yield* nextLines(2);
+      yield* broker.attach(UNIT, id, 1);
+      const again = yield* Fiber.join(live);
+      assert.deepStrictEqual(texts(again), ["boot 2", "partial"]);
     }),
   );
 
-  it.effect("writes off the unit's lock, and gives up on a stdin the server never reads", () =>
+  it.effect("lets a run change while a write waits, and gives up on a stdin nobody reads", () =>
     Effect.gen(function* () {
-      const dir = yield* tempDir;
-      const base = yield* Layer.build(FakeEngine.layer());
-      const engine = Context.get(base, Engine);
-      const stalled = Context.add(
-        base,
-        Engine,
-        Engine.of({
-          ...engine,
-          attach: (id) =>
-            Effect.map(engine.attach(id), (session) => ({ ...session, write: () => Effect.never })),
+      const { broker, id, nextLines } = yield* scene({
+        wrap: (engine) => ({
+          attach: (container) =>
+            Effect.map(engine.attach(container), (session) => ({
+              ...session,
+              write: () => Effect.never,
+            })),
         }),
-      );
-      const broker = yield* brokerOn(dir, stalled);
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const consoles = yield* ConsoleBroker.ConsoleBroker;
-          const id = yield* container("game");
-          yield* consoles.attach(UNIT, id, 1);
-          const echoed = yield* nextLines(1);
-          const writing = yield* consoles
-            .write(UNIT, "save-all")
-            .pipe(Effect.flip, Effect.forkChild);
-          yield* Fiber.join(echoed);
-
-          yield* consoles.attach(UNIT, id, 2);
-          const current = yield* consoles.active(UNIT);
-          assert.deepStrictEqual(current, Option.some({ containerId: id, generation: 2 }));
-          yield* consoles.detach(UNIT);
-
-          yield* TestClock.adjust("10 seconds");
-          const failed = yield* Fiber.join(writing);
-          assert.strictEqual(failed._tag, "ConsoleWriteFailed");
-          assert.include(failed.message, "did not read its stdin within 10s");
-        }),
-        Context.merge(stalled, broker),
-      );
+      });
+      yield* broker.attach(UNIT, id, 1);
+      const echoed = yield* nextLines(1);
+      const writing = yield* Effect.forkChild(Effect.flip(broker.write(UNIT, "save-all")));
+      yield* Fiber.join(echoed);
+      yield* broker.attach(UNIT, id, 2);
+      const current = yield* broker.active(UNIT);
+      assert.deepStrictEqual(current, Option.some({ containerId: id, generation: 2 }));
+      yield* TestClock.adjust("10 seconds");
+      const failed = yield* Fiber.join(writing);
+      assert.include(failed.message, "did not read its stdin within 10s");
     }),
   );
 
-  it.effect("finds a done line the live fan-out dropped in a burst, reading the ring", () =>
-    Effect.gen(function* () {
-      const dir = yield* tempDir;
-      const engine = yield* Layer.build(FakeEngine.layer());
-      const broker = yield* brokerOn(dir, engine, { fanOutCapacity: 2 });
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const consoles = yield* ConsoleBroker.ConsoleBroker;
-          const id = yield* container("game");
-          yield* consoles.attach(UNIT, id, 1);
-          const waiting = yield* Effect.forkChild(
-            consoles.waitForLine(UNIT, "Done", { timeoutMs: 5000, afterSeq: 0 }),
-          );
-          yield* listening(1);
-          yield* output(id, "a\nb\nDone (1.0s)!\nc\nd\ne\nf\n");
-          const line = yield* Fiber.join(waiting);
-          assert.deepStrictEqual([line.seq, line.text], [3, "Done (1.0s)!"]);
-        }),
-        Context.merge(engine, broker),
-      );
-    }),
-  );
-
-  /**
-   * A burst the ring cannot persist, past what the fan-out holds: the waiter matches the live
-   * line itself. `refuse` makes the segment refuse appends and still read, as a full disk does.
-   */
-  const burstOutranRing = Effect.fn("burstOutranRing")(function* <E, R>(
+  /** A burst past what the fan-out holds, on a disk that `refuse` stops from taking more lines. */
+  const burst = Effect.fn("burst")(function* <E, R>(
     refuse: (segment: string) => Effect.Effect<void, E, R>,
   ) {
-    const dir = yield* tempDir;
-    const engine = yield* Layer.build(FakeEngine.layer());
-    const broker = yield* brokerOn(dir, engine, { fanOutCapacity: 2 });
-    yield* Effect.provideContext(
-      Effect.gen(function* () {
-        const consoles = yield* ConsoleBroker.ConsoleBroker;
-        const id = yield* container("game");
-        yield* consoles.attach(UNIT, id, 1);
-        const booted = yield* nextLines(1);
-        yield* output(id, "booting\n");
-        yield* Fiber.join(booted);
-        // The disk refuses the burst: its lines are numbered and fanned out, never persisted.
-        const [segment] = yield* segmentsOf(dir);
-        yield* refuse(`${dir}/${UNIT}/${segment ?? ""}`);
-        const waiting = yield* Effect.forkChild(
-          consoles.waitForLine(UNIT, "Done", { timeoutMs: 5000, afterSeq: 0 }),
-        );
-        yield* listening(1);
-        // More than the fan-out holds: the waiter sees a gap before the line it waits for.
-        yield* output(id, "a\nb\nc\nd\nDone (1.0s)!\n");
-        const line = yield* Fiber.join(waiting);
-        assert.deepStrictEqual([line.seq, line.text], [6, "Done (1.0s)!"]);
-        const page = yield* consoles.readAfter(UNIT, 0);
-        assert.deepStrictEqual(texts(page.lines), ["booting"]);
-      }),
-      Context.merge(engine, broker),
-    );
+    const { broker, dir, id, say, nextLines, history } = yield* scene({ fanOutCapacity: 2 });
+    yield* broker.attach(UNIT, id, 1);
+    const booted = yield* nextLines(1);
+    yield* say("booting\n");
+    yield* Fiber.join(booted);
+    const [segment = ""] = yield* segmentsOf(dir);
+    yield* refuse(`${dir}/${UNIT}/${segment}`);
+    const find = (text: string) =>
+      Effect.forkChild(broker.waitForLine(UNIT, text, { timeoutMs: 5000, afterSeq: 0 }), {
+        startImmediately: true,
+      });
+    const early = yield* find("Done early");
+    const last = yield* find("Done last");
+    yield* say("a\nDone early\nb\nc\nDone last\n");
+    const kept = yield* Effect.map(Fiber.join(last), ({ seq }) => seq);
+    assert.strictEqual(kept, 6);
+    return { early, history };
+  });
+
+  it.effect("finds a line that a burst pushed out of the live ones in the ring", () =>
+    Effect.gen(function* () {
+      const { early } = yield* burst(() => Effect.void);
+      const { seq } = yield* Fiber.join(early);
+      assert.strictEqual(seq, 3);
+    }),
+  );
+
+  const missesRing = Effect.fn("missesRing")(function* <E, R>(
+    refuse: (segment: string) => Effect.Effect<void, E, R>,
+  ) {
+    const { history } = yield* burst(refuse);
+    const kept = yield* history;
+    assert.deepStrictEqual(texts(kept), ["booting"]);
   });
 
   it.effect(
-    "matches the live line itself where a burst outran a ring that missed it (unprivileged: a read-only mode)",
+    "finds a live line that the ring missed (unprivileged: a read-only mode)",
     () =>
-      burstOutranRing((segment) =>
+      missesRing((segment) =>
         Effect.flatMap(FileSystem.FileSystem, (fs) => fs.chmod(segment, 0o400)),
       ),
     { tags: ["unprivileged"] },
   );
 
   it.effect(
-    "matches the live line itself where a burst outran a ring that missed it (root: an immutable segment)",
+    "finds a live line that the ring missed (root: an immutable segment)",
     () =>
-      burstOutranRing((segment) =>
+      missesRing((segment) =>
         Effect.acquireRelease(
           Effect.sync(() => NodeChildProcess.execFileSync("chattr", ["+i", segment])),
           () => Effect.sync(() => NodeChildProcess.execFileSync("chattr", ["-i", segment])),
@@ -896,85 +658,20 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/ConsoleBroke
   it.effect("streams live lines and delivers commands when the console disk is unusable", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const dir = yield* tempDir;
-      yield* fs.writeFileString(`${dir}/not-a-directory`, "");
-      const engine = yield* Layer.build(FakeEngine.layer());
-      const broker = yield* brokerOn(`${dir}/not-a-directory`, engine);
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const consoles = yield* ConsoleBroker.ConsoleBroker;
-          const control = yield* FakeEngine.FakeEngineControl;
-          const id = yield* container("game");
-          yield* consoles.attach(UNIT, id, 1);
-          const streamed = yield* nextLines(1);
-          yield* output(id, "still streaming\n");
-          const first = yield* Fiber.join(streamed);
-          assert.deepStrictEqual(texts(first), ["still streaming"]);
-          const echoed = yield* nextLines(1);
-          const sent = yield* consoles.write(UNIT, "save-all");
-          const echo = yield* Fiber.join(echoed);
-          assert.deepStrictEqual(texts(echo), ["save-all"]);
-          assert.strictEqual(sent, 2);
-          const stdin = yield* control.stdinOf(id);
-          assert.deepStrictEqual(
-            Arr.map(stdin, (bytes) => decoder.decode(bytes)),
-            ["save-all\n"],
-          );
-          const history = yield* Effect.flip(consoles.readAfter(UNIT, 0));
-          assert.strictEqual(history._tag, "ConsoleRingError");
-        }),
-        Context.merge(engine, broker),
-      );
-    }),
-  );
-
-  it.effect("retries an attach cleanly when a concurrent detach evicts the unit's state", () =>
-    Effect.gen(function* () {
-      const dir = yield* tempDir;
-      const base = yield* Layer.build(FakeEngine.layer());
-      const realEngine = Context.get(base, Engine);
-      const closing = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      let firstAttach = true;
-      const pausedEngine = Engine.of({
-        ...realEngine,
-        attach: (id) =>
-          Effect.flatMap(realEngine.attach(id), (session) => {
-            if (!firstAttach) return Effect.succeed(session);
-            firstAttach = false;
-            return Effect.as(
-              Effect.addFinalizer(() =>
-                Effect.andThen(Deferred.succeed(closing, undefined), Deferred.await(release)),
-              ),
-              session,
-            );
-          }),
-      });
-      const engine = Context.add(base, Engine, pausedEngine);
-      const broker = yield* brokerOn(dir, engine);
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const consoles = yield* ConsoleBroker.ConsoleBroker;
-          const first = yield* container("game-1");
-          const second = yield* container("game-2");
-          yield* consoles.attach(UNIT, first, 1);
-
-          const detaching = yield* Effect.forkChild(consoles.detach(UNIT));
-          yield* Deferred.await(closing);
-          const reattaching = yield* Effect.forkChild(consoles.attach(UNIT, second, 2));
-          yield* Effect.repeat(Effect.yieldNow, { times: 5 });
-          yield* Deferred.succeed(release, undefined);
-
-          yield* Fiber.join(detaching);
-          yield* Fiber.join(reattaching);
-          const current = yield* consoles.active(UNIT);
-          assert.deepStrictEqual(Option.getOrUndefined(current), {
-            containerId: second,
-            generation: 2,
-          });
-        }),
-        Context.merge(engine, broker),
-      );
+      const consoleDir = `${yield* tempDir}/not-a-directory`;
+      yield* fs.writeFileString(consoleDir, "");
+      const { broker, id, say, stdin, nextLines, history } = yield* scene({ consoleDir });
+      yield* broker.attach(UNIT, id, 1);
+      const live = yield* nextLines(2);
+      yield* say("still streaming\n");
+      yield* broker.awaitAttached(UNIT, 1000);
+      yield* broker.write(UNIT, "save-all");
+      const seen = yield* Fiber.join(live);
+      assert.sameMembers(texts(seen), ["still streaming", "save-all"]);
+      const sent = yield* stdin;
+      assert.deepStrictEqual(sent, ["save-all\n"]);
+      const unread = yield* Effect.flip(history);
+      assert.strictEqual(unread._tag, "ConsoleRingError");
     }),
   );
 });

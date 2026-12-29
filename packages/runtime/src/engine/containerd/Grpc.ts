@@ -15,6 +15,7 @@ import {
   type EngineFailure,
   EngineNotFound,
   EngineOffline,
+  failedAs,
 } from "../EngineErrors.ts";
 import type { Method } from "./ContainerdMessages.ts";
 import type { Codec, Init } from "./Protobuf.ts";
@@ -28,18 +29,19 @@ const CALL_TIMEOUT = "30 seconds";
 export const LeaseId = Schema.String.pipe(Schema.brand("LeaseId"));
 export type LeaseId = typeof LeaseId.Type;
 
-export interface Target {
-  readonly kind: EngineNotFound["kind"];
-  readonly id: string;
-}
-
 export interface Ask {
   readonly operation: string;
-  readonly target?: Target;
+  /** What `NOT_FOUND` is about. */
+  readonly target?: { readonly kind: EngineNotFound["kind"]; readonly id: string };
   readonly lease?: LeaseId;
   /** `unbounded` for calls that wait on a container or a registry. */
   readonly timeout?: Duration.Input | "unbounded";
 }
+
+export const aboutContainer = (operation: string, id: string): Ask => ({
+  operation,
+  target: { kind: "container", id },
+});
 
 export interface Duplex<Request, Response> {
   readonly send: (message: Init<Request>) => Effect.Effect<void, EngineFailure>;
@@ -68,19 +70,17 @@ const { status } = GrpcGrpcJs;
 const OFFLINE = new Set([status.UNAVAILABLE, status.DEADLINE_EXCEEDED, status.CANCELLED]);
 const CONFLICT = new Set([status.ALREADY_EXISTS, status.FAILED_PRECONDITION, status.ABORTED]);
 
-const failureOf =
-  ({ operation, target }: Ask) =>
-  (error: GrpcGrpcJs.ServiceError): EngineFailure => {
-    const { code, details: detail } = error;
-    if (OFFLINE.has(code)) return EngineOffline.make({ operation, cause: error });
-    if (CONFLICT.has(code)) return EngineConflict.make({ operation, detail });
-    if (code === status.NOT_FOUND && target !== undefined) {
-      return EngineNotFound.make({ operation, ...target });
-    }
-    return code === status.INVALID_ARGUMENT
-      ? EngineBadRequest.make({ operation, detail })
-      : EngineError.make({ operation, status: code, detail });
-  };
+const failureOf = ({ operation, target }: Ask, error: GrpcGrpcJs.ServiceError): EngineFailure => {
+  const { code, details: detail } = error;
+  if (OFFLINE.has(code)) return EngineOffline.make({ operation, cause: error });
+  if (CONFLICT.has(code)) return EngineConflict.make({ operation, detail });
+  if (code === status.NOT_FOUND && target !== undefined) {
+    return EngineNotFound.make({ operation, ...target });
+  }
+  return code === status.INVALID_ARGUMENT
+    ? EngineBadRequest.make({ operation, detail })
+    : EngineError.make({ operation, status: code, detail });
+};
 
 const metadataOf = ({ lease }: Ask) => {
   const metadata = new GrpcGrpcJs.Metadata();
@@ -89,18 +89,11 @@ const metadataOf = ({ lease }: Ask) => {
   return metadata;
 };
 
-const buffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-const asIs = (bytes: Buffer) => bytes;
-
-const encoded = <A>(codec: Codec<A>, message: Init<A>, { operation }: Ask) =>
-  Result.mapError(Result.map(codec.encode(message), buffer), (error) =>
-    EngineBadRequest.make({ operation, detail: error.message }),
-  );
+const asBuffer = (bytes: Uint8Array) =>
+  Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 const decoded = <A>(codec: Codec<A>, bytes: Uint8Array, { operation }: Ask) =>
-  Result.mapError(codec.decode(bytes), (error) =>
-    EngineError.make({ operation, detail: error.message }),
-  );
+  Result.mapError(codec.decode(bytes), failedAs(operation));
 
 export const connect = Effect.fn("Containerd.connect")(function* (socketPath: string) {
   const client = yield* Effect.acquireRelease(
@@ -116,35 +109,27 @@ export const connect = Effect.fn("Containerd.connect")(function* (socketPath: st
   );
 
   const call: Connection["call"] = (method, request, ask) => {
-    const answer = Effect.fromResult(encoded(method.request, request, ask)).pipe(
-      Effect.flatMap((message) =>
-        Effect.callback<Buffer, EngineFailure>((resume) => {
-          const pending = client.makeUnaryRequest(
-            method.path,
-            asIs,
-            asIs,
-            message,
-            metadataOf(ask),
-            (error, response) => {
-              if (error !== null) return resume(Effect.fail(failureOf(ask)(error)));
-              resume(Effect.succeed(response ?? Buffer.alloc(0)));
-            },
-          );
-          return Effect.sync(() => pending.cancel());
-        }),
-      ),
-      Effect.flatMap((bytes) => Effect.fromResult(decoded(method.response, bytes, ask))),
-    );
+    const answer = Effect.callback<Buffer, EngineFailure>((resume) => {
+      const pending = client.makeUnaryRequest(
+        method.path,
+        asBuffer,
+        asBuffer,
+        asBuffer(method.request.encode(request)),
+        metadataOf(ask),
+        (error, response) => {
+          if (error !== null) return resume(Effect.fail(failureOf(ask, error)));
+          resume(Effect.succeed(response ?? Buffer.alloc(0)));
+        },
+      );
+      return Effect.sync(() => pending.cancel());
+    }).pipe(Effect.flatMap((bytes) => Effect.fromResult(decoded(method.response, bytes, ask))));
     const { operation, timeout = CALL_TIMEOUT } = ask;
-    return timeout === "unbounded"
-      ? answer
-      : Effect.timeoutOrElse(answer, {
-          duration: timeout,
-          orElse: () =>
-            Effect.fail(
-              EngineOffline.make({ operation, cause: `containerd did not answer ${method.path}` }),
-            ),
-        });
+    if (timeout === "unbounded") return answer;
+    const cause = `containerd did not answer ${method.path}`;
+    return Effect.timeoutOrElse(answer, {
+      duration: timeout,
+      orElse: () => Effect.fail(EngineOffline.make({ operation, cause })),
+    });
   };
 
   // Its async iterator ends cleanly on an error that follows the last message, so listen instead.
@@ -164,7 +149,7 @@ export const connect = Effect.fn("Containerd.connect")(function* (socketPath: st
       });
     });
     source.on("error", (error: GrpcGrpcJs.ServiceError) => {
-      Queue.failCauseUnsafe(queue, Cause.fail(failureOf(ask)(error)));
+      Queue.failCauseUnsafe(queue, Cause.fail(failureOf(ask, error)));
     });
     source.on("end", () => {
       Queue.endUnsafe(queue);
@@ -173,21 +158,21 @@ export const connect = Effect.fn("Containerd.connect")(function* (socketPath: st
 
   const stream: Connection["stream"] = (method, request, ask) =>
     Stream.callback((queue) =>
-      Effect.flatMap(Effect.fromResult(encoded(method.request, request, ask)), (message) =>
-        Effect.acquireRelease(
-          Effect.sync(() => {
-            const source = client.makeServerStreamRequest(
-              method.path,
-              asIs,
-              asIs,
-              message,
-              metadataOf(ask),
-            );
-            receive(source, method.response, ask, queue);
-            return source;
-          }),
-          (source) => Effect.sync(() => source.cancel()),
-        ),
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const message = asBuffer(method.request.encode(request));
+          const metadata = metadataOf(ask);
+          const source = client.makeServerStreamRequest(
+            method.path,
+            asBuffer,
+            asBuffer,
+            message,
+            metadata,
+          );
+          receive(source, method.response, ask, queue);
+          return source;
+        }),
+        (source) => Effect.sync(() => source.cancel()),
       ),
     );
 
@@ -198,23 +183,28 @@ export const connect = Effect.fn("Containerd.connect")(function* (socketPath: st
     const received = yield* Queue.unbounded<Response, EngineFailure | Cause.Done>();
     const source = yield* Effect.acquireRelease(
       Effect.sync(() => {
-        const opened = client.makeBidiStreamRequest(method.path, asIs, asIs, metadataOf(ask));
+        const opened = client.makeBidiStreamRequest(
+          method.path,
+          asBuffer,
+          asBuffer,
+          metadataOf(ask),
+        );
         receive(opened, method.response, ask, received);
         return opened;
       }),
       // `end()` would leave containerd holding the stream until it restarts.
       (opened) => Effect.sync(() => opened.cancel()),
     );
-    const send = (message: Init<Request>) =>
-      Effect.flatMap(Effect.fromResult(encoded(method.request, message, ask)), (bytes) =>
+    return {
+      send: (message: Init<Request>) =>
         Effect.sync(() => {
-          source.write(bytes);
+          source.write(asBuffer(method.request.encode(message)));
         }),
-      );
-    const end = Effect.sync(() => {
-      source.end();
-    });
-    return { send, end, received };
+      end: Effect.sync(() => {
+        source.end();
+      }),
+      received,
+    };
   });
 
   return { call, stream, duplex } satisfies Connection;

@@ -3,22 +3,15 @@ import * as BoundedBody from "@alloco/core/http/BoundedBody.ts";
 import * as ImageReference from "@alloco/core/images/ImageReference.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import { identity } from "effect/Function";
 import * as HttpClient from "effect/http/HttpClient";
-import type { HttpClientError } from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type { HttpClientResponse } from "effect/http/HttpClientResponse";
-import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import {
-  EngineBadRequest,
-  EngineError,
-  type EngineFailure,
-  EngineNotFound,
-  registryTimeout,
-} from "../EngineErrors.ts";
-import type { RegistryAuth } from "../EngineTypes.ts";
+import { EngineBadRequest, EngineError, EngineNotFound, registryTimeout } from "../EngineErrors.ts";
+import type { EngineShape, RegistryAuth } from "../EngineTypes.ts";
 import * as Oci from "./Oci.ts";
 
 const OPERATION = "resolve image";
@@ -30,7 +23,6 @@ const TOKEN_HOSTS: Readonly<Record<string, string>> = {
   "registry.gitlab.com": "gitlab.com",
 };
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/u;
-const ACCEPT = Arr.join([...Oci.INDEX_TYPES, ...Oci.MANIFEST_TYPES], ", ");
 
 /** The host containerd and alloco both ask for a reference's registry. */
 export const hostOf = ({ domain }: ImageReference.ImageReference) =>
@@ -40,10 +32,6 @@ const isTrusted = (url: URL, from: string) =>
   url.protocol === "https:" ||
   (url.protocol === "http:" && LOOPBACK.test(url.host) && LOOPBACK.test(from));
 
-const mayIssueFor = (registry: string, realm: URL) =>
-  realm.hostname === new URL(`https://${registry}`).hostname ||
-  realm.host === TOKEN_HOSTS[registry];
-
 export const parseReference = (operation: string, ref: string) =>
   Effect.fromResult(
     Result.mapError(ImageReference.parse(ref), (detail) =>
@@ -51,75 +39,67 @@ export const parseReference = (operation: string, ref: string) =>
     ),
   );
 
-interface Challenge {
-  readonly scheme: string;
-  readonly fields: Readonly<Record<string, string>>;
-}
+const QUOTED = /"(?:[^"\\]|\\.)*"/u.source;
+const FIELD = String.raw`[\w-]+\s*=\s*(?:${QUOTED}|[^\s,"]+)`;
+const CHALLENGE = new RegExp(
+  String.raw`(?:^|,)\s*(?<scheme>[A-Za-z][\w-]*)(?=\s|$)(?<fields>(?:\s*,?\s*${FIELD})*)`,
+  "gu",
+);
 
-/** Reads the first challenge of each scheme in a `WWW-Authenticate` header (RFC 9110, 11.6.1). */
-export const challengesOf = (header: string): ReadonlyArray<Challenge> =>
-  Arr.map(
-    Array.from(
-      header.matchAll(
-        /(?:^|,)\s*(?<scheme>[A-Za-z][\w-]*)(?=\s|$)(?<fields>(?:\s*,?\s*[\w-]+\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^\s,"]+))*)/gu,
+/** The fields of each scheme's challenge in a `WWW-Authenticate` header (RFC 9110, 11.6.1). */
+export const challengesOf = (header: string): ReadonlyMap<string, ReadonlyMap<string, string>> =>
+  new Map(
+    Array.from(header.matchAll(CHALLENGE), ({ groups }) => [
+      (groups?.["scheme"] ?? "").toLowerCase(),
+      new Map(
+        Array.from((groups?.["fields"] ?? "").matchAll(new RegExp(FIELD, "gu")), ([field]) => {
+          const at = field.indexOf("=");
+          const value = field.slice(at + 1).trim();
+          return [
+            field.slice(0, at).trim().toLowerCase(),
+            value.startsWith('"') ? value.slice(1, -1).replaceAll(/\\(.)/gu, "$1") : value,
+          ];
+        }),
       ),
-    ),
-    ({ groups }) => ({
-      scheme: (groups?.["scheme"] ?? "").toLowerCase(),
-      fields: Object.fromEntries(
-        Array.from(
-          (groups?.["fields"] ?? "").matchAll(
-            /(?<name>[\w-]+)\s*=\s*(?:"(?<quoted>(?:[^"\\]|\\.)*)"|(?<plain>[^\s,"]+))/gu,
-          ),
-          ({ groups: field }) => [
-            (field?.["name"] ?? "").toLowerCase(),
-            field?.["quoted"]?.replaceAll(/\\(.)/gu, "$1") ?? field?.["plain"] ?? "",
-          ],
-        ),
-      ),
-    }),
+    ]),
   );
 
-const Token = Schema.fromJsonString(
-  Schema.Struct({
-    token: Schema.optionalKey(Schema.String),
-    access_token: Schema.optionalKey(Schema.String),
-  }),
+const decodeToken = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      token: Schema.optionalKey(Schema.String),
+      access_token: Schema.optionalKey(Schema.String),
+    }),
+  ),
 );
-const decodeToken = Schema.decodeUnknownEffect(Token);
 
-type Authorize = (
-  request: HttpClientRequest.HttpClientRequest,
-) => HttpClientRequest.HttpClientRequest;
-
-interface Answer {
-  readonly response: HttpClientResponse;
-  readonly isFromRegistry: boolean;
-}
+type Request = HttpClientRequest.HttpClientRequest;
+type Authorize = (request: Request) => Request;
 
 const refused = (detail: string, status?: number) =>
   EngineError.make({ operation: OPERATION, detail, ...(status === undefined ? {} : { status }) });
 
-const unreachable = (error: HttpClientError) => refused(`the registry failed: ${error.message}`);
-
-const headerOf = (response: HttpClientResponse, name: string): string | undefined =>
-  response.headers[name];
-
 const basicOf =
-  (auth: RegistryAuth): Authorize =>
+  ({ username, password }: RegistryAuth): Authorize =>
   (request) =>
-    HttpClientRequest.basicAuth(request, auth.username, auth.password);
+    HttpClientRequest.basicAuth(request, username, password);
 
 export const make = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
 
+  /** Credentials stay behind when a redirect leaves the origin. */
   const follow = Effect.fnUntraced(function* (
-    request: HttpClientRequest.HttpClientRequest,
+    request: Request,
     authorize: Authorize,
     redirects = MAX_REDIRECTS,
-  ): Effect.fn.Return<Answer, EngineError> {
-    const response = yield* client.execute(authorize(request)).pipe(Effect.mapError(unreachable));
-    const location = headerOf(response, "location");
+  ): Effect.fn.Return<
+    { readonly response: HttpClientResponse; readonly isFromRegistry: boolean },
+    EngineError
+  > {
+    const response = yield* Effect.mapError(client.execute(authorize(request)), ({ message }) =>
+      refused(`the registry failed: ${message}`),
+    );
+    const location = response.headers["location"];
     if (response.status < 300 || response.status >= 400 || location === undefined) {
       return { response, isFromRegistry: true };
     }
@@ -129,72 +109,46 @@ export const make = Effect.gen(function* () {
       return yield* refused("the registry redirected somewhere alloco does not follow");
     }
     const isSameOrigin = next.origin === origin.origin;
-    const answer = yield* follow(
-      HttpClientRequest.setUrl(request, next),
-      isSameOrigin ? authorize : (each) => each,
-      redirects - 1,
-    );
+    const moved = HttpClientRequest.setUrl(request, next);
+    const answer = yield* follow(moved, isSameOrigin ? authorize : identity, redirects - 1);
     return { ...answer, isFromRegistry: answer.isFromRegistry && isSameOrigin };
   });
 
   const tokenOf = Effect.fnUntraced(function* (
-    { fields }: Challenge,
+    challenge: ReadonlyMap<string, string>,
     reference: ImageReference.ImageReference,
     auth: RegistryAuth | undefined,
   ) {
     const registry = hostOf(reference);
-    const realm = URL.parse(fields["realm"] ?? "");
+    const realm = URL.parse(challenge.get("realm") ?? "");
     if (realm === null || !isTrusted(realm, registry)) {
       return yield* refused("the address of the registry's token service does not use HTTPS");
     }
-    if (auth !== undefined && !mayIssueFor(registry, realm)) {
+    const isOwn =
+      realm.hostname === new URL(`https://${registry}`).hostname ||
+      realm.host === TOKEN_HOSTS[registry];
+    if (auth !== undefined && !isOwn) {
       return yield* refused(
         `the registry ${registry} asked for the password to be sent to ${realm.host}. alloco only sends it to the registry's own host`,
       );
     }
-    if (fields["service"] !== undefined) realm.searchParams.set("service", fields["service"]);
+    const service = challenge.get("service");
+    if (service !== undefined) realm.searchParams.set("service", service);
     realm.searchParams.set("scope", `repository:${reference.path}:pull`);
-    const { response } = yield* follow(
-      HttpClientRequest.get(realm).pipe(HttpClientRequest.acceptJson),
-      auth === undefined ? (request) => request : basicOf(auth),
-    );
-    if (response.status !== 200) {
-      return yield* refused(
-        `the registry's token service refused with ${response.status}`,
-        response.status,
-      );
+    const request = HttpClientRequest.acceptJson(HttpClientRequest.get(realm));
+    const { response } = yield* follow(request, auth === undefined ? identity : basicOf(auth));
+    const { status } = response;
+    if (status !== 200) {
+      return yield* refused(`the registry's token service refused with ${status}`, status);
     }
     const answer = yield* BoundedBody.readText(response, MAX_TOKEN_BYTES).pipe(
       Effect.flatMap(decodeToken),
-      Effect.mapError((error) => refused(`the registry's token is unreadable: ${error.message}`)),
+      Effect.mapError(({ message }) => refused(`the registry's token is unreadable: ${message}`)),
     );
     const token = answer.token ?? answer.access_token;
-    return token === undefined
-      ? yield* refused("the registry's token service sent no token")
-      : token;
+    if (token !== undefined) return token;
+    return yield* refused("the registry's token service sent no token");
   });
-
-  const authorization = Effect.fnUntraced(function* (
-    response: HttpClientResponse,
-    reference: ImageReference.ImageReference,
-    auth: RegistryAuth | undefined,
-  ) {
-    const challenges = challengesOf(headerOf(response, "www-authenticate") ?? "");
-    const bearer = Arr.findFirst(challenges, ({ scheme }) => scheme === "bearer");
-    if (Option.isSome(bearer)) {
-      const token = yield* tokenOf(bearer.value, reference, auth);
-      const authorize: Authorize = HttpClientRequest.bearerToken(token);
-      return Option.some(authorize);
-    }
-    return auth !== undefined && Arr.some(challenges, ({ scheme }) => scheme === "basic")
-      ? Option.some(basicOf(auth))
-      : Option.none<Authorize>();
-  });
-
-  const refusalOf = (ref: string, status: number) =>
-    status === 404
-      ? EngineNotFound.make({ operation: OPERATION, kind: "image", id: ref })
-      : refused(`the registry answered ${status} for ${ref}`, status);
 
   /**
    * Asks the registry which manifest `ref` names. It is the index of a multi-platform image, as a
@@ -204,37 +158,43 @@ export const make = Effect.gen(function* () {
     const reference = yield* parseReference(OPERATION, ref);
     const host = hostOf(reference);
     const scheme = LOOPBACK.test(host) ? "http" : "https";
-    const manifest = `${scheme}://${host}/v2/${reference.path}/manifests/${
-      reference.digest ?? reference.tag ?? "latest"
-    }`;
-    let authorize: Authorize = (request) => request;
+    const version = reference.digest ?? reference.tag ?? "latest";
+    const manifest = `${scheme}://${host}/v2/${reference.path}/manifests/${version}`;
+    let authorize: Authorize = identity;
+
     const ask = Effect.fnUntraced(function* (method: "HEAD" | "GET") {
-      const request = HttpClientRequest.make(method)(manifest).pipe(
-        HttpClientRequest.accept(ACCEPT),
+      const request = HttpClientRequest.accept(
+        HttpClientRequest.make(method)(manifest),
+        Arr.join([...Oci.INDEX_TYPES, ...Oci.MANIFEST_TYPES], ", "),
       );
-      const first = yield* follow(request, authorize);
-      if (first.response.status !== 401 || !first.isFromRegistry) return first.response;
-      const found = yield* authorization(first.response, reference, auth);
-      if (Option.isNone(found)) return first.response;
-      authorize = found.value;
-      return (yield* follow(request, authorize)).response;
+      let answer = yield* follow(request, authorize);
+      if (answer.response.status === 401 && answer.isFromRegistry) {
+        const challenges = challengesOf(answer.response.headers["www-authenticate"] ?? "");
+        const bearer = challenges.get("bearer");
+        if (bearer !== undefined) {
+          const token = yield* tokenOf(bearer, reference, auth);
+          authorize = HttpClientRequest.bearerToken(token);
+        } else if (auth !== undefined && challenges.has("basic")) authorize = basicOf(auth);
+        answer = yield* follow(request, authorize);
+      }
+      const { status } = answer.response;
+      if (status === 200) return answer.response;
+      return yield* status === 404
+        ? EngineNotFound.make({ operation: OPERATION, kind: "image", id: ref })
+        : refused(`the registry answered ${status} for ${ref}`, status);
     });
 
-    const head = yield* ask("HEAD");
-    if (head.status !== 200) return yield* refusalOf(ref, head.status);
-    const digest = headerOf(head, "docker-content-digest");
+    const digest = (yield* ask("HEAD")).headers["docker-content-digest"];
     if (digest !== undefined && Oci.isDigest(digest)) return digest;
     const response = yield* ask("GET");
-    if (response.status !== 200) return yield* refusalOf(ref, response.status);
-    const text = yield* BoundedBody.readText(response, Oci.MAX_DOCUMENT_BYTES).pipe(
-      Effect.mapError((error) =>
-        refused(`the registry's manifest is unreadable: ${error.message}`),
-      ),
+    const text = yield* Effect.mapError(
+      BoundedBody.readText(response, Oci.MAX_DOCUMENT_BYTES),
+      ({ message }) => refused(`the registry's manifest is unreadable: ${message}`),
     );
     return `sha256:${Crypto.sha256Hex(text)}`;
   });
 
-  const resolveImage = (ref: string, auth?: RegistryAuth): Effect.Effect<string, EngineFailure> =>
+  const resolveImage: EngineShape["resolveImage"] = (ref, auth) =>
     Effect.timeoutOrElse(digestOf(ref, auth), {
       duration: "2 minutes",
       orElse: () => Effect.fail(registryTimeout(OPERATION, "2 minutes")),

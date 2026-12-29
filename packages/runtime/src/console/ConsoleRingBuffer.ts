@@ -1,17 +1,16 @@
 /**
- * Per-unit append-only JSONL segment ring on disk (`<dir>/<unitId>/`). Prunes whole segments
- * without rewriting files; `seq` is strictly monotonic across restarts and pruning.
+ * The last lines of each unit's console, as JSON lines in the segment files of `<dir>/<unitId>/`.
+ * Whole segments are dropped, never rewritten. A `seq` is never used twice, over restarts too.
  */
 import { FileMode } from "@alloco/contract";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
@@ -19,47 +18,28 @@ import type { MaskedText } from "#engine/Masking.ts";
 
 import { ConsoleRingError } from "./ConsoleErrors.ts";
 
-const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
-
-const LINE_STREAMS = ["stdout", "stderr", "stdin"] as const;
-export type LineStream = (typeof LINE_STREAMS)[number];
-
 const Line = Schema.Struct({
   seq: Schema.Int,
   at: Schema.Int,
-  stream: Schema.Literals(LINE_STREAMS),
+  stream: Schema.Literals(["stdout", "stderr", "stdin"]),
   text: Schema.String,
 });
 export type ConsoleLine = typeof Line.Type;
-
 const LineJson = Schema.fromJsonString(Line);
 const encodeLine = Schema.encodeEffect(LineJson);
 const decodeLine = Schema.decodeUnknownResult(LineJson);
 
 export interface LineDraft {
-  readonly stream: LineStream;
+  readonly stream: ConsoleLine["stream"];
   readonly text: MaskedText;
-}
-
-export interface Appended {
-  readonly lines: ReadonlyArray<ConsoleLine>;
-  readonly failure: ConsoleRingError | undefined;
 }
 
 export interface Page {
   readonly lines: ReadonlyArray<ConsoleLine>;
-  /** Newest assigned `seq` (`0` if empty). */
+  /** The newest `seq` given out, or 0. */
   readonly lastSeq: number;
-  /** True if lines after the requested cursor were pruned before this read. */
+  /** Whether lines after the cursor are gone. */
   readonly truncated: boolean;
-}
-
-export interface RangeTail {
-  readonly lines: ReadonlyArray<ConsoleLine>;
-  /** True if earlier lines in the range were omitted due to `limit`, pruning, or failed persistence. */
-  readonly truncated: boolean;
-  /** True if at least one line in the range remains on disk, or the range is empty. */
-  readonly available: boolean;
 }
 
 export interface RingOptions {
@@ -68,518 +48,284 @@ export interface RingOptions {
   readonly segmentBytes?: number;
 }
 
-export const DAY_MS = 24 * 60 * 60 * 1000;
 const MiB = 1024 * 1024;
-export const RETENTION_MS = 7 * DAY_MS;
-export const DEFAULT_MAX_BYTES = 100 * MiB;
-export const DEFAULT_SEGMENT_BYTES = 4 * MiB;
+const RETENTION_MS = Duration.toMillis("7 days");
 const DEFAULT_PAGE_LIMIT = 500;
-export const MAX_PAGE_LIMIT = 5000;
+const MAX_PAGE_LIMIT = 5000;
+const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
+const SEGMENT_NAME = /^(?<seq>\d{16})-(?<at>\d{16})\.jsonl$/u;
+const UNIT_DIR = /^[a-z][a-z0-9_]{0,63}$/u;
 
 interface Segment {
   readonly name: string;
   readonly firstSeq: number;
   readonly firstAt: number;
-  /** Timestamp of newest line; for segments loaded from disk, upper-bounded by the next segment's `firstAt`. */
-  lastAt: number;
   bytes: number;
-  /** True after a failed or torn write; prevents further appends to this segment. */
-  sealed: boolean;
 }
 
 interface UnitRing {
-  readonly dir: string;
   readonly segments: Array<Segment>;
   nextSeq: number;
   lastAt: number;
-  readonly lock: Lease.Mutex<typeof LockOrder.Locks.ringUnit>;
-  /** Set when the ring directory failed to open; lines continue numbering in memory only. */
-  readonly broken: ConsoleRingError | undefined;
+  /** Whether the newest segment may end within a line, so that no other may follow it. */
+  torn: boolean;
+  /** Why the directory could not be opened. Its lines are only numbered, in memory. */
+  readonly broken?: ConsoleRingError;
 }
 
-export interface Ring {
-  /**
-   * Assigns monotonic `seq` numbers and timestamps, then persists best-effort; disk failures
-   * return in `failure` without blocking numbering. Oversized lines are truncated with `TRUNCATED_MARKER`.
-   */
-  readonly append: (unitId: string, drafts: ReadonlyArray<LineDraft>) => Effect.Effect<Appended>;
-  /** Returns up to `limit` lines with `seq > afterSeq`, oldest first. */
-  readonly readAfter: (
-    unitId: string,
-    afterSeq: number,
-    limit?: number,
-  ) => Effect.Effect<Page, ConsoleRingError>;
-  /** Returns up to `limit` newest lines in `[firstSeq, lastSeq]` (oldest first), reading only overlapping segments newest first. */
-  readonly readRange: (
-    unitId: string,
-    range: { readonly firstSeq: number; readonly lastSeq: number | null },
-    limit?: number,
-  ) => Effect.Effect<RangeTail, ConsoleRingError>;
-  /** Most recent retained line at or after `firstSeq` that matches, newest segments first. */
-  readonly lastMatching: (
-    unitId: string,
-    firstSeq: number,
-    matches: (line: ConsoleLine) => boolean,
-  ) => Effect.Effect<ConsoleLine | undefined, ConsoleRingError>;
-  readonly lastSeq: (unitId: string) => Effect.Effect<number>;
-  /** Drops expired or over-quota segments. */
-  readonly prune: (unitId: string) => Effect.Effect<void, ConsoleRingError>;
-  /**
-   * Prunes the rings of the units `live` answers and deletes every other one. It asks `live` only
-   * after listing them, so a unit made meanwhile keeps its ring.
-   */
-  readonly sweep: <E, R>(
-    live: Effect.Effect<ReadonlySet<string>, E, R>,
-  ) => Effect.Effect<Swept, ConsoleRingError | E, R>;
-}
+type Matches = (line: ConsoleLine) => boolean;
 
-export interface Swept {
-  readonly pruned: number;
-  readonly removed: number;
-}
-
-export const TRUNCATED_MARKER = " …[truncated]";
-
-const SEGMENT_NAME = /^\d{16}-\d{16}\.jsonl$/u;
-const UNIT_DIR = /^[a-z][a-z0-9_]{0,63}$/u;
-
+const isRingError = Schema.is(ConsoleRingError);
 const pad = (value: number) => Str.padStart(16, "0")(String(value));
-const segmentName = (firstSeq: number, firstAt: number) => `${pad(firstSeq)}-${pad(firstAt)}.jsonl`;
-
-const segmentOf = (name: string, bytes: number): Segment => {
-  const [seq, at = "0"] = Str.split(name.slice(0, name.indexOf(".")), "-");
-  return {
-    name,
-    firstSeq: Number(seq),
-    firstAt: Number(at),
-    lastAt: Number(at),
-    bytes,
-    sealed: false,
-  };
-};
-
-interface Batch {
-  readonly text: string;
-  readonly bytes: number;
-  readonly at: number;
-}
-
-const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
-
-const bySeq = Order.mapInput(Order.Number, (segment: Segment) => segment.firstSeq);
-
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8");
 
-const parseLines = (bytes: Uint8Array): ReadonlyArray<ConsoleLine> =>
-  Arr.filterMap(Str.split(decoder.decode(bytes), "\n"), (raw) =>
-    raw.length === 0 ? Result.failVoid : Result.mapError(decodeLine(raw), () => undefined),
-  );
+const parseLines = (text: string): ReadonlyArray<ConsoleLine> =>
+  Arr.getSuccesses(Arr.map(Str.split(text, "\n"), (line) => decodeLine(line)));
+
+const bounded = (limit: number) => Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.floor(limit)));
 
 export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOptions) {
+  const { dir, maxBytes = 100 * MiB, segmentBytes = 4 * MiB } = options;
   const fs = yield* FileSystem.FileSystem;
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
-  const segmentBytes = Math.min(options.segmentBytes ?? DEFAULT_SEGMENT_BYTES, maxBytes);
   const units = new Map<string, UnitRing>();
-  const opening = yield* Lease.mutex(LockOrder.Locks.ringOpening);
+  const locks = Lease.keyed(LockOrder.Locks.ringUnit);
 
-  const failure =
+  const failing =
     (unitId: string, operation: string) =>
-    (error: { readonly message: string }): ConsoleRingError =>
-      ConsoleRingError.make({ unitId, operation, detail: error.message });
-
-  const pathOf = (unit: UnitRing, segment: Segment) => `${unit.dir}/${segment.name}`;
-
-  const recover = Effect.fnUntraced(function* (unitId: string, dir: string, last: Segment) {
-    const bytes = yield* fs
-      .readFile(`${dir}/${last.name}`)
-      .pipe(Effect.mapError(failure(unitId, "recover")));
-    last.sealed = bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a;
-    const newest = Arr.last(parseLines(bytes));
-    return Option.match(newest, {
-      onNone: () => ({ nextSeq: last.firstSeq, lastAt: last.firstAt }),
-      onSome: (line) => ({ nextSeq: line.seq + 1, lastAt: line.at }),
-    });
-  });
-
-  const listSegments = Effect.fnUntraced(function* (unitId: string, dir: string) {
-    const names = yield* fs.readDirectory(dir).pipe(Effect.mapError(failure(unitId, "open")));
-    const segments = yield* Effect.forEach(
-      Arr.filter(names, (name) => SEGMENT_NAME.test(name)),
-      (name) =>
-        fs.stat(`${dir}/${name}`).pipe(
-          Effect.mapBoth({
-            onFailure: failure(unitId, "open"),
-            onSuccess: (info) => segmentOf(name, Number(info.size)),
-          }),
-        ),
-      { concurrency: 1 },
-    );
-    const sorted = Arr.sort(segments, bySeq);
-    for (const [index, segment] of sorted.entries()) {
-      segment.lastAt = sorted[index + 1]?.firstAt ?? segment.firstAt;
-    }
-    return sorted;
-  });
+    <A, E extends { readonly message: string }>(effect: Effect.Effect<A, E>) =>
+      Effect.mapError(effect, (error) =>
+        isRingError(error)
+          ? error
+          : ConsoleRingError.make({ unitId, operation, detail: error.message }),
+      );
 
   const open = Effect.fnUntraced(function* (unitId: string) {
-    if (!UNIT_DIR.test(unitId)) {
-      return yield* ConsoleRingError.make({ unitId, operation: "open", detail: "invalid unit id" });
+    const unitDir = `${dir}/${unitId}`;
+    yield* fs.makeDirectory(unitDir, { recursive: true, mode: PRIVATE_DIRECTORY });
+    const names = yield* Effect.map(fs.readDirectory(unitDir), Arr.sort(Order.String));
+    const segments: Array<Segment> = [];
+    for (const name of names) {
+      const { seq, at } = SEGMENT_NAME.exec(name)?.groups ?? {};
+      if (seq === undefined || at === undefined) continue;
+      const { size } = yield* fs.stat(`${unitDir}/${name}`);
+      segments.push({ name, firstSeq: Number(seq), firstAt: Number(at), bytes: Number(size) });
     }
-    const dir = `${options.dir}/${unitId}`;
-    yield* fs
-      .makeDirectory(dir, { recursive: true, mode: PRIVATE_DIRECTORY })
-      .pipe(Effect.mapError(failure(unitId, "open")));
-    const segments = yield* listSegments(unitId, dir);
     const last = segments.at(-1);
-    const resumed =
-      last === undefined ? { nextSeq: 1, lastAt: 0 } : yield* recover(unitId, dir, last);
-    if (last !== undefined) last.lastAt = resumed.lastAt;
-    const lock = yield* Lease.mutex(LockOrder.Locks.ringUnit, unitId);
-    const unit: UnitRing = { dir, segments, ...resumed, lock, broken: undefined };
-    return unit;
+    if (last === undefined) return { segments, nextSeq: 1, lastAt: 0, torn: false };
+    const text = yield* fs.readFileString(`${unitDir}/${last.name}`);
+    const newest = parseLines(text).at(-1);
+    return {
+      segments,
+      nextSeq: newest === undefined ? last.firstSeq : newest.seq + 1,
+      lastAt: newest?.at ?? last.firstAt,
+      torn: text !== "" && !text.endsWith("\n"),
+    };
   });
 
-  const unopened = (unitId: string, broken: ConsoleRingError) =>
-    Effect.map(Lease.mutex(LockOrder.Locks.ringUnit, unitId), (lock): UnitRing => ({
-      dir: `${options.dir}/${unitId}`,
-      segments: [],
-      nextSeq: 1,
-      lastAt: 0,
-      lock,
-      broken,
-    }));
-
-  const unitOf = (unitId: string) =>
-    opening.use(() =>
-      Effect.suspend(() => {
+  /** Runs `use` alone with the unit's ring. */
+  const withUnit = <A, E>(unitId: string, use: (unit: UnitRing) => Effect.Effect<A, E>) =>
+    locks.withKey(
+      unitId,
+      Effect.gen(function* () {
         const known = units.get(unitId);
-        if (known !== undefined) return Effect.succeed(known);
-        return open(unitId).pipe(
-          Effect.catchTags({ ConsoleRingError: (error) => unopened(unitId, error) }),
-          Effect.tap((unit) =>
-            Effect.sync(() => {
-              units.set(unitId, unit);
-            }),
-          ),
-        );
+        if (known !== undefined) return yield* use(known);
+        const opening = UNIT_DIR.test(unitId)
+          ? failing(unitId, "open")(open(unitId))
+          : ConsoleRingError.make({ unitId, operation: "open", detail: "invalid unit id" });
+        const unit = yield* Effect.match(opening, {
+          onSuccess: (opened): UnitRing => opened,
+          onFailure: (broken) => ({ segments: [], nextSeq: 1, lastAt: 0, torn: false, broken }),
+        });
+        units.set(unitId, unit);
+        return yield* use(unit);
       }),
     );
 
-  const usable = (unit: UnitRing) =>
-    unit.broken === undefined ? Effect.succeed(unit) : Effect.fail(unit.broken);
+  const pathOf = (unitId: string, { name }: Segment) => `${dir}/${unitId}/${name}`;
 
   const roll = Effect.fnUntraced(function* (
     unitId: string,
     unit: UnitRing,
-    at: number,
-    firstSeq: number,
+    { seq, at }: { readonly seq: number; readonly at: number },
   ) {
-    const segment: Segment = {
-      name: segmentName(firstSeq, at),
-      firstSeq,
-      firstAt: at,
-      lastAt: at,
-      bytes: 0,
-      sealed: false,
-    };
-    yield* fs
-      .writeFile(pathOf(unit, segment), new Uint8Array(0), { flag: "a" })
-      .pipe(Effect.mapError(failure(unitId, "rotate")));
+    const name = `${pad(seq)}-${pad(at)}.jsonl`;
+    const segment: Segment = { name, firstSeq: seq, firstAt: at, bytes: 0 };
+    yield* fs.writeFile(pathOf(unitId, segment), new Uint8Array(), { flag: "a" });
     unit.segments.push(segment);
+    unit.torn = false;
     return segment;
   });
-
-  const removeOldest = Effect.fnUntraced(function* (unitId: string, unit: UnitRing) {
-    const oldest = unit.segments.shift();
-    if (oldest === undefined) return;
-    yield* fs
-      .remove(pathOf(unit, oldest), { force: true })
-      .pipe(Effect.mapError(failure(unitId, "prune")));
-  });
-
-  const totalBytes = (unit: UnitRing) =>
-    Arr.reduce(unit.segments, 0, (sum, segment) => sum + segment.bytes);
-
-  const newestExpired = (unit: UnitRing, cutoff: number) => {
-    const newest = unit.segments.at(-1);
-    return newest !== undefined && newest.bytes > 0 && newest.lastAt < cutoff;
-  };
-
-  const oldestDroppable = (unit: UnitRing, cutoff: number) => {
-    const [oldest, next] = unit.segments;
-    if (oldest === undefined || next === undefined) return false;
-    return oldest.lastAt < cutoff || totalBytes(unit) > maxBytes;
-  };
-
-  const pruneLocked = Effect.fnUntraced(function* (unitId: string, unit: UnitRing, now: number) {
-    const cutoff = now - RETENTION_MS;
-    if (newestExpired(unit, cutoff)) yield* roll(unitId, unit, now, unit.nextSeq);
-    while (oldestDroppable(unit, cutoff)) yield* removeOldest(unitId, unit);
-  });
-
-  const encodeRecord = (unitId: string, line: ConsoleLine) =>
-    encodeLine(line).pipe(
-      Effect.mapBoth({
-        onFailure: (error) =>
-          ConsoleRingError.make({ unitId, operation: "append", detail: error.message }),
-        onSuccess: (json) => {
-          const record = `${json}\n`;
-          return { record, size: encoder.encode(record).length };
-        },
-      }),
-    );
-
-  const cutTo = (line: ConsoleLine, kept: number): ConsoleLine => {
-    const cut = isHighSurrogate(line.text.charCodeAt(kept - 1)) ? kept - 1 : kept;
-    return { ...line, text: `${line.text.slice(0, cut)}${TRUNCATED_MARKER}` };
-  };
-
-  const recordOf = Effect.fnUntraced(function* (unitId: string, line: ConsoleLine) {
-    const whole = yield* encodeRecord(unitId, line);
-    if (whole.size <= segmentBytes) return whole;
-    let best = yield* encodeRecord(unitId, cutTo(line, 0));
-    if (best.size > segmentBytes) {
-      return yield* ConsoleRingError.make({
-        unitId,
-        operation: "append",
-        detail: `a record does not fit in ${segmentBytes} bytes`,
-      });
-    }
-    let low = 1;
-    let high = line.text.length - 1;
-    while (low <= high) {
-      const middle = Math.floor((low + high) / 2);
-      const candidate = yield* encodeRecord(unitId, cutTo(line, middle));
-      if (candidate.size <= segmentBytes) {
-        best = candidate;
-        low = middle + 1;
-      } else {
-        high = middle - 1;
-      }
-    }
-    return best;
-  });
-
-  const writeOut = (unitId: string, unit: UnitRing, segment: Segment, batch: Batch) =>
-    fs.writeFile(pathOf(unit, segment), encoder.encode(batch.text), { flag: "a" }).pipe(
-      Effect.mapError(failure(unitId, "append")),
-      Effect.tapError(() =>
-        Effect.sync(() => {
-          segment.sealed = true;
-        }),
-      ),
-      Effect.tap(() =>
-        Effect.sync(() => {
-          segment.bytes += batch.bytes;
-          segment.lastAt = batch.at;
-        }),
-      ),
-    );
-
-  const fits = (segment: Segment | undefined, batch: Batch, size: number): segment is Segment =>
-    segment !== undefined && !segment.sealed && segment.bytes + batch.bytes + size <= segmentBytes;
 
   const persist = Effect.fnUntraced(function* (
     unitId: string,
     unit: UnitRing,
-    lines: ReadonlyArray<ConsoleLine>,
+    lines: Arr.NonEmptyReadonlyArray<ConsoleLine>,
   ) {
-    let segment = unit.segments.at(-1);
-    let batch: Batch = { text: "", bytes: 0, at: 0 };
-    for (const line of lines) {
-      const { record, size } = yield* recordOf(unitId, line);
-      if (!fits(segment, batch, size)) {
-        if (segment !== undefined && batch.bytes > 0) yield* writeOut(unitId, unit, segment, batch);
-        batch = { text: "", bytes: 0, at: 0 };
-        segment = yield* roll(unitId, unit, line.at, line.seq);
-      }
-      batch = { text: batch.text + record, bytes: batch.bytes + size, at: line.at };
-    }
-    if (segment !== undefined && batch.bytes > 0) yield* writeOut(unitId, unit, segment, batch);
+    const records = yield* Effect.forEach(lines, (line) => encodeLine(line), { concurrency: 1 });
+    const bytes = encoder.encode(`${records.join("\n")}\n`);
+    const last = unit.segments.at(-1);
+    const hasRoom =
+      last !== undefined &&
+      !unit.torn &&
+      (last.bytes === 0 || last.bytes + bytes.length <= segmentBytes);
+    const segment = hasRoom ? last : yield* roll(unitId, unit, lines[0]);
+    unit.torn = true;
+    yield* fs.writeFile(pathOf(unitId, segment), bytes, { flag: "a" });
+    unit.torn = false;
+    segment.bytes += bytes.length;
   });
 
-  const append: Ring["append"] = (unitId, drafts) =>
-    Effect.flatMap(unitOf(unitId), (unit) =>
-      unit.lock.use(() =>
-        Effect.gen(function* () {
-          if (drafts.length === 0) return { lines: [], failure: undefined };
-          const at = yield* Clock.currentTimeMillis;
-          const lines = Arr.map(drafts, (draft, index): ConsoleLine => ({
-            seq: unit.nextSeq + index,
-            at,
-            stream: draft.stream,
-            text: draft.text,
-          }));
-          unit.nextSeq += lines.length;
-          unit.lastAt = at;
-          if (unit.broken !== undefined) return { lines, failure: unit.broken };
-          const failed = yield* persist(unitId, unit, lines).pipe(
-            Effect.andThen(pruneLocked(unitId, unit, at)),
-            Effect.match({ onFailure: (error) => error, onSuccess: () => undefined }),
-          );
-          return { lines, failure: failed };
-        }),
-      ),
+  const pruneUnit = Effect.fnUntraced(function* (unitId: string, unit: UnitRing, now: number) {
+    const cutoff = now - RETENTION_MS;
+    const { segments } = unit;
+    const isIdle = unit.lastAt < cutoff;
+    // An empty segment keeps the number the next line gets.
+    if (isIdle && (segments.at(-1)?.bytes ?? 0) > 0) {
+      yield* roll(unitId, unit, { seq: unit.nextSeq, at: now });
+    }
+    for (;;) {
+      const [oldest, next] = segments;
+      if (oldest === undefined || next === undefined) return;
+      const total = Arr.reduce(segments, 0, (sum, { bytes }) => sum + bytes);
+      if (!isIdle && total <= maxBytes && next.firstAt >= cutoff) return;
+      yield* fs.remove(pathOf(unitId, oldest), { force: true });
+      segments.shift();
+    }
+  });
+
+  /** Numbers the lines, and answers them with the failure when the disk refuses them. */
+  const append = Effect.fnUntraced(function* (unitId: string, drafts: ReadonlyArray<LineDraft>) {
+    const at = yield* Clock.currentTimeMillis;
+    return yield* withUnit(
+      unitId,
+      Effect.fnUntraced(function* (unit) {
+        const lines = Arr.map(drafts, (draft, index): ConsoleLine => ({
+          ...draft,
+          at,
+          seq: unit.nextSeq + index,
+        }));
+        unit.nextSeq += lines.length;
+        unit.lastAt = at;
+        if (unit.broken !== undefined || !Arr.isReadonlyArrayNonEmpty(lines)) {
+          return { lines, failure: unit.broken };
+        }
+        const failure = yield* persist(unitId, unit, lines).pipe(
+          Effect.andThen(pruneUnit(unitId, unit, at)),
+          failing(unitId, "append"),
+          Effect.match({ onFailure: (error) => error, onSuccess: () => undefined }),
+        );
+        return { lines, failure };
+      }),
     );
-
-  const segmentsAfter = (unit: UnitRing, afterSeq: number) => {
-    const start = Arr.findLastIndex(unit.segments, (segment) => segment.firstSeq <= afterSeq + 1);
-    return unit.segments.slice(Option.getOrElse(start, () => 0));
-  };
-
-  const collect = Effect.fnUntraced(function* (
-    unitId: string,
-    unit: UnitRing,
-    afterSeq: number,
-    limit: number,
-    cutoff: number,
-  ) {
-    const lines: Array<ConsoleLine> = [];
-    for (const segment of segmentsAfter(unit, afterSeq)) {
-      if (lines.length >= limit) break;
-      if (segment.bytes === 0) continue;
-      const bytes = yield* fs
-        .readFile(pathOf(unit, segment))
-        .pipe(Effect.mapError(failure(unitId, "read")));
-      for (const line of parseLines(bytes)) {
-        if (line.seq > afterSeq && line.at >= cutoff && lines.length < limit) lines.push(line);
-      }
-    }
-    return lines;
   });
 
-  const readLocked = <A>(
-    unitId: string,
-    limit: number,
-    read: (
-      unit: UnitRing,
-      cutoff: number,
-      bounded: number,
-    ) => Effect.Effect<A, ConsoleRingError, never>,
-  ) =>
-    Effect.flatMap(Effect.flatMap(unitOf(unitId), usable), (unit) =>
-      unit.lock.use(() =>
-        Effect.gen(function* () {
+  interface Wanted {
+    readonly first: number;
+    readonly last?: number | null;
+    /** Which of more lines than `limit` to answer. */
+    readonly keep: "oldest" | "newest";
+    readonly limit: number;
+    readonly matches?: Matches;
+  }
+
+  /** Reads lines, oldest first, from no more segments than it takes to find `limit`. */
+  const read = (unitId: string, { first, last, keep, limit, matches = () => true }: Wanted) =>
+    withUnit(
+      unitId,
+      Effect.fnUntraced(
+        function* (unit) {
+          if (unit.broken !== undefined) return yield* unit.broken;
           const now = yield* Clock.currentTimeMillis;
-          yield* pruneLocked(unitId, unit, now);
-          const bounded = Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.floor(limit)));
-          return yield* read(unit, now - RETENTION_MS, bounded);
-        }),
+          yield* pruneUnit(unitId, unit, now);
+          const lastSeq = unit.nextSeq - 1;
+          const end = Math.min(last ?? lastSeq, lastSeq);
+          const { segments } = unit;
+          const overlapping = segments.filter(
+            ({ firstSeq }, index) =>
+              firstSeq <= end && (segments[index + 1]?.firstSeq ?? Infinity) > first,
+          );
+          const lines: Array<ConsoleLine> = [];
+          for (const segment of keep === "oldest" ? overlapping : overlapping.toReversed()) {
+            const text = yield* fs.readFileString(pathOf(unitId, segment));
+            const found = Arr.filter(
+              parseLines(text),
+              (line) =>
+                line.seq >= first &&
+                line.seq <= end &&
+                line.at >= now - RETENTION_MS &&
+                matches(line),
+            );
+            if (keep === "oldest") lines.push(...found);
+            else lines.unshift(...found);
+            if (lines.length >= limit) break;
+          }
+          const kept = keep === "oldest" ? Arr.take(lines, limit) : Arr.takeRight(lines, limit);
+          return { lines: kept, lastSeq, end };
+        },
+        failing(unitId, "read"),
       ),
     );
 
-  const readAfter: Ring["readAfter"] = (unitId, afterSeq, limit = DEFAULT_PAGE_LIMIT) =>
-    readLocked(unitId, limit, (unit, cutoff, bounded) =>
-      Effect.map(collect(unitId, unit, afterSeq, bounded, cutoff), (lines) => {
-        const lastSeq = unit.nextSeq - 1;
-        const next = lines[0]?.seq ?? lastSeq + 1;
-        return { lines, lastSeq, truncated: afterSeq + 1 < next && afterSeq < lastSeq };
+  /** Up to `limit` lines with a `seq` above `afterSeq`, oldest first. */
+  const readAfter = (unitId: string, afterSeq: number, limit = DEFAULT_PAGE_LIMIT) =>
+    Effect.map(
+      read(unitId, { first: afterSeq + 1, keep: "oldest", limit: bounded(limit) }),
+      ({ lines, lastSeq }): Page => ({
+        lines,
+        lastSeq,
+        truncated: afterSeq < lastSeq && lines[0]?.seq !== afterSeq + 1,
       }),
     );
 
-  const segmentLines = Effect.fnUntraced(function* (
+  /** The newest lines of a range, oldest first, and whether earlier ones are left out. */
+  const readRange = (
     unitId: string,
-    unit: UnitRing,
-    index: number,
-    range: { readonly first: number; readonly last: number; readonly cutoff: number },
-  ) {
-    const segment = unit.segments[index];
-    if (segment === undefined || segment.bytes === 0 || segment.firstSeq > range.last) return [];
-    const bytes = yield* fs
-      .readFile(pathOf(unit, segment))
-      .pipe(Effect.mapError(failure(unitId, "read")));
-    return Arr.filter(
-      parseLines(bytes),
-      (line) => line.seq >= range.first && line.seq <= range.last && line.at >= range.cutoff,
-    );
-  });
-
-  const collectTail = Effect.fnUntraced(function* (
-    unitId: string,
-    unit: UnitRing,
-    range: { readonly first: number; readonly last: number; readonly cutoff: number },
-    limit: number,
-    matches?: (line: ConsoleLine) => boolean,
-  ) {
-    const chunks: Array<ReadonlyArray<ConsoleLine>> = [];
-    let count = 0;
-    for (let index = unit.segments.length - 1; index >= 0 && count < limit; index -= 1) {
-      const lines = yield* segmentLines(unitId, unit, index, range);
-      const kept = matches === undefined ? lines : Arr.filter(lines, matches);
-      chunks.unshift(kept);
-      count += kept.length;
-      if ((unit.segments[index]?.firstSeq ?? 0) <= range.first) break;
-    }
-    return Arr.takeRight(Arr.flatten(chunks), limit);
-  });
-
-  const readRange: Ring["readRange"] = (unitId, range, limit = DEFAULT_PAGE_LIMIT) =>
-    readLocked(unitId, limit, (unit, cutoff, bounded) => {
-      const last = Math.min(range.lastSeq ?? Number.MAX_SAFE_INTEGER, unit.nextSeq - 1);
-      const span = { first: range.firstSeq, last, cutoff };
-      return Effect.map(collectTail(unitId, unit, span, bounded), (lines) => {
-        const oldest = lines[0]?.seq;
-        return {
-          lines,
-          truncated: oldest !== undefined && oldest > range.firstSeq,
-          available: oldest !== undefined || range.firstSeq > last,
-        };
-      });
-    });
-
-  const lastMatching: Ring["lastMatching"] = (unitId, first, matches) =>
-    readLocked(unitId, 1, (unit, cutoff) =>
-      Effect.map(
-        collectTail(unitId, unit, { first, last: unit.nextSeq - 1, cutoff }, 1, matches),
-        ([line]) => line,
-      ),
-    );
-
-  const lastSeq: Ring["lastSeq"] = (unitId) =>
-    Effect.map(unitOf(unitId), (unit) => unit.nextSeq - 1);
-
-  const prune: Ring["prune"] = (unitId) =>
-    Effect.flatMap(Effect.flatMap(unitOf(unitId), usable), (unit) =>
-      unit.lock.use(() =>
-        Effect.flatMap(Clock.currentTimeMillis, (now) => pruneLocked(unitId, unit, now)),
-      ),
-    );
-
-  const removeRing = (unitId: string) =>
-    opening.use(() =>
-      Effect.gen(function* () {
-        const remove = fs
-          .remove(`${options.dir}/${unitId}`, { recursive: true, force: true })
-          .pipe(Effect.mapError(failure(unitId, "prune")));
-        const known = units.get(unitId);
-        if (known === undefined) return yield* remove;
-        yield* known.lock.use(() => remove);
-        units.delete(unitId);
+    { firstSeq, lastSeq }: { readonly firstSeq: number; readonly lastSeq: number | null },
+    limit = DEFAULT_PAGE_LIMIT,
+  ) =>
+    Effect.map(
+      read(unitId, { first: firstSeq, last: lastSeq, keep: "newest", limit: bounded(limit) }),
+      ({ lines, end }) => ({
+        lines,
+        truncated: lines[0] !== undefined && lines[0].seq > firstSeq,
+        /** False once every line of the range is gone. */
+        available: lines[0] !== undefined || firstSeq > end,
       }),
     );
 
-  const sweep: Ring["sweep"] = Effect.fnUntraced(function* (live) {
-    const exists = yield* fs.exists(options.dir).pipe(Effect.mapError(failure("console", "prune")));
-    if (!exists) return { pruned: 0, removed: 0 };
-    const names = yield* fs
-      .readDirectory(options.dir)
-      .pipe(Effect.mapError(failure("console", "prune")));
+  const lastMatching = (unitId: string, first: number, matches: Matches) =>
+    Effect.map(read(unitId, { first, keep: "newest", limit: 1, matches }), ({ lines }) => lines[0]);
+
+  const firstMatching = (unitId: string, first: number, matches: Matches) =>
+    Effect.map(read(unitId, { first, keep: "oldest", limit: 1, matches }), ({ lines }) => lines[0]);
+
+  const lastSeq = (unitId: string) => withUnit(unitId, (unit) => Effect.succeed(unit.nextSeq - 1));
+
+  /**
+   * Drops what is too old, and every ring whose unit is not in `live`. Returns how many rings went.
+   * It asks `live` only after listing them, so a unit made meanwhile keeps its ring.
+   */
+  const sweep = Effect.fnUntraced(function* <E, R>(live: Effect.Effect<ReadonlySet<string>, E, R>) {
+    const listing = Effect.flatMap(fs.exists(dir), (exists) =>
+      exists ? fs.readDirectory(dir) : Effect.succeed([]),
+    );
+    const names = yield* failing("every unit", "sweep")(listing);
     const keep = yield* live;
-    let pruned = 0;
-    let removed = 0;
-    for (const unitId of Arr.filter(names, (name) => UNIT_DIR.test(name))) {
-      if (keep.has(unitId)) {
-        yield* prune(unitId);
-        pruned += 1;
-      } else {
-        yield* removeRing(unitId);
-        removed += 1;
-      }
+    const [gone, kept] = [
+      Arr.filter(names, (name) => UNIT_DIR.test(name) && !keep.has(name)),
+      Arr.filter(names, (name) => UNIT_DIR.test(name) && keep.has(name)),
+    ];
+    const now = yield* Clock.currentTimeMillis;
+    for (const unitId of kept) {
+      yield* withUnit(unitId, (unit) => failing(unitId, "prune")(pruneUnit(unitId, unit, now)));
     }
-    return { pruned, removed };
+    for (const unitId of gone) {
+      const remove = fs.remove(`${dir}/${unitId}`, { recursive: true, force: true });
+      yield* locks.withKey(unitId, failing(unitId, "remove")(remove));
+      units.delete(unitId);
+    }
+    return gone.length;
   });
 
-  const ring: Ring = { append, readAfter, readRange, lastMatching, lastSeq, prune, sweep };
-  return ring;
+  return { append, readAfter, readRange, lastMatching, firstMatching, lastSeq, sweep };
 });

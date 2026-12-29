@@ -41,18 +41,6 @@ export const serve = Effect.fn("TestEcho.serve")(function* (
   );
 });
 
-/** Sends each text over one TCP connection, which stays open for the scope. */
-export const converse = Effect.fn("TestEcho.converse")(function* (host: string, port: number) {
-  const socket = yield* BunSocket.makeNet({ host, port });
-  const pull = yield* Socket.readerBytes(socket);
-  const { write } = yield* socket.writer;
-  return (message: string) =>
-    Effect.andThen(
-      write(message),
-      Effect.map(pull, (chunks) => text(Bytes.concat(chunks))),
-    );
-});
-
 const answered = <E, R>(ask: Effect.Effect<Uint8Array, E, R>) =>
   ask.pipe(
     Effect.timeout("1 second"),

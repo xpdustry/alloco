@@ -33,25 +33,16 @@ export class WorkerUnstoppable extends Schema.TaggedError<WorkerUnstoppable>()(
   }
 }
 
-export class WorkerDiskCapReached extends Schema.TaggedError<WorkerDiskCapReached>()(
-  "WorkerDiskCapReached",
-  {
-    exitCode: Schema.Int,
-    detail: Schema.String,
-    logs: MaskedText,
-  },
-) {
-  override get message() {
-    return `disk cap reached: ${this.detail}`;
-  }
-}
-
 export class WorkerFailed extends Schema.TaggedError<WorkerFailed>()("WorkerFailed", {
   exitCode: Schema.Int,
   logs: MaskedText,
+  /** What says that its disk was full, if that is why. */
+  diskFull: Schema.optionalKey(Schema.String),
 }) {
   override get message() {
-    return `exit code ${this.exitCode}`;
+    return this.diskFull === undefined
+      ? `exit code ${this.exitCode}`
+      : `disk cap reached: ${this.diskFull}`;
   }
 }
 
@@ -67,8 +58,4 @@ export class WorkerInvalidSpec extends Schema.TaggedError<WorkerInvalidSpec>()(
   }
 }
 
-export type WorkerOutcomeFailure =
-  | WorkerVanished
-  | WorkerTimedOut
-  | WorkerDiskCapReached
-  | WorkerFailed;
+export type WorkerOutcomeFailure = WorkerVanished | WorkerTimedOut | WorkerFailed;

@@ -1,194 +1,206 @@
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
-import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as BunDatagramSocket from "@effect/platform-bun/BunDatagramSocket";
 import * as BunSocket from "@effect/platform-bun/BunSocket";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
+import * as Arr from "effect/Array";
+import * as Bytes from "effect/Bytes";
 import * as Context from "effect/Context";
-import { type SecureRandom } from "effect/crypto";
+import { SecureRandom } from "effect/crypto";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Socket from "effect/socket/Socket";
 
-import * as DnsAnswers from "./DnsAnswers.ts";
-import * as DnsForwarder from "./DnsForwarder.ts";
-import { DnsRegistry } from "./DnsRegistry.ts";
-import * as DnsWire from "./DnsWire.ts";
-import { DnsListenFailed } from "./NetworkErrors.ts";
+import * as Dns from "./Dns.ts";
+import * as Listeners from "./Listeners.ts";
+import * as Topology from "./Topology.ts";
 
-export interface Listener {
-  readonly network: string;
+/**
+ * Answers each network's names on its gateway, and forwards the rest to the host's resolvers. The
+ * gateways it cannot listen on are in the answer.
+ */
+export class DnsServer extends Context.Service<
+  DnsServer,
+  { readonly settle: (topology: Topology.Topology) => Effect.Effect<Listeners.Failures> }
+>()("alloco/net/DnsServer") {}
+
+interface Upstream {
   readonly address: string;
-  readonly accepts: (client: string) => boolean;
+  readonly port: number;
 }
-
-interface Shape {
-  /** Listens on the address over UDP and TCP. Does nothing when the network is already served. */
-  readonly serve: (listener: Listener) => Effect.Effect<void, DnsListenFailed>;
-  readonly stop: (network: string) => Effect.Effect<void>;
-}
-
-export class DnsServer extends Context.Service<DnsServer, Shape>()("alloco/net/DnsServer") {}
 
 export interface Options {
   /** The host's own resolvers when omitted. */
-  readonly upstreams?: ReadonlyArray<DnsForwarder.Upstream>;
+  readonly upstreams?: ReadonlyArray<Upstream>;
   readonly port?: number;
 }
 
 const DNS_PORT = 53;
+/** What glibc reads from `resolv.conf` (`MAXNS`). */
+const MAX_UPSTREAMS = 3;
+const ATTEMPT_TIMEOUT = Duration.seconds(2);
 const MAX_FORWARDS = 128;
 const MAX_CONNECTIONS = 64;
 /** RFC 7766, section 6.2.3: a server closes connections that stay idle for a few seconds. */
 const IDLE_TIMEOUT = Duration.seconds(10);
 
-const limited = (limit: number) => {
-  let running = 0;
-  return <A, E, R, B, E2, R2>(use: Effect.Effect<A, E, R>, full: Effect.Effect<B, E2, R2>) =>
-    Effect.suspend((): Effect.Effect<A | B, E | E2, R | R2> => {
-      if (running >= limit) return full;
-      running += 1;
-      return Effect.ensuring(
-        use,
-        Effect.sync(() => {
-          running -= 1;
-        }),
-      );
-    });
+const nameserversIn = (resolvConf: string): ReadonlyArray<Upstream> => {
+  const addresses = Array.from(resolvConf.matchAll(/^\s*nameserver\s+(\S+)/gmu), ([, ip]) => ip);
+  const usable = Arr.flatMap(addresses, (address = "") =>
+    Result.isSuccess(NetAddress.ipFromString(address)) ? [{ address, port: DNS_PORT }] : [],
+  );
+  return Arr.take(usable, MAX_UPSTREAMS);
 };
 
-const make = Effect.fn("DnsServer.make")(function* (options: Options = {}) {
-  const registry = yield* DnsRegistry;
+type Pull = Effect.Success<ReturnType<typeof Socket.readerBytes>>;
+
+const readFrame = Effect.fnUntraced(function* (pull: Pull, unread: Uint8Array) {
+  let bytes = unread;
+  let taken = Dns.takeFrame(bytes);
+  while (taken === undefined) {
+    bytes = Bytes.concat([bytes, ...(yield* pull)]);
+    taken = Dns.takeFrame(bytes);
+  }
+  return taken;
+});
+
+type Ask = (
+  query: Dns.Query,
+  id: Uint8Array,
+  upstream: Upstream,
+) => Effect.Effect<Uint8Array, { readonly message: string }>;
+
+const askOverUdp = Effect.fnUntraced(function* (
+  query: Dns.Query,
+  id: Uint8Array,
+  upstream: Upstream,
+) {
+  // Each query has a socket of its own, so its port is random and only `upstream` can answer it.
+  // @effect-diagnostics-next-line experimentalApiUsage:off -- Effect has no other UDP socket.
+  const socket = yield* BunDatagramSocket.make({ connect: upstream });
+  const { pull } = yield* socket.reader;
+  const { write } = yield* socket.writer;
+  yield* write({ payload: Dns.withId(query.bytes, id) });
+  let answer: Uint8Array | undefined;
+  while (answer === undefined) {
+    const received = yield* pull;
+    answer = received.find(({ payload }) => Dns.isAnswer(query, id, payload))?.payload;
+  }
+  return answer;
+}, Effect.scoped);
+
+const askOverTcp = Effect.fnUntraced(function* (
+  query: Dns.Query,
+  id: Uint8Array,
+  upstream: Upstream,
+) {
+  const socket = yield* BunSocket.makeNet({ host: upstream.address, port: upstream.port });
+  const pull = yield* Socket.readerBytes(socket);
+  const { write } = yield* socket.writer;
+  yield* write(Dns.frame(Dns.withId(query.bytes, id)));
+  const { message } = yield* readFrame(pull, new Uint8Array());
+  return message;
+}, Effect.scoped);
+
+const make = Effect.fn("DnsServer.make")(function* ({ port = DNS_PORT, upstreams }: Options = {}) {
   const fs = yield* FileSystem.FileSystem;
-  const context = yield* Spans.services<SecureRandom.SecureRandom>();
-  const layerScope = yield* Effect.scope;
-  const upstreams =
-    options.upstreams === undefined
-      ? yield* DnsForwarder.hostUpstreams(fs)
-      : Effect.succeed(options.upstreams);
-  const port = options.port ?? DNS_PORT;
-  const served = new Map<string, Scope.Closeable>();
+  const random = yield* SecureRandom.SecureRandom;
+  const settle = yield* Listeners.make("The DNS server on");
+  const hostUpstreams = yield* Effect.cachedWithTTL(
+    fs.readFileString("/etc/resolv.conf").pipe(
+      Effect.orElseSucceed(() => ""),
+      Effect.map(nameserversIn),
+    ),
+    Duration.seconds(30),
+  );
+  let names: ReadonlyMap<string, Dns.Names> = new Map();
 
-  const listen = Effect.fnUntraced(function* (listener: Listener, scope: Scope.Closeable) {
-    const forwards = limited(MAX_FORWARDS);
-    const connections = limited(MAX_CONNECTIONS);
+  const forward = Effect.fnUntraced(function* (query: Dns.Query, ask: Ask) {
+    for (const upstream of upstreams ?? (yield* hostUpstreams)) {
+      const id = yield* random.randomBytes(2);
+      const asked = Effect.timeout(ask(query, id, upstream), ATTEMPT_TIMEOUT);
+      const response = yield* Effect.option(asked);
+      if (Option.isSome(response)) return Dns.withId(response.value, query.bytes);
+    }
+    return Dns.respond(query, Dns.RCODE.serverFailure);
+  });
 
-    const decide = (client: string, message: Uint8Array) =>
-      Effect.map(registry.view(listener.network), (view) =>
-        Result.map(DnsWire.readQuery(message), (query) => ({
-          query,
-          decision: DnsAnswers.decide(view, client, query),
-        })),
-      );
+  const listen = Effect.fnUntraced(function* (network: string, address: string) {
+    const scope = yield* Effect.scope;
+    const forwards = yield* Semaphore.make(MAX_FORWARDS);
+    const connections = yield* Semaphore.make(MAX_CONNECTIONS);
 
-    const forward = (query: DnsWire.Query, transport: DnsForwarder.Transport) => {
-      const failure = DnsWire.respond(query, DnsWire.Rcode.serverFailure);
-      return forwards(
-        upstreams.pipe(
-          Effect.flatMap((servers) => DnsForwarder.forward(query, transport, servers)),
-          Effect.map(Option.getOrElse(() => failure)),
-          Effect.provideContext(context),
-        ),
-        Effect.succeed(failure),
-      );
-    };
-
-    // @effect-diagnostics-next-line experimentalApiUsage:off -- Effect has no other UDP socket.
-    const socket = yield* BunDatagramSocket.make({ bind: { address: listener.address, port } });
-    const datagrams = yield* socket.reader;
-    const { write } = yield* socket.writer;
-
-    const answerDatagram = Effect.fnUntraced(function* (
-      payload: Uint8Array,
-      address: NetAddress.InetAddress,
-    ) {
-      const client = NetAddress.formatIp(address.address);
-      if (!listener.accepts(client)) return;
-      const reply = (response: Uint8Array) => Effect.ignore(write({ payload: response, address }));
-      const read = yield* decide(client, payload);
-      if (Result.isFailure(read)) {
-        if (read.failure._tag === "Malformed") yield* reply(read.failure.response);
-        return;
-      }
-      const { query, decision } = read.success;
-      if (decision._tag === "Respond") return yield* reply(decision.response);
-      yield* Effect.flatMap(forward(query, "udp"), reply).pipe(Background.forkIn(scope));
+    /** Nothing for a message that is not a query, and while too many wait for the resolvers. */
+    const answer = Effect.fnUntraced(function* (message: Uint8Array, ask: Ask) {
+      const query = Dns.readQuery(message);
+      if (query === undefined) return Option.none();
+      const local = Dns.answer(names.get(network) ?? new Map(), query);
+      return local === undefined
+        ? yield* forwards.withPermitsIfAvailable(1)(forward(query, ask))
+        : Option.some(local);
     });
 
-    const server = yield* BunSocketServer.make({ host: listener.address, port });
+    // @effect-diagnostics-next-line experimentalApiUsage:off -- Effect has no other UDP socket.
+    const socket = yield* BunDatagramSocket.make({ bind: { address, port } });
+    const { pull } = yield* socket.reader;
+    const { write } = yield* socket.writer;
+    const answerDatagram = Effect.fnUntraced(function* (
+      question: Uint8Array,
+      client: NetAddress.InetAddress,
+    ) {
+      const response = yield* answer(question, askOverUdp);
+      if (Option.isSome(response)) yield* write({ payload: response.value, address: client });
+    });
+    yield* pull.pipe(
+      Effect.flatMap((received) =>
+        Effect.forEach(
+          received,
+          ({ payload, address: client }) =>
+            Effect.ignore(answerDatagram(payload, client)).pipe(Background.forkIn(scope)),
+          { concurrency: 1, discard: true },
+        ),
+      ),
+      Loops.forever,
+      Background.forkIn(scope),
+    );
 
     const answerConnection = Effect.fnUntraced(function* (connection: Socket.Socket) {
-      const pull = yield* Socket.readerBytes(connection);
-      const peer = yield* Effect.serviceOption(BunSocket.NetSocket);
-      const client = Option.getOrUndefined(peer)?.remoteAddress;
-      if (client === undefined || !listener.accepts(client)) return;
+      const incoming = yield* Socket.readerBytes(connection);
       const writer = yield* connection.writer;
       let unread: Uint8Array = new Uint8Array();
-      return yield* Loops.forever(
-        Effect.gen(function* () {
-          const { message, rest } = yield* DnsForwarder.readFrame(pull, unread).pipe(
-            Effect.timeout(IDLE_TIMEOUT),
-          );
-          unread = rest;
-          const read = yield* decide(client, message);
-          if (Result.isFailure(read)) return yield* Effect.fail(read.failure);
-          const { query, decision } = read.success;
-          const response =
-            decision._tag === "Respond" ? decision.response : yield* forward(query, "tcp");
-          yield* writer.write(DnsWire.frame(response));
-        }),
-      );
+      const answerNext = Effect.gen(function* () {
+        const { message, rest } = yield* Effect.timeout(readFrame(incoming, unread), IDLE_TIMEOUT);
+        unread = rest;
+        const answered = yield* answer(message, askOverTcp);
+        const response = yield* Effect.fromOption(answered);
+        yield* writer.write(Dns.frame(response));
+      });
+      yield* connections.withPermitsIfAvailable(1)(Loops.forever(answerNext));
     }, Effect.scoped);
-
-    yield* Loops.forever(
-      Effect.flatMap(datagrams.pull, (received) =>
-        Effect.forEach(received, ({ payload, address }) => answerDatagram(payload, address), {
-          concurrency: 1,
-          discard: true,
-        }),
-      ),
-    ).pipe(Background.forkIn(scope));
-    /** Only the scope of a socket's reader closes the connection. */
-    const refuse = (connection: Socket.Socket) => Effect.scoped(Socket.readerBytes(connection));
-
+    const server = yield* BunSocketServer.make({ host: address, port });
     yield* server
-      .run((connection) =>
-        Effect.ignore(connections(answerConnection(connection), refuse(connection))),
-      )
+      .run((connection) => Effect.ignore(answerConnection(connection)))
       .pipe(Background.forkIn(scope));
   });
 
   return DnsServer.of({
-    serve: Effect.fn("DnsServer.serve")(function* (listener) {
-      if (served.has(listener.network)) return;
-      const scope = yield* Scope.fork(layerScope);
-      served.set(listener.network, scope);
-      yield* listen(listener, scope).pipe(
-        Scope.provide(scope),
-        Effect.mapError(({ reason, message }) => {
-          const detail = "cause" in reason ? String(reason.cause) : message;
-          return DnsListenFailed.make({ address: listener.address, detail });
-        }),
-        Effect.onError((cause) =>
-          Effect.andThen(
-            Effect.sync(() => served.delete(listener.network)),
-            Scope.close(scope, Exit.failCause(cause)),
-          ),
+    settle: Effect.fn("DnsServer.settle")(function* ({ networks, endpoints }) {
+      const byNetwork = Arr.groupBy(endpoints, ({ network }) => network);
+      names = new Map(Arr.map(Object.entries(byNetwork), ([key, own]) => [key, Dns.namesOf(own)]));
+      return yield* settle(
+        new Map(
+          Arr.map(networks, (network) => {
+            const { ipv4 } = Topology.gatewayOf(network);
+            return [ipv4, listen(network.key, ipv4)] as const;
+          }),
         ),
       );
-    }),
-    stop: Effect.fn("DnsServer.stop")(function* (network) {
-      const scope = served.get(network);
-      if (scope === undefined) return;
-      served.delete(network);
-      yield* Scope.close(scope, Exit.void);
     }),
   });
 });

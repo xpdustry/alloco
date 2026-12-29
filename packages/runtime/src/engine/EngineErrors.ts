@@ -12,6 +12,10 @@ export class EngineOffline extends Schema.TaggedError<EngineOffline>()("EngineOf
   }
 }
 
+/** For `Effect.mapError`: any other error, such as one of the disk, as the engine's own. */
+export const failedAs = (operation: string) => (error: { readonly message: string }) =>
+  EngineError.make({ operation, detail: error.message });
+
 export const registryTimeout = (operation: string, within: string) =>
   EngineError.make({ operation, detail: `the registry did not answer within ${within}` });
 

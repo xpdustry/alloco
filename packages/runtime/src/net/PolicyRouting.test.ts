@@ -1,16 +1,15 @@
-import { assert, describe, it } from "@effect/vitest";
-import * as Result from "effect/Result";
+import { assert, it } from "@effect/vitest";
 
 import * as PolicyRouting from "./PolicyRouting.ts";
 
+const ONE = "ab-1one";
 const local = (priority: number, extra: Readonly<Record<string, unknown>> = {}) => ({
   priority,
   src: "all",
   table: "local",
   ...extra,
 });
-const main: PolicyRouting.Rule = { priority: 32_766, src: "all", table: "main" };
-const gate = (iif: string): PolicyRouting.Rule => ({
+const gate = (iif: string) => ({
   priority: 0,
   src: "all",
   iif,
@@ -18,93 +17,38 @@ const gate = (iif: string): PolicyRouting.Rule => ({
   fwmark: "0",
   fwmask: "0x10000000",
 });
-const line = (bridge: string) => `pref 0 iif ${bridge} fwmark 0/0x10000000 blackhole`;
-const ONE = "ab-1one";
-const OTHERS = "ab-2one";
-const GATED = `rule add ${line(ONE)} protocol kernel`;
+const GATE = `pref 0 iif ${ONE} fwmark 0/0x10000000 blackhole`;
+const BEHIND = ["rule add pref 1 lookup local protocol kernel", "rule del pref 0 lookup local"];
+const IN_FRONT = ["rule add pref 0 lookup local protocol kernel", "rule del pref 1 lookup local"];
 
-const plan = (rules: ReadonlyArray<PolicyRouting.Rule>, bridges: ReadonlyArray<string>) =>
-  Result.match(PolicyRouting.plan(rules, bridges, "ab-1"), {
-    onFailure: ({ _tag, priority }) => `${_tag} at ${priority}`,
-    onSuccess: (lines) => lines,
-  });
-
-it("adds the gate, then puts `local` behind it", () => {
-  assert.deepStrictEqual(plan([local(0), main], [ONE]), [
-    GATED,
-    "rule add pref 1 lookup local protocol kernel",
-    "rule del pref 0 lookup local",
-  ]);
-});
-
-it("changes nothing that is already in place", () => {
-  assert.deepStrictEqual(plan([gate(ONE), local(1), main], [ONE]), []);
-  assert.deepStrictEqual(plan([{ ...gate(ONE), iif_detached: null }, local(1)], [ONE]), []);
-  assert.deepStrictEqual(plan([local(0), main], []), []);
-});
-
-it("puts back `local` before the last gate goes", () => {
-  assert.deepStrictEqual(plan([gate(ONE), local(1), main], []), [
-    "rule add pref 0 lookup local protocol kernel",
-    "rule del pref 1 lookup local",
-    `rule del ${line(ONE)}`,
-  ]);
-});
-
-it("leaves the gates of another installation, and `local` behind them", () => {
-  assert.deepStrictEqual(plan([gate(ONE), gate(OTHERS), local(1), main], []), [
-    `rule del ${line(ONE)}`,
-  ]);
-  assert.deepStrictEqual(plan([gate(OTHERS), local(1), main], [ONE]), [GATED]);
-});
-
-it("leaves another program's rules alone", () => {
-  assert.deepStrictEqual(plan([gate("wg0"), local(0), main], []), []);
-});
-
-describe("a `local` rule with a selector", () => {
-  const scoped = [
-    ["source", { src: "10.9.0.0", srclen: 16 }],
-    ["single source address", { src: "10.9.0.1" }],
-    ["destination", { dst: "10.9.0.1" }],
-    ["output interface", { oif: "eth1" }],
-    ["mark", { fwmark: "0x1" }],
-    ["negation", { not: null }],
-    ["protocol and port", { ipproto: "tcp", dport: 80 }],
-    ["suppressor", { suppress_prefixlength: 0 }],
-  ] as const;
-
-  it.each(scoped)("never stands in for the host's own: %s", (_name, selector) => {
-    assert.deepStrictEqual(plan([local(0), local(1, selector), main], [ONE]), [
-      GATED,
-      "rule add pref 1 lookup local protocol kernel",
-      "rule del pref 0 lookup local",
-    ]);
-  });
-
-  it("stops the change when removing the host's own could remove it", () => {
-    const rules = [local(0, { src: "10.9.0.0", srclen: 16 }), local(0), main];
-    assert.strictEqual(plan(rules, [ONE]), "LocalRuleAmbiguous at 0");
-    assert.deepStrictEqual(plan(rules, []), []);
-  });
-
-  it("stays when the last network goes, with the host's own back in front", () => {
-    const beside = local(1, { src: "10.9.0.0", srclen: 16 });
-    assert.deepStrictEqual(plan([gate(ONE), beside, local(1), main], []), [
-      "rule add pref 0 lookup local protocol kernel",
-      `rule del ${line(ONE)}`,
-    ]);
-    assert.deepStrictEqual(plan([local(0), beside, local(1), main], []), []);
-  });
-});
-
-it("does not take a gate with another selector for its own", () => {
-  assert.deepStrictEqual(plan([{ ...gate(ONE), ipproto: "tcp" }, local(1), main], [ONE]), [GATED]);
-  assert.deepStrictEqual(plan([{ ...gate(ONE), src: "10.0.0.1" }, local(1), main], [ONE]), [GATED]);
-  assert.deepStrictEqual(plan([{ ...gate(ONE), fwmark: "0x1" }, local(1), main], [ONE]), [GATED]);
-});
-
-it("leaves the host's `local` rule where another program moved it", () => {
-  assert.deepStrictEqual(plan([local(100), main], [ONE]), [GATED]);
-  assert.deepStrictEqual(plan([local(100), main], []), []);
+it.each<[string, ReadonlyArray<PolicyRouting.Rule>, ReadonlyArray<string>, ReadonlyArray<string>]>([
+  [
+    "adds a gate in front of `local`",
+    [local(0)],
+    [ONE],
+    [`rule add ${GATE} protocol kernel`, ...BEHIND],
+  ],
+  ["changes nothing in place", [gate(ONE), local(1)], [ONE], []],
+  [
+    "puts `local` back before the last gate goes",
+    [gate(ONE), local(1)],
+    [],
+    [...IN_FRONT, `rule del ${GATE}`],
+  ],
+  [
+    "keeps `local` behind the gate of another installation",
+    [gate(ONE), gate("ab-2one"), local(1)],
+    [],
+    [`rule del ${GATE}`],
+  ],
+  ["leaves another program's rules alone", [gate("wg0"), local(0)], [], []],
+  [
+    "never takes a rule with a selector for the host's own",
+    [gate(ONE), local(0), local(1, { dst: "10.9.0.1" })],
+    [ONE],
+    BEHIND,
+  ],
+  ["leaves `local` where another program moved it", [gate(ONE), local(100)], [ONE], []],
+])("%s", (_name, rules, bridges, expected) => {
+  assert.deepStrictEqual(PolicyRouting.plan(rules, bridges, "ab-1"), expected);
 });

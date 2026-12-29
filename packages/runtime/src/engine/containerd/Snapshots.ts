@@ -1,254 +1,197 @@
-import { FileMode } from "@alloco/contract";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Str from "effect/String";
+import type * as FileSystem from "effect/FileSystem";
 
-import type { QuotaUnavailable } from "../../host/HostErrors.ts";
-import type { HostShape } from "../../host/HostResults.ts";
+import type { HostShape } from "../../host/Host.ts";
 import * as Native from "../../host/Native.ts";
 import { inodeCapOf } from "../../host/ProjectQuota.ts";
-import { EngineError } from "../EngineErrors.ts";
-import { type Mount, Snapshots } from "./ContainerdMessages.ts";
-import type * as Grpc from "./Grpc.ts";
+import { EngineError, failedAs } from "../EngineErrors.ts";
+import * as Api from "./ContainerdMessages.ts";
+import { aboutContainer, type Connection, type LeaseId } from "./Grpc.ts";
+import { orWhenMissing } from "./JsonFile.ts";
 import * as UserNamespace from "./UserNamespace.ts";
 
 export const SNAPSHOTTER = "overlayfs";
 
 // `mount(2)` reads its options from one page.
 const MAX_MOUNT_DATA = 4095;
-const PRIVATE_DIR = FileMode.dirOf({ owner: { r: true, w: true, x: true } });
 
-interface RootfsLimit {
-  readonly projectId: number;
-  readonly bytes: number;
-}
-
-const optionOf = (mounts: ReadonlyArray<Mount>, name: string): string | undefined =>
-  Arr.flatMap(mounts, ({ options }) => options)
-    .find(Str.startsWith(`${name}=`))
+const optionOf = (mounts: ReadonlyArray<Api.Mount>, name: string): string | undefined =>
+  mounts
+    .flatMap(({ options }) => options)
+    .find((option) => option.startsWith(`${name}=`))
     ?.slice(name.length + 1);
 
 const keyOf = (key: string) => ({ snapshotter: SNAPSHOTTER, key });
 
-/** Root filesystems with the host's own user IDs and no size limit. */
-export const unlimited = (connection: Grpc.Connection) => ({
-  prepare: (
-    operation: string,
-    lease: Grpc.LeaseId,
-    { id, chainId }: { readonly id: string; readonly chainId: string },
-  ) =>
-    connection.call(
-      Snapshots.Prepare,
-      { ...keyOf(id), parent: chainId },
-      { operation, lease, target: { kind: "image", id: chainId } },
-    ),
-  /** The host directories of an image's layers, the topmost first, for as long as `key` exists. */
-  layers: (
-    operation: string,
-    lease: Grpc.LeaseId,
-    { key, chainId }: { readonly key: string; readonly chainId: string },
-  ) =>
+/** Root filesystems and views of images, as containerd keeps them. */
+export const make = ({ call }: Pick<Connection, "call">) => {
+  const mounts = (operation: string, id: string) =>
     Effect.map(
-      connection.call(
-        Snapshots.View,
-        { ...keyOf(key), parent: chainId },
-        { operation, lease, target: { kind: "image", id: chainId } },
-      ),
-      ({ mounts }) => {
-        const lower = optionOf(mounts, "lowerdir");
-        // A single layer has nothing to overlay, so it is a bind mount.
-        return lower === undefined ? Arr.map(mounts, ({ source }) => source) : lower.split(":");
-      },
-    ),
-  mounts: (operation: string, id: string) =>
-    Effect.map(
-      connection.call(Snapshots.Mounts, keyOf(id), {
-        operation,
-        target: { kind: "container", id },
-      }),
-      ({ mounts }) => mounts,
-    ),
-  remove: (operation: string, id: string) =>
-    connection
-      .call(Snapshots.Remove, keyOf(id), { operation, target: { kind: "container", id } })
-      .pipe(Effect.asVoid, Effect.catchTags({ EngineNotFound: () => Effect.void })),
-});
+      call(Api.Snapshots.Mounts, keyOf(id), aboutContainer(operation, id)),
+      (found) => found.mounts,
+    );
 
-export const make = (dependencies: {
-  readonly connection: Grpc.Connection;
+  const from =
+    (method: typeof Api.Snapshots.Prepare) =>
+    (
+      operation: string,
+      lease: LeaseId,
+      {
+        key,
+        chainId,
+        labels = {},
+      }: {
+        readonly key: string;
+        readonly chainId: string;
+        readonly labels?: Readonly<Record<string, string>>;
+      },
+    ) =>
+      Effect.map(
+        call(
+          method,
+          { ...keyOf(key), parent: chainId, labels },
+          { operation, lease, target: { kind: "image", id: chainId } },
+        ),
+        (made) => made.mounts,
+      );
+
+  const remove = (operation: string, key: string) =>
+    call(Api.Snapshots.Remove, keyOf(key), aboutContainer(operation, key)).pipe(
+      Effect.asVoid,
+      Effect.catchTags({ EngineNotFound: () => Effect.void }),
+    );
+
+  return {
+    mounts,
+    prepare: from(Api.Snapshots.Prepare),
+    view: from(Api.Snapshots.View),
+    remove,
+  };
+};
+
+/** The host directories of an image's layers, the topmost first. */
+export const layersOf = (view: ReadonlyArray<Api.Mount>): ReadonlyArray<string> =>
+  // A single layer has nothing to overlay, so it is a bind mount.
+  optionOf(view, "lowerdir")?.split(":") ?? view.map(({ source }) => source);
+
+/** Those of containers, whose size has a limit. */
+export const makeLimited = (dependencies: {
+  readonly connection: Pick<Connection, "call">;
   readonly libc: Native.ContainerLibc;
   readonly host: Pick<HostShape, "setVolumeQuota">;
   readonly fs: FileSystem.FileSystem;
-  /** Short on purpose: a layer's path here takes part in `MAX_MOUNT_DATA`. */
-  readonly viewsDir: string;
+  /** Where to make a short path to all layers. */
+  readonly link: string;
 }) => {
-  const { connection, libc, host, fs, viewsDir } = dependencies;
-  const { mounts } = unlimited(connection);
-
-  /**
-   * overlayfs copies a file up in `workdir` and renames it into `upperdir`. The kernel refuses that
-   * rename with `EXDEV` between two projects, so both directories belong to the same one.
-   */
-  const limit = Effect.fnUntraced(function* (
-    operation: string,
-    found: ReadonlyArray<Mount>,
-    { projectId, bytes }: RootfsLimit,
-  ) {
-    const quota = { projectId, bytesCap: bytes, inodesCap: inodeCapOf(bytes) };
-    const dirs = [optionOf(found, "upperdir"), optionOf(found, "workdir")];
-    yield* Effect.forEach(
-      dirs,
-      (dir) =>
-        dir === undefined
-          ? EngineError.make({ operation, detail: "the root filesystem has no writable layer" })
-          : Effect.catchTags(host.setVolumeQuota(dir, quota), {
-              QuotaError: (error) =>
-                EngineError.make({
-                  operation,
-                  detail: `the root filesystem's quota failed: ${error.operation}: ${error.errno}`,
-                }),
-            }),
-      { concurrency: 1, discard: true },
-    );
-  });
-
-  const opened = (operation: string, dir: string) =>
-    Effect.acquireRelease(
-      Effect.suspend(() => {
-        const root = libc.openRoot(dir);
-        return root.ok
-          ? Effect.succeed(root.value)
-          : EngineError.make({ operation, detail: `open ${dir}: ${Native.errnoName(root.errno)}` });
-      }),
-      (root) => Effect.sync(() => libc.close(root)),
-    );
-
-  const warnUnlimited = (id: string) => (error: QuotaUnavailable) =>
-    Effect.as(
-      Effect.logWarning("a container's root filesystem has no size limit", {
-        id,
-        reason: error.reason,
-      }),
-      null,
-    );
+  const { connection, libc, host, fs, link } = dependencies;
+  const snapshots = make(connection);
 
   /** Returns the project the quota counts under; `null` when the storage has no project quotas. */
   const prepare = Effect.fn("Snapshots.prepare")(function* (
     operation: string,
-    lease: Grpc.LeaseId,
+    lease: LeaseId,
     rootfs: {
       readonly id: string;
       readonly chainId: string;
       readonly hostBase: UserNamespace.HostBase | null;
-      readonly limit: RootfsLimit;
+      readonly projectId: number;
+      readonly bytes: number;
     },
   ) {
-    const { id, chainId, hostBase } = rootfs;
-    const prepared = yield* connection.call(
-      Snapshots.Prepare,
-      {
-        ...keyOf(id),
-        parent: chainId,
-        labels: hostBase === null ? {} : UserNamespace.snapshotLabels(hostBase),
-      },
-      { operation, lease, target: { kind: "image", id: chainId } },
-    );
-    return yield* limit(operation, prepared.mounts, rootfs.limit).pipe(
-      Effect.as(rootfs.limit.projectId),
-      Effect.catchTags({ QuotaUnavailable: warnUnlimited(id) }),
+    const { id, chainId, hostBase, projectId, bytes } = rootfs;
+    const labels = UserNamespace.snapshotLabels(hostBase);
+    const made = yield* snapshots.prepare(operation, lease, { key: id, chainId, labels });
+    // overlayfs copies a file up in `workdir` and renames it into `upperdir`. The kernel refuses that
+    // rename with `EXDEV` between two projects, so both directories belong to the same one.
+    const limit = Effect.fnUntraced(function* (name: "upperdir" | "workdir") {
+      const dir = optionOf(made, name);
+      if (dir === undefined) {
+        const detail = "the root filesystem has no writable layer";
+        return yield* EngineError.make({ operation, detail });
+      }
+      yield* host.setVolumeQuota(dir, {
+        projectId,
+        bytesCap: bytes,
+        inodesCap: inodeCapOf(bytes),
+      });
+    });
+    return yield* Effect.andThen(limit("upperdir"), limit("workdir")).pipe(
+      Effect.as(projectId),
+      Effect.catchTags({
+        QuotaError: (error) =>
+          EngineError.make({
+            operation,
+            detail: `the root filesystem's quota failed: ${error.operation}: ${error.errno}`,
+          }),
+        QuotaUnavailable: ({ reason }) =>
+          Effect.as(
+            Effect.logWarning("a container's root filesystem has no size limit", { id, reason }),
+            null,
+          ),
+      }),
     );
   });
 
-  const remove = Effect.fn("Snapshots.remove")(function* (
+  /** Holds the storage open, since the quota can only be lifted once its directory is gone. */
+  const removeWithQuota = Effect.fnUntraced(function* (
     operation: string,
     id: string,
-    projectId: number | null,
+    projectId: number,
   ) {
-    const removed = connection.call(Snapshots.Remove, keyOf(id), {
-      operation,
-      target: { kind: "container", id },
-    });
-    const removedWithQuota = Effect.fnUntraced(function* (project: number) {
-      const found = yield* mounts(operation, id);
-      const upper = optionOf(found, "upperdir");
-      if (upper === undefined) {
-        return yield* EngineError.make({ operation, detail: `${id} has no writable layer` });
-      }
-      const storage = yield* opened(operation, upper);
-      yield* removed;
-      const cleared = libc.setProjectQuota(storage, project, { bytesCap: 0, inodesCap: 0 });
-      if (!cleared.ok) {
-        yield* Effect.logWarning("a removed container's quota remains", {
-          id,
-          projectId: project,
-          errno: Native.errnoName(cleared.errno),
-        });
-      }
-    }, Effect.scoped);
-    yield* Effect.catchTags(
-      projectId === null
-        ? Effect.asVoid(removed)
-        : Effect.uninterruptible(removedWithQuota(projectId)),
-      { EngineNotFound: () => Effect.void },
+    const mounts = yield* snapshots.mounts(operation, id);
+    const upper = optionOf(mounts, "upperdir");
+    if (upper === undefined) {
+      return yield* EngineError.make({ operation, detail: `${id} has no writable layer` });
+    }
+    const storage = yield* Effect.acquireRelease(
+      Effect.suspend(() => {
+        const root = libc.openRoot(upper);
+        const detail = root.ok ? "" : `open ${upper}: ${Native.errnoName(root.errno)}`;
+        return root.ok ? Effect.succeed(root.value) : EngineError.make({ operation, detail });
+      }),
+      (root) => Effect.sync(() => libc.close(root)),
     );
-  });
+    yield* snapshots.remove(operation, id);
+    const cleared = libc.setProjectQuota(storage, projectId, { bytesCap: 0, inodesCap: 0 });
+    if (cleared.ok) return;
+    const errno = Native.errnoName(cleared.errno);
+    yield* Effect.logWarning("a removed container's quota remains", { id, projectId, errno });
+  }, Effect.scoped);
 
-  /** The mount's options, with a symlink in `links` for each layer. */
-  const shortened = (operation: string, links: string, options: ReadonlyArray<string>) => {
-    const shorten = Effect.fnUntraced(function* (option: string) {
-      if (!option.startsWith("lowerdir=")) return option;
-      const layers = option.slice("lowerdir=".length).split(":");
-      const short = yield* Effect.forEach(
-        layers,
-        (layer, index) => Effect.as(fs.symlink(layer, `${links}/${index}`), `${links}/${index}`),
-        { concurrency: 1 },
-      );
-      return `lowerdir=${Arr.join(short, ":")}`;
-    });
-    return Effect.mapError(Effect.forEach(options, shorten, { concurrency: 1 }), (error) =>
-      EngineError.make({ operation, detail: error.message }),
-    );
-  };
+  const remove = (operation: string, id: string, projectId: number | null) =>
+    projectId === null
+      ? snapshots.remove(operation, id)
+      : removeWithQuota(operation, id, projectId).pipe(
+          Effect.uninterruptible,
+          Effect.catchTags({ EngineNotFound: () => Effect.void }),
+        );
 
-  const fits = (options: ReadonlyArray<string>) => Arr.join(options, ",").length <= MAX_MOUNT_DATA;
-
-  const linksOf = (key: string) =>
-    `${viewsDir}/${key.slice(0, 12)}${key.slice(key.lastIndexOf("-"))}`;
-
-  /** An image's layers for a container to mount, for as long as something refers to `key`. */
-  const viewFor = Effect.fn("Snapshots.viewFor")(function* (
+  /**
+   * An image's layers for a container to mount, for as long as something refers to `key`. Many
+   * layers only fit in the mount's options with a symlink instead of the path they all begin with.
+   */
+  const view = Effect.fn("Snapshots.view")(function* (
     operation: string,
-    lease: Grpc.LeaseId,
-    { key, chainId }: { readonly key: string; readonly chainId: string },
+    lease: LeaseId,
+    image: { readonly key: string; readonly chainId: string },
   ) {
-    const { mounts: found } = yield* connection.call(
-      Snapshots.View,
-      { ...keyOf(key), parent: chainId },
-      { operation, lease, target: { kind: "image", id: chainId } },
-    );
-    const mount = found[0];
+    const [mount] = yield* snapshots.view(operation, lease, image);
     if (mount === undefined) {
       return yield* EngineError.make({ operation, detail: "containerd returned no mount" });
     }
-    const options = Arr.filter(mount.options, (option) => option !== "ro");
-    if (mount.type === "bind" || fits(options)) return { ...mount, options };
-    const links = linksOf(key);
-    yield* Effect.mapError(
-      fs.makeDirectory(links, { recursive: true, mode: PRIVATE_DIR }),
-      (error) => EngineError.make({ operation, detail: error.message }),
+    const options = mount.options.filter((option) => option !== "ro");
+    const [root] = /^.*\/snapshots(?=\/)/u.exec(layersOf([mount])[0] ?? "") ?? [];
+    if (options.join().length <= MAX_MOUNT_DATA || root === undefined) return { ...mount, options };
+    yield* fs.readLink(link).pipe(
+      orWhenMissing(null),
+      Effect.flatMap((target) => (target === null ? fs.symlink(root, link) : Effect.void)),
+      Effect.mapError(failedAs(operation)),
     );
-    return { ...mount, options: yield* shortened(operation, links, options) };
+    const short = options.map((option) => option.replaceAll(`${root}/`, `${link}/`));
+    if (short.join().length <= MAX_MOUNT_DATA) return { ...mount, options: short };
+    const detail = "The image has too many layers to mount.";
+    return yield* EngineError.make({ operation, detail });
   });
 
-  const removeView = Effect.fnUntraced(function* (operation: string, key: string) {
-    yield* connection
-      .call(Snapshots.Remove, keyOf(key), { operation, target: { kind: "container", id: key } })
-      .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
-    yield* Effect.mapError(fs.remove(linksOf(key), { recursive: true, force: true }), (error) =>
-      EngineError.make({ operation, detail: error.message }),
-    );
-  });
-
-  return { prepare, mounts, remove, viewFor, removeView };
+  return { prepare, mounts: snapshots.mounts, remove, view, removeView: snapshots.remove };
 };

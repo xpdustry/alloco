@@ -1,57 +1,29 @@
 /**
- * Append-only rotating JSON log files under the data directory (`KEEP` files of `MAX_BYTES`).
- * Readers skip torn lines, which a full disk leaves. Writes are synchronous so pre-exit logs reach
- * disk, and write failures are counted and reported on recovery rather than throwing.
+ * Alloco's own log: `KEEP` files of `MAX_BYTES` in JSON lines. Writes are synchronous, so the last
+ * lines before an exit are there. A write that fails never throws: the next one that works says how
+ * many lines are lost. Readers skip a line that a full disk cut short.
  */
 import * as NodeFS from "node:fs";
 
 import { FileMode } from "@alloco/contract";
-import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
-import * as Str from "effect/String";
 
 export const DIRECTORY = "log";
 export const FILE = "alloco.log";
 const MAX_BYTES = 10 * 1024 * 1024;
 const KEEP = 3;
 
-export interface Files {
-  readonly mkdirSync: (path: string, mode: number) => void;
-  readonly openSync: (path: string, mode: number) => number;
-  readonly sizeOf: (fd: number) => number;
-  readonly writeSync: (fd: number, bytes: Uint8Array, offset: number) => number;
-  readonly closeSync: (fd: number) => void;
-  readonly renameSync: (from: string, to: string) => void;
-}
-
-export const nodeFiles: Files = {
-  mkdirSync: (path, mode) => {
-    NodeFS.mkdirSync(path, { recursive: true, mode });
-  },
-  openSync: (path, mode) => NodeFS.openSync(path, "a", mode),
-  sizeOf: (fd) => NodeFS.fstatSync(fd).size,
-  writeSync: (fd, bytes, offset) => NodeFS.writeSync(fd, bytes, offset),
-  closeSync: (fd) => NodeFS.closeSync(fd),
-  renameSync: (from, to) => NodeFS.renameSync(from, to),
-};
-
 export interface Options {
   readonly maxBytes?: number;
   readonly keep?: number;
-  readonly files?: Files;
+  /** Stands in for the disk, for a test that fills it. */
+  readonly append?: (fd: number, bytes: Uint8Array) => number;
 }
 
-export interface Writer {
-  /** Appends `line` + `\n`; `at` (epoch ms) timestamps any preceding lost-lines notice. */
-  readonly write: (line: string, at: number) => void;
-}
-
-const encoder = new TextEncoder();
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 
@@ -60,86 +32,56 @@ const rotated = (file: string, index: number) => (index === 0 ? file : `${file}.
 const iso = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
 
 const lostLine = (count: number, since: number, at: number) =>
-  `{"message":"log.lines_lost","level":"WARN","timestamp":"${iso(at)}","annotations":{"count":${count},"since":"${iso(since)}"}}`;
+  `{"message":"log.lines_lost","level":"WARN","timestamp":"${iso(at)}","annotations":{"count":${count},"since":"${iso(since)}"}}\n`;
 
-export const writer = (dir: string, options: Options = {}): Writer => {
-  const files = options.files ?? nodeFiles;
-  const maxBytes = options.maxBytes ?? MAX_BYTES;
-  const keep = options.keep ?? KEEP;
+export const writer = (dir: string, options: Options = {}) => {
+  const { maxBytes = MAX_BYTES, keep = KEEP, append = NodeFS.writeSync } = options;
   const file = `${dir}/${FILE}`;
   let fd: number | undefined;
-  let size = 0;
-  // Tracks whether the last write failed mid-line so the next write starts on a fresh line.
-  let torn = false;
-  let lost = 0;
-  let lostSince: number | undefined;
+  let lost: { count: number; readonly since: number } | undefined;
 
-  const close = () => {
-    if (fd === undefined) return;
-    const open = fd;
-    fd = undefined;
-    try {
-      files.closeSync(open);
-    } catch {
-      // Ignore close errors on an already-failed descriptor.
-    }
+  const open = () => {
+    NodeFS.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIRECTORY });
+    return (fd ??= NodeFS.openSync(file, "a", PRIVATE_FILE));
   };
 
-  const opened = () => {
-    if (fd !== undefined) return fd;
-    files.mkdirSync(dir, PRIVATE_DIRECTORY);
-    const next = files.openSync(file, PRIVATE_FILE);
-    fd = next;
-    size = files.sizeOf(next);
-    return next;
+  const close = () => {
+    if (fd !== undefined) NodeFS.closeSync(fd);
+    fd = undefined;
   };
 
   const rotate = () => {
     close();
     for (let index = keep - 1; index > 0; index--) {
+      const from = rotated(file, index - 1);
+      if (NodeFS.existsSync(from)) NodeFS.renameSync(from, rotated(file, index));
+    }
+  };
+
+  return {
+    /** Appends `line`. `at` (epoch ms) dates the notice of lines lost before it. */
+    write: (line: string, at: number) => {
       try {
-        files.renameSync(rotated(file, index - 1), rotated(file, index));
+        const notice = lost === undefined ? "" : lostLine(lost.count, lost.since, at);
+        const text = Buffer.from(`${notice}${line}\n`);
+        const { size } = NodeFS.fstatSync(open());
+        if (size > 0 && size + text.length > maxBytes) rotate();
+        // The failed write may have left a part of its line.
+        const bytes = lost === undefined ? text : Buffer.concat([Buffer.from("\n"), text]);
+        for (let written = 0; written < bytes.length;) {
+          written += append(open(), bytes.subarray(written));
+        }
+        lost = undefined;
       } catch {
-        // Skip missing rotated files.
+        lost = { count: (lost?.count ?? 0) + 1, since: lost?.since ?? at };
+        fd = undefined;
       }
-    }
-    torn = false;
+    },
   };
-
-  const writeAll = (descriptor: number, bytes: Uint8Array) => {
-    let offset = 0;
-    while (offset < bytes.length) {
-      const written = files.writeSync(descriptor, bytes, offset);
-      offset += written;
-      size += written;
-    }
-  };
-
-  const write = (line: string, at: number) => {
-    try {
-      const body = `${lost > 0 && lostSince !== undefined ? `${lostLine(lost, lostSince, at)}\n` : ""}${line}\n`;
-      let descriptor = opened();
-      if (size > 0 && size + encoder.encode(body).length > maxBytes) {
-        rotate();
-        descriptor = opened();
-      }
-      writeAll(descriptor, encoder.encode(`${torn ? "\n" : ""}${body}`));
-      torn = false;
-      lost = 0;
-      lostSince = undefined;
-    } catch {
-      torn = true;
-      lost += 1;
-      lostSince ??= at;
-      close();
-    }
-  };
-
-  return { write };
 };
 
 export const parseLine = (line: string): Record<string, unknown> | undefined => {
-  if (line === "" || !line.startsWith("{")) return undefined;
+  if (!line.startsWith("{")) return undefined;
   try {
     // oxlint-disable-next-line effecttsgo/global-json -- hot loop over up to ~140k log lines; Schema.fromJsonString stalls the event loop for seconds.
     const parsed: unknown = JSON.parse(line);
@@ -150,22 +92,21 @@ export const parseLine = (line: string): Record<string, unknown> | undefined => 
 };
 
 export const timeOf = (line: string): Option.Option<number> => {
-  const parsed = parseLine(line);
-  if (parsed === undefined || typeof parsed["timestamp"] !== "string") return Option.none();
-  const millis = Date.parse(parsed["timestamp"]);
+  const timestamp = parseLine(line)?.["timestamp"];
+  const millis = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
   return Number.isNaN(millis) ? Option.none() : Option.some(millis);
 };
 
+/** The text of each file, the oldest first. */
 export const readFiles = Effect.fn("LogFile.readFiles")(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const file = path.join(dir, FILE);
+  const names = Array.from({ length: KEEP }, (_, index) => rotated(`${dir}/${FILE}`, index));
   return yield* Effect.forEach(
-    Arr.reverse(Arr.makeBy(KEEP, (index) => rotated(file, index))),
+    names.toReversed(),
     (name) =>
       fs.readFileString(name).pipe(
         Effect.catchIf(
-          (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+          ({ reason }) => reason._tag === "NotFound",
           () => Effect.succeed(""),
         ),
       ),
@@ -173,10 +114,7 @@ export const readFiles = Effect.fn("LogFile.readFiles")(function* (dir: string) 
   );
 });
 
-export const read = Effect.fn("LogFile.read")(function* (dir: string) {
-  const texts = yield* readFiles(dir);
-  return Arr.filter(
-    Arr.flatMap(texts, (text) => Str.split(text, "\n")),
-    (line) => Option.isSome(timeOf(line)),
+export const read = (dir: string) =>
+  Effect.map(readFiles(dir), (texts) =>
+    texts.flatMap((text) => text.split("\n")).filter((line) => Option.isSome(timeOf(line))),
   );
-});

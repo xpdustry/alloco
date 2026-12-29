@@ -1,9 +1,11 @@
+import * as NodeFS from "node:fs";
+
 import { Bytes } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 
 import { QuotaError, QuotaUnavailable } from "./HostErrors.ts";
-import type { HostShape } from "./HostResults.ts";
 import * as Native from "./Native.ts";
+import { DIRECTORY } from "./PinnedPath.ts";
 
 export const inodeCapOf = Bytes.inodeCapOf;
 
@@ -21,72 +23,44 @@ export const lowestFree = (taken: Iterable<number>, first: number) => {
 };
 
 /**
- * Errnos meaning the filesystem or kernel has no project quotas at all (ENOTTY, ENOSYS, EOPNOTSUPP).
- * EPERM, EACCES, EINVAL and ESRCH mean quotas exist but this call was refused: they stay errors
- * rather than quietly turning a volume's hard limit soft.
+ * What a filesystem or kernel without project quotas answers. Any other code, such as EPERM, stays
+ * an error: a refused call must not quietly turn a volume's hard limit soft.
  */
-const UNAVAILABLE_ERRNOS = new Set([25, 38, 95]);
+const UNAVAILABLE = new Set(["ENOTTY", "ENOSYS", "EOPNOTSUPP", "ENOTSUP"]);
 
-const quotaFailure = (dir: string, operation: string, failed: Native.Failed) =>
-  UNAVAILABLE_ERRNOS.has(failed.errno)
-    ? QuotaUnavailable.make({
-        path: dir,
-        reason: `${operation}: ${Native.errnoName(failed.errno)}`,
-      })
-    : QuotaError.make({ path: dir, operation, errno: Native.errnoName(failed.errno) });
-
-export const make = (native: Effect.Effect<Native.Libc, string>) => {
-  const withDirectory = <A, E>(
-    dir: string,
-    use: (libc: Native.Libc, dirFd: Native.DirFd) => Effect.Effect<A, E>,
-  ) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const libc = yield* native.pipe(
-          Effect.mapError((reason) => QuotaUnavailable.make({ path: dir, reason })),
-        );
-        const opened = libc.openDirAt(Native.AT_FDCWD, dir);
-        if (!opened.ok) {
-          return yield* QuotaError.make({
-            path: dir,
-            operation: "open",
-            errno: Native.errnoName(opened.errno),
-          });
-        }
-        const dirFd = yield* Effect.acquireRelease(Effect.succeed(opened.value), (fd) =>
-          Effect.sync(() => libc.close(fd)),
-        );
-        return yield* use(libc, dirFd);
-      }),
-    );
-
-  const setVolumeQuota: HostShape["setVolumeQuota"] = (dir, quota) =>
-    withDirectory(dir, (libc, fd) => {
-      const assigned = libc.assignProject(fd, quota.projectId);
-      if (!assigned.ok) return Effect.fail(quotaFailure(dir, "FS_IOC_FSSETXATTR", assigned));
-      const limited = libc.setProjectQuota(fd, quota.projectId, quota);
-      return limited.ok ? Effect.void : Effect.fail(quotaFailure(dir, "quotactl_fd", limited));
-    });
-
-  const getVolumeQuotaUsage: HostShape["getVolumeQuotaUsage"] = (dir, projectId) =>
-    withDirectory(dir, (libc, fd) => {
-      const usage = libc.getProjectQuota(fd, projectId);
-      return usage.ok
-        ? Effect.succeed(usage.value)
-        : Effect.fail(quotaFailure(dir, "quotactl_fd", usage));
-    });
-
-  const getVolumeProject: HostShape["getVolumeProject"] = (dir) =>
-    withDirectory(dir, (libc, fd) => {
-      const attr = libc.getProjectAttr(fd);
-      return attr.ok
-        ? Effect.succeed(attr.value)
-        : Effect.fail(quotaFailure(dir, "FS_IOC_FSGETXATTR", attr));
-    });
-
-  return {
-    setVolumeQuota,
-    getVolumeQuotaUsage,
-    getVolumeProject,
-  } satisfies Pick<HostShape, "setVolumeQuota" | "getVolumeQuotaUsage" | "getVolumeProject">;
+export const refusal = (path: string, operation: string, cause: unknown) => {
+  const errno = Native.codeOf(cause) ?? String(cause);
+  return UNAVAILABLE.has(errno)
+    ? QuotaUnavailable.make({ path, reason: `${operation}: ${errno}` })
+    : QuotaError.make({ path, operation, errno });
 };
+
+const onDirectory = <A>(path: string, operation: string, use: (fd: number) => A) =>
+  Effect.acquireUseRelease(
+    Effect.try({
+      try: () => NodeFS.openSync(path, DIRECTORY),
+      catch: (cause) => refusal(path, "open", cause),
+    }),
+    (fd) => Effect.try({ try: () => use(fd), catch: (cause) => refusal(path, operation, cause) }),
+    (fd) => Effect.sync(() => NodeFS.closeSync(fd)),
+  );
+
+export interface Limit {
+  readonly projectId: number;
+  readonly bytesCap: number;
+  readonly inodesCap: number;
+}
+
+/** Puts `dir` and what is made below it in the project, and limits the project. */
+export const setVolumeQuota = (dir: string, limit: Limit) =>
+  onDirectory(dir, "set quota", (fd) => {
+    Native.assignProject(fd, limit.projectId);
+    Native.setProjectQuota(fd, limit.projectId, limit);
+  });
+
+/** The filesystem's record for `projectId`, whatever project `dir` is in. */
+export const getVolumeQuotaUsage = (dir: string, projectId: number) =>
+  onDirectory(dir, "read quota", (fd) => Native.projectQuotaOf(fd, projectId));
+
+export const getVolumeProject = (dir: string) =>
+  onDirectory(dir, "read project", (fd) => Native.projectOf(fd));

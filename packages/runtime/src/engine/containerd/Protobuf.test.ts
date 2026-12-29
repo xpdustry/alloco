@@ -3,31 +3,29 @@ import * as Result from "effect/Result";
 
 import * as Pb from "./Protobuf.ts";
 
-const Inner = Pb.message("test.Inner", { name: Pb.string(1), big: Pb.int64(2) });
-const Outer = Pb.message("test.v1.Outer", {
+const Inner = Pb.message({ name: Pb.string(1), big: Pb.int(2) });
+const Outer = Pb.message({
   id: Pb.string(1),
   raw: Pb.bytes(2),
   labels: Pb.stringMap(4),
   inner: Pb.embedded(5, Inner),
   items: Pb.list(6, Inner),
-  by_name: Pb.messageMap(16, Inner),
   on: Pb.bool(7),
+  by_name: Pb.messageMap(16, Inner),
 });
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
 it("writes and reads the proto3 wire format", () => {
-  const written = Result.getOrThrow(
-    Outer.encode({
-      id: "a",
-      raw: new Uint8Array([1, 2]),
-      labels: { k: "v" },
-      inner: { name: "n", big: 300 },
-      items: [{ name: "x" }],
-      by_name: { y: { big: 1 } },
-      on: true,
-    }),
-  );
+  const written = Outer.encode({
+    id: "a",
+    raw: new Uint8Array([1, 2]),
+    labels: { k: "v" },
+    inner: { name: "n", big: 300 },
+    items: [{ name: "x" }],
+    by_name: { y: { big: 1 } },
+    on: true,
+  });
   // `protoc --encode` of the same message, fields in number order.
   assert.strictEqual(
     hex(written),

@@ -99,7 +99,7 @@ const CompressJob = Schema.Struct({
   /** Files and folders of one folder, each packed under its own name. */
   sources: Schema.Array(Schema.String),
   archive: Schema.String,
-  format: Schema.String,
+  format: Schema.Literals(COMPRESS_FORMATS),
   maxBytes: Schema.NullOr(Schema.Int),
   exclude: Exclude,
   replace: Schema.Boolean,

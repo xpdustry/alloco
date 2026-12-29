@@ -5,7 +5,7 @@ import * as NodeProcess from "node:process";
 import { assert, describe, it } from "@effect/vitest";
 
 import { seed } from "./Seed.ts";
-import { modeOf, put, scratch, tree } from "./TestTrees.ts";
+import { failureOf, modeOf, put, scratch, tree } from "./TestTrees.ts";
 import type { SeedJob } from "./WorkerJobs.ts";
 import { DiskFull, Refused } from "./WorkerRefusals.ts";
 
@@ -31,12 +31,6 @@ const fresh = () => {
 const seedOf = (img: string, path: string, volume: string, extra: Partial<SeedJob> = {}) =>
   seed({ image: img, path, volume, optional: false, room: ROOM, owner, ...extra });
 
-const failureOf = (seeding: Promise<unknown>) =>
-  seeding.then(
-    () => undefined,
-    (error: unknown) => error,
-  );
-
 describe("Seed", () => {
   it("copies the seed directory to its owner, setuid dropped", async () => {
     const volume = fresh();
@@ -58,13 +52,14 @@ describe("Seed", () => {
 
   it.each([
     ["/missing", "is not in the image"],
-    ["/srv/data/config.yml", "is not a directory"],
+    ["/srv/data/config.yml", "is not a folder"],
     ["/srv/data/config.yml/x", "is not in the image"],
-    ["/loop/data", "loop"],
+    ["/loop/data", "symbolic links"],
+    ["/srv/data\0/x", "a NUL byte"],
   ])("refuses the seed path %s", async (path, reason) => {
     const img = image();
     NodeFS.symlinkSync("loop", NodePath.join(img, "loop"));
-    const error = await failureOf(seedOf(img, path, fresh()));
+    const error = await failureOf(() => seedOf(img, path, fresh()));
     assert.instanceOf(error, Refused);
     assert.include(error instanceof Refused ? error.detail : "", reason);
   });
@@ -104,7 +99,7 @@ describe("Seed", () => {
     async (_name, room) => {
       const volume = fresh();
       put(volume, "kept", "");
-      const error = await failureOf(seedOf(image(), "/srv/data", volume, { room }));
+      const error = await failureOf(() => seedOf(image(), "/srv/data", volume, { room }));
       assert.instanceOf(error, DiskFull);
       assert.deepStrictEqual(tree(volume), { kept: "" });
     },

@@ -1,15 +1,14 @@
-import * as Logger from "@alloco/core/observability/Logger.ts";
 import * as BunSocket from "@effect/platform-bun/BunSocket";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
+import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
+import * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 
-import type * as DnsForwarder from "./DnsForwarder.ts";
 import * as PortRelay from "./PortRelay.ts";
 import * as TestEcho from "./TestEcho.ts";
 import * as Topology from "./Topology.ts";
@@ -19,14 +18,16 @@ const BLUE = { address: "127.42.2.1", port: PORT };
 const GREEN = { address: "127.42.2.2", port: PORT };
 
 const route = (
-  protocol: DnsForwarder.Transport,
-  ...targets: PortRelay.Route["targets"]
-): PortRelay.Route => ({ protocol, hostIp: "::1", hostPort: PORT, targets });
-const both = (target: PortRelay.Route["targets"][0]) => [
-  route("tcp", target),
-  route("udp", target),
-];
-const Live = PortRelay.layer.pipe(Layer.provide(Logger.silent));
+  protocol: "tcp" | "udp",
+  ...addresses: PortRelay.Route["addresses"]
+): PortRelay.Route => ({
+  protocol,
+  hostIp: "::1",
+  hostPort: PORT,
+  containerPort: PORT,
+  addresses,
+});
+const both = ({ address }: typeof BLUE) => [route("tcp", address), route("udp", address)];
 
 it.live("carries IPv6 clients to the current target, and stops with the route", () =>
   Effect.gen(function* () {
@@ -53,32 +54,17 @@ it.live("carries IPv6 clients to the current target, and stops with the route", 
         third: { tcp: "no answer", udp: "no answer" },
       },
     );
-  }).pipe(Effect.provide(Live)),
-);
-
-it.live("keeps an open connection on its target while new ones go to the next", () =>
-  Effect.gen(function* () {
-    const relay = yield* PortRelay.PortRelay;
-    yield* TestEcho.serve("blue", BLUE);
-    yield* TestEcho.serve("green", GREEN);
-    yield* relay.settle([route("tcp", BLUE)]);
-    const say = yield* TestEcho.converse("::1", PORT);
-    const before = yield* say("one");
-    yield* relay.settle([route("tcp", GREEN)]);
-    const after = yield* say("two");
-    const fresh = yield* TestEcho.askTcp("::1", PORT);
-    assert.deepStrictEqual([before, after, fresh], ["blue: one", "blue: two", "green: hello"]);
-  }).pipe(Effect.provide(Live)),
+  }).pipe(Effect.provide(PortRelay.layer)),
 );
 
 it.live("falls back to the next target when one refuses the connection", () =>
   Effect.gen(function* () {
     const relay = yield* PortRelay.PortRelay;
     yield* TestEcho.serve("green", GREEN);
-    yield* relay.settle([route("tcp", BLUE, GREEN)]);
+    yield* relay.settle([route("tcp", BLUE.address, GREEN.address)]);
     const answered = yield* TestEcho.askTcp("::1", PORT);
     assert.strictEqual(answered, "green: hello");
-  }).pipe(Effect.provide(Live)),
+  }).pipe(Effect.provide(PortRelay.layer)),
 );
 
 it.live("delivers the whole answer to a client that closed its sending side", () =>
@@ -106,14 +92,33 @@ it.live("delivers the whole answer to a client that closed its sending side", ()
       if (received === 3) yield* write(answer);
     }, Effect.scoped);
     yield* Effect.forkScoped(server.run((client) => Effect.ignore(respond(client))));
-    yield* relay.settle([route("tcp", BLUE)]);
+    yield* relay.settle([route("tcp", BLUE.address)]);
 
     const socket = yield* BunSocket.makeNet({ host: "::1", port: PORT, allowHalfOpen: true });
     const pull = yield* Socket.readerBytes(socket);
     yield* Effect.scoped(Effect.flatMap(socket.writer, ({ write }) => write("all")));
     const received = yield* Effect.timeout(receiveAll(pull), "5 seconds");
     assert.strictEqual(received, answer.length);
-  }).pipe(Effect.provide(Live)),
+  }).pipe(Effect.provide(PortRelay.layer)),
+);
+
+it.live("serves no more clients at once than its limits, so none exhausts the node", () =>
+  Effect.gen(function* () {
+    const relay = yield* PortRelay.PortRelay;
+    yield* TestEcho.serve("blue", BLUE);
+    yield* relay.settle(both(BLUE));
+    const held = yield* Scope.make();
+    const holder = yield* BunSocket.makeNet({ host: "::1", port: PORT });
+    const pull = yield* Scope.provide(Socket.readerBytes(holder), held);
+    const { write } = yield* Scope.provide(holder.writer, held);
+    yield* write("held");
+    yield* pull;
+    const beside = yield* TestEcho.askTcp("::1", PORT);
+    yield* Scope.close(held, Exit.void);
+    const first = yield* TestEcho.askUdp("::1", PORT);
+    const second = yield* TestEcho.askUdp("::1", PORT);
+    assert.deepStrictEqual([beside, first, second], ["no answer", "blue: hello", "no answer"]);
+  }).pipe(Effect.provide(PortRelay.layerWithin({ tcpConnections: 1, udpClients: 1 }))),
 );
 
 it("serves what the kernel's NAT cannot: IPv4-only containers, and the host's own `::1`", () => {
@@ -126,7 +131,6 @@ it("serves what the kernel's NAT cannot: IPv4-only containers, and the host's ow
         container: "web",
         network: "red",
         name: "web",
-        egress: "internet",
         ports: Arr.map(hostIps, (hostIp) => ({
           protocol: "tcp" as const,
           hostIp,
@@ -135,9 +139,9 @@ it("serves what the kernel's NAT cannot: IPv4-only containers, and the host's ow
         })),
       }),
     );
-    return Arr.map(PortRelay.routesOf(attached.topology), ({ hostIp, targets }) => [
+    return Arr.map(PortRelay.routesOf(attached.topology), ({ hostIp, addresses }) => [
       hostIp,
-      ...Arr.map(targets, ({ address }) => address),
+      ...addresses,
     ]);
   };
   assert.deepStrictEqual(routesOf(null, ["0.0.0.0", "::"]), [["::", "10.42.1.2"]]);

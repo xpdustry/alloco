@@ -2,7 +2,6 @@ import type { JOBS, JobName } from "@alloco/worker/WorkerJobs.ts";
 import {
   EXIT_DISK_FULL,
   EXIT_REFUSED,
-  Footprint,
   PROGRESS_PREFIX,
   RESULT_PREFIX,
   WorkerResult,
@@ -20,34 +19,25 @@ export const isWorker = (entrypoint: ReadonlyArray<string> | null | undefined) =
   entrypoint?.length === WORKER_ENTRYPOINT.length &&
   WORKER_ENTRYPOINT.every((part, index) => entrypoint[index] === part);
 
-export { EXIT_DISK_FULL, EXIT_REFUSED, Footprint, PROGRESS_PREFIX, RESULT_PREFIX };
+export { EXIT_DISK_FULL, EXIT_REFUSED, PROGRESS_PREFIX, RESULT_PREFIX };
 
-const GiB = 1024 * 1024 * 1024;
-
-/** Resource limits for archive workers (~250 bytes/path tracked in memory). */
-export const ARCHIVE_LIMITS = { cpuMillis: 1000, memoryBytes: GiB, pidsLimit: 64 };
-
-/**
- * What writes a backup's archive: two CPUs, for the tar and zstd's threads. A copy's writers wait
- * on it frozen and use none of theirs meanwhile; packing a snapshot is most of a backup's time.
- */
-export const COPY_LIMITS = { ...ARCHIVE_LIMITS, cpuMillis: 2000 };
-
-export const commandOf = <J extends JobName>(
-  job: J,
-  input: (typeof JOBS)[J]["Encoded"],
-): ReadonlyArray<string> => [job, canonicalJson(input)];
+/** What a worker request runs to do `job`. */
+export const job = <J extends JobName>(name: J, input: (typeof JOBS)[J]["Encoded"]) => ({
+  entrypoint: WORKER_ENTRYPOINT,
+  command: [name, canonicalJson(input)],
+});
 
 export const Result = WorkerResult;
 export type Result = WorkerResult;
 
 const decodeResult = Schema.decodeUnknownOption(Schema.fromJsonString(Result));
 
-export const resultOf = (output: string): Option.Option<Result> =>
+/** What the worker said last: nothing if it was killed, or is none of alloco's. */
+export const resultOf = (output: string): Result | undefined =>
   Option.flatMap(
     Arr.findLast(Arr.map(Str.split(output, "\n"), Str.trim), Str.startsWith(RESULT_PREFIX)),
     (line) => decodeResult(line.slice(RESULT_PREFIX.length)),
-  );
+  ).pipe(Option.getOrUndefined);
 
 /** How far a running worker says it is, in bytes read. */
 export const Progress = Schema.Struct({ done: Schema.Int, total: Schema.Int });

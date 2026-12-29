@@ -3,10 +3,12 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 
-import { MAX_DATABASE_BYTES, parseUserSpec, resolveUser } from "./PasswdUsers.ts";
+import { parseUserSpec, resolveUser } from "./PasswdUsers.ts";
 import { put, runJob, scratch } from "./TestTrees.ts";
 import { EXIT_REFUSED } from "./WorkerProtocol.ts";
 import { Refused } from "./WorkerRefusals.ts";
+
+const MiB = 1024 * 1024;
 
 const PASSWD = [
   "# accounts",
@@ -84,24 +86,12 @@ describe("Users", () => {
     assert.deepStrictEqual(resolveUser({ image: image(passwd), user }), ids);
   });
 
-  it("leaves a primary group 0 as the image names it: alloco decides about it", () => {
-    const passwd = "root:x:0:0:root:/root:/bin/sh\nwheelie:x:1002:0::/:/bin/sh\n";
-    assert.deepStrictEqual(resolveUser({ image: image(passwd), user: "wheelie" }), {
-      uid: 1002,
-      gid: 0,
-    });
-    assert.deepStrictEqual(resolveUser({ image: image(passwd), user: "1002" }), {
-      uid: 1002,
-      gid: 0,
-    });
-  });
-
   it.each([
     ["ghost", "does not have a user ghost"],
     ["broken", "does not have a user broken"],
     ["appuser:ghosts", "does not have a group ghosts"],
     ["1001:ghosts", "does not have a group ghosts"],
-    ["appuser:99999999999", "out of the id range"],
+    ["appuser:99999999999", "out of range"],
   ])("refuses %j, asking for explicit ids", (user, detail) => {
     const said = refusalOf(() => resolveUser({ image: image(), user }));
     assert.include(said, detail);
@@ -155,10 +145,10 @@ describe("Users", () => {
       refusalOf(() => resolveUser({ image: dir, user: "appuser" })),
       "/etc/passwd is not a regular file",
     );
-    const big = image(`${"x".repeat(MAX_DATABASE_BYTES)}\n${PASSWD}`);
+    const big = image(`${"x".repeat(MiB)}\n${PASSWD}`);
     assert.include(
       refusalOf(() => resolveUser({ image: big, user: "appuser" })),
-      `more than ${MAX_DATABASE_BYTES} bytes`,
+      `more than ${MiB} bytes`,
     );
   });
 

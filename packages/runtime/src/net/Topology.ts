@@ -1,39 +1,32 @@
+/** Which networks and containers exist, with their addresses and ports. */
 import * as Arr from "effect/Array";
+import * as IpNetwork from "effect/net/IpNetwork";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import * as Ipam from "./Ipam.ts";
-import {
-  type AddressRefused,
-  InvalidNetwork,
-  NetworkInUse,
-  NetworkNotFound,
-  PortTaken,
-  type SubnetExhausted,
-  SubnetTaken,
-} from "./NetworkErrors.ts";
+import { InvalidNetwork, NetworkConflict, NetworkNotFound } from "./NetworkErrors.ts";
 import * as Names from "./NetworkInterfaceNames.ts";
 
-const Egress = Schema.Literals(["internet", "none"]);
+/** A project's IPv4 `/24`, and the ULA `/64` whose host numbers follow the IPv4 ones. */
+const Subnet = Schema.Struct({ ipv4: Schema.String, ipv6: Schema.NullOr(Schema.String) });
+type Subnet = typeof Subnet.Type;
 
 export const Network = Schema.Struct({
   key: Schema.String,
   bridge: Names.BridgeName,
-  subnet: Ipam.Subnet,
+  subnet: Subnet,
 });
 export type Network = typeof Network.Type;
 
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }));
 
-/** An IP address of the host, or `0.0.0.0` or `::` for every one of its family. */
-const HostAddress = Schema.String.check(
-  Schema.makeFilter((text) => Result.isSuccess(NetAddress.ipFromString(text))),
-);
-
 export const Publication = Schema.Struct({
   protocol: Schema.Literals(["tcp", "udp"]),
-  hostIp: HostAddress,
+  /** An IP address of the host, or `0.0.0.0` or `::` for every one of its family. */
+  hostIp: Schema.String.check(
+    Schema.makeFilter((text) => Result.isSuccess(NetAddress.ipFromString(text))),
+  ),
   hostPort: Port,
   containerPort: Port,
 });
@@ -43,10 +36,9 @@ export const Endpoint = Schema.Struct({
   container: Schema.String,
   network: Schema.String,
   veth: Names.VethName,
-  ipv4: Ipam.Ipv4,
-  ipv6: Schema.NullOr(Ipam.Ipv6),
-  mac: Ipam.Mac,
-  egress: Egress,
+  ipv4: Schema.String,
+  ipv6: Schema.NullOr(Schema.String),
+  mac: Schema.String,
   name: Schema.String,
   aliases: Schema.Array(Schema.String),
   ports: Schema.Array(Publication),
@@ -56,12 +48,10 @@ export type Endpoint = typeof Endpoint.Type;
 export const Topology = Schema.Struct({
   networks: Schema.Array(Network),
   endpoints: Schema.Array(Endpoint),
-  /** Detached containers that still have an interface or connections on the host. */
-  removals: Schema.Array(Endpoint),
 });
 export type Topology = typeof Topology.Type;
 
-export const empty: Topology = { networks: [], endpoints: [], removals: [] };
+export const empty: Topology = { networks: [], endpoints: [] };
 
 export interface NetworkSpec {
   readonly key: string;
@@ -78,11 +68,11 @@ export interface EndpointSpec {
   readonly ipv4?: string;
   /** Gives the container no IPv6 address on an IPv6 network. */
   readonly ipv4Only?: boolean;
-  readonly egress: typeof Egress.Type;
   readonly ports?: ReadonlyArray<Publication>;
 }
 
-type Next<E, A> = Result.Result<{ readonly topology: Topology; readonly value: A }, E>;
+const conflict = (detail: string) => Result.fail(NetworkConflict.make({ detail }));
+const invalid = (detail: string) => Result.fail(InvalidNetwork.make({ detail }));
 
 export const networkOf = (topology: Topology, key: string) =>
   topology.networks.find((network) => network.key === key);
@@ -90,58 +80,76 @@ export const networkOf = (topology: Topology, key: string) =>
 export const endpointOf = (topology: Topology, container: string) =>
   topology.endpoints.find((endpoint) => endpoint.container === container);
 
-const sameSubnet = (one: Ipam.Subnet, other: Ipam.Subnet) =>
-  one.ipv4 === other.ipv4 && one.ipv6 === other.ipv6;
+const GATEWAY_HOST = 1;
+const HOSTS = Arr.range(2, 254);
 
-const containersOn = (topology: Topology, key: string) =>
-  Arr.flatMap(topology.endpoints, ({ network, container }) => (network === key ? [container] : []));
+const addressOf = ({ ipv4, ipv6 }: Subnet, host: number) => ({
+  ipv4: `${ipv4.slice(0, ipv4.lastIndexOf(".") + 1)}${host}`,
+  // The text of a `/64` always ends with `::`.
+  ipv6: ipv6 === null ? null : `${ipv6.slice(0, ipv6.indexOf("/"))}${host.toString(16)}`,
+});
+
+export const gatewayOf = ({ subnet }: Network) => addressOf(subnet, GATEWAY_HOST);
+
+/** Locally administered and unique to the address, so a reused address keeps its neighbour entry. */
+export const macOf = (ipv4: string) =>
+  ["02", "42", ...ipv4.split(".").map((byte) => Number(byte).toString(16).padStart(2, "0"))].join(
+    ":",
+  );
+
+const subnetOf = ({ ipv4, ipv6 }: NetworkSpec): Result.Result<Subnet, InvalidNetwork> => {
+  const four = Result.getOrUndefined(IpNetwork.ipv4FromString(ipv4));
+  if (four?.prefixLength !== 24 || !NetAddress.isPrivate(four.address)) {
+    return invalid(`${ipv4} is not a private /24 network, such as 10.42.1.0/24.`);
+  }
+  if (ipv6 === null) return Result.succeed({ ipv4: IpNetwork.format(four), ipv6 });
+  const six = Result.getOrUndefined(IpNetwork.ipv6FromString(ipv6));
+  if (six?.prefixLength !== 64 || !NetAddress.isUniqueLocal(six.address)) {
+    return invalid(`${ipv6} is not a unique local /64 network, such as fd0a:42:0:1::/64.`);
+  }
+  return Result.succeed({ ipv4: IpNetwork.format(four), ipv6: IpNetwork.format(six) });
+};
+
+const inUse = (topology: Topology, key: string) => {
+  const containers = Arr.filter(topology.endpoints, ({ network }) => network === key);
+  if (containers.length === 0) return Result.void;
+  const names = Arr.map(containers, ({ container }) => container).join(", ");
+  return conflict(`The network ${key} still has containers: ${names}. Detach them first.`);
+};
+
+export const removeNetwork = (topology: Topology, key: string) =>
+  Result.map(inUse(topology, key), (): Topology => ({
+    ...topology,
+    networks: Arr.filter(topology.networks, (network) => network.key !== key),
+  }));
 
 /** Adds the network. One with containers stays as it is, without the IPv6 it may now ask for. */
-export const addNetwork = (
-  topology: Topology,
-  installation: string,
-  spec: NetworkSpec,
-): Next<InvalidNetwork | SubnetTaken | NetworkInUse, Network> =>
+export const addNetwork = (topology: Topology, installation: string, spec: NetworkSpec) =>
   Result.gen(function* () {
-    const subnet = yield* Ipam.parse(spec);
-    const existing = networkOf(topology, spec.key);
-    const containers = containersOn(topology, spec.key);
-    if (existing !== undefined) {
-      const kept = containers.length > 0 && existing.subnet.ipv4 === subnet.ipv4;
-      if (kept || sameSubnet(existing.subnet, subnet)) return { topology, value: existing };
-      if (containers.length > 0) {
-        return yield* Result.fail(NetworkInUse.make({ network: spec.key, containers }));
-      }
+    const subnet = yield* subnetOf(spec);
+    const known = networkOf(topology, spec.key);
+    if (known?.subnet.ipv4 === subnet.ipv4) {
+      const isUsed = topology.endpoints.some(({ network }) => network === spec.key);
+      if (isUsed || known.subnet.ipv6 === subnet.ipv6) return { topology, network: known };
     }
-    const others = Arr.filter(topology.networks, (each) => each.key !== spec.key);
-    const clash = others.find((each) => Ipam.overlaps(each.subnet, subnet));
+    const others = yield* removeNetwork(topology, spec.key);
+    const clash = others.networks.find(
+      ({ subnet: { ipv4, ipv6 } }) =>
+        ipv4 === subnet.ipv4 || (ipv6 !== null && ipv6 === subnet.ipv6),
+    );
     if (clash !== undefined) {
-      return yield* Result.fail(SubnetTaken.make({ subnet: spec.ipv4, network: clash.key }));
+      return yield* conflict(
+        `The subnet ${spec.ipv4} overlaps network ${clash.key}. Choose another subnet.`,
+      );
     }
     const bridge = Names.bridgeOf(installation, spec.key);
     const network: Network = { key: spec.key, bridge, subnet };
-    return { topology: { ...topology, networks: [...others, network] }, value: network };
+    return { topology: { ...others, networks: [...others.networks, network] }, network };
   });
 
-export const removeNetwork = (
-  topology: Topology,
-  key: string,
-): Next<NetworkInUse, Network | undefined> => {
-  const containers = containersOn(topology, key);
-  if (containers.length > 0) {
-    return Result.fail(NetworkInUse.make({ network: key, containers }));
-  }
-  const networks = Arr.filter(topology.networks, (network) => network.key !== key);
-  return Result.succeed({ topology: { ...topology, networks }, value: networkOf(topology, key) });
-};
+export const familyOf = ({ hostIp }: Publication) => (hostIp.includes(":") ? "ipv6" : "ipv4");
 
-const WILDCARDS = { ipv4: "0.0.0.0", ipv6: "::" } as const;
-
-export const familyOf = (publication: Publication): "ipv4" | "ipv6" =>
-  publication.hostIp.includes(":") ? "ipv6" : "ipv4";
-
-export const isWildcard = (publication: Publication) =>
-  publication.hostIp === WILDCARDS[familyOf(publication)];
+export const isWildcard = ({ hostIp }: Publication) => hostIp === "0.0.0.0" || hostIp === "::";
 
 const collide = (one: Publication, other: Publication) =>
   one.protocol === other.protocol &&
@@ -149,97 +157,64 @@ const collide = (one: Publication, other: Publication) =>
   familyOf(one) === familyOf(other) &&
   (one.hostIp === other.hostIp || isWildcard(one) || isWildcard(other));
 
-const canonical = (port: Publication): Publication => ({
-  ...port,
-  hostIp: NetAddress.formatIp(Result.getOrThrow(NetAddress.ipFromString(port.hostIp))),
-});
-
 const decodePublications = Schema.decodeUnknownResult(Schema.Array(Publication));
 
-const publications = (
-  endpoint: Pick<Endpoint, "container">,
-  others: ReadonlyArray<Endpoint>,
-  requested: ReadonlyArray<Publication>,
-): Result.Result<ReadonlyArray<Publication>, InvalidNetwork | PortTaken> =>
+/** The ports with each address in its one canonical spelling, once none of them is taken. */
+const publicationsOf = (spec: EndpointSpec, others: ReadonlyArray<Endpoint>) =>
   Result.gen(function* () {
-    const decoded = yield* Result.mapError(decodePublications(requested), (error) =>
-      InvalidNetwork.make({ field: "published port", detail: error.message }),
+    const decoded = yield* Result.mapError(decodePublications(spec.ports ?? []), ({ message }) =>
+      InvalidNetwork.make({ detail: `The published ports are not valid. ${message}` }),
     );
-    const ports = Arr.map(decoded, canonical);
+    const ports = Arr.map(decoded, (port) => ({
+      ...port,
+      hostIp: NetAddress.formatIp(NetAddress.ipFromStringUnsafe(port.hostIp)),
+    }));
     for (const [index, port] of ports.entries()) {
-      const holder = ports.slice(0, index).some((other) => collide(other, port))
-        ? endpoint.container
-        : others.find((other) => other.ports.some((held) => collide(held, port)))?.container;
+      const holder = [...others, { container: spec.container, ports: ports.slice(0, index) }].find(
+        (other) => other.ports.some((held) => collide(held, port)),
+      );
       if (holder !== undefined) {
-        const { protocol, hostPort } = port;
-        return yield* Result.fail(PortTaken.make({ protocol, hostPort, container: holder }));
+        return yield* conflict(
+          `Host port ${port.hostPort}/${port.protocol} is used by container ${holder.container}. Choose another port.`,
+        );
       }
     }
     return ports;
   });
 
-export interface Attached {
-  readonly endpoint: Endpoint;
-  readonly network: Network;
-}
-
-export const attach = (
-  topology: Topology,
-  installation: string,
-  spec: EndpointSpec,
-): Next<
-  NetworkNotFound | AddressRefused | SubnetExhausted | InvalidNetwork | PortTaken,
-  Attached
-> =>
+export const attach = (topology: Topology, installation: string, spec: EndpointSpec) =>
   Result.gen(function* () {
     const network = networkOf(topology, spec.network);
     if (network === undefined) {
       return yield* Result.fail(NetworkNotFound.make({ network: spec.network }));
     }
-    const others = Arr.filter(topology.endpoints, (each) => each.container !== spec.container);
-    const neighbours = Arr.filter(others, (each) => each.network === spec.network);
-    const taken = new Set<string>(
-      Arr.flatMap([...neighbours, ...topology.removals], (each) =>
-        each.ipv6 === null ? [each.ipv4] : [each.ipv4, each.ipv6],
-      ),
+    const { endpoints: others } = detach(topology, spec.container);
+    const taken = new Set(Arr.map(others, ({ ipv4 }) => ipv4));
+    const address = Arr.map(HOSTS, (host) => addressOf(network.subnet, host)).find(
+      ({ ipv4 }) => !taken.has(ipv4) && (spec.ipv4 === undefined || spec.ipv4 === ipv4),
     );
-    const lease = yield* Ipam.lease(network.subnet, taken, spec.ipv4, spec.ipv4Only === true);
-    const ipv6 = spec.ipv4Only === true ? null : lease.ipv6;
-    const ports = yield* publications(spec, others, spec.ports ?? []);
+    if (address === undefined) {
+      return yield* conflict(
+        spec.ipv4 === undefined
+          ? `The subnet ${network.subnet.ipv4} has no free address. Remove a container first.`
+          : `The address ${spec.ipv4} is taken, reserved or outside ${network.subnet.ipv4}.`,
+      );
+    }
     const endpoint: Endpoint = {
       container: spec.container,
       network: spec.network,
       veth: Names.vethOf(installation, spec.container),
-      ipv4: lease.ipv4,
-      ipv6,
-      mac: lease.mac,
-      egress: spec.egress,
+      ipv4: address.ipv4,
+      ipv6: spec.ipv4Only === true ? null : address.ipv6,
+      mac: macOf(address.ipv4),
       name: spec.name,
       aliases: spec.aliases ?? [],
-      ports,
+      ports: yield* publicationsOf(spec, others),
     };
-    const endpoints = [...others, endpoint];
-    return { topology: { ...topology, endpoints }, value: { endpoint, network } };
+    return { topology: { ...topology, endpoints: [...others, endpoint] }, endpoint, network };
   });
 
-export const discard = (topology: Topology, endpoint: Endpoint): Topology => ({
+export const detach = (topology: Topology, container: string): Topology => ({
   ...topology,
-  endpoints: Arr.filter(topology.endpoints, (each) => each.container !== endpoint.container),
-  removals: [...topology.removals, endpoint],
+  endpoints: Arr.filter(topology.endpoints, (endpoint) => endpoint.container !== container),
 });
-
-export const discarded = (topology: Topology, endpoint: Endpoint): Topology => ({
-  ...topology,
-  removals: Arr.filter(topology.removals, (each) => each.container !== endpoint.container),
-});
-
-export const detach = (
-  topology: Topology,
-  container: string,
-): { readonly topology: Topology; readonly value: Endpoint | undefined } => {
-  const endpoint = endpointOf(topology, container);
-  return {
-    topology: endpoint === undefined ? topology : discard(topology, endpoint),
-    value: endpoint,
-  };
-};

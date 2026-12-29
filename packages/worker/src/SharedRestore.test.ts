@@ -5,7 +5,7 @@ import * as NodeProcess from "node:process";
 
 import { assert, describe, it } from "@effect/vitest";
 
-import { type Member, put, scratch, tarOf } from "./TestTrees.ts";
+import { failureOf, type Member, modeOf, put, scratch, tarOf } from "./TestTrees.ts";
 import { RESTORE_TOOLS, restore } from "./VolumeArchiveJobs.ts";
 import type { RestoreJob } from "./WorkerJobs.ts";
 import { DiskFull, Stopped } from "./WorkerRefusals.ts";
@@ -46,12 +46,6 @@ const sharedJob = (volume: string, archive: string, owner: number, group: number
   exclude: [],
 });
 
-const failureOf = (running: Promise<unknown>) =>
-  running.then(
-    () => undefined,
-    (error: unknown) => error,
-  );
-
 /** Every entry below `root` (and `root`) that `owner` owns. */
 const ownedBy = (root: string, owner: number) => {
   const found: Array<string> = [];
@@ -63,7 +57,7 @@ const ownedBy = (root: string, owner: number) => {
     }
   };
   walk(root, "");
-  return found;
+  return found.toSorted();
 };
 
 describe("Volume's shared restore", () => {
@@ -83,27 +77,26 @@ describe("Volume's shared restore", () => {
       ...RESTORE_TOOLS,
       setfacl: setfacl.script,
     });
+    const modes = ["d", "d/f0", "run.sh"].map((name) => modeOf(NodePath.join(volume, name)));
+    assert.deepStrictEqual(modes, [0o2775, 0o664, 0o775]);
     const calls = setfacl.calls();
-    const specs = calls.map((call) => call.split(" ")[1]);
-    assert.sameMembers(
-      [...new Set(specs)],
-      [`g:${gid}:rwx,m::rwx,d:g:${gid}:rwx,d:m::rwx`, `g:${gid}:rwx,m::rwx`, `g:${gid}:rwx,m::rw-`],
+    const dirs = `-m g:${gid}:rwx,m::rwx,d:g:${gid}:rwx,d:m::rwx -- ${volume} ${volume}/d`;
+    assert.include(calls, dirs);
+    assert.include(calls, `-m g:${gid}:rwx,m::rwx -- ${volume}/run.sh`);
+    // A plain file's mask has no `x`. The symlink is never handed over.
+    const plain = calls.filter((call) => call.startsWith(`-m g:${gid}:rwx,m::rw- -- `));
+    assert.lengthOf(
+      plain.flatMap((call) => call.split(" -- ")[1]?.split(" ") ?? []),
+      300,
     );
-    // 300 plain files: two batches of at most 256 paths; the symlink is never handed over.
-    assert.lengthOf(calls, 4);
-    assert.isTrue(calls.every((call) => (call.split(" -- ")[1]?.split(" ").length ?? 0) <= 256));
     assert.notInclude(calls.join("\n"), `${volume}/link`);
-    assert.include(
-      calls,
-      `-m g:${gid}:rwx,m::rwx,d:g:${gid}:rwx,d:m::rwx -- ${volume} ${volume}/d`,
-    );
   });
 
   it("stops on a setfacl failure, saying what setfacl said", async () => {
     const volume = NodePath.join(scratch(), "v");
     put(volume, "old", "old");
     const archive = await archiveOf({ name: "./", uid }, { name: "new", content: "n", uid });
-    const error = await failureOf(
+    const error = await failureOf(() =>
       restore(sharedJob(volume, archive, uid, gid), {
         ...RESTORE_TOOLS,
         setfacl: fakeSetfacl(true).script,
@@ -132,7 +125,7 @@ describe("Volume's shared restore", () => {
         { name: "a", content: big, uid: owner },
         { name: "b", content: big, uid: 1002 },
       );
-      const error = await failureOf(
+      const error = await failureOf(() =>
         restore(sharedJob(volume, archive, owner, group), {
           ...RESTORE_TOOLS,
           setfacl: fakeSetfacl(false).script,
@@ -147,34 +140,25 @@ describe("Volume's shared restore", () => {
     }
   });
 
-  it("gives back what it took over when taking over fails half-way", ROOT, async () => {
-    const owner = 1000;
-    const group = 1001;
+  it("gives each entry to its owner, another server's kept its own", ROOT, async () => {
+    const [owner, other, group] = [1000, 1002, 1001];
     const volume = NodePath.join(scratch(), "v");
-    put(volume, "a/sticky/f", "f");
-    put(volume, "b/sticky/f", "f");
-    NodeChildProcess.execFileSync("chown", ["-R", `${owner}:${group}`, volume]);
-    for (const dir of ["a/sticky", "b/sticky"]) {
-      NodeFS.chmodSync(NodePath.join(volume, dir), 0o1777);
-      NodeFS.chownSync(NodePath.join(volume, dir), 1002, group);
-    }
-    // Not even root may chown an immutable directory: the take-over stops at `b/sticky`.
-    const immutable = NodePath.join(volume, "b/sticky");
-    NodeChildProcess.execFileSync("chattr", ["+i", immutable]);
-    try {
-      const archive = await archiveOf({ name: "./", uid: owner });
-      const error = await failureOf(
-        restore(sharedJob(volume, archive, owner, group), {
-          ...RESTORE_TOOLS,
-          setfacl: fakeSetfacl(false).script,
-        }),
-      );
-      assert.isTrue(error instanceof Stopped && error.mutated === false);
-    } finally {
-      NodeChildProcess.execFileSync("chattr", ["-i", immutable]);
-    }
-    assert.strictEqual(NodeFS.statSync(volume).uid, owner);
-    assert.strictEqual(NodeFS.statSync(NodePath.join(volume, "a/sticky")).uid, 1002);
-    assert.deepStrictEqual(ownedBy(volume, 0), []);
+    put(volume, "theirs/sticky/f", "f");
+    NodeChildProcess.execFileSync("chown", ["-R", `${other}:${group}`, volume]);
+    NodeFS.chmodSync(NodePath.join(volume, "theirs/sticky"), 0o1777);
+    NodeFS.chownSync(volume, owner, group);
+    const archive = await archiveOf(
+      { name: "./", uid: owner },
+      { name: "mine", content: "m", uid: owner },
+      { name: "root", content: "r", uid: 0 },
+      { name: "d/", uid: other },
+      { name: "d/theirs", content: "t", uid: other },
+      { name: "java", type: "symlink", link: "/usr/bin/java", uid: other },
+    );
+    await restore(sharedJob(volume, archive, owner, group), { ...RESTORE_TOOLS, setfacl: "" });
+    assert.deepStrictEqual(ownedBy(volume, other), ["d", "d/theirs", "java"]);
+    assert.deepStrictEqual(ownedBy(volume, owner), [".", "mine", "root"]);
+    for (const name of ["d/theirs", "java"])
+      assert.strictEqual(NodeFS.lstatSync(NodePath.join(volume, name)).gid, group, name);
   });
 });

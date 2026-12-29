@@ -19,15 +19,13 @@ import * as Stream from "effect/Stream";
 import * as Host from "#host/Host.ts";
 
 import * as CgroupMetrics from "./CgroupMetrics.ts";
-import * as DnsRegistry from "./DnsRegistry.ts";
 import * as DnsServer from "./DnsServer.ts";
-import * as Ipam from "./Ipam.ts";
 import * as Kernel from "./Kernel.ts";
 import * as Command from "./NetCommand.ts";
 import * as Names from "./NetworkInterfaceNames.ts";
 import * as NetworkRuntime from "./NetworkRuntime.ts";
 import * as TestProbe from "./TestProbe.ts";
-import type * as Topology from "./Topology.ts";
+import * as Topology from "./Topology.ts";
 
 /**
  * Two projects on the real kernel: `red` holds a1 and a2, `blue` holds b1, and `outside` is another
@@ -53,7 +51,6 @@ const BLUE = { key: "blue", ipv4: "10.42.2.0/24", ipv6: "fd0a:42:0:2::/64" };
 const A1 = "10.42.1.2";
 const A2 = "10.42.1.3";
 const B1 = "10.42.2.2";
-const A_TYPE = "1";
 
 const ROOT = { tags: ["root"] };
 const platform = Layer.mergeAll(BunServices.layer, BunCrypto.layerSecureRandom, Logger.silent);
@@ -72,29 +69,31 @@ const networkLayer = (stateDir: string) =>
         DnsServer.layer({ upstreams: [{ address: RESOLVER, port: 53 }] }),
       ),
     ),
-    Layer.provideMerge(Layer.fresh(DnsRegistry.layer)),
   );
 
-const resolver = Effect.gen(function* () {
-  const registry = yield* DnsRegistry.DnsRegistry;
-  const server = yield* DnsServer.DnsServer;
-  yield* registry.replace([
-    {
-      network: "public",
+/** Stands in for the host's resolver, and knows one public name. */
+const resolverLayer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const server = yield* DnsServer.DnsServer;
+    const subnet = { ipv4: "127.42.9.0/24", ipv6: null };
+    const known: Topology.Endpoint = {
       container: "public",
+      network: "public",
+      veth: Names.vethOf("resolver", "public"),
+      ipv4: "203.0.113.9",
+      ipv6: null,
+      mac: "",
       name: "public.example",
       aliases: [],
-      ipv4: Ipam.Ipv4.make("203.0.113.9"),
-      ipv6: null,
-      egress: "none",
-    },
-  ]);
-  yield* server.serve({ network: "public", address: RESOLVER, accepts: () => true });
-});
-const resolverLayer = Layer.effectDiscard(resolver).pipe(
-  Layer.provide(DnsServer.layer()),
-  Layer.provide(Layer.fresh(DnsRegistry.layer)),
-);
+      ports: [],
+    };
+    const bridge = Names.bridgeOf("resolver", "public");
+    yield* server.settle({
+      networks: [{ key: "public", bridge, subnet }],
+      endpoints: [known],
+    });
+  }),
+).pipe(Layer.provide(DnsServer.layer()));
 
 const probe = [NodeProcess.execPath, TestProbe.PROGRAM] as const;
 const inside = (namespace: string) => ["nsenter", `--net=${namespace}`, ...probe] as const;
@@ -201,7 +200,7 @@ const spec = (
   name: string,
   network: string,
   extra: Partial<Topology.EndpointSpec> = {},
-): Topology.EndpointSpec => ({ container: name, network, name, egress: "internet", ...extra });
+): Topology.EndpointSpec => ({ container: name, network, name, ...extra });
 
 const published = (
   protocol: Topology.Publication["protocol"],
@@ -228,12 +227,12 @@ const scene = Effect.gen(function* () {
   const network = yield* openNetwork(lab.stateDir);
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
-      yield* network.prune(new Set());
+      yield* Effect.forEach(["a1", "a2", "b1"], network.detach, { concurrency: 1 });
       yield* network.removeNetwork("red");
       yield* network.removeNetwork("blue");
     }).pipe(Effect.orDie),
   );
-  const { resolvConfPath } = yield* network.ensureNetwork(RED);
+  const resolvConfPath = yield* network.ensureNetwork(RED);
   yield* network.ensureNetwork(BLUE);
   const [a1, a2, b1] = yield* Effect.all(
     [lab.container("a1"), lab.container("a2"), lab.container("b1")],
@@ -247,7 +246,7 @@ const attachAll = ({ network, a1, a2, b1 }: Scene, extra: Partial<Topology.Endpo
   Effect.all(
     [
       network.attachPid(a1.pid, spec("a1", "red", extra)),
-      network.attachPid(a2.pid, spec("a2", "red", { aliases: ["db"], egress: "none" })),
+      network.attachPid(a2.pid, spec("a2", "red", { aliases: ["db"] })),
       network.attachPid(b1.pid, spec("b1", "blue")),
     ],
     { concurrency: 1 },
@@ -309,10 +308,6 @@ onLinux("lets a project's containers meet, and keeps them off everything private
       "a1 to a host service by its gateway": a1.ask("tcp", "10.42.1.1", String(HOST_PORT)),
       "a1 to a host service by another gateway": a1.ask("tcp", "10.42.2.1", String(HOST_PORT)),
       "a1 to loopback": a1.ask("tcp", "127.0.0.1", String(HOST_PORT)),
-      "a2 to the internet": a2.ask("tcp", OUTSIDE, port),
-      "a2 to the internet over UDP": a2.ask("udp", OUTSIDE, port),
-      "a2 to the internet over IPv6": a2.ask("tcp", OUTSIDE6, port),
-      "a2 to the open host port": a2.ask("tcp", HOST, String(OPEN_PORT)),
       "a2 to b1": a2.ask("tcp", B1, port),
       "outside to a1": outside.ask("tcp", A1, port),
       "outside to a1 over IPv6": outside.ask("tcp", "fd0a:42:0:1::2", port),
@@ -356,7 +351,7 @@ onLinux("drops what a container sends under another container's address", (lab) 
         ({ groups }) => (groups?.["packets"] === "0" ? [] : [groups?.["name"]]),
       );
     });
-    const gateway = Ipam.macOf(Ipam.Ipv4.make("10.42.1.1"));
+    const gateway = Topology.macOf("10.42.1.1");
     /** A known gateway lets a packet leave without the answer to a neighbour request. */
     const knowGateway = Effect.forEach(
       ["10.42.1.1", "fd0a:42:0:1::1"],
@@ -477,9 +472,11 @@ onLinux("lets the host's firewall refuse first, and passes what only its policy 
     yield* chain.remove("lab ban");
     const allowed = yield* outside.ask("tcp", HOST, "9000");
     assert.strictEqual(allowed, `a1 saw ${OUTSIDE}`);
-    yield* Effect.map(network.forwardingRefused, (none) => assert.deepStrictEqual(none, []));
-
-    yield* chain.add('counter reject with icmp host-prohibited comment "lab ban"');
+    const passing = yield* network.forwardingRefused;
+    assert.deepStrictEqual(passing, []);
+    yield* Effect.acquireRelease(chain.add('counter reject comment "lab wall"'), () =>
+      chain.remove("lab wall"),
+    );
     yield* network.repair;
     const refused = yield* network.forwardingRefused;
     assert.deepStrictEqual(refused, ["IPv4"]);
@@ -527,33 +524,26 @@ onLinux("cuts containers off while the firewall is gone, until it is repaired", 
 
 onLinux("answers a project's names on its bridge, and nowhere else", (lab) =>
   Effect.gen(function* () {
-    const { a1, a2, b1, outside, network, run, resolvConfPath } = lab;
+    const { a1, b1, outside, network, run, resolvConfPath } = lab;
     yield* attachAll(lab);
     const answered = yield* answers({
-      name: a1.ask("dns", "10.42.1.1", "a2", A_TYPE, "udp"),
-      "name over TCP": a1.ask("dns", "10.42.1.1", "a2", A_TYPE, "tcp"),
-      alias: a1.ask("dns", "10.42.1.1", "db", A_TYPE, "udp"),
-      "another project's": a1.ask("dns", "10.42.1.1", "b1", A_TYPE, "udp"),
-      "its own project's": b1.ask("dns", "10.42.2.1", "b1", A_TYPE, "udp"),
-      public: a1.ask("dns", "10.42.1.1", "public.example", A_TYPE, "udp"),
-      "public over TCP": a1.ask("dns", "10.42.1.1", "public.example", A_TYPE, "tcp"),
-      "public without internet access": a2.ask("dns", "10.42.1.1", "public.example", A_TYPE, "udp"),
+      name: a1.ask("dns", "10.42.1.1", "a2"),
+      alias: a1.ask("dns", "10.42.1.1", "db"),
+      "another project's": a1.ask("dns", "10.42.1.1", "b1"),
+      "its own project's": b1.ask("dns", "10.42.2.1", "b1"),
+      public: a1.ask("dns", "10.42.1.1", "public.example"),
     });
     assert.deepStrictEqual(answered, {
-      name: `success; a2 A ${A2}`,
-      "name over TCP": `success; a2 A ${A2}`,
-      alias: `success; db CNAME a2.internal; a2.internal A ${A2}`,
-      "another project's": "noSuchName",
-      "its own project's": `success; b1 A ${B1}`,
-      public: "success; public.example A 203.0.113.9",
-      "public over TCP": "success; public.example A 203.0.113.9",
-      "public without internet access": "refused",
+      name: A2,
+      alias: A2,
+      "another project's": "NotFound",
+      "its own project's": B1,
+      public: "203.0.113.9",
     });
     const closed = yield* answers({
-      "another project's bridge": b1.ask("dns", "10.42.1.1", "a2", A_TYPE, "udp"),
-      outside: outside.ask("dns", "10.42.1.1", "a2", A_TYPE, "udp"),
-      "outside over TCP": outside.ask("dns", "10.42.1.1", "a2", A_TYPE, "tcp"),
-      "the host's address": outside.ask("dns", HOST, "a2", A_TYPE, "udp"),
+      "another project's bridge": b1.ask("dns", "10.42.1.1", "a2"),
+      outside: outside.ask("dns", "10.42.1.1", "a2"),
+      "the host's address": outside.ask("dns", HOST, "a2"),
     });
     assert.deepStrictEqual(reachable(closed), []);
 
@@ -563,8 +553,8 @@ onLinux("answers a project's names on its bridge, and nowhere else", (lab) =>
     assert.include(libc, A2);
 
     yield* network.detach("a2");
-    const gone = yield* a1.ask("dns", "10.42.1.1", "a2", A_TYPE, "udp");
-    assert.strictEqual(gone, "noSuchName");
+    const gone = yield* a1.ask("dns", "10.42.1.1", "a2");
+    assert.strictEqual(gone, "NotFound");
   }),
 );
 
@@ -625,26 +615,28 @@ it.live(
       const [a1, a2] = yield* Effect.all([lab.container("a1"), lab.container("a2")], {
         concurrency: 2,
       });
-      yield* Effect.scoped(
+      const { veth } = yield* Effect.scoped(
         Effect.gen(function* () {
           const network = yield* openNetwork(lab.stateDir);
           yield* network.ensureNetwork(RED);
           yield* network.attachPid(a1.pid, spec("a1", "red", { ports: [published("tcp", 9000)] }));
-          yield* network.attachPid(a2.pid, spec("a2", "red"));
+          const stopped = yield* network.attachPid(a2.pid, spec("a2", "red"));
           const own = yield* Effect.flip(network.attachPid(NodeProcess.pid, spec("x", "red")));
-          assert.include(own, { _tag: "NamespaceRefused", reason: "host" });
+          assert.include(own.message, "It is in the host's network namespace");
           const none = yield* Effect.flip(network.attachPid(2 ** 22 + 1, spec("x", "red")));
-          assert.include(none, { _tag: "NamespaceRefused", reason: "missing" });
+          assert.include(none.message, "It does not exist");
+          return stopped;
         }),
       );
       const meanwhile = yield* outside.ask("tcp", HOST, "9000");
       assert.strictEqual(meanwhile, `a1 saw ${OUTSIDE}`);
+      // The kernel removes the link of a namespace that ended in its own time.
+      yield* run(["ip", "link", "del", "dev", veth]);
       yield* a2.stop;
 
       yield* Effect.scoped(
         Effect.gen(function* () {
           const network = yield* openNetwork(lab.stateDir);
-          yield* network.prune(new Set(["a1"]));
           const { endpoints } = yield* network.topology;
           assert.deepStrictEqual(
             Arr.map(endpoints, ({ container }) => container),
@@ -653,16 +645,16 @@ it.live(
           const served = yield* answers({
             published: outside.ask("tcp", HOST, "9000"),
             internet: a1.ask("tcp", OUTSIDE, port),
-            dns: a1.ask("dns", "10.42.1.1", "a1", A_TYPE, "udp"),
-            "dns of the stopped container": a1.ask("dns", "10.42.1.1", "a2", A_TYPE, "udp"),
+            dns: a1.ask("dns", "10.42.1.1", "a1"),
+            "dns of the stopped container": a1.ask("dns", "10.42.1.1", "a2"),
           });
           assert.deepStrictEqual(served, {
             published: `a1 saw ${OUTSIDE}`,
             internet: `outside saw ${HOST}`,
-            dns: "success; a1 A 10.42.1.2",
-            "dns of the stopped container": "noSuchName",
+            dns: A1,
+            "dns of the stopped container": "NotFound",
           });
-          yield* network.prune(new Set());
+          yield* network.detach("a1");
           yield* network.removeNetwork("red");
         }),
       );

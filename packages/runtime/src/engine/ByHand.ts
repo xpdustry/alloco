@@ -6,3 +6,6 @@ export const removal = (ids: ReadonlyArray<string>) =>
     Arr.map(ids, (id) => `ctr -n alloco task rm -f ${id}; ctr -n alloco container rm ${id}`),
     "; ",
   );
+
+/** Removes a stopped container. `ctr` refuses while it runs. */
+export const removalOfStopped = (id: string) => `ctr -n alloco container rm ${id}`;

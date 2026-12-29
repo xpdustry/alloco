@@ -1,34 +1,23 @@
-import { FileMode } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as NetErrors from "../../net/NetworkErrors.ts";
-import type { NetworkRuntime } from "../../net/NetworkRuntime.ts";
-import type * as Topology from "../../net/Topology.ts";
+import type { NetFailure, NetworkRuntime } from "../../net/NetworkRuntime.ts";
 import {
   EngineBadRequest,
   EngineConflict,
   EngineError,
   type EngineFailure,
   EngineNotFound,
+  failedAs,
 } from "../EngineErrors.ts";
-import {
-  ContainerId,
-  type EngineShape,
-  NetworkId,
-  type NetworkInspect,
-  type PortBinding,
-} from "../EngineTypes.ts";
-import { carries, isOwned, Label } from "../Labels.ts";
+import { ContainerId, type EngineShape, NetworkId, type NetworkInspect } from "../EngineTypes.ts";
+import { Label } from "../Labels.ts";
 import type { Created } from "./ContainerExtensionCodecs.ts";
 import * as JsonFile from "./JsonFile.ts";
-
-const PRIVATE_DIR = FileMode.dirOf({ owner: { r: true, w: true, x: true } });
-const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
 
 const Stored = Schema.Struct({
   name: Schema.String,
@@ -37,22 +26,11 @@ const Stored = Schema.Struct({
   ipv6: Schema.NullOr(Schema.String),
 });
 type Stored = typeof Stored.Type;
-const file = JsonFile.make(Stored);
 
 type Shape = Pick<
   EngineShape,
   "createNetwork" | "inspectNetwork" | "listNetworks" | "removeNetwork"
 >;
-
-type NetFailure =
-  | NetErrors.HostFailure
-  | NetErrors.InvalidNetwork
-  | NetErrors.SubnetTaken
-  | NetErrors.SubnetExhausted
-  | NetErrors.AddressRefused
-  | NetErrors.PortTaken
-  | NetErrors.NetworkNotFound
-  | NetErrors.NetworkInUse;
 
 const failureOf =
   (operation: string) =>
@@ -61,20 +39,11 @@ const failureOf =
     switch (error._tag) {
       case "InvalidNetwork":
         return EngineBadRequest.make({ operation, detail });
-      case "SubnetTaken":
-      case "SubnetExhausted":
-      case "AddressRefused":
-      case "PortTaken":
-      case "NetworkInUse":
+      case "NetworkConflict":
         return EngineConflict.make({ operation, detail });
       case "NetworkNotFound":
         return EngineNotFound.make({ operation, kind: "network", id: error.network });
-      case "NetworkCommandFailed":
-      case "NetworkStateFailed":
-      case "DnsListenFailed":
-      case "NamespaceRefused":
-      case "LocalRuleAmbiguous":
-      case "RollbackFailed":
+      case "NetworkFailed":
         return EngineError.make({ operation, detail });
     }
   };
@@ -90,128 +59,87 @@ export const make = (dependencies: {
   readonly runtime: NetworkRuntime["Service"];
 }) => {
   const { fs, dir, installation, runtime } = dependencies;
-  const recordOf = (name: string) => `${dir}/${name}.json`;
-
-  const failed = (operation: string) => (error: PlatformError.PlatformError | Schema.SchemaError) =>
-    EngineError.make({ operation, detail: error.message });
-
-  const read = (operation: string, name: string) =>
-    NAME.test(name)
-      ? Effect.mapError(file.read(fs, recordOf(name)), failed(operation))
-      : Effect.succeedNone;
-
-  const find = Effect.fnUntraced(function* (operation: string, name: string) {
-    const stored = yield* read(operation, name);
-    if (Option.isNone(stored) || !isOwned("network", installation, stored.value.labels)) {
-      return yield* EngineNotFound.make({ operation, kind: "network", id: name });
-    }
-    return stored.value;
+  const store = JsonFile.store({
+    fs,
+    schema: Stored,
+    kind: "network",
+    installation,
+    dir,
+    fileOf: (name) => `${name}.json`,
+    nameOf: (entry) => (entry.endsWith(".json") ? entry.slice(0, -".json".length) : ""),
   });
+  const endpoints = Effect.map(runtime.topology, (topology) => topology.endpoints);
 
-  const viewOf = (stored: Stored, endpoints: ReadonlyArray<Topology.Endpoint>): NetworkInspect => ({
-    id: NetworkId.make(stored.name),
-    name: stored.name,
-    labels: stored.labels,
-    subnets: stored.ipv6 === null ? [stored.ipv4] : [stored.ipv4, stored.ipv6],
-    ipv6: stored.ipv6 !== null,
-    containers: Arr.flatMap(endpoints, ({ network, container }) =>
-      network === stored.name ? [ContainerId.make(container)] : [],
-    ),
-  });
-
-  const ensure = (operation: string, { name, ipv4, ipv6 }: Stored) =>
-    Effect.mapError(runtime.ensureNetwork({ key: name, ipv4, ipv6 }), failureOf(operation));
+  const viewOf = ({ name, labels, ipv4, ipv6 }: Stored) =>
+    Effect.map(endpoints, (all): NetworkInspect => ({
+      id: NetworkId.make(name),
+      name,
+      labels,
+      subnets: ipv6 === null ? [ipv4] : [ipv4, ipv6],
+      ipv6: ipv6 !== null,
+      containers: Arr.map(
+        Arr.filter(all, ({ network }) => network === name),
+        ({ container }) => ContainerId.make(container),
+      ),
+    }));
 
   const createNetwork: Shape["createNetwork"] = Effect.fn("Engine.createNetwork")(function* (spec) {
     const operation = "create network";
-    const { name, kind, subnet, ipv6 } = spec;
-    if (!NAME.test(name)) {
-      return yield* EngineBadRequest.make({
-        operation,
-        detail: `The network name ${name} is not valid.`,
-      });
+    const { name, kind, subnet: ipv4, ipv6: { subnet: ipv6 } = { subnet: null } } = spec;
+    if (!JsonFile.isName(name)) {
+      const detail = `The network name ${name} is not valid.`;
+      return yield* EngineBadRequest.make({ operation, detail });
     }
-    const known = yield* read(operation, name);
+    const known = yield* store.read(operation, name);
     if (Option.isSome(known)) {
       return yield* EngineConflict.make({ operation, detail: `The network ${name} exists.` });
     }
-    const stored: Stored = {
-      name,
-      labels: { ...spec.labels, [Label.installation]: installation, [Label.kind]: kind },
-      ipv4: subnet,
-      ipv6: ipv6?.subnet ?? null,
-    };
-    const record = fs.makeDirectory(dir, { recursive: true, mode: PRIVATE_DIR }).pipe(
-      Effect.andThen(file.write(fs, recordOf(name), stored)),
-      Effect.mapError((error) =>
-        NetErrors.NetworkStateFailed.make({ path: recordOf(name), detail: error.message }),
+    const labels = { ...spec.labels, [Label.installation]: installation, [Label.kind]: kind };
+    const record = fs.makeDirectory(dir, { recursive: true, mode: JsonFile.PRIVATE_DIR }).pipe(
+      Effect.andThen(store.write({ name, labels, ipv4, ipv6 })),
+      Effect.mapError(({ message }) =>
+        NetErrors.NetworkFailed.make({ step: `Writing ${store.pathOf(name)}`, detail: message }),
       ),
     );
     yield* Effect.mapError(
-      runtime.ensureNetwork({ key: name, ipv4: subnet, ipv6: stored.ipv6 }, record),
+      runtime.ensureNetwork({ key: name, ipv4, ipv6 }, record),
       failureOf(operation),
     );
     return NetworkId.make(name);
   });
 
-  const inspectNetwork: Shape["inspectNetwork"] = Effect.fn("Engine.inspectNetwork")(
-    function* (id) {
-      const stored = yield* find("inspect network", id);
-      const { endpoints } = yield* runtime.topology;
-      return viewOf(stored, endpoints);
-    },
-  );
+  const inspectNetwork: Shape["inspectNetwork"] = (id) =>
+    Effect.flatMap(store.find("inspect network", id), viewOf);
 
-  const listNetworks: Shape["listNetworks"] = Effect.fn("Engine.listNetworks")(function* (
-    labels = {},
-  ) {
-    const operation = "list networks";
-    const files = yield* Effect.mapError(JsonFile.names(fs, dir), failed(operation));
-    const names = Arr.flatMap(files, (each) =>
-      each.endsWith(".json") ? [each.slice(0, -".json".length)] : [],
+  const listNetworks: Shape["listNetworks"] = (labels = {}) =>
+    Effect.flatMap(store.list("list networks", labels), (found) =>
+      Effect.forEach(found, viewOf, { concurrency: 8 }),
     );
-    const found = yield* Effect.forEach(names, (name) => read(operation, name), {
-      concurrency: 8,
-    });
-    const { endpoints } = yield* runtime.topology;
-    return Arr.map(
-      Arr.filter(
-        Arr.getSomes(found),
-        (stored) =>
-          isOwned("network", installation, stored.labels) && carries(stored.labels, labels),
-      ),
-      (stored) => viewOf(stored, endpoints),
-    );
-  });
 
   const removeNetwork: Shape["removeNetwork"] = Effect.fn("Engine.removeNetwork")(function* (id) {
     const operation = "remove network";
-    const { name } = yield* find(operation, id);
+    const { name } = yield* store.find(operation, id);
     yield* Effect.mapError(runtime.removeNetwork(name), failureOf(operation));
-    yield* Effect.mapError(fs.remove(recordOf(name), { force: true }), failed(operation));
+    yield* Effect.mapError(fs.remove(store.pathOf(name), { force: true }), failedAs(operation));
   });
 
-  const publicationsOf = (ports: ReadonlyArray<PortBinding>, hasIpv6: boolean) =>
-    Arr.filter(ports, ({ hostIp }) => hasIpv6 || !hostIp.includes(":"));
-
   /** Opens the network a container joins. Returns what its `/etc/resolv.conf` reads. */
-  const open = Effect.fnUntraced(function* (
-    operation: string,
-    network: NonNullable<Created["network"]>,
-  ) {
-    const stored = yield* find(operation, network.name);
-    const { resolvConfPath } = yield* ensure(operation, stored);
-    return yield* Effect.mapError(fs.readFileString(resolvConfPath), failed(operation));
+  const open = Effect.fnUntraced(function* (operation: string, network: string) {
+    const { ipv4, ipv6 } = yield* store.find(operation, network);
+    const resolvConfPath = yield* Effect.mapError(
+      runtime.ensureNetwork({ key: network, ipv4, ipv6 }),
+      failureOf(operation),
+    );
+    return yield* Effect.mapError(fs.readFileString(resolvConfPath), failedAs(operation));
   });
 
   /** Connects a container whose process exists and has not started. */
   const connect = Effect.fnUntraced(function* (
     operation: string,
-    container: { readonly id: string; readonly pid: number; readonly created: Created },
+    { id, pid, created }: { readonly id: string; readonly pid: number; readonly created: Created },
     network: NonNullable<Created["network"]>,
   ) {
-    const { id, pid, created } = container;
-    const stored = yield* find(operation, network.name);
+    const { ipv6 } = yield* store.find(operation, network.name);
     return yield* Effect.mapError(
       runtime.attachPid(pid, {
         container: id,
@@ -220,8 +148,7 @@ export const make = (dependencies: {
         aliases: network.aliases,
         ...(network.ipv4 === null ? {} : { ipv4: network.ipv4 }),
         ipv4Only: network.ipv4Only,
-        egress: "internet",
-        ports: publicationsOf(created.ports, stored.ipv6 !== null),
+        ports: Arr.filter(created.ports, ({ hostIp }) => ipv6 !== null || !hostIp.includes(":")),
       }),
       failureOf(operation),
     );
@@ -229,16 +156,6 @@ export const make = (dependencies: {
 
   const disconnect = (operation: string, id: string) =>
     Effect.mapError(runtime.detach(id), failureOf(operation));
-
-  const endpointOf = (id: string) =>
-    Effect.map(runtime.topology, ({ endpoints }) =>
-      endpoints.find(({ container }) => container === id),
-    );
-
-  /** The containers with an address, running or not. */
-  const attached = Effect.map(runtime.topology, ({ endpoints }) =>
-    Arr.map(endpoints, ({ container }) => container),
-  );
 
   return {
     createNetwork,
@@ -248,7 +165,7 @@ export const make = (dependencies: {
     open,
     connect,
     disconnect,
-    endpointOf,
-    attached,
+    /** The addresses of containers, running or not. */
+    endpoints,
   };
 };

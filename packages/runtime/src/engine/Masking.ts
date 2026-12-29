@@ -12,10 +12,9 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import type { OutputChunk, RawChunk } from "./EngineTypes.ts";
-import { Matcher } from "./SecretMatcher.ts";
-import * as SecretPatterns from "./SecretPatterns.ts";
+import { MARKER, Matcher } from "./SecretMatcher.ts";
 
-export const { gapsIn } = SecretPatterns;
+export { gapsIn } from "./SecretMatcher.ts";
 
 export type MaskedBytes = Uint8Array & Brand.Brand<"MaskedBytes">;
 export const MaskedText = Schema.String.pipe(Schema.brand("MaskedText"));
@@ -28,7 +27,7 @@ const waitOf = (length: number) => (length < TELLING ? 100 : 1000);
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const MARKER_BYTES = encoder.encode(SecretPatterns.MARKER);
+const MARKER_BYTES = encoder.encode(MARKER);
 const NOTHING = new Uint8Array();
 
 const maskedBytes = Brand.nominal<MaskedBytes>();
@@ -37,9 +36,7 @@ const maskedText = (text: string) => MaskedText.make(text);
 /** A line alloco wrote itself. Never for text that a process printed. */
 export const ownText = maskedText;
 
-export const EMPTY = maskedText("");
-
-export const linesOf = (lines: ReadonlyArray<MaskedText>) => maskedText(`${lines.join("\n")}\n`);
+export const joinLines = (lines: ReadonlyArray<MaskedText>) => maskedText(`${lines.join("\n")}\n`);
 
 /** The lines of `text`, without the line breaks at its end. */
 export const splitLines = (text: MaskedText) => text.trimEnd().split("\n").map(maskedText);
@@ -91,8 +88,13 @@ interface Masker {
   readonly push: (bytes: Uint8Array) => MaskedBytes;
   /** Where in the stream what is held back starts, and for how many milliseconds it may wait. */
   readonly held: () => { readonly from: number; readonly ms: number } | undefined;
-  /** Shows what waited too long. The rest of a secret that comes later is still masked. */
+  /**
+   * Shows what waited too long. The rest of a secret that comes later is still masked. Half a
+   * terminal code after the start of a secret stays back: clients would show a part of it as text.
+   */
   readonly settle: () => MaskedBytes;
+  /** Shows all that is left. */
+  readonly end: () => MaskedBytes;
 }
 
 const maskerOf = (matcherNow: () => Matcher): Masker => {
@@ -102,16 +104,18 @@ const maskerOf = (matcherNow: () => Matcher): Masker => {
   let isMarked = false;
   let taken = 0;
   let telling = 0;
+  let isSettled = false;
 
-  const run = (bytes: Uint8Array, isLate: boolean) => {
+  const run = (bytes: Uint8Array, isLate: boolean, isEnd = false) => {
     const matcher = matcherNow();
     if (held.length === 0 && matcher.isEmpty) return maskedBytes(bytes);
     const text = held.length === 0 ? bytes : Buffer.concat([held, bytes]);
-    const { spans, open, wait, rest } = matcher.scan(text);
+    const { spans, open, wait, rest, codeAt } = matcher.scan(text);
     const before = spans.filter(({ start }) => start < open);
     const hidden = Math.max(before.at(-1)?.end ?? -1, isMarked ? shown : -1);
     const isCut = isLate && rest > 0 && (rest >= TELLING || hidden >= open);
-    const to = isLate ? text.length : wait;
+    const last = isEnd || isCut || codeAt < open ? text.length : codeAt;
+    const to = isLate ? last : wait;
     // What is shown after `open` can have whole secrets too.
     const covered = isCut
       ? [...before, { start: open, end: text.length }]
@@ -120,6 +124,7 @@ const maskerOf = (matcherNow: () => Matcher): Masker => {
     held = text.slice(open);
     taken += bytes.length;
     telling = rest;
+    isSettled = isLate;
     shown = Math.max(0, out.at - open);
     isMarked = out.isMarked;
     return out.bytes;
@@ -128,8 +133,11 @@ const maskerOf = (matcherNow: () => Matcher): Masker => {
   return {
     push: (bytes) => run(bytes, false),
     held: () =>
-      held.length > shown ? { from: taken - held.length, ms: waitOf(telling) } : undefined,
+      !isSettled && held.length > shown
+        ? { from: taken - held.length, ms: waitOf(telling) }
+        : undefined,
     settle: () => run(NOTHING, true),
+    end: () => run(NOTHING, true, true),
   };
 };
 
@@ -158,7 +166,7 @@ export const make = (started: Secrets, current: () => Secrets = () => started): 
     const before = known.size;
     for (const secret of now) known.add(Redacted.value(secret));
     if (matcher !== undefined && known.size === before) return matcher;
-    matcher = new Matcher(SecretPatterns.ofAll(known).patterns);
+    matcher = new Matcher(known);
     return matcher;
   };
 
@@ -180,8 +188,8 @@ const STREAMS = ["stdout", "stderr"] as const;
  */
 export const masked = <E, R>(mask: Mask, chunks: Stream.Stream<RawChunk, E, R>) => {
   const maskers = { stdout: mask.masker(), stderr: mask.masker() };
-  const settle = (streams: ReadonlyArray<OutputChunk["stream"]> = STREAMS) =>
-    Arr.map(streams, (stream): OutputChunk => ({ stream, chunk: maskers[stream].settle() })).filter(
+  const left = (how: "settle" | "end", streams: ReadonlyArray<OutputChunk["stream"]> = STREAMS) =>
+    Arr.map(streams, (stream): OutputChunk => ({ stream, chunk: maskers[stream][how]() })).filter(
       ({ chunk }) => chunk.length > 0,
     );
   const push = Arr.map(({ stream, chunk }: RawChunk): OutputChunk => ({
@@ -210,7 +218,11 @@ export const masked = <E, R>(mask: Mask, chunks: Stream.Stream<RawChunk, E, R>) 
         const pulled = yield* first === Infinity
           ? Effect.asSome(Fiber.join(pending))
           : Effect.timeoutOption(Fiber.join(pending), Math.max(0, first - now));
-        if (Option.isNone(pulled)) return settle(STREAMS.filter((stream) => due[stream] === first));
+        if (Option.isNone(pulled))
+          return left(
+            "settle",
+            STREAMS.filter((stream) => due[stream] === first),
+          );
         pending = undefined;
         return push(pulled.value);
       });
@@ -224,10 +236,10 @@ export const masked = <E, R>(mask: Mask, chunks: Stream.Stream<RawChunk, E, R>) 
       );
       return Pull.catchDone(next, () => {
         hasEnded = true;
-        const rest = settle();
+        const rest = left("end");
         return Arr.isReadonlyArrayNonEmpty(rest) ? Effect.succeed(rest) : Cause.done();
       });
     }),
   );
-  return { output, rest: settle };
+  return { output, rest: () => left("end") };
 };

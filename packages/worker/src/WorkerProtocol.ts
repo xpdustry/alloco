@@ -1,3 +1,4 @@
+/** What a worker prints on stderr for the node to read. */
 import * as Schema from "effect/Schema";
 
 export const RESULT_PREFIX = "alloco-result ";
@@ -7,64 +8,41 @@ export const EXIT_FAILED = 1;
 export const EXIT_REFUSED = 2;
 export const EXIT_DISK_FULL = 3;
 
-export const Footprint = Schema.Struct({
-  entries: Schema.Int,
-  bytes: Schema.Int,
-  inodes: Schema.Int,
-  contents: Schema.Int,
-});
+/** What the entries counted so far take on the volume. */
+const Footprint = Schema.Struct({ bytes: Schema.Int, inodes: Schema.Int });
 export type Footprint = typeof Footprint.Type;
-
-const Skipped = Schema.Struct({ sockets: Schema.Int, devices: Schema.Int });
-
-const ResolvedUser = Schema.Struct({ uid: Schema.Int, gid: Schema.Int });
 
 const OkResult = Schema.Struct({
   status: Schema.Literal("ok"),
-  footprint: Schema.optional(Footprint),
-  skipped: Schema.optional(Skipped),
   snapshotted: Schema.optional(Schema.Boolean),
   seeded: Schema.optional(Schema.Boolean),
-  bytes: Schema.optional(Schema.Int),
-  user: Schema.optional(ResolvedUser),
+  user: Schema.optional(Schema.Struct({ uid: Schema.Int, gid: Schema.Int })),
 });
-type OkResult = typeof OkResult.Type;
+export type OkPayload = Omit<typeof OkResult.Type, "status">;
 
-export type OkPayload = Omit<OkResult, "status">;
-
-const RefusedResult = Schema.Struct({
-  status: Schema.Literal("refused"),
-  detail: Schema.optional(Schema.String),
-  mutated: Schema.optional(Schema.Boolean),
+const RefusalKind = {
   missing: Schema.optional(Schema.Boolean),
   exists: Schema.optional(Schema.Boolean),
+  /** How many entries are in the way. */
   entries: Schema.optional(Schema.Int),
-});
+};
+export type RefusalKind = Schema.Struct.Type<typeof RefusalKind>;
 
-const DiskFullResult = Schema.Struct({
-  status: Schema.Literal("disk_full"),
+const Failure = {
   detail: Schema.optional(Schema.String),
+  /** Whether a restore had changed the volume. */
   mutated: Schema.optional(Schema.Boolean),
-  footprint: Schema.optional(Footprint),
-});
-
-const FailedResult = Schema.Struct({
-  status: Schema.Literal("failed"),
-  detail: Schema.optional(Schema.String),
-  mutated: Schema.optional(Schema.Boolean),
-});
-
-const StoppedResult = Schema.Struct({
-  status: Schema.Literal("stopped"),
-});
+};
 
 export const WorkerResult = Schema.Union([
   OkResult,
-  RefusedResult,
-  DiskFullResult,
-  FailedResult,
-  StoppedResult,
+  Schema.Struct({ status: Schema.Literal("refused"), ...Failure, ...RefusalKind }),
+  Schema.Struct({
+    status: Schema.Literal("disk_full"),
+    ...Failure,
+    footprint: Schema.optional(Footprint),
+  }),
+  Schema.Struct({ status: Schema.Literal("failed"), ...Failure }),
+  Schema.Struct({ status: Schema.Literal("stopped") }),
 ]);
 export type WorkerResult = typeof WorkerResult.Type;
-
-export type FailureResult = Exclude<WorkerResult, OkResult>;

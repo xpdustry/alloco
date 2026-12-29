@@ -1,9 +1,6 @@
 import { type Ids, Ownership } from "@alloco/contract";
-import * as Arr from "effect/Array";
-import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
-import * as Str from "effect/String";
 
 import type {
   ContainerCreateSpec,
@@ -16,25 +13,22 @@ import { type Kind, Label, type Labels, objectName } from "#engine/Labels.ts";
 import type { MaskedText } from "#engine/Masking.ts";
 
 import { resultOf } from "./AllocoWorker.ts";
-import { WorkerDiskCapReached, WorkerFailed, WorkerInvalidSpec } from "./WorkerErrors.ts";
+import { WorkerFailed, WorkerInvalidSpec } from "./WorkerErrors.ts";
 
-export const WORKER_KINDS = [
-  "hand-over",
-  "seed",
-  "permissions",
-  "install-step",
-  "file-helper",
-  "backup-copy",
-  "backup-pack",
-  "restore-check",
-  "restore",
-  "resolve-user",
-  "restore-shared",
-  "git-fetch",
-  "buildkit",
-] as const;
-
-export type WorkerKind = (typeof WORKER_KINDS)[number];
+export type WorkerKind =
+  | "hand-over"
+  | "seed"
+  | "permissions"
+  | "install-step"
+  | "file-helper"
+  | "backup-copy"
+  | "backup-pack"
+  | "restore-check"
+  | "restore"
+  | "resolve-user"
+  | "restore-shared"
+  | "git-fetch"
+  | "buildkit";
 
 export interface WorkerLimits {
   readonly cpuMillis: number;
@@ -50,6 +44,19 @@ export const SMALL_LIMITS: WorkerLimits = {
   pidsLimit: 512,
 };
 
+/** An archive's worker keeps about 250 bytes in memory for each path. */
+export const ARCHIVE_LIMITS: WorkerLimits = {
+  cpuMillis: 1000,
+  memoryBytes: 1024 * MiB,
+  pidsLimit: 64,
+};
+
+/**
+ * What writes a backup's archive: two CPUs, for the tar and zstd's threads. A copy's writers wait
+ * on it frozen and use none of theirs meanwhile; packing a snapshot is most of a backup's time.
+ */
+const COPY_LIMITS: WorkerLimits = { ...ARCHIVE_LIMITS, cpuMillis: 2000 };
+
 const MINUTE_MS = 60_000;
 
 const FILE_HELPER_MS = 10 * MINUTE_MS;
@@ -57,85 +64,61 @@ const FILE_HELPER_MS = 10 * MINUTE_MS;
 const ARCHIVE_BYTES_PER_MS = (2 * MiB) / 1000;
 const MAX_ARCHIVE_MS = 360 * MINUTE_MS;
 
-/** Computes an archive job deadline (`FILE_HELPER_MS` + bytes at 2 MiB/s, capped at `MAX_ARCHIVE_MS`). */
 export const archiveDeadlineMs = (bytes: number): number =>
   Math.min(MAX_ARCHIVE_MS, FILE_HELPER_MS + Math.ceil(Math.max(0, bytes) / ARCHIVE_BYTES_PER_MS));
 
-interface KindDefaultsBase {
+interface KindDefaults {
   readonly engineKind: Extract<Kind, "installer" | "helper" | "builder">;
   readonly network: IsolatedNetworkAttachment["mode"];
+  readonly root: boolean;
   readonly capabilities: ReadonlyArray<string>;
   readonly deadlineMs: number;
+  /** Unless the request sets its own. */
+  readonly limits: WorkerLimits;
 }
 
-type KindDefaults = KindDefaultsBase &
-  ({ readonly root: true; readonly rootReason: string } | { readonly root: false });
-
-const helper = (deadlineMs: number, capabilities: ReadonlyArray<string> = []): KindDefaults => ({
+const HELPER = {
   engineKind: "helper",
   network: "none",
-  capabilities,
   root: false,
-  deadlineMs,
-});
+  capabilities: [],
+  deadlineMs: 30 * MINUTE_MS,
+  limits: SMALL_LIMITS,
+} as const;
+const ARCHIVER = { ...HELPER, deadlineMs: MAX_ARCHIVE_MS, limits: ARCHIVE_LIMITS } as const;
+const BUILDER = { ...HELPER, engineKind: "builder", network: "bridge" } as const;
 
-const rootHelper = (
-  deadlineMs: number,
-  rootReason: string,
-  capabilities: ReadonlyArray<string> = [],
-): KindDefaults => ({
-  engineKind: "helper",
-  network: "none",
-  capabilities,
-  root: true,
-  rootReason,
-  deadlineMs,
-});
-
-const builder = (deadlineMs: number, capabilities: ReadonlyArray<string> = []): KindDefaults => ({
-  engineKind: "builder",
-  network: "bridge",
-  capabilities,
-  root: false,
-  deadlineMs,
-});
-
-/** Never grants `FOWNER`; uses minimal capabilities (`CHOWN`, `DAC_READ_SEARCH`, `DAC_OVERRIDE`) per kind. */
+/** No kind gets `FOWNER`, and only those that must read or hand over others' files run as root. */
 export const KIND_DEFAULTS: { readonly [K in WorkerKind]: KindDefaults } = {
-  "hand-over": rootHelper(10 * MINUTE_MS, "runs as root to hand the volume over", [
-    "CHOWN",
-    "DAC_READ_SEARCH",
-  ]),
-  seed: rootHelper(30 * MINUTE_MS, "runs as root to copy an image's files", [
-    "CHOWN",
-    "DAC_OVERRIDE",
-  ]),
-  permissions: helper(30 * MINUTE_MS),
-  "install-step": {
-    engineKind: "installer",
-    network: "bridge",
-    capabilities: [],
-    root: false,
-    deadlineMs: 30 * MINUTE_MS,
+  "hand-over": {
+    ...HELPER,
+    root: true,
+    capabilities: ["CHOWN", "DAC_READ_SEARCH"],
+    deadlineMs: 10 * MINUTE_MS,
   },
-  "file-helper": helper(FILE_HELPER_MS),
-  "backup-copy": rootHelper(360 * MINUTE_MS, "runs as root to read the whole volume", [
-    "DAC_READ_SEARCH",
-  ]),
-  "backup-pack": rootHelper(
-    360 * MINUTE_MS,
-    "runs as root to read the snapshot its backup-copy took",
-  ),
-  "restore-check": helper(360 * MINUTE_MS),
-  restore: helper(360 * MINUTE_MS),
-  "resolve-user": rootHelper(MINUTE_MS, "runs as root to read an image's user database"),
-  "restore-shared": rootHelper(360 * MINUTE_MS, "runs as root to restore a shared volume", [
-    "CHOWN",
-    "DAC_OVERRIDE",
-  ]),
-  "git-fetch": builder(10 * MINUTE_MS),
-  /** Rootless BuildKit; `newuidmap`/`newgidmap` require `SETUID` and `SETGID` to map subordinate IDs. */
-  buildkit: builder(30 * MINUTE_MS, ["SETUID", "SETGID"]),
+  seed: {
+    ...HELPER,
+    root: true,
+    capabilities: ["CHOWN", "DAC_OVERRIDE"],
+    limits: ARCHIVE_LIMITS,
+  },
+  permissions: HELPER,
+  "install-step": { ...HELPER, engineKind: "installer", network: "bridge" },
+  "file-helper": { ...HELPER, deadlineMs: FILE_HELPER_MS },
+  "backup-copy": {
+    ...ARCHIVER,
+    root: true,
+    capabilities: ["DAC_READ_SEARCH"],
+    limits: COPY_LIMITS,
+  },
+  "backup-pack": { ...ARCHIVER, root: true, limits: COPY_LIMITS },
+  "restore-check": ARCHIVER,
+  restore: ARCHIVER,
+  "resolve-user": { ...HELPER, root: true, deadlineMs: MINUTE_MS },
+  "restore-shared": { ...ARCHIVER, root: true, capabilities: ["CHOWN", "DAC_OVERRIDE"] },
+  "git-fetch": { ...BUILDER, deadlineMs: 10 * MINUTE_MS },
+  /** `newuidmap` and `newgidmap` need `SETUID` and `SETGID` to map subordinate IDs. */
+  buildkit: { ...BUILDER, capabilities: ["SETUID", "SETGID"] },
 };
 
 export interface WorkerRequest {
@@ -165,35 +148,15 @@ export interface WorkerRequest {
   readonly volume?: Ids.VolumeId | undefined;
 }
 
-const isPositiveInt = (value: number) => Number.isSafeInteger(value) && value >= 1;
-
-const validLimits = (limits: WorkerLimits) =>
-  isPositiveInt(limits.cpuMillis) &&
-  isPositiveInt(limits.memoryBytes) &&
-  isPositiveInt(limits.pidsLimit);
-
-export const clampLimits = (requested: WorkerLimits, lender?: WorkerLimits): WorkerLimits =>
-  lender === undefined
-    ? requested
-    : {
-        cpuMillis: Math.min(requested.cpuMillis, lender.cpuMillis),
-        memoryBytes: Math.min(requested.memoryBytes, lender.memoryBytes),
-        pidsLimit: Math.min(requested.pidsLimit, lender.pidsLimit),
-      };
-
-const baseLimits = (request: WorkerRequest): WorkerLimits =>
-  request.kind === "install-step" && request.lender !== undefined
-    ? (request.limits ?? request.lender)
-    : (request.limits ?? SMALL_LIMITS);
-
-const limitsOf = (request: WorkerRequest): Result.Result<WorkerLimits, WorkerInvalidSpec> => {
-  if (request.limits !== undefined && !validLimits(request.limits)) {
-    return invalid(request, "limits must be finite positive integers");
-  }
-  if (request.lender !== undefined && !validLimits(request.lender)) {
-    return invalid(request, "lender limits must be finite positive integers");
-  }
-  return Result.succeed(clampLimits(baseLimits(request), request.lender));
+const limitsOf = ({ kind, limits, lender }: WorkerRequest): WorkerLimits => {
+  const own =
+    limits ?? (kind === "install-step" ? lender : undefined) ?? KIND_DEFAULTS[kind].limits;
+  if (lender === undefined) return own;
+  return {
+    cpuMillis: Math.min(own.cpuMillis, lender.cpuMillis),
+    memoryBytes: Math.min(own.memoryBytes, lender.memoryBytes),
+    pidsLimit: Math.min(own.pidsLimit, lender.pidsLimit),
+  };
 };
 
 export const deadlineMsOf = (request: WorkerRequest): number =>
@@ -204,99 +167,76 @@ export const stepLabels = (operationId: Ids.OperationId, stepIdx: number): Label
   [Label.step]: String(stepIdx),
 });
 
-const invalid = (request: WorkerRequest, reason: string) =>
-  Result.fail(WorkerInvalidSpec.make({ kind: request.kind, reason }));
-
 const CONTAINER_ROOT = { uid: Ownership.containerUid(0), gid: Ownership.containerGid(0) };
 
-const userOf = (request: WorkerRequest) => {
-  const defaults = KIND_DEFAULTS[request.kind];
-  if (defaults.root) {
-    return request.user === undefined || request.user.uid === 0
-      ? Result.succeed(CONTAINER_ROOT)
-      : invalid(request, defaults.rootReason);
-  }
-  if (request.user === undefined) return invalid(request, "needs the volume owner's uid");
-  return request.user.uid === 0
-    ? invalid(request, "never runs as root")
-    : Result.succeed(request.user);
+/** Why a request asks for what its kind never gets. */
+const refusalOf = (request: WorkerRequest): string | undefined => {
+  const { kind, mounts, user, network, userNamespaces } = request;
+  const defaults = KIND_DEFAULTS[kind];
+  const mode = network?.mode ?? "none";
+  if (mounts.length === 0) return "mounts nothing to work on";
+  if (mode !== defaults.network) return `runs with network ${defaults.network}, not ${mode}`;
+  if (userNamespaces === true && kind !== "buildkit") return "nests no user namespaces";
+  if (defaults.root) return (user?.uid ?? 0) === 0 ? undefined : "runs only as root";
+  if (user === undefined) return "needs the volume owner's uid";
+  return user.uid === 0 ? "never runs as root" : undefined;
 };
-
-const networkOf = (request: WorkerRequest) => {
-  const wanted = KIND_DEFAULTS[request.kind].network;
-  const network = request.network ?? { mode: "none" };
-  return network.mode === wanted
-    ? Result.succeed(network)
-    : invalid(request, `runs with network ${wanted}, not ${network.mode}`);
-};
-
-const userNamespacesOf = (request: WorkerRequest) =>
-  request.userNamespaces !== true || request.kind === "buildkit"
-    ? Result.succeed(request.userNamespaces === true)
-    : invalid(request, "nests no user namespaces");
-
-const labelsOf = (request: WorkerRequest): Labels => ({
-  ...stepLabels(request.operationId, request.stepIdx),
-  ...(request.unit === undefined ? {} : { [Label.unit]: request.unit }),
-  ...(request.volume === undefined ? {} : { [Label.volume]: request.volume }),
-});
 
 export const buildWorkerCreateSpec = (
   request: WorkerRequest,
   installation: string,
 ): Result.Result<ContainerCreateSpec<KindDefaults["engineKind"]>, WorkerInvalidSpec> => {
-  if (request.mounts.length === 0) return invalid(request, "mounts nothing to work on");
-  return Result.flatMap(userOf(request), (user) =>
-    Result.flatMap(networkOf(request), (network) =>
-      Result.flatMap(userNamespacesOf(request), (userNamespaces) =>
-        Result.map(limitsOf(request), (limits) => {
-          const defaults = KIND_DEFAULTS[request.kind];
-          const base = {
-            name: objectName(installation, request.operationId, String(request.stepIdx)),
-            labels: labelsOf(request),
-            image: request.image,
-            readOnlyRootfs: true,
-            user,
-            capAdd: defaults.capabilities,
-            cmd: request.command,
-            resources: limits,
-            mounts: request.mounts,
-            network,
-            ...(request.tmpfs === undefined ? {} : { tmpfs: request.tmpfs }),
-            ...(request.groupAdd === undefined ? {} : { groupAdd: request.groupAdd }),
-            ...(request.entrypoint === undefined ? {} : { entrypoint: request.entrypoint }),
-            ...(request.workingDir === undefined ? {} : { workingDir: request.workingDir }),
-            ...(request.env === undefined ? {} : { env: request.env }),
-            ...(request.alsoSecret === undefined ? {} : { alsoSecret: request.alsoSecret }),
-          };
-          const spec: ContainerCreateSpec<KindDefaults["engineKind"]> =
-            defaults.engineKind === "builder"
-              ? { ...base, kind: "builder", ...(userNamespaces ? { userNamespaces } : {}) }
-              : { ...base, kind: defaults.engineKind };
-          return spec;
-        }),
-      ),
-    ),
-  );
+  const { kind, operationId, stepIdx } = request;
+  const reason = refusalOf(request);
+  if (reason !== undefined) return Result.fail(WorkerInvalidSpec.make({ kind, reason }));
+  const { engineKind, capabilities } = KIND_DEFAULTS[kind];
+  const base = {
+    name: objectName(installation, operationId, String(stepIdx)),
+    labels: {
+      ...stepLabels(operationId, stepIdx),
+      ...(request.unit === undefined ? {} : { [Label.unit]: request.unit }),
+      ...(request.volume === undefined ? {} : { [Label.volume]: request.volume }),
+    },
+    image: request.image,
+    readOnlyRootfs: true,
+    user: request.user ?? CONTAINER_ROOT,
+    capAdd: capabilities,
+    cmd: request.command,
+    resources: limitsOf(request),
+    mounts: request.mounts,
+    network: request.network ?? { mode: "none" as const },
+    ...(request.tmpfs === undefined ? {} : { tmpfs: request.tmpfs }),
+    ...(request.groupAdd === undefined ? {} : { groupAdd: request.groupAdd }),
+    ...(request.entrypoint === undefined ? {} : { entrypoint: request.entrypoint }),
+    ...(request.workingDir === undefined ? {} : { workingDir: request.workingDir }),
+    ...(request.env === undefined ? {} : { env: request.env }),
+    ...(request.alsoSecret === undefined ? {} : { alsoSecret: request.alsoSecret }),
+  };
+  if (engineKind !== "builder") return Result.succeed({ ...base, kind: engineKind });
+  return Result.succeed({
+    ...base,
+    kind: engineKind,
+    ...(request.userNamespaces === true ? { userNamespaces: true } : {}),
+  });
 };
 
 const DISK_CAP =
   /ENOSPC|EDQUOT|No space left on device|Disk quota exceeded|Wrote only \d+ of \d+ bytes/iu;
 
-/** Classifies a non-zero worker exit as `WorkerDiskCapReached` or `WorkerFailed`; trusts the contained worker's result line when present. */
-export const classifyFailure = (
-  exitCode: number,
-  logs: MaskedText,
-): WorkerDiskCapReached | WorkerFailed | undefined => {
+/** A contained worker says itself whether its disk was full. Others are judged by their output. */
+export const classifyFailure = (exitCode: number, logs: MaskedText) => {
   if (exitCode === 0) return undefined;
   const said = resultOf(logs);
-  if (Option.isSome(said)) {
-    return said.value.status === "disk_full"
-      ? WorkerDiskCapReached.make({ exitCode, detail: said.value.detail ?? "disk full", logs })
-      : WorkerFailed.make({ exitCode, logs });
-  }
-  const line = Arr.findFirst(Str.split(logs, "\n"), (candidate) => DISK_CAP.test(candidate));
-  return line._tag === "Some"
-    ? WorkerDiskCapReached.make({ exitCode, detail: Str.trim(line.value), logs })
-    : WorkerFailed.make({ exitCode, logs });
+  const line = logs.split("\n").find((candidate) => DISK_CAP.test(candidate));
+  const detail =
+    said === undefined
+      ? line?.trim()
+      : said.status === "disk_full"
+        ? (said.detail ?? "disk full")
+        : undefined;
+  return WorkerFailed.make({
+    exitCode,
+    logs,
+    ...(detail === undefined ? {} : { diskFull: detail }),
+  });
 };

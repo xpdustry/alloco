@@ -2,11 +2,10 @@ import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 
-import type { HostShape } from "./HostResults.ts";
+import type { HostShape } from "./Host.ts";
 
 const FILES = {
   containerIds: "/run/alloco-container-ids.lock",
-  routingRules: "/run/alloco-routing-rules.lock",
 } as const;
 
 const RETRY = { times: 3000, schedule: Schedule.spaced("20 millis") };

@@ -2,10 +2,12 @@
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as BunCrypto from "@effect/platform-bun/BunCrypto";
 import * as BunDatagramSocket from "@effect/platform-bun/BunDatagramSocket";
+import * as BunDns from "@effect/platform-bun/BunDns";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import * as BunSocket from "@effect/platform-bun/BunSocket";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
+import * as Arr from "effect/Array";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -13,9 +15,6 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 import * as Socket from "effect/socket/Socket";
 import * as Stdio from "effect/Stdio";
-
-import * as DnsForwarder from "./DnsForwarder.ts";
-import * as TestDns from "./TestDns.ts";
 
 export const PROGRAM = import.meta.filename;
 
@@ -109,23 +108,24 @@ const outcome = <E, R>(ask: Effect.Effect<string, E, R>) =>
     Effect.flatMap(Console.log),
   );
 
-const dns = Effect.fn("TestProbe.dns")(function* (
-  server: string,
-  name: string,
-  type: number,
-  transport: DnsForwarder.Transport,
-) {
-  const upstreams = [{ address: server, port: 53 }];
-  const answer = yield* DnsForwarder.forward(TestDns.query(name, type), transport, upstreams);
-  return Option.match(answer, {
-    onNone: () => "unreachable",
-    onSome: (response) => TestDns.describe(response).join("; "),
-  });
-});
+/** Prints the IPv4 addresses of `name`, or why there are none. */
+const dns = Effect.fn("TestProbe.dns")(
+  function* (server: string, name: string) {
+    // @effect-diagnostics-next-line experimentalApiUsage:off -- Effect has no other DNS client.
+    const client = yield* BunDns.make({ nameServers: [server], timeout: PATIENCE, tries: 1 });
+    const records = yield* client.resolve(name, "A");
+    return Arr.map(records, ({ address }) => NetAddress.formatIp(address)).join(" ");
+  },
+  Effect.catchTags({
+    // A port where nobody listens refuses too. Alloco's own server never answers so.
+    DnsError: ({ reason }) =>
+      Effect.succeed(reason === "Timeout" || reason === "Refused" ? "unreachable" : reason),
+  }),
+);
 
 const main = Effect.gen(function* () {
   const args = yield* (yield* Stdio.Stdio).args;
-  const [command, first = "", second = "", third = "", fourth = ""] = args;
+  const [command, first = "", second = "", third = ""] = args;
   switch (command) {
     case "serve":
       return yield* serve(first, second, Number(third));
@@ -136,10 +136,7 @@ const main = Effect.gen(function* () {
     case "udp":
       return yield* outcome(Effect.flatMap(openUdp(first, Number(second)), ({ ask }) => ask));
     case "dns":
-      return yield* Effect.flatMap(
-        dns(first, second, Number(third), fourth === "tcp" ? "tcp" : "udp"),
-        Console.log,
-      );
+      return yield* Effect.flatMap(dns(first, second), Console.log);
     case undefined:
     default:
       return yield* Effect.die(`unknown command ${command}`);

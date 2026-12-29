@@ -17,28 +17,11 @@ const THAW_WITHIN = "5 seconds";
 
 const cgroupOf = (pid: number) =>
   /^0::(.*)$/mu.exec(NodeFS.readFileSync(`/proc/${pid}/cgroup`, "utf8"))?.[1];
+const isFrozenAt = (directory: string) =>
+  NodeFS.readFileSync(`${directory}/cgroup.events`, "utf8").includes("frozen 1");
 
 const isGone = (error: unknown) =>
   error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENODEV");
-
-/** Runs `use` on the cgroup held open, or returns `null` if that run is over. */
-const inside = <A>({ cgroup, inode }: Freezer, use: (directory: string) => A): A | null => {
-  let directory: number | undefined;
-  try {
-    directory = NodeFS.openSync(
-      `${Cgroups.ROOT}${cgroup}`,
-      NodeFS.constants.O_RDONLY | NodeFS.constants.O_DIRECTORY,
-    );
-    return String(NodeFS.fstatSync(directory, { bigint: true }).ino) === inode
-      ? use(`/proc/self/fd/${directory}`)
-      : null;
-  } catch (error) {
-    if (isGone(error)) return null;
-    throw error;
-  } finally {
-    if (directory !== undefined) NodeFS.closeSync(directory);
-  }
-};
 
 const attempt = <A>(operation: string, run: () => A) =>
   Effect.try({
@@ -52,8 +35,7 @@ const attempt = <A>(operation: string, run: () => A) =>
 
 export const isFrozen = (pid: number) => {
   try {
-    const path = `${Cgroups.ROOT}${cgroupOf(pid)}/cgroup.events`;
-    return NodeFS.readFileSync(path, "utf8").includes("frozen 1");
+    return isFrozenAt(`${Cgroups.ROOT}${cgroupOf(pid)}`);
   } catch {
     return false;
   }
@@ -70,24 +52,35 @@ export const locate = Effect.fnUntraced(function* (
     NodeFS.accessSync(`${directory}/cgroup.freeze`, NodeFS.constants.W_OK);
     return String(NodeFS.statSync(directory, { bigint: true }).ino);
   });
-  if (inode === null) {
-    return yield* EngineConflict.make({
-      operation,
-      detail: `Process ${pid} is not in the container's cgroup ${cgroup}.`,
-    });
-  }
-  const freezer: Freezer = { id, cgroup, inode };
-  return freezer;
+  if (inode !== null) return { id, cgroup, inode } satisfies Freezer;
+  const detail = `Process ${pid} is not in the container's cgroup ${cgroup}.`;
+  return yield* EngineConflict.make({ operation, detail });
 });
+
+/**
+ * Writes the wanted state and reads the current one; `null` if the run is over. The cgroup is held
+ * open meanwhile, so that a later run under the same path is never the one written to.
+ */
+const write = ({ cgroup, inode }: Freezer, frozen: boolean) => {
+  let held: number | undefined;
+  try {
+    const { O_RDONLY, O_DIRECTORY } = NodeFS.constants;
+    held = NodeFS.openSync(`${Cgroups.ROOT}${cgroup}`, O_RDONLY | O_DIRECTORY);
+    if (String(NodeFS.fstatSync(held, { bigint: true }).ino) !== inode) return null;
+    const directory = `/proc/self/fd/${held}`;
+    NodeFS.writeFileSync(`${directory}/cgroup.freeze`, frozen ? "1" : "0");
+    return isFrozenAt(directory);
+  } catch (error) {
+    if (isGone(error)) return null;
+    throw error;
+  } finally {
+    if (held !== undefined) NodeFS.closeSync(held);
+  }
+};
 
 /** Asks for `frozen` until the kernel confirms it: `false` if the run is over. */
 const settle = (operation: string, freezer: Freezer, frozen: boolean) =>
-  attempt(operation, () =>
-    inside(freezer, (directory) => {
-      NodeFS.writeFileSync(`${directory}/cgroup.freeze`, frozen ? "1" : "0");
-      return NodeFS.readFileSync(`${directory}/cgroup.events`, "utf8").includes("frozen 1");
-    }),
-  ).pipe(
+  attempt(operation, () => write(freezer, frozen)).pipe(
     Effect.tap((now) => (now === null || now === frozen ? Effect.void : Effect.sleep(CHECK_EVERY))),
     Loops.repeat({ until: (now) => now === null || now === frozen }),
     Effect.map((now) => now !== null),
@@ -100,9 +93,7 @@ export const freeze = Effect.fnUntraced(function* (operation: string, freezer: F
 
 /** `false` if the run is over. */
 export const thaw = (operation: string, freezer: Freezer) =>
-  settle(operation, freezer, false).pipe(
-    Effect.timeoutOrElse({
-      duration: THAW_WITHIN,
-      orElse: () => EngineError.make({ operation, detail: `${freezer.cgroup} is still frozen.` }),
-    }),
-  );
+  Effect.timeoutOrElse(settle(operation, freezer, false), {
+    duration: THAW_WITHIN,
+    orElse: () => EngineError.make({ operation, detail: `${freezer.cgroup} is still frozen.` }),
+  });

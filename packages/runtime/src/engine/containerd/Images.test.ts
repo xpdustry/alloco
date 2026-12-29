@@ -2,10 +2,9 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Redacted from "effect/Redacted";
-import * as Result from "effect/Result";
 import { TestClock } from "effect/testing";
 
-import { Images as Api, Leases, Streaming, Transfer } from "./ContainerdMessages.ts";
+import { Images as Api, Leases, Stream, Transfer } from "./ContainerdMessages.ts";
 import * as Images from "./Images.ts";
 import * as Signals from "./Signals.ts";
 import * as TestConnection from "./TestConnection.ts";
@@ -15,7 +14,7 @@ const pulling = (streamed: ReadonlyArray<Uint8Array>) => {
     [
       TestConnection.on(Leases.Create, () => Effect.succeed({})),
       TestConnection.on(Leases.Delete, () => Effect.succeed({})),
-      TestConnection.on(Transfer.Transfer, () => Effect.never),
+      TestConnection.on(Transfer, () => Effect.never),
     ],
     streamed,
   );
@@ -61,8 +60,7 @@ it.effect("gives up on an auth stream containerd never opens", () =>
 
 it.effect("ends a pull whose request for credentials is unreadable", () =>
   Effect.gen(function* () {
-    const message = (value: Uint8Array) =>
-      Result.getOrThrow(Streaming.Stream.response.encode({ value }));
+    const message = (value: Uint8Array) => Stream.response.encode({ value });
     const error = yield* pulling([message(new Uint8Array()), message(new Uint8Array([10, 200]))]);
     assert.strictEqual(error._tag, "EngineError");
   }),
