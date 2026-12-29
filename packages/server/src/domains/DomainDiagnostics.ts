@@ -1,95 +1,77 @@
-/** Turns what a domain check asked and heard into the `lastCheck` a domain reports. */
+/** Says what a domain check asked and heard, for the `lastCheck` a domain reports. */
 import { type Gateway, Printable } from "@alloco/contract";
 import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
 
 import type { AddressAnswer, TxtAnswer } from "./DnsCheck.ts";
 
 type Check = Gateway.DomainCheck;
 
-/** Where a waiting claim's activation stopped although its DNS and ownership were in order. */
-export type Held = "taken" | "releasing" | "moved";
-
-const CLOUDFLARE_EDGE = "an address of Cloudflare's edge";
-
-/**
- * A name may publish as many records as fit a DNS answer, each TXT value up to 64 KiB: what a
- * check stores and reports of them is bounded, mismatches first since they are what needs fixing.
- */
+/** A name's owner may publish any number of records, each up to 64 KiB. */
 const MAX_FOUND = 32;
 const MAX_VALUE_CHARS = 512;
 
-type Found = Check["found"][number];
+const matchesLast = Order.mapInput(
+  Order.Boolean,
+  (record: Gateway.DomainCheck["found"][number]) => record.matches,
+);
 
-const bounded = (found: ReadonlyArray<Found>): Pick<Check, "found" | "omitted"> => ({
+const bounded = (found: ReadonlyArray<Gateway.DomainCheck["found"][number]>) => ({
   found: Arr.map(
-    found.length <= MAX_FOUND
-      ? found
-      : Arr.take(
-          [
-            ...Arr.filter(found, (record) => !record.matches),
-            ...Arr.filter(found, (record) => record.matches),
-          ],
-          MAX_FOUND,
-        ),
-    (record) =>
-      record.value.length <= MAX_VALUE_CHARS
-        ? record
-        : { ...record, value: `${record.value.slice(0, MAX_VALUE_CHARS)}…` },
+    found.length <= MAX_FOUND ? found : Arr.take(Arr.sort(found, matchesLast), MAX_FOUND),
+    ({ type, value, matches }) => ({
+      type,
+      value: value.length <= MAX_VALUE_CHARS ? value : `${value.slice(0, MAX_VALUE_CHARS)}…`,
+      matches,
+    }),
   ),
   omitted: Math.max(0, found.length - MAX_FOUND),
 });
 
 export const addressCheck = (
-  answer: AddressAnswer,
+  { name, resolver, error, records }: AddressAnswer,
   nodeAddresses: ReadonlyArray<string>,
   cloudflare: ReadonlyArray<string>,
 ): Check => {
-  const found = Arr.map(answer.records, (record) => ({
-    type: record.type,
-    value: record.value,
-    matches: record.target !== "elsewhere",
+  const found = Arr.map(records, ({ type, value, target }) => ({
+    type,
+    value,
+    matches: target !== "elsewhere",
   }));
-  const status =
-    answer.error !== null
-      ? "lookup_failed"
-      : found.length === 0
-        ? "missing"
-        : Arr.every(found, (record) => record.matches)
-          ? "ok"
-          : "points_elsewhere";
+  const pointing = found.every((record) => record.matches) ? "ok" : "points_elsewhere";
   return {
     check: "address",
-    status,
-    name: answer.name,
-    expected: cloudflare.length === 0 ? nodeAddresses : [...nodeAddresses, CLOUDFLARE_EDGE],
+    status: error !== null ? "lookup_failed" : found.length === 0 ? "missing" : pointing,
+    name,
+    expected:
+      cloudflare.length === 0
+        ? nodeAddresses
+        : [...nodeAddresses, "an address of Cloudflare's edge"],
     ...bounded(found),
-    resolver: answer.resolver,
-    error: answer.error,
+    resolver,
+    error,
   };
 };
 
-export const txtCheck = (check: "txt" | "zone_txt", answer: TxtAnswer, expected: string): Check => {
-  const found = Arr.map(answer.values, (value) => ({
+export const txtCheck = (
+  check: "txt" | "zone_txt",
+  { name, resolver, error, values }: TxtAnswer,
+  expected: string,
+): Check => {
+  const found = Arr.map(values, (value) => ({
     type: "TXT" as const,
     value,
     matches: value === expected,
   }));
-  const status =
-    answer.error !== null
-      ? "lookup_failed"
-      : found.length === 0
-        ? "missing"
-        : Arr.some(found, (record) => record.matches)
-          ? "ok"
-          : "wrong_value";
+  const published = found.some((record) => record.matches) ? "ok" : "wrong_value";
   return {
     check,
-    status,
-    name: answer.name,
+    status: error !== null ? "lookup_failed" : found.length === 0 ? "missing" : published,
+    name,
     expected: [expected],
     ...bounded(found),
-    resolver: answer.resolver,
-    error: answer.error,
+    resolver,
+    error,
   };
 };
 
@@ -98,68 +80,95 @@ export type CloudflareSeen =
   | { readonly status: string }
   | { readonly error: string; readonly absent: boolean };
 
-export const cloudflareCheck = (zone: string, seen: CloudflareSeen): Check => ({
-  check: "cloudflare",
-  status:
-    "status" in seen
-      ? seen.status === "active"
-        ? "ok"
-        : "wrong_value"
-      : seen.absent
-        ? "missing"
-        : "lookup_failed",
-  name: zone,
-  expected: ["active"],
-  found:
-    "status" in seen
-      ? [{ type: "zone", value: seen.status, matches: seen.status === "active" }]
-      : [],
-  resolver: null,
-  error: "status" in seen ? null : seen.error,
-  omitted: 0,
-});
-
-const isOk = (check: Check) => check.status === "ok";
-
-/**
- * The origin lock admits Cloudflare's edge alone, so a hostname resolving straight to this node
- * serves 403. `provider`: alloco itself keeps the record DNS-only. `dns`: inferred from the answer.
- */
-export const originLockWarnings = (
-  domain: {
-    readonly hostname: string;
-    readonly originLock: boolean;
-    readonly provisionDns: boolean;
-    readonly proxied: boolean;
-  },
-  answer: AddressAnswer,
-): ReadonlyArray<Gateway.DomainCheckWarning> => {
-  if (!domain.originLock) return [];
-  const fix = "Proxy the record through Cloudflare, or turn origin lock off.";
-  if (domain.provisionDns && !domain.proxied) {
-    return [
-      {
-        code: "origin_lock_unproxied",
-        source: "provider",
-        detail: `alloco keeps ${domain.hostname}'s records at Cloudflare DNS-only, so visitors reach this node directly and origin lock answers them 403. ${fix}`,
-      },
-    ];
+export const cloudflareCheck = (zone: string, seen: CloudflareSeen): Check => {
+  const base = { check: "cloudflare", name: zone, expected: ["active"], resolver: null } as const;
+  if ("error" in seen) {
+    const status = seen.absent ? "missing" : "lookup_failed";
+    return { ...base, status, found: [], error: seen.error, omitted: 0 };
   }
-  const direct = Arr.filter(answer.records, (record) => record.target === "node");
-  return direct.length === 0
-    ? []
-    : [
-        {
-          code: "origin_lock_unproxied",
-          source: "dns",
-          detail: Printable.escape(
-            `${answer.name} resolves straight to this node (${Arr.join(
-              Arr.map(direct, (record) => record.value),
-              ", ",
-            )}), so origin lock answers its visitors 403. ${fix}`,
-          ),
-        },
-      ];
+  const matches = seen.status === "active";
+  return {
+    ...base,
+    status: matches ? "ok" : "wrong_value",
+    ...bounded([{ type: "zone", value: seen.status, matches }]),
+    error: null,
+  };
+};
+
+/** The origin lock lets Cloudflare alone through, so visitors sent straight here get a 403. */
+export const originLockWarnings = (
+  originLock: boolean,
+  { name, records }: AddressAnswer,
+): ReadonlyArray<Gateway.DomainCheckWarning> => {
+  const direct = Arr.filter(records, ({ target }) => target === "node");
+  if (!originLock || direct.length === 0) return [];
+  const addresses = Arr.join(
+    Arr.map(direct, ({ value }) => value),
+    ", ",
+  );
+  return [
+    {
+      code: "origin_lock_unproxied",
+      source: "dns",
+      detail: Printable.escape(
+        `${name} resolves straight to this node (${addresses}), so origin lock answers its visitors 403. Proxy the record through Cloudflare, or turn origin lock off.`,
+      ),
+    },
+  ];
+};
+
+const elsewhere = (check: Check) => {
+  const stale = Arr.filter(check.found, (record) => !record.matches);
+  const [records, them] = stale.length === 1 ? ["a record", "it"] : ["records", "them"];
+  const listed = Arr.join(
+    Arr.map(stale, ({ type, value }) => `${type} ${value}`),
+    ", ",
+  );
+  const more =
+    check.omitted === 0 ? "" : ` ${check.omitted} more of its records are not listed here.`;
+  return `${check.name} has ${records} pointing elsewhere: ${listed}. Remove ${them}, or point ${them} at this node.${more}`;
+};
+
+/** What is wrong, when something is. */
+const sentence = (check: Check) => {
+  const { name, status } = check;
+  if (status === "lookup_failed") {
+    const asked = check.check === "cloudflare" ? "Cloudflare" : "DNS";
+    return `${asked} could not be asked about ${name}: ${check.error ?? "no answer"}.`;
+  }
+  if (check.check === "address") {
+    return status === "missing" ? `${name} has no A or AAAA record yet.` : elsewhere(check);
+  }
+  if (check.check === "cloudflare") {
+    return status === "missing"
+      ? `The Cloudflare integration's token cannot see the zone ${name}.`
+      : `Cloudflare holds ${name} as ${check.found[0]?.value ?? "inactive"}, not active.`;
+  }
+  return status === "missing"
+    ? `The TXT record ${name} is not published.`
+    : `The TXT record ${name} is published with another value.`;
+};
+
+const UNHELD = "this domain does not reserve its hostname and Alloco will not write DNS records";
+
+/** Why a zone gives a TCP or UDP port's domain nothing, if so: for one that waits, or that moves. */
+export const zoneProblem = (
+  zone: string,
+  seen: CloudflareSeen,
+  use: "wait" | "move",
+): string | null => {
+  const check = cloudflareCheck(zone, seen);
+  if (check.status === "ok") return null;
+  const advice =
+    check.status === "wrong_value"
+      ? "Finish setting up the zone in Cloudflare"
+      : "Update the integration with a token that can read this zone";
+  const silent = check.status === "lookup_failed";
+  const next = {
+    move: `The domain stays on its current integration. ${silent ? "Try again" : `${advice}, then move the domain`}.`,
+    wait: `${silent ? "Until Cloudflare marks the zone active" : `${advice}: until the zone is active`}, ${UNHELD}. Alloco checks again every minute.`,
+  };
+  return Printable.escape(`${sentence(check)} ${next[use]}`);
 };
 
 const METHOD: { readonly [M in Gateway.VerificationMethod]: string } = {
@@ -171,7 +180,8 @@ const METHOD: { readonly [M in Gateway.VerificationMethod]: string } = {
   manual: "a node admin",
 };
 
-const HELD: { readonly [H in Held]: string } = {
+/** Why a claim whose DNS and ownership are in order still waits. */
+const HELD = {
   taken:
     "Its DNS and ownership are in order, but another project verified an overlapping name first.",
   releasing:
@@ -180,103 +190,29 @@ const HELD: { readonly [H in Held]: string } = {
     "What its ownership rested on changed while it was being checked. Alloco checks again shortly.",
 };
 
-const addressSentence = (check: Check) => {
-  if (check.status === "ok") return [];
-  if (check.status === "lookup_failed") {
-    return [`DNS could not be asked about ${check.name}: ${check.error ?? "no answer"}.`];
-  }
-  if (check.status !== "points_elsewhere") return [`${check.name} has no A or AAAA record yet.`];
-  const stale = Arr.filter(check.found, (record) => !record.matches);
-  const [records, them] = stale.length === 1 ? ["a record", "it"] : ["records", "them"];
-  return [
-    `${check.name} has ${records} pointing elsewhere: ${Arr.join(
-      Arr.map(stale, (record) => `${record.type} ${record.value}`),
-      ", ",
-    )}. Remove ${them}, or point ${them} at this node.`,
-    ...(check.omitted === 0 ? [] : [`${check.omitted} more of its records are not listed here.`]),
-  ];
-};
-
-const cloudflareSentence = (check: Check) => {
-  if (check.status === "lookup_failed") {
-    return `Cloudflare could not be asked about ${check.name}: ${check.error ?? "no answer"}.`;
-  }
-  return check.status === "wrong_value"
-    ? `Cloudflare holds ${check.name} as ${check.found[0]?.value ?? "inactive"}, not active.`
-    : `The Cloudflare integration's token cannot see the zone ${check.name}.`;
-};
-
-const txtSentence = (check: Check) => {
-  if (check.status === "lookup_failed") {
-    return `DNS could not be asked about ${check.name}: ${check.error ?? "no answer"}.`;
-  }
-  return check.status === "wrong_value"
-    ? `The TXT record ${check.name} is published with another value.`
-    : `The TXT record ${check.name} is not published.`;
-};
-
-const UNHELD = "this domain does not reserve its hostname and Alloco will not write DNS records";
-
-/** What to do at Cloudflare about a zone that is not seen active; none when it did not answer. */
-const zoneAdvice = (check: Check) =>
-  check.status === "wrong_value"
-    ? "Finish setting up the zone in Cloudflare"
-    : "Update the integration with a token that can read this zone";
-
-/** Why a domain that holds its hostname cannot move to an integration of `zone`, if it cannot. */
-export const moveRefusal = (zone: string, seen: CloudflareSeen): string | null => {
-  const check = cloudflareCheck(zone, seen);
-  if (check.status === "ok") return null;
-  const advice =
-    check.status === "lookup_failed" ? "Try again" : `${zoneAdvice(check)}, then move the domain`;
-  return Printable.escape(
-    `${cloudflareSentence(check)} The domain stays on its current integration. ${advice}.`,
-  );
-};
-
-export const zoneWait = (zone: string, seen: CloudflareSeen): string | null => {
-  const check = cloudflareCheck(zone, seen);
-  if (check.status === "ok") return null;
-  const said = cloudflareSentence(check);
-  const wait =
-    check.status === "lookup_failed"
-      ? `${said} Until Cloudflare marks the zone active, ${UNHELD}.`
-      : `${said} ${zoneAdvice(check)}: until the zone is active, ${UNHELD}.`;
-  return Printable.escape(`${wait} Alloco checks again every minute.`);
-};
-
-const proofSentence = (check: Check) =>
-  check.check === "cloudflare" ? cloudflareSentence(check) : txtSentence(check);
-
-interface Seen {
+/** What the domain still waits for, or what it rests on. Printable, as it quotes what DNS said. */
+export const summarize = (seen: {
   readonly active: boolean;
   readonly address: Check;
   readonly proofs: ReadonlyArray<Check>;
-  readonly proof: Gateway.VerificationMethod | null;
-  /** What stands against the claim going without proof of its own, in full sentences. */
+  readonly method: Gateway.VerificationMethod | null;
   readonly foreign: string | null;
-  readonly held: Held | null;
-}
-
-const sentences = (seen: Seen): string => {
-  const address = addressSentence(seen.address);
-  if (seen.active) {
-    return isOk(seen.address)
-      ? `DNS points at this node${seen.proof === null ? "" : `; verified by ${METHOD[seen.proof]}`}.`
-      : Arr.join(address, " ");
+  readonly held: keyof typeof HELD | null;
+}): string => {
+  const { active, address, method, foreign, held } = seen;
+  if (active && address.status === "ok") {
+    return `DNS points at this node${method === null ? "" : `; verified by ${METHOD[method]}`}.`;
   }
-  if (seen.held !== null) return HELD[seen.held];
-  const proof =
-    seen.proof !== null
+  if (!active && held !== null) return HELD[held];
+  const proofs =
+    active || method !== null
       ? []
-      : [...(seen.foreign === null ? [] : [seen.foreign]), ...Arr.map(seen.proofs, proofSentence)];
-  const waiting = [...address, ...proof];
-  return waiting.length === 0 ? "Its DNS and ownership are in order." : Arr.join(waiting, " ");
+      : [
+          ...(foreign === null ? [] : [`${foreign} This claim needs a proof of its own.`]),
+          ...Arr.map(seen.proofs, sentence),
+        ];
+  const wrong = [...(address.status === "ok" ? [] : [sentence(address)]), ...proofs];
+  return wrong.length === 0
+    ? "Its DNS and ownership are in order."
+    : Printable.escape(Arr.join(wrong, " "));
 };
-
-/**
- * One sentence per thing the domain still waits for; what it rests on once nothing is left. It
- * quotes what DNS and Cloudflare said and is shown as it is, so it is made printable here; the
- * checks beside it keep what was heard character for character.
- */
-export const summarize = (seen: Seen): string => Printable.escape(sentences(seen));

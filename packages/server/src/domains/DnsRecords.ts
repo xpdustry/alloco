@@ -1,15 +1,14 @@
 /**
- * Keeps the DNS records alloco provisions at Cloudflare for domain claims with `dns_provision`:
- * `A`/`AAAA` records for both kinds, and the verification `TXT` record of an `http` claim.
- * One pass at a time creates missing records, repairs drift and deletes records nobody wants.
- * Only this database's own requests can authorize deletion. A restored copy can share the
- * installation marker with a newer database that has more claims.
+ * Keeps the DNS records Alloco provisions at Cloudflare for domains with `dns_provision`: `A` and
+ * `AAAA` records, and the verification `TXT` record of an `http` domain. One pass at a time lists
+ * the zones and creates, repairs and deletes what differs. A record is touched only when a
+ * `dns_record` row of this database asked for it and its comment still names that row: a restored
+ * copy of the database shares its installation ID with one that may have made more records.
  */
 import * as NodeNet from "node:net";
 
-import { Access, type Events, Gateway, Ids } from "@alloco/contract";
+import { Access, type Events, Ids } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
-import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
@@ -17,13 +16,12 @@ import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
-import * as Queue from "effect/Queue";
 import type * as Redacted from "effect/Redacted";
-import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { Authorizer } from "#access/Authorizer.ts";
@@ -33,226 +31,144 @@ import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
-import {
-  CloudflareDns,
-  type FoundRecord,
-  type LiveRecord,
-  type RecordInput,
-  type RecordType,
-} from "./CloudflareDns.ts";
-import { type Located, locate, markerOf, owns } from "./DnsOwnership.ts";
+import { CloudflareDns, type FoundRecord, type RecordInput } from "./CloudflareDns.ts";
 import type { CloudflareDnsError } from "./DomainErrors.ts";
+import {
+  type Claim,
+  domainChanged,
+  fetchClaim,
+  selectClaims,
+  verificationOf,
+} from "./DomainRows.ts";
 import { NodeIdentity } from "./NodeIdentity.ts";
+import * as Wakes from "./Wakes.ts";
 
 export interface Options {
-  /** Interval for full drift checks against Cloudflare; `null` disables periodic sweeps (reconciles only on commit). */
+  /** How often every zone is compared again; `null` leaves it to the commits that wake a pass. */
   readonly dnsEvery?: Duration.Duration | null;
 }
 
 /** Coalesces the commits that wake one pass. */
 const WAKE_DELAY = Duration.seconds(1);
-/** Backoff before a commit-woken pass retries an unchanged record Cloudflare refused. */
-const RETRY_AFTER_MS = 60_000;
+/** How long a create nobody answered may still show up in the zone. */
+const LATE_CREATE_MS = Duration.toMillis(Duration.days(1));
 
-const VERIFICATION_PREFIX = "alloco-verify=";
-
-/** Verification TXT record name and value shared with `Domains` ownership checks. */
-export const verificationOf = (hostname: string, token: string) => ({
-  name: Gateway.verificationName(hostname),
-  value: `${VERIFICATION_PREFIX}${token}`,
-});
-
-/** `verification_token` is `NULL` exactly on a `direct` claim, which has no TXT record. */
-const OwnerRow = Schema.Struct({
-  id: Ids.DomainClaimId,
-  unit_id: Ids.UnitId,
-  hostname: Schema.String,
-  verification_token: Schema.NullOr(Schema.String),
-  integration_id: Ids.IntegrationId,
-  proxied: Schema.Literals([0, 1]),
-  waiting: Schema.Literals([0, 1]),
-  dns_state: Gateway.DnsState,
-  dns_detail: Schema.NullOr(Schema.String),
-});
-
-const RecordTypeSchema = Schema.Literals(["A", "AAAA", "TXT"]);
-
-const TrackedRow = Schema.Struct({
+const Row = Schema.Struct({
   id: Ids.DnsRecordId,
-  domain_id: Ids.DomainClaimId,
-  integration_id: Ids.IntegrationId,
-  zone_id: Schema.String,
-  record_id: Schema.NullOr(Schema.String),
-  created_at: Schema.Int,
-  type: RecordTypeSchema,
+  domainId: Ids.DomainClaimId,
+  integrationId: Ids.IntegrationId,
+  zoneId: Schema.String,
+  /** `null` until Cloudflare's answer to the create is stored. */
+  recordId: Schema.NullOr(Schema.String),
+  type: Schema.Literals(["A", "AAAA", "TXT"]),
   name: Schema.String,
-  content: Schema.String,
-  proxied: Schema.Literals([0, 1]),
+  createdAt: Schema.Int,
 });
-type TrackedRow = typeof TrackedRow.Type;
+type Row = typeof Row.Type;
 
-const IntegrationRow = Schema.Struct({
+const Integration = Schema.Struct({
   id: Ids.IntegrationId,
-  address: Schema.String,
+  zone: Schema.String,
   credential: Schema.NullOr(Ids.SecretVersionId),
   revision: Schema.Int,
 });
-type IntegrationRow = typeof IntegrationRow.Type;
+type Integration = typeof Integration.Type;
 
-interface Wanted {
-  readonly owner: Ids.DomainClaimId;
-  readonly integration: Ids.IntegrationId;
-  readonly type: RecordType;
-  readonly name: string;
-  readonly content: string;
-  readonly proxied: boolean;
-}
+type Wanted = Omit<RecordInput, "comment"> & { readonly claim: Claim };
 
-interface Owner {
-  readonly id: Ids.DomainClaimId;
-  readonly unit: Ids.UnitId;
-  /** The settings its records were read with: its hostname and token never change. */
-  readonly integration: Ids.IntegrationId;
-  readonly proxied: boolean;
-  /** A `direct` claim whose zone Cloudflare has not been seen to call active: its records wait. */
-  readonly waiting: boolean;
-  readonly state: Gateway.DnsState;
-  readonly detail: string | null;
-  readonly wanted: ReadonlyArray<Wanted>;
-  /** Why some of its records cannot exist yet, reported as `failed` once the rest converge. */
-  readonly blocked: string | null;
-}
-
-/** Why one record could not be brought in line this pass; its owner reports it. */
+/** Why one record could not be brought in line; its domain reports it. */
 class RecordRefused extends Schema.TaggedError<RecordRefused>()("RecordRefused", {
   state: Schema.Literals(["conflict", "failed"]),
   detail: Schema.String,
 }) {}
 
-const isRefused = Schema.is(RecordRefused);
-
-/** `skipped`: what the pass read changed before it could reserve a row; the next pass decides. */
-type Outcome = RecordRefused | "synced" | "skipped";
+/** What the pass read has changed since: the commit that changed it woke the next pass. */
+class Outdated extends Schema.TaggedError<Outdated>()("Outdated", {}) {}
 
 const failed = (detail: string) => RecordRefused.make({ state: "failed", detail });
+const conflict = (detail: string) => RecordRefused.make({ state: "conflict", detail });
 
-interface Addresses {
-  readonly v4: string | undefined;
-  readonly v6: string | undefined;
-}
-
-/** The node's first IPv4 and IPv6 address, IPv6 compressed the way Cloudflare writes it. */
-const addressesOf = (addresses: ReadonlyArray<string>): Addresses => ({
-  v4: addresses.find((address) => NodeNet.isIPv4(address)),
-  v6: Arr.map(
-    addresses.filter((address) => NodeNet.isIPv6(address)),
-    (address) => new URL(`http://[${address}]`).hostname.slice(1, -1),
-  )[0],
-});
-
-const addressRecords = (
-  addresses: Addresses,
-  base: Pick<Wanted, "owner" | "integration" | "name" | "proxied">,
-): ReadonlyArray<Wanted> => [
-  ...(addresses.v4 === undefined ? [] : [{ ...base, type: "A" as const, content: addresses.v4 }]),
-  ...(addresses.v6 === undefined
-    ? []
-    : [{ ...base, type: "AAAA" as const, content: addresses.v6 }]),
-];
-
-const noAddress = (hostname: string) =>
-  `This node has no public address set (ALLOCO_NODE_ADDRESSES), so alloco cannot point ${hostname} at it.`;
-
-const ownerOf = (row: typeof OwnerRow.Type, addresses: Addresses): Owner => {
-  const base = { owner: row.id, integration: row.integration_id };
-  const proof =
-    row.verification_token === null ? null : verificationOf(row.hostname, row.verification_token);
-  return {
-    id: row.id,
-    unit: row.unit_id,
-    integration: row.integration_id,
-    proxied: row.proxied === 1,
-    waiting: row.waiting === 1,
-    state: row.dns_state,
-    detail: row.dns_detail,
-    wanted: [
-      ...addressRecords(addresses, { ...base, name: row.hostname, proxied: row.proxied === 1 }),
-      ...(proof === null
-        ? []
-        : [
-            {
-              ...base,
-              type: "TXT" as const,
-              name: proof.name,
-              content: `"${proof.value}"`,
-              proxied: false,
-            },
-          ]),
-    ],
-    blocked:
-      addresses.v4 === undefined && addresses.v6 === undefined ? noAddress(row.hostname) : null,
-  };
+const refusedBy = (error: CloudflareDnsError) => {
+  const { operation, status } = error;
+  const said = `Cloudflare ${status === undefined ? "could not be reached" : "refused"} (${operation}): ${error.detail}`;
+  const writing = operation !== "findZone" && operation !== "listRecords";
+  // Saving the token could check every permission but this one.
+  return failed(
+    status === 403 && writing ? `${said}. Check that the token has DNS:Edit on this zone.` : said,
+  );
 };
 
-const keyOf = (record: {
-  readonly owner: string;
-  readonly integration: string;
-  readonly type: string;
-  readonly name: string;
-}) => `${record.owner} ${record.integration} ${record.type} ${record.name}`;
+const SYNCED = { state: "synced", detail: null } as const;
 
-const trackedKey = (row: TrackedRow) =>
-  keyOf({ owner: row.domain_id, integration: row.integration_id, type: row.type, name: row.name });
+const isRefused = Schema.is(RecordRefused);
 
-const load = Effect.fn("DnsRecords.load")(function* (addresses: Addresses) {
+/** Asks Cloudflare each thing once a pass, however it answers. */
+const onceEach = <A>() => {
+  const answers = new Map<string, Result.Result<A, RecordRefused>>();
+  return Effect.fnUntraced(function* (key: string, ask: Effect.Effect<A, CloudflareDnsError>) {
+    const answer = answers.get(key) ?? (yield* Effect.result(Effect.mapError(ask, refusedBy)));
+    answers.set(key, answer);
+    return yield* Effect.fromResult(answer);
+  });
+};
+
+interface Zone {
+  readonly id: string;
+  readonly integration: Integration;
+  readonly token: Redacted.Redacted<string>;
+  /** Kept as Cloudflare holds them while the pass changes them. */
+  readonly records: Array<FoundRecord>;
+}
+
+const proxiedOf = (claim: Claim) => claim.kind === "http" && claim.proxied;
+
+/** The node's first IPv4 and IPv6 address, IPv6 compressed the way Cloudflare writes it. */
+const addressRecords = (addresses: ReadonlyArray<string>) => {
+  const v4 = addresses.find((address) => NodeNet.isIPv4(address));
+  const v6 = addresses.find((address) => NodeNet.isIPv6(address));
+  return [
+    ...(v4 === undefined ? [] : [{ type: "A" as const, content: v4 }]),
+    ...(v6 === undefined
+      ? []
+      : [{ type: "AAAA" as const, content: new URL(`http://[${v6}]`).hostname.slice(1, -1) }]),
+  ];
+};
+
+const wantedBy = (
+  claim: Claim,
+  addresses: ReturnType<typeof addressRecords>,
+): ReadonlyArray<Wanted> => {
+  const name = claim.hostname;
+  const proxied = proxiedOf(claim);
+  const records = Arr.map(addresses, (address) => ({ ...address, claim, name, proxied }));
+  if (claim.kind === "direct") return records;
+  const proof = verificationOf(name, claim.token);
+  const content = `"${proof.value}"`;
+  return [...records, { claim, type: "TXT", name: proof.name, content, proxied: false }];
+};
+
+const isFor = (row: Row, { claim, type, name }: Wanted) =>
+  row.domainId === claim.id &&
+  row.integrationId === claim.dnsIntegrationId &&
+  row.type === type &&
+  row.name === name;
+
+const load = Effect.gen(function* () {
   const sql = yield* ReadSql;
-  const owners = yield* sql`
-      SELECT d.id, p.unit_id, d.hostname, d.verification_token,
-        d.dns_integration_id AS integration_id, d.dns_proxied AS proxied,
-        (d.kind = 'direct' AND d.held_at IS NULL) AS waiting, d.dns_state, d.dns_detail
-      FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-      WHERE d.dns_provision = 1
-      ORDER BY d.id
-    `.pipe(Rows.all(OwnerRow));
-  const tracked = yield* sql`
-      SELECT id, domain_id, integration_id, zone_id, record_id, type, name, content, proxied, created_at
-      FROM dns_record ORDER BY id
-    `.pipe(Rows.all(TrackedRow));
+  const claims = yield* selectClaims({});
+  const rows = yield* sql`
+    SELECT id, domain_id AS domainId, integration_id AS integrationId, zone_id AS zoneId,
+      record_id AS recordId, type, name, created_at AS createdAt
+    FROM dns_record ORDER BY id
+  `.pipe(Rows.all(Row));
   const integrations = yield* sql`
-      SELECT id, address, credential_secret_version_id AS credential, revision FROM integration
-      WHERE kind = 'cloudflare'
-    `.pipe(Rows.all(IntegrationRow));
-  return {
-    owners: Arr.map(owners, (row) => ownerOf(row, addresses)),
-    tracked,
-    integrations: new Map(Arr.map(integrations, (row) => [row.id, row] as const)),
-  };
+    SELECT id, address AS zone, credential_secret_version_id AS credential, revision
+    FROM integration WHERE kind = 'cloudflare' ORDER BY id
+  `.pipe(Rows.all(Integration));
+  return { claims, rows, integrations };
 });
 
-const failureOf = (error: CloudflareDnsError) =>
-  `Cloudflare ${error.status === undefined ? "could not be reached" : "refused"} (${error.operation}): ${error.detail}`;
-
-const failedWith = (error: CloudflareDnsError) => failed(failureOf(error));
-
-/**
- * A write refused as forbidden keeps Cloudflare's reason, and names DNS:Edit, the one permission
- * saving the token could not check.
- */
-const writeFailedWith = (error: CloudflareDnsError) =>
-  error.status === 403
-    ? failed(`${failureOf(error)}. Check that the token has DNS:Edit on this zone.`)
-    : failedWith(error);
-
-const isGone = (error: CloudflareDnsError) => error.status === 404;
-
-/** Whether the record Cloudflare holds is the one alloco wants. */
-const holds = (live: LiveRecord, record: Wanted) =>
-  live.type === record.type &&
-  live.name === record.name &&
-  live.proxied === record.proxied &&
-  live.content === record.content;
-
-/** Commits that change what alloco wants at Cloudflare and leave no other trace on its bus. */
+/** Commits that change what Alloco wants at Cloudflare and leave no other trace on its bus. */
 const wakesOn = (event: Events.CommittedEvent) =>
   event.type === "resource.deleted" ||
   (event.type === "resource.changed" &&
@@ -263,511 +179,276 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
   const authorizer = yield* Authorizer;
   const secrets = yield* Secrets;
   const cloudflare = yield* CloudflareDns;
-  const identity = yield* NodeIdentity;
   const bus = yield* EventBus;
   const installation = yield* installationId;
-  const addresses = addressesOf(identity.addresses);
+  const addresses = addressRecords((yield* NodeIdentity).addresses);
   const lock = yield* Lease.mutex(LockOrder.Locks.dnsRecords);
-  /** Recent refusals by record key, with the wanted state they were refused for. */
-  const refusals = new Map<
-    string,
-    { readonly at: number; readonly wanted: string; readonly refused: RecordRefused }
-  >();
-
-  /** Runs `attempt`, unless a woken pass would repeat a refusal less than a minute old. */
-  const paced = <A, E, R>(
-    verify: boolean,
-    key: string,
-    wanted: string,
-    attempt: Effect.Effect<A | RecordRefused, E, R>,
-  ): Effect.Effect<A | RecordRefused, E, R> =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) => {
-      const recent = refusals.get(key);
-      if (
-        !verify &&
-        recent !== undefined &&
-        recent.wanted === wanted &&
-        now - recent.at < RETRY_AFTER_MS
-      ) {
-        return Effect.succeed(recent.refused);
-      }
-      return Effect.tap(attempt, (outcome) =>
-        Effect.sync(() => {
-          if (isRefused(outcome)) refusals.set(key, { at: now, wanted, refused: outcome });
-          else refusals.delete(key);
-        }),
-      );
-    });
+  const markerOf = (row: Ids.DnsRecordId) => `alloco ${installation} ${row}`;
 
   const commit = <A, E>(reason: string, body: Effect.Effect<A, E, Tx>) =>
     authorizer.runSystem(reason, "network.write", {}, () =>
       Effect.map(body, (result) => ({ result })),
     );
 
-  /** Reserves a row for `wanted`, unless its owner or integration moved since the pass read them. */
-  const insertRow = Effect.fn("DnsRecords.insertRow")(function* (
-    wanted: Wanted,
-    zoneId: string,
-    revision: number,
+  /** Whether the record is the row's to change or delete. */
+  const owns = (row: Row, { comment }: FoundRecord) =>
+    comment === markerOf(row.id) || (row.recordId !== null && comment === `alloco ${row.id}`);
+
+  /** The row's record: by the ID stored, or by the exact comment of a create nobody answered. */
+  const recordOf = ({ records }: Zone, row: Row) =>
+    records.find((record) =>
+      row.recordId === null
+        ? record.type === row.type &&
+          record.name === row.name &&
+          record.comment === markerOf(row.id)
+        : record.id === row.recordId,
+    );
+
+  /** Stores the ID of a record before anything else happens to it. */
+  const track = Effect.fn("DnsRecords.track")(function* (row: Ids.DnsRecordId, id: string) {
+    const stored = yield* commit(
+      "DNS record found at Cloudflare",
+      WriteSql.use((sql) =>
+        sql`UPDATE dns_record SET record_id = ${id} WHERE id = ${row} RETURNING id`.pipe(Rows.ids),
+      ),
+    );
+    if (stored.length === 0) return yield* Outdated.make({});
+  });
+
+  const retire = Effect.fn("DnsRecords.retire")(function* (zone: Zone, row: Row) {
+    const record = recordOf(zone, row);
+    if (record === undefined && row.recordId === null) {
+      const now = yield* Clock.currentTimeMillis;
+      if (now - row.createdAt < LATE_CREATE_MS) return;
+    }
+    if (record !== undefined && owns(row, record)) {
+      yield* track(row.id, record.id);
+      yield* cloudflare
+        .deleteRecord(zone.token, zone.id, record.id)
+        .pipe(Effect.mapError(refusedBy));
+      zone.records.splice(zone.records.indexOf(record), 1);
+    }
+    yield* commit(
+      "DNS record gone at Cloudflare",
+      WriteSql.use((sql) => sql`DELETE FROM dns_record WHERE id = ${row.id}`),
+    );
+  });
+
+  const inputOf = (
+    row: Ids.DnsRecordId,
+    { type, name, content, proxied }: Wanted,
+  ): RecordInput => ({ type, name, content, proxied, comment: markerOf(row) });
+
+  /** Puts the row's record back in line with `wanted`, or says that it is gone. */
+  const repair = Effect.fn("DnsRecords.repair")(function* (zone: Zone, row: Row, wanted: Wanted) {
+    const record = recordOf(zone, row);
+    if (record === undefined) return false;
+    if (!owns(row, record)) {
+      return yield* conflict(
+        `The ownership comment on the ${row.type} record at ${row.name} changed. Restore "${markerOf(row.id)}" at Cloudflare, delete the record so alloco recreates it, or manage DNS manually.`,
+      );
+    }
+    if (row.recordId === null) yield* track(row.id, record.id);
+    const input = inputOf(row.id, wanted);
+    const { name, content, proxied = false, comment } = record;
+    if (!Equal.equals({ type: record.type, name, content, proxied, comment }, input)) {
+      yield* cloudflare
+        .updateRecord(zone.token, zone.id, record.id, input)
+        .pipe(Effect.mapError(refusedBy));
+    }
+    return true;
+  });
+
+  /** Has a row ask for the record, unless its domain or integration moved since the pass read them. */
+  const reserve = Effect.fn("DnsRecords.reserve")(function* (
+    zone: Zone,
+    { claim, type, name, content, proxied }: Wanted,
   ) {
     const id = yield* Ids.make("dnr");
     const now = yield* Clock.currentTimeMillis;
-    const reserved = yield* commit(
+    const { integration } = zone;
+    const [row] = yield* commit(
       "DNS record about to be created",
       WriteSql.use((sql) =>
         sql`
           INSERT INTO dns_record
             (id, domain_id, integration_id, zone_id, type, name, content, proxied, created_at)
-          SELECT ${id}, ${wanted.owner}, ${wanted.integration}, ${zoneId}, ${wanted.type},
-            ${wanted.name}, ${wanted.content}, ${wanted.proxied ? 1 : 0}, ${now}
-          WHERE EXISTS (
-              SELECT 1 FROM integration WHERE id = ${wanted.integration} AND revision = ${revision}
-            )
-            AND EXISTS (
-              SELECT 1 FROM domain_claim
-              WHERE id = ${wanted.owner} AND dns_provision = 1
-                AND dns_integration_id = ${wanted.integration}
-            )
+          SELECT ${id}, d.id, i.id, ${zone.id}, ${type}, ${name}, ${content}, ${proxied ? 1 : 0},
+            ${now}
+          FROM domain_claim d JOIN integration i ON i.id = d.dns_integration_id
+          WHERE d.id = ${claim.id} AND d.dns_provision = 1
+            AND i.id = ${integration.id} AND i.revision = ${integration.revision}
+          ON CONFLICT (domain_id, integration_id, type, name) DO UPDATE
+            SET zone_id = excluded.zone_id, record_id = NULL, created_at = excluded.created_at
           RETURNING id
-        `.pipe(Rows.ids),
+        `.pipe(Rows.all(Schema.Struct({ id: Ids.DnsRecordId }))),
       ),
     );
-    return reserved.length === 0 ? null : id;
+    return row === undefined ? yield* Outdated.make({}) : row.id;
   });
 
-  const storeRecord = (row: Ids.DnsRecordId, recordId: string, wanted: Wanted) =>
-    commit(
-      "DNS record written at Cloudflare",
-      WriteSql.use(
-        (sql) => sql`
-          UPDATE dns_record
-          SET record_id = ${recordId}, content = ${wanted.content},
-            proxied = ${wanted.proxied ? 1 : 0}
-          WHERE id = ${row}
-        `,
-      ),
+  const create = Effect.fn("DnsRecords.create")(function* (zone: Zone, record: Wanted) {
+    const { name } = record;
+    const clash = zone.records.find(
+      ({ type, name: taken }) =>
+        taken === name && (type === "CNAME" || (type === record.type && type !== "TXT")),
     );
-
-  /** Stores the id of a record a create made though its answer was lost, before anything else. */
-  const adopt = (row: Ids.DnsRecordId, recordId: string) =>
-    commit(
-      "DNS record found at Cloudflare",
-      WriteSql.use((sql) =>
-        sql`UPDATE dns_record SET record_id = ${recordId} WHERE id = ${row} RETURNING id`.pipe(
-          Effect.map((rows) => rows.length === 1),
-        ),
-      ),
-    );
-
-  const forgetRow = (row: Ids.DnsRecordId) =>
-    commit(
-      "DNS record gone at Cloudflare",
-      WriteSql.use((sql) => sql`DELETE FROM dns_record WHERE id = ${row}`),
-    );
-
-  /** One pass's view of each integration: its token and zone, looked up at most once. */
-  const sessions = () => {
-    const tokens = new Map<Ids.IntegrationId, Redacted.Redacted<string>>();
-    const zones = new Map<Ids.IntegrationId, string>();
-    return {
-      token: Effect.fn("DnsRecords.token")(function* (integration: IntegrationRow) {
-        const known = tokens.get(integration.id);
-        if (known !== undefined) return known;
-        if (integration.credential === null) {
-          return yield* failed("The Cloudflare integration has no token.");
-        }
-        const token = yield* secrets
-          .decryptVersion(integration.credential)
-          .pipe(
-            Effect.mapError(() => failed("The Cloudflare integration's token cannot be read.")),
-          );
-        tokens.set(integration.id, token);
-        return token;
-      }),
-      remember: (integration: Ids.IntegrationId, zoneId: string) =>
-        void zones.set(integration, zoneId),
-      zone: (integration: Ids.IntegrationId) => zones.get(integration),
-    };
-  };
-
-  // Runs from loops that outlive the span this layer is built under: each pass starts its own trace.
-  const pass = Effect.fn("DnsRecords.pass", { root: true })(function* (verify: boolean) {
-    const snapshot = yield* readDb.read(load(addresses));
-    const session = sessions();
-    const tracked = new Map(Arr.map(snapshot.tracked, (row) => [trackedKey(row), row] as const));
-    const ours = new Set(
-      Arr.flatMap(snapshot.tracked, (row) => (row.record_id === null ? [] : [row.record_id])),
-    );
-    const settling = Arr.filter(snapshot.owners, (owner) => !owner.waiting);
-    const wanted = Arr.flatMap(settling, (owner) => owner.wanted);
-    const wantedKeys = new Set(
-      Arr.map(
-        Arr.flatMap(snapshot.owners, (owner) => owner.wanted),
-        keyOf,
-      ),
-    );
-
-    const integrationOf = (id: Ids.IntegrationId) => {
-      const found = snapshot.integrations.get(id);
-      return found === undefined
-        ? Effect.fail(failed("The DNS integration is gone."))
-        : Effect.succeed(found);
-    };
-
-    const tokenFor = (id: Ids.IntegrationId) =>
-      Effect.flatMap(integrationOf(id), (integration) => session.token(integration));
-
-    const zoneFor = Effect.fn("DnsRecords.zoneFor")(function* (id: Ids.IntegrationId) {
-      const known = session.zone(id);
-      if (known !== undefined) return known;
-      const integration = yield* integrationOf(id);
-      const token = yield* session.token(integration);
-      const zoneId = yield* cloudflare
-        .findZone(token, integration.address)
-        .pipe(Effect.mapError(failedWith));
-      session.remember(id, zoneId);
-      return zoneId;
-    });
-
-    const list = (token: Redacted.Redacted<string>, zoneId: string, name: string) =>
-      cloudflare.listRecords(token, zoneId, name).pipe(Effect.mapError(failedWith));
-
-    const clashIn = (
-      found: ReadonlyArray<FoundRecord>,
-      record: Wanted,
-    ): RecordRefused | undefined => {
-      const clash = found.find(
-        (candidate) =>
-          (candidate.type === record.type && record.type !== "TXT") || candidate.type === "CNAME",
-      );
-      if (clash === undefined) return undefined;
-      return RecordRefused.make({
-        state: "conflict",
-        detail: ours.has(clash.id)
-          ? `Another domain on this node already holds the ${clash.type} record at ${record.name}.`
-          : `A ${clash.type} record at ${record.name} was not created by alloco, so alloco leaves it alone. Delete it at Cloudflare to let alloco manage the name, or keep its DNS manual.`,
-      });
-    };
-
-    const inputOf = (row: Ids.DnsRecordId, record: Wanted): RecordInput => ({
-      type: record.type,
-      name: record.name,
-      content: record.content,
-      proxied: record.proxied,
-      comment: markerOf(installation, row),
-    });
-
-    const create = Effect.fn("DnsRecords.create")(function* (
-      token: Redacted.Redacted<string>,
-      row: Ids.DnsRecordId,
-      zoneId: string,
-      record: Wanted,
-    ) {
-      const created = yield* cloudflare
-        .createRecord(token, zoneId, inputOf(row, record))
-        .pipe(Effect.mapError(writeFailedWith));
-      yield* storeRecord(row, created, record);
-      return "synced" as const;
-    });
-
-    const read = (token: Redacted.Redacted<string>, zone: string, id: string) =>
-      cloudflare.readRecord(token, zone, id).pipe(
-        Effect.catchIf(isGone, () => Effect.succeed(null)),
-        Effect.mapError(failedWith),
-      );
-
-    /** A record alloco holds by id: put it back in line with `record` when it drifted. */
-    const keep = Effect.fn("DnsRecords.keep")(function* (
-      token: Redacted.Redacted<string>,
-      row: TrackedRow,
-      located: Located,
-      record: Wanted,
-    ) {
-      const recordId = located.id;
-      const stored = row.content === record.content && (row.proxied === 1) === record.proxied;
-      if (!verify && stored) {
-        const held = refusals.get(keyOf(record))?.refused;
-        if (held?.state === "conflict") return yield* held;
-        return "synced" as const;
-      }
-      const live = yield* read(token, row.zone_id, recordId);
-      if (live !== null && !owns(installation, row, located, live))
-        return yield* RecordRefused.make({
-          state: "conflict",
-          detail: `The ownership comment on the ${row.type} record at ${row.name} changed. Restore "${markerOf(installation, row.id)}" at Cloudflare, delete the record so alloco recreates it, or manage DNS manually.`,
-        });
-      if (live?.comment === markerOf(installation, row.id) && holds(live, record)) {
-        if (!stored) yield* storeRecord(row.id, recordId, record);
-        return "synced" as const;
-      }
-      const updated =
-        live === null
-          ? false
-          : yield* cloudflare
-              .updateRecord(token, row.zone_id, recordId, inputOf(row.id, record))
-              .pipe(
-                Effect.as(true),
-                Effect.catchIf(isGone, () => Effect.succeed(false)),
-                Effect.mapError(writeFailedWith),
-              );
-      if (updated) {
-        yield* storeRecord(row.id, recordId, record);
-        return "synced" as const;
-      }
-      yield* forgetRow(row.id);
-      ours.delete(recordId);
-      return yield* fresh(token, record);
-    });
-
-    const fresh = Effect.fn("DnsRecords.fresh")(function* (
-      token: Redacted.Redacted<string>,
-      record: Wanted,
-    ) {
-      const zoneId = yield* zoneFor(record.integration);
-      const found = yield* list(token, zoneId, record.name);
-      const clash = clashIn(found, record);
-      if (clash !== undefined) return yield* clash;
-      const { revision } = yield* integrationOf(record.integration);
-      const row = yield* insertRow(record, zoneId, revision);
-      if (row === null) return "skipped" as const;
-      return yield* create(token, row, zoneId, record);
-    });
-
-    const reconcile = Effect.fn("DnsRecords.reconcile")(function* (
-      row: TrackedRow,
-      record: Wanted | null,
-    ) {
-      const token = yield* tokenFor(row.integration_id);
-      let located: Located;
-      if (row.record_id !== null) {
-        located = { _tag: "tracked", id: row.record_id };
-      } else {
-        const found = yield* list(token, row.zone_id, row.name);
-        const at = yield* Clock.currentTimeMillis;
-        const decision = locate(installation, row, found, record === null, at);
-        if (decision._tag === "forget") yield* forgetRow(row.id);
-        if (decision._tag === "create" && record !== null) {
-          const clash = clashIn(found, record);
-          if (clash !== undefined) return yield* clash;
-          return yield* create(token, row.id, row.zone_id, record);
-        }
-        if (decision._tag !== "adopted" || !(yield* adopt(row.id, decision.id)))
-          return "skipped" as const;
-        located = decision;
-      }
-      if (record !== null) {
-        if (located._tag === "adopted") ours.add(located.id);
-        return yield* keep(token, row, located, record);
-      }
-      const live = yield* read(token, row.zone_id, located.id);
-      if (live !== null && owns(installation, row, located, live)) {
-        yield* cloudflare.deleteRecord(token, row.zone_id, located.id).pipe(
-          Effect.catchIf(isGone, () => Effect.void),
-          Effect.mapError(writeFailedWith),
-        );
-      }
-      yield* forgetRow(row.id);
-      return "skipped" as const;
-    });
-
-    const converge = Effect.fn("DnsRecords.converge")(function* (record: Wanted) {
-      const row = tracked.get(keyOf(record));
-      if (row !== undefined) return yield* reconcile(row, record);
-      const token = yield* tokenFor(record.integration);
-      return yield* fresh(token, record);
-    });
-
-    const retire = (row: TrackedRow) =>
-      row.record_id === null && !verify && !wanted.some((record) => record.name === row.name)
-        ? Effect.void
-        : Effect.asVoid(reconcile(row, null));
-
-    const attempted = new Set<string>();
-    for (const row of snapshot.tracked) {
-      if (wantedKeys.has(trackedKey(row))) continue;
-      attempted.add(`retire ${row.id}`);
-      yield* paced(
-        verify,
-        `retire ${row.id}`,
-        "",
-        retire(row).pipe(
-          Effect.catchTags({
-            RecordRefused: (refused) =>
-              Effect.as(
-                Effect.logWarning(
-                  `could not delete DNS record ${row.type} ${row.name}`,
-                  refused.detail,
-                ),
-                refused,
-              ),
-          }),
-        ),
+    if (clash !== undefined) {
+      const ours = clash.comment?.startsWith(`alloco ${installation} `) ?? false;
+      return yield* conflict(
+        ours
+          ? `Another domain on this node already holds the ${clash.type} record at ${name}.`
+          : `A ${clash.type} record at ${name} was not created by alloco, so alloco leaves it alone. Delete it at Cloudflare to let alloco manage the name, or keep its DNS manual.`,
       );
     }
-
-    const outcomes = new Map<Ids.DomainClaimId, Array<Outcome>>();
-    for (const record of wanted) {
-      const key = keyOf(record);
-      attempted.add(key);
-      const revision = snapshot.integrations.get(record.integration)?.revision;
-      const want = `${record.content} ${record.proxied} ${revision}`;
-      const outcome: Outcome = yield* paced(
-        verify,
-        key,
-        want,
-        converge(record).pipe(
-          Effect.catchTags({ RecordRefused: (refused) => Effect.succeed(refused) }),
-        ),
-      );
-      outcomes.set(record.owner, [...(outcomes.get(record.owner) ?? []), outcome]);
-    }
-    for (const key of refusals.keys()) {
-      if (!attempted.has(key)) refusals.delete(key);
-    }
-
-    for (const owner of settling) {
-      const settled = settle(owner, outcomes.get(owner.id) ?? []);
-      if (settled === undefined) continue;
-      if (settled.state === owner.state && settled.detail === owner.detail) continue;
-      yield* recordState(owner, settled);
-    }
+    const row = yield* reserve(zone, record);
+    const created = yield* cloudflare
+      .createRecord(zone.token, zone.id, inputOf(row, record))
+      .pipe(Effect.mapError(refusedBy));
+    zone.records.push(created);
+    yield* track(row, created.id);
   });
 
-  /** Drops `settled` when the domain's provisioning moved since the pass read it: its change woke the next. */
-  const recordState = Effect.fn("DnsRecords.recordState")(function* (
-    owner: Owner,
-    settled: Gateway.DnsProvisioning,
+  /** Tells the domain how its records stand, unless its provisioning moved since the pass read it. */
+  const report = Effect.fn("DnsRecords.report")(function* (
+    claim: Claim,
+    refusals: ReadonlyArray<RecordRefused | Outdated>,
   ) {
+    if (refusals.some(({ _tag }) => _tag === "Outdated")) return;
+    const refused = Arr.filter(refusals, isRefused);
+    const { state, detail } =
+      refused.find((refusal) => refusal.state === "conflict") ??
+      refused[0] ??
+      (addresses.length === 0
+        ? failed(
+            `This node has no public address set (ALLOCO_NODE_ADDRESSES), so alloco cannot point ${claim.hostname} at it.`,
+          )
+        : SYNCED);
+    if (claim.dnsState === state && claim.dnsDetail === detail) return;
     yield* authorizer.runSystem(
-      `DNS records ${settled.state}`,
+      `DNS records ${state}`,
       "network.write",
-      { scope: Access.unitScope(owner.unit) },
-      Effect.fn("DnsRecords.recordStateCommit")(function* () {
+      { scope: Access.unitScope(claim.unitId) },
+      Effect.fn("DnsRecords.reportCommit")(function* () {
         const sql = yield* WriteSql;
         const now = yield* Clock.currentTimeMillis;
-        const moved = yield* sql`
-          UPDATE domain_claim SET dns_state = ${settled.state}, dns_detail = ${settled.detail}
-          WHERE id = ${owner.id} AND dns_provision = 1
-            AND dns_integration_id = ${owner.integration} AND dns_proxied = ${owner.proxied ? 1 : 0}
-          RETURNING kind, hostname, acme_state, route_revision
-        `.pipe(Rows.all(DomainEventRow));
-        return {
-          result: undefined,
-          events: Arr.map(moved, (row) => domainChanged(owner, row, now)),
-        };
+        const stored = yield* sql`
+          UPDATE domain_claim SET dns_state = ${state}, dns_detail = ${detail}
+          WHERE id = ${claim.id} AND dns_provision = 1
+            AND dns_integration_id = ${claim.dnsIntegrationId}
+            AND dns_proxied = ${proxiedOf(claim) ? 1 : 0}
+          RETURNING id
+        `.pipe(Rows.ids);
+        if (stored.length === 0) return { result: undefined };
+        const after = yield* fetchClaim({ id: claim.id });
+        return { result: undefined, events: [domainChanged(after, now)] };
       }),
     );
   });
 
-  const guarded = (verify: boolean) =>
-    lock.use(
-      pass(verify).pipe(
-        Effect.catchCause((cause) => Effect.logWarning("DNS record pass failed", cause)),
-      ),
+  // Runs from loops that outlive the span this layer is built under: each pass starts its own trace.
+  const pass = Effect.fn("DnsRecords.pass", { root: true })(function* () {
+    const { claims, rows, integrations } = yield* readDb.read(load);
+    const homes = onceEach<string>();
+    const listings = onceEach<Array<FoundRecord>>();
+
+    /** A zone the integration keeps records in: the one named, or else the one it is for. */
+    const zoneFor = Effect.fn("DnsRecords.zoneFor")(function* (
+      integrationId: Ids.IntegrationId | null,
+      zoneId?: string,
+    ) {
+      const integration = integrations.find(({ id }) => id === integrationId);
+      if (integration === undefined) return yield* failed("The DNS integration is gone.");
+      if (integration.credential === null) {
+        return yield* failed("The Cloudflare integration has no token.");
+      }
+      const token = yield* secrets
+        .decryptVersion(integration.credential)
+        .pipe(Effect.mapError(() => failed("The Cloudflare integration's token cannot be read.")));
+      const home = homes(
+        integration.id,
+        cloudflare.readZone(token, integration.zone).pipe(Effect.map(({ id }) => id)),
+      );
+      const id = zoneId ?? (yield* home);
+      const records = yield* listings(
+        id,
+        // A zone that is gone took its records along.
+        Effect.catchIf(
+          cloudflare.listRecords(token, id),
+          ({ status }) => status === 404,
+          () => Effect.succeed([]),
+        ),
+      );
+      return { id, integration, token, records };
+    });
+
+    const provisioned = Arr.filter(
+      claims,
+      (claim) => claim.kind === "direct" || claim.provisionDns,
     );
+    const wanted = Arr.flatMap(provisioned, (claim) => wantedBy(claim, addresses));
+    for (const row of rows) {
+      if (wanted.some((record) => isFor(row, record))) continue;
+      yield* zoneFor(row.integrationId, row.zoneId).pipe(
+        Effect.flatMap((zone) => retire(zone, row)),
+        Effect.catchTags({
+          Outdated: () => Effect.void,
+          RecordRefused: ({ detail }) =>
+            Effect.logWarning(`could not delete DNS record ${row.type} ${row.name}`, detail),
+        }),
+      );
+    }
 
-  const wakes = yield* Queue.sliding<void>(1);
-  const verifyNext = yield* Ref.make(false);
-  /** Queues a pass after a short quiet period; coalesces with one already queued. */
-  const wake = Effect.asVoid(Queue.offer(wakes, undefined));
-  /** Like `wake`, but the pass reads every tracked record at Cloudflare and retries refused ones. */
-  const retry = Effect.andThen(Ref.set(verifyNext, true), wake);
+    const converge = Effect.fn("DnsRecords.converge")(function* (record: Wanted) {
+      const { dnsIntegrationId } = record.claim;
+      const row = rows.find((candidate) => isFor(candidate, record));
+      if (row !== undefined) {
+        const zone = yield* zoneFor(dnsIntegrationId, row.zoneId);
+        if (yield* repair(zone, row, record)) return;
+      }
+      const zone = yield* zoneFor(dnsIntegrationId);
+      yield* create(zone, record);
+    });
+    for (const claim of provisioned) {
+      // A direct domain whose zone was never seen active waits, and its records stay as they are.
+      if (claim.kind === "direct" && !claim.held) continue;
+      const refusals: Array<RecordRefused | Outdated> = [];
+      for (const record of wantedBy(claim, addresses)) {
+        const note = (refusal: RecordRefused | Outdated) =>
+          Effect.sync(() => void refusals.push(refusal));
+        yield* converge(record).pipe(Effect.catchTags({ Outdated: note, RecordRefused: note }));
+      }
+      yield* report(claim, refusals);
+    }
+  });
 
-  yield* Queue.take(wakes).pipe(
-    Effect.andThen(Effect.sleep(WAKE_DELAY)),
-    Effect.andThen(Queue.clear(wakes)),
-    Effect.andThen(Ref.getAndSet(verifyNext, false)),
-    Effect.flatMap(guarded),
-    Loops.forever,
-    Background.forkScoped,
+  const reconcile = lock.use(
+    Effect.catchCause(pass(), (cause) => Effect.logWarning("DNS record pass failed", cause)),
   );
 
-  // An overflowing subscription ends; waking covers what it dropped, and the loop subscribes again.
-  const listen = Effect.scoped(
-    Effect.flatMap(bus.subscribe({}), (signals) =>
-      Queue.take(signals).pipe(
-        Effect.flatMap((signal) =>
-          signal._tag === "overflow" || (signal._tag === "event" && wakesOn(signal.event))
-            ? wake
-            : Effect.void,
-        ),
-        Loops.forever,
-      ),
-    ),
-  ).pipe(Effect.ignoreCause, Effect.withSpan("DnsRecords.listen", { root: true }));
-  yield* listen.pipe(Loops.forever, Background.forkScoped);
+  const { wake, settled } = yield* Wakes.make;
+  yield* settled(WAKE_DELAY).pipe(Effect.andThen(reconcile), Loops.forever, Background.forkScoped);
+  yield* Wakes.onSignals(
+    bus,
+    (signal) => signal._tag === "overflow" || (signal._tag === "event" && wakesOn(signal.event)),
+    wake,
+  );
 
   const every = options.dnsEvery === undefined ? Duration.minutes(10) : options.dnsEvery;
-  if (every !== null) {
-    yield* guarded(true).pipe(
-      Effect.andThen(Effect.sleep(every)),
-      Loops.forever,
-      Background.forkScoped,
-    );
-  } else {
-    yield* wake;
-  }
+  yield* every === null
+    ? wake
+    : reconcile.pipe(Effect.andThen(Effect.sleep(every)), Loops.forever, Background.forkScoped);
 
   return {
+    /** Queues a pass after a short quiet period; coalesces with one already queued. */
     wake,
-    retry,
-    /** Runs one full pass now, after any pass in flight, reading every tracked record at Cloudflare. */
-    reconcile: guarded(true),
+    /** Runs a pass now, after any pass in flight. */
+    reconcile,
   };
 });
 
-export class DnsRecords extends Context.Service<
-  DnsRecords,
-  Effect.Success<ReturnType<typeof make>>
->()("alloco/domains/DnsRecords") {}
-
-const DomainEventRow = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("http"),
-    hostname: Schema.String,
-    acme_state: Schema.Literals(["waiting_for_dns", "active"]),
-    route_revision: Schema.Int,
-  }),
-  Schema.Struct({ kind: Schema.Literal("direct") }),
-]);
-
-const domainChanged = (
-  owner: Owner,
-  row: typeof DomainEventRow.Type,
-  now: number,
-): Events.EventDraft =>
-  row.kind === "direct"
-    ? resourceChanged({
-        scope: Access.unitScope(owner.unit),
-        resourceId: owner.id,
-        revision: null,
-        kind: "domain",
-        now,
-      })
-    : {
-        type: "domain.changed",
-        at: DateTime.makeUnsafe(now),
-        scope: Access.unitScope(owner.unit),
-        resourceId: owner.id,
-        revision: row.route_revision,
-        data: { hostname: row.hostname, state: row.acme_state },
-      };
-
-const settle = (
-  owner: Owner,
-  outcomes: ReadonlyArray<Outcome>,
-): Gateway.DnsProvisioning | undefined => {
-  if (outcomes.includes("skipped")) return undefined;
-  const refusals = Arr.filter(
-    outcomes,
-    (outcome): outcome is RecordRefused => typeof outcome !== "string",
-  );
-  const refused =
-    refusals.find((outcome) => outcome.state === "conflict") ??
-    refusals.find((outcome) => outcome.state === "failed");
-  if (refused !== undefined) return { state: refused.state, detail: refused.detail };
-  if (owner.blocked !== null) return { state: "failed", detail: owner.blocked };
-  return { state: "synced", detail: null };
-};
+export class DnsRecords extends Context.Service<DnsRecords>()("alloco/domains/DnsRecords", {
+  make,
+}) {}
 
 export const layer = (options: Options = {}) => Layer.effect(DnsRecords, make(options));

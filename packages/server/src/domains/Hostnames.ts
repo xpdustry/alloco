@@ -3,6 +3,7 @@ import * as NodeNet from "node:net";
 import { Gateway } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
+import * as Tldts from "tldts";
 
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const DIGITS = /^\d+$/u;
@@ -46,10 +47,33 @@ export const check = (input: string): Checked => {
 
 export const withoutWildcard = (hostname: string) => hostname.replace(/^\*\./u, "");
 
+export const parentOf = (hostname: string) => hostname.slice(hostname.indexOf(".") + 1);
+
 /** `name`, then each name above it, down to its top-level domain. */
 export const ancestry = (name: string): ReadonlyArray<string> => {
   const labels = Str.split(name, ".");
   return Arr.map(Arr.range(0, labels.length - 1), (index) =>
     Arr.join(Arr.drop(labels, index), "."),
   );
+};
+
+/**
+ * Where one owner's names end: a registrable domain, which is the public suffix (`com`, `co.uk`,
+ * and suffixes operators hand out names under, such as `github.io`) plus one label. A proof at a
+ * zone's apex stands for every name beneath it, so a public suffix is never a zone: whoever may
+ * publish a record there is not the owner of the names under it.
+ *
+ * The zone holding `hostname`, by the public suffix list this build ships; `null` when the name is
+ * itself a public suffix. A suffix the list does not know counts as an ordinary top-level domain.
+ */
+export const zoneOf = (hostname: string): string | null =>
+  Tldts.getDomain(withoutWildcard(hostname), {
+    allowPrivateDomains: true,
+    validateHostname: false,
+  });
+
+/** Returns true if `hostname` is `name` or lies beneath it. */
+export const covers = (name: string, hostname: string): boolean => {
+  const bare = withoutWildcard(hostname);
+  return bare === name || Str.endsWith(`.${name}`)(bare);
 };

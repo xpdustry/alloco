@@ -5,8 +5,6 @@ import * as NodeTls from "node:tls";
 import { KiB, MiB, readText } from "@alloco/core/http/BoundedBody.ts";
 import * as TxScope from "@alloco/core/locks/TxScope.ts";
 import * as BunHttpClient from "@effect/platform-bun/BunHttpClient";
-import * as Arr from "effect/Array";
-import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -33,32 +31,11 @@ export type CertificateSeen =
   | { readonly state: "pending" }
   | { readonly state: "failed"; readonly reason: string };
 
-interface Shape {
-  /**
-   * Replaces Caddy's entire config via `/load`. Caddy validates by provisioning: rejected configs
-   * fail with `CaddyRejected` and keep the previous config serving; byte-identical configs are a
-   * no-op. Redacted because the JSON embeds DNS credentials.
-   */
-  readonly load: (config: Redacted.Redacted<string>) => Effect.Effect<void, CaddyFailure>;
-  /** Reads Caddy's active config from `/config/`; returns `None` when no config is loaded. */
-  readonly running: Effect.Effect<Option.Option<Redacted.Redacted<string>>, CaddyFailure>;
-  /**
-   * Probes the TLS certificate served on loopback for `serverName`, falling back to the last
-   * issuance error Caddy logged for `identifier`. Never fails.
-   */
-  readonly certificate: (identifier: string, serverName: string) => Effect.Effect<CertificateSeen>;
-}
-
-export class Caddy extends Context.Service<Caddy, Shape>()("alloco/domains/Caddy") {}
-
 export interface CaddyOptions {
-  /** Admin unix socket path kept in every pushed config's `admin.listen`. */
   readonly socketPath: string;
-  /** Per-call timeout including response body read (`/load` waits for provisioning). */
+  /** Bounds each call; a load answers once Caddy runs the config. */
   readonly timeout?: Duration.Duration;
-  /** Path to Caddy's TLS issuance log; defaults to `Config.TLS_LOG`. */
   readonly tlsLog?: string;
-  /** Loopback HTTPS port to probe; defaults to 443. */
   readonly httpsPort?: number | undefined;
 }
 
@@ -66,12 +43,9 @@ export interface CaddyOptions {
 const BASE = "http://caddy";
 const MAX_ANSWER_BYTES = 64 * KiB;
 const MAX_CONFIG_BYTES = 16 * MiB;
-/** Tail window matching Caddy's 1 MiB TLS log roll size. */
-const TLS_LOG_TAIL = MiB;
 const HANDSHAKE_TIMEOUT = Duration.seconds(5);
 
-/** Caddy admin API error payload (`{"error": "..."}`). */
-const decodeRefusal = Schema.decodeUnknownEffect(
+const decodeRefusal = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
 );
 
@@ -79,87 +53,59 @@ const refusalOf = Effect.fnUntraced(function* (
   operation: string,
   response: HttpClientResponse.HttpClientResponse,
 ) {
-  const body = yield* readText(response, MAX_ANSWER_BYTES).pipe(Effect.orElseSucceed(() => ""));
-  const detail = yield* decodeRefusal(body).pipe(
-    Effect.map((refusal) => refusal.error),
-    Effect.orElseSucceed(() => (body === "" ? `HTTP ${response.status}` : body)),
-  );
-  return response.status < 500
-    ? CaddyRejected.make({ operation, status: response.status, detail })
-    : CaddyError.make({ operation, status: response.status, detail });
+  const { status } = response;
+  const body = yield* Effect.orElseSucceed(readText(response, MAX_ANSWER_BYTES), () => "");
+  const refusal = decodeRefusal(body);
+  const detail = Option.isSome(refusal)
+    ? refusal.value.error
+    : body === ""
+      ? `HTTP ${status}`
+      : body;
+  return status < 500
+    ? CaddyRejected.make({ operation, status, detail })
+    : CaddyError.make({ operation, status, detail });
 });
 
-const LogLine = Schema.Struct({
-  level: Schema.optionalKey(Schema.String),
-  msg: Schema.optionalKey(Schema.String),
-  identifier: Schema.optionalKey(Schema.String),
-  error: Schema.optionalKey(Schema.String),
-});
-const decodeLogLine = Schema.decodeUnknownOption(Schema.fromJsonString(LogLine));
+const decodeLogLine = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      msg: Schema.optionalKey(Schema.String),
+      identifier: Schema.optionalKey(Schema.String),
+      error: Schema.optionalKey(Schema.String),
+    }),
+  ),
+);
 
-/**
- * Extracts the latest unresolved certmagic issuance error for `identifier` from Caddy JSON logs
- * (cleared on `"obtained successfully"`).
- */
-export const lastIssuanceFailure = (
-  lines: ReadonlyArray<string>,
-  identifier: string,
-): string | undefined => {
+/** The last error Caddy logged for `identifier`'s certificate, unless it got one since. */
+const lastIssuanceFailure = (log: string, identifier: string) => {
   let failure: string | undefined;
-  for (const line of lines) {
-    if (!Str.includes(identifier)(line)) continue;
-    const parsed = decodeLogLine(line);
-    if (Option.isNone(parsed) || parsed.value.identifier !== identifier) continue;
-    const { error, msg } = parsed.value;
-    // certmagic logs "certificate obtained successfully", and "renewed successfully" on renewal.
-    if (msg !== undefined && /(obtained|renewed) successfully/u.test(msg)) failure = undefined;
-    else if (error !== undefined && error !== "") failure = error;
+  for (const line of Str.split(log, "\n")) {
+    if (!line.includes(identifier)) continue;
+    const entry = Option.getOrUndefined(decodeLogLine(line));
+    if (entry?.identifier !== identifier) continue;
+    if (/(obtained|renewed) successfully/u.test(entry.msg ?? "")) failure = undefined;
+    else if (entry.error !== undefined && entry.error !== "") failure = entry.error;
   }
   return failure;
 };
 
-const tailOf = (fs: FileSystem.FileSystem, file: string) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const handle = yield* fs.open(file, { flag: "r" });
-      const info = yield* handle.stat;
-      const size = ByteSize.toBigInt(info.size);
-      const length = size < BigInt(TLS_LOG_TAIL) ? size : BigInt(TLS_LOG_TAIL);
-      const bytes = yield* handle.readAlloc(Number(length), { position: size - length });
-      const lines = Str.split(
-        new TextDecoder().decode(Option.getOrElse(bytes, () => new Uint8Array())),
-        "\n",
-      );
-      // Drop the first line when seeking mid-file because it may be truncated.
-      return length < size ? Arr.drop(lines, 1) : lines;
-    }),
-  ).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-
+/** The certificate Caddy serves for `serverName`, whoever signed it. */
 const presented = (port: number, serverName: string) =>
-  Effect.callback<Option.Option<NodeCrypto.X509Certificate>>((resume) => {
+  Effect.callback<NodeCrypto.X509Certificate | undefined>((resume) => {
     const socket = NodeTls.connect({
       host: "127.0.0.1",
       port,
       servername: serverName,
-      // Inspect the served leaf certificate without requiring a public CA chain.
       rejectUnauthorized: false,
       ALPNProtocols: ["http/1.1"],
     });
-    const none = () => {
+    const answer = (raw?: Buffer) => {
       socket.destroy();
-      resume(Effect.succeedNone);
+      resume(Effect.succeed(raw === undefined ? undefined : new NodeCrypto.X509Certificate(raw)));
     };
-    socket.setTimeout(Duration.toMillis(HANDSHAKE_TIMEOUT), none);
-    socket.once("error", none);
-    socket.once("secureConnect", () => {
-      const raw = socket.getPeerCertificate().raw;
-      socket.destroy();
-      resume(
-        Effect.succeed(
-          raw === undefined ? Option.none() : Option.some(new NodeCrypto.X509Certificate(raw)),
-        ),
-      );
-    });
+    socket.setTimeout(Duration.toMillis(HANDSHAKE_TIMEOUT), () => answer());
+    socket.once("error", () => answer());
+    socket.once("secureConnect", () => answer(socket.getPeerCertificate().raw));
     return Effect.sync(() => socket.destroy());
   });
 
@@ -204,71 +150,58 @@ const make = Effect.fn("Caddy.make")(function* (options: CaddyOptions) {
       Effect.scoped,
     );
 
-  const load: Shape["load"] = (config) =>
-    call(
-      "load",
-      HttpClientRequest.post("/load").pipe(
-        HttpClientRequest.bodyText(Redacted.value(config), "application/json"),
+  return {
+    /** Replaces the whole config. Caddy keeps the one it runs when it refuses this one. */
+    load: (config: Redacted.Redacted<string>) =>
+      call(
+        "load",
+        HttpClientRequest.post("/load").pipe(
+          HttpClientRequest.bodyText(Redacted.value(config), "application/json"),
+        ),
+        MAX_ANSWER_BYTES,
+        () => undefined,
       ),
-      MAX_ANSWER_BYTES,
-      () => undefined,
-    );
-
-  // Caddy returns literal `null` when no config is loaded.
-  const running: Shape["running"] = call(
-    "read",
-    HttpClientRequest.get("/config/"),
-    MAX_CONFIG_BYTES,
-    (body) => {
-      const trimmed = Str.trim(body);
-      return trimmed === "" || trimmed === "null"
-        ? Option.none<Redacted.Redacted<string>>()
-        : Option.some(Redacted.make(body));
-    },
-  );
-
-  const certificate: Shape["certificate"] = Effect.fn("Caddy.certificate")(
-    function* (identifier, serverName) {
+    /** The config Caddy runs, if any: it answers `null` without one. */
+    running: call("read", HttpClientRequest.get("/config/"), MAX_CONFIG_BYTES, (body) =>
+      ["", "null"].includes(Str.trim(body)) ? Option.none() : Option.some(Redacted.make(body)),
+    ),
+    /** The certificate served for `serverName`, else why Caddy has none for `identifier`. */
+    certificate: Effect.fn("Caddy.certificate")(function* (identifier: string, serverName: string) {
       const served = yield* presented(httpsPort, serverName);
       const now = yield* Clock.currentTimeMillis;
-      // A valid certificate served settles it: only a missing or stale one needs the log's reason.
-      const seen = verdictOf(served, serverName, undefined, now);
+      const seen = verdictOf(served, serverName, now);
       if (seen.state === "active") return seen;
-      const lines = yield* tailOf(fs, tlsLog);
-      return verdictOf(served, serverName, lastIssuanceFailure(lines, identifier), now);
-    },
-  );
-
-  return Caddy.of({ load, running, certificate });
+      // Caddy rolls this log at 1 MiB.
+      const log = yield* Effect.orElseSucceed(fs.readFileString(tlsLog), () => "");
+      const failure = lastIssuanceFailure(log, identifier);
+      if (failure === undefined) return seen;
+      const reason = seen.state === "failed" ? `${seen.reason}: ${failure}` : failure;
+      return { state: "failed", reason } satisfies CertificateSeen;
+    }),
+  };
 });
+
+export class Caddy extends Context.Service<Caddy>()("alloco/domains/Caddy", { make }) {}
 
 const isoOf = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
 
 const verdictOf = (
-  served: Option.Option<NodeCrypto.X509Certificate>,
+  served: NodeCrypto.X509Certificate | undefined,
   serverName: string,
-  failure: string | undefined,
   now: number,
 ): CertificateSeen => {
-  if (Option.isSome(served) && served.value.checkHost(serverName) !== undefined) {
-    const notAfter = served.value.validToDate.getTime();
-    const notBefore = served.value.validFromDate.getTime();
-    const outside =
-      now < notBefore
-        ? `is valid only from ${isoOf(notBefore)}`
-        : now >= notAfter
-          ? `expired at ${isoOf(notAfter)}`
-          : undefined;
-    if (outside === undefined) return { state: "active", notAfter, issuer: served.value.issuer };
-    return {
-      state: "failed",
-      reason: `the certificate served ${outside}${failure === undefined ? "" : `: ${failure}`}`,
-    };
+  if (served?.checkHost(serverName) === undefined) return { state: "pending" };
+  const notBefore = served.validFromDate.getTime();
+  const notAfter = served.validToDate.getTime();
+  if (now >= notBefore && now < notAfter) {
+    return { state: "active", notAfter, issuer: served.issuer };
   }
-  return failure === undefined ? { state: "pending" } : { state: "failed", reason: failure };
+  const outside =
+    now < notBefore ? `is valid only from ${isoOf(notBefore)}` : `expired at ${isoOf(notAfter)}`;
+  return { state: "failed", reason: `the certificate served ${outside}` };
 };
 
-/** Built fresh so the admin socket's agent is never shared with other HTTP clients. */
+/** The client reaches Caddy through its socket, so it is not shared. */
 export const layer = (options: CaddyOptions) =>
   Layer.effect(Caddy, make(options)).pipe(
     Layer.provide(Layer.fresh(BunHttpClient.layerOptions({ unix: options.socketPath }))),

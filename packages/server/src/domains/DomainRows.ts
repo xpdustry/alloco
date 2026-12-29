@@ -2,95 +2,129 @@ import { Access, type Events, Gateway, Ids } from "@alloco/contract";
 import { resourceChanged, resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 
 import { primaryOrder } from "#catalog/BuiltinVariables.ts";
+import { KeyRing } from "#store/KeyRing.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { Invalid } from "#store/StoreErrors.ts";
+import { Invalid, NotFound } from "#store/StoreErrors.ts";
 
-import { verificationOf } from "./DnsRecords.ts";
-import * as Zones from "./DnsZones.ts";
-import * as DomainRoutes from "./DomainRoutes.ts";
-import { type Observed } from "./GatewayCertificates.ts";
+import { redirectSql, routesSql } from "./DomainRoutes.ts";
+import { GatewayCertificates } from "./GatewayCertificates.ts";
+import * as Hostnames from "./Hostnames.ts";
 
-/** Tracks changes to a unit's primary domain (`ALLOCO_DOMAIN` / `ALLOCO_URL`), which require a restart. */
-export interface PrimaryChange {
-  readonly before: string | null;
-  readonly after: string | null;
-  readonly changed: boolean;
+const Instant = Schema.DateTimeUtcFromMillis;
+const Bit = Schema.BooleanFromBit;
+
+export const LastCheckJson = Schema.fromJsonString(Gateway.DomainLastCheck);
+
+const columns = {
+  id: Ids.DomainClaimId,
+  unitId: Ids.UnitId,
+  portId: Ids.PortId,
+  projectId: Ids.ProjectId,
+  orgId: Ids.OrgId,
+  hostname: Schema.String,
+  dnsDetail: Schema.NullOr(Schema.String),
+  primary: Bit,
+  /** Whether it was made primary, rather than being it by default. */
+  chosen: Bit,
+  createdAt: Instant,
+  updatedAt: Instant,
+};
+
+const HttpClaim = Schema.Struct({
+  ...columns,
+  kind: Schema.Literal("http"),
+  acmeState: Gateway.AcmeState,
+  token: Schema.String,
+  verifiedAt: Schema.NullOr(Instant),
+  method: Schema.NullOr(Gateway.VerificationMethod),
+  zone: Schema.NullOr(Schema.String),
+  by: Schema.NullOr(Access.Actor),
+  lastCheck: Schema.NullOr(LastCheckJson),
+  dnsIntegrationId: Schema.NullOr(Ids.IntegrationId),
+  dnsState: Schema.NullOr(Gateway.DnsState),
+  originLock: Bit,
+  provisionDns: Bit,
+  proxied: Bit,
+  routeRevision: Schema.Int,
+  dnsLostAt: Schema.NullOr(Instant),
+  dnsLostDetail: Schema.NullOr(Schema.String),
+  redirect: Schema.NullOr(Schema.fromJsonString(Gateway.DomainRedirect)),
+  routes: Schema.fromJsonString(Schema.Array(Gateway.DomainRoute)),
+});
+export type HttpClaim = typeof HttpClaim.Type;
+
+const DirectClaim = Schema.Struct({
+  ...columns,
+  kind: Schema.Literal("direct"),
+  dnsIntegrationId: Ids.IntegrationId,
+  dnsState: Gateway.DnsState,
+  /** Whether it holds its hostname: its zone was active at Cloudflare once. */
+  held: Bit,
+});
+export type DirectClaim = typeof DirectClaim.Type;
+
+export type Claim = HttpClaim | DirectClaim;
+
+interface Where {
+  readonly unit?: Ids.UnitId;
+  readonly id?: Ids.DomainClaimId;
 }
 
-const LastCheckJson = Schema.fromJsonString(Gateway.DomainLastCheck);
+export const selectClaims = ({ unit, id }: Where) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT d.id, p.unit_id AS unitId, d.port_id AS portId, u.project_id AS projectId,
+        j.organisation_id AS orgId, d.hostname, d.kind, d.acme_state AS acmeState,
+        d.verification_token AS token, d.verified_at AS verifiedAt,
+        d.verification_method AS method, d.verification_zone AS zone, d.verification_by AS by,
+        d.last_check_json AS lastCheck, d.dns_integration_id AS dnsIntegrationId,
+        d.dns_state AS dnsState, d.dns_detail AS dnsDetail, d.origin_lock AS originLock,
+        d.dns_provision AS provisionDns, d.dns_proxied AS proxied,
+        d.route_revision AS routeRevision, d.dns_lost_at AS dnsLostAt,
+        d.dns_lost_detail AS dnsLostDetail, d.held_at IS NOT NULL AS held,
+        ${redirectSql(sql)} AS redirect, ${routesSql(sql)} AS routes,
+        d.created_at AS createdAt, d.updated_at AS updatedAt, d.primary_at IS NOT NULL AS chosen,
+        d.id IS (
+          SELECT q.id FROM domain_claim q JOIN unit_port r ON r.id = q.port_id
+          WHERE r.unit_id = p.unit_id
+          ORDER BY ${primaryOrder(sql)} LIMIT 1
+        ) AS "primary"
+      FROM domain_claim d
+      JOIN unit_port p ON p.id = d.port_id
+      JOIN unit u ON u.id = p.unit_id
+      JOIN project j ON j.id = u.project_id
+      WHERE ${sql.and([
+        ...(unit === undefined ? [] : [sql`p.unit_id = ${unit}`]),
+        ...(id === undefined ? [] : [sql`d.id = ${id}`]),
+      ])}
+      ORDER BY d.created_at, d.id
+    `.pipe(Rows.all(Schema.Union([HttpClaim, DirectClaim]))),
+  );
 
-export const encodeLastCheck = Schema.encodeEffect(LastCheckJson);
+export const fetchClaim = (where: Where & { readonly id: Ids.DomainClaimId }) =>
+  Effect.flatMap(
+    selectClaims(where),
+    Rows.firstOr(() => NotFound.make({ resource: where.id })),
+  );
 
-const domainColumns = {
-  id: Ids.DomainClaimId,
-  unit_id: Ids.UnitId,
-  port_id: Ids.PortId,
-  hostname: Schema.String,
-  dns_detail: Schema.NullOr(Schema.String),
-  created_at: Schema.Int,
-  updated_at: Schema.Int,
-  primary_at: Schema.NullOr(Schema.Int),
-  is_primary: Schema.Literals([0, 1]),
-};
+/** What `toDomain` reads besides the database. */
+export type Reads = KeyRing | GatewayCertificates;
 
-const HttpRow = Schema.Struct({
-  ...domainColumns,
-  project_id: Ids.ProjectId,
-  organisation_id: Ids.OrgId,
-  kind: Schema.Literal("http"),
-  verification_token: Schema.String,
-  verified_at: Schema.NullOr(Schema.Int),
-  verification_method: Schema.NullOr(Gateway.VerificationMethod),
-  verification_zone: Schema.NullOr(Schema.String),
-  verification_by: Schema.NullOr(Access.Actor),
-  last_check: Schema.NullOr(LastCheckJson),
-  acme_state: Gateway.AcmeState,
-  dns_integration_id: Schema.NullOr(Ids.IntegrationId),
-  origin_lock: Schema.Literals([0, 1]),
-  route_revision: Schema.Int,
-  dns_lost_at: Schema.NullOr(Schema.Int),
-  dns_lost_detail: Schema.NullOr(Schema.String),
-  dns_provision: Schema.Literals([0, 1]),
-  dns_proxied: Schema.Literals([0, 1]),
-  dns_state: Schema.NullOr(Gateway.DnsState),
-  ...DomainRoutes.RoutingColumns,
+/** The TXT record that proves `hostname` to whoever holds `token`. */
+export const verificationOf = (hostname: string, token: string) => ({
+  name: Gateway.verificationName(hostname),
+  value: `alloco-verify=${token}`,
 });
 
-export type HttpRow = typeof HttpRow.Type;
-
-const DirectRow = Schema.Struct({
-  ...domainColumns,
-  kind: Schema.Literal("direct"),
-  dns_integration_id: Ids.IntegrationId,
-  dns_state: Gateway.DnsState,
-});
-
-type DirectRow = typeof DirectRow.Type;
-
-const DomainRow = Schema.Union([HttpRow, DirectRow]);
-
-export type DomainRow = typeof DomainRow.Type;
-
-export const ClaimIdRow = Schema.Struct({ id: Ids.DomainClaimId });
-
-/** The organisation's own TXT record at the apex of the hostname's zone; `null` on a public suffix. */
-const zoneRecordOf = (hostname: string, token: string) => {
-  const zone = Zones.of(hostname);
-  return zone === null ? null : verificationOf(zone, token);
-};
-
-const verificationOfRow = (row: HttpRow, zoneToken: string): Gateway.DomainVerification => ({
-  ...verificationOf(row.hostname, row.verification_token),
-  verifiedAt: row.verified_at === null ? null : DateTime.makeUnsafe(row.verified_at),
-  method: row.verification_method,
-  zone: row.verification_zone,
-  by: row.verification_by,
-  zoneRecord: zoneRecordOf(row.hostname, zoneToken),
-});
+/** The value of an organisation's own TXT record, the same for as long as the node keeps its key. */
+export const zoneTokenOf = (org: Ids.OrgId) =>
+  KeyRing.use((keys) => Effect.map(keys.hmac("alloco/domain-zone", org), Str.slice(0, 32)));
 
 const PENDING: Gateway.DomainCertificate = {
   state: "pending",
@@ -100,150 +134,88 @@ const PENDING: Gateway.DomainCertificate = {
   checkedAt: null,
 };
 
-const certificateOf = (row: HttpRow, observed: Observed | undefined): Gateway.DomainCertificate => {
-  if (row.acme_state !== "active" || observed === undefined) return PENDING;
+const certificateOf = Effect.fnUntraced(function* (claim: HttpClaim) {
+  const observed = yield* GatewayCertificates.use((all) => all.of(claim.hostname));
+  if (claim.acmeState !== "active" || observed === undefined) return PENDING;
   const { seen } = observed;
   const checkedAt = DateTime.makeUnsafe(observed.checkedAt);
-  switch (seen.state) {
-    case "active":
-      return {
-        state: "active",
-        reason: null,
-        notAfter: DateTime.makeUnsafe(seen.notAfter),
-        issuer: seen.issuer,
-        checkedAt,
-      };
-    case "failed":
-      return { ...PENDING, state: "failed", reason: seen.reason, checkedAt };
-    case "pending":
-      return { ...PENDING, checkedAt };
+  if (seen.state !== "active") return { ...PENDING, ...seen, checkedAt };
+  return { ...PENDING, ...seen, notAfter: DateTime.makeUnsafe(seen.notAfter), checkedAt };
+});
+
+export const toDomain = Effect.fnUntraced(function* (claim: Claim) {
+  const { id, unitId, portId, hostname, primary, createdAt, updatedAt, dnsDetail: detail } = claim;
+  const common = { id, unitId, portId, hostname, primary, createdAt, updatedAt };
+  if (claim.kind === "direct") {
+    const { kind, dnsIntegrationId, dnsState: state } = claim;
+    const direct: Gateway.Domain = { ...common, kind, dnsIntegrationId, dns: { state, detail } };
+    return direct;
   }
-};
-
-/** What a domain's row cannot say of it: its certificate, its organisation's token, and when it was last checked. */
-interface Beside {
-  readonly observed: Observed | undefined;
-  readonly zoneToken: string;
-  readonly checkedAt: number | undefined;
-}
-
-/** The stored check, as of the latest one that found the same. */
-const storedCheckOf = (row: HttpRow, checkedAt: number | undefined) =>
-  row.last_check === null || checkedAt === undefined
-    ? row.last_check
-    : { ...row.last_check, checkedAt: DateTime.makeUnsafe(checkedAt) };
-
-export const httpDomainOf = (
-  row: HttpRow,
-  { observed, zoneToken, checkedAt }: Beside,
-): Gateway.HttpDomain => ({
-  id: row.id,
-  unitId: row.unit_id,
-  portId: row.port_id,
-  hostname: row.hostname,
-  kind: "http",
-  acmeState: row.acme_state,
-  dnsIntegrationId: row.dns_integration_id,
-  originLock: row.origin_lock === 1,
-  provisionDns: row.dns_provision === 1,
-  proxied: row.dns_proxied === 1,
-  dns: row.dns_state === null ? null : { state: row.dns_state, detail: row.dns_detail },
-  routeRevision: row.route_revision,
-  primary: row.is_primary === 1,
-  ...DomainRoutes.routingOf(row),
-  verification: verificationOfRow(row, zoneToken),
-  certificate: certificateOf(row, observed),
-  dnsWarning:
-    row.dns_lost_at === null || row.dns_lost_detail === null
-      ? null
-      : { since: DateTime.makeUnsafe(row.dns_lost_at), detail: row.dns_lost_detail },
-  lastCheck: storedCheckOf(row, checkedAt),
-  createdAt: DateTime.makeUnsafe(row.created_at),
-  updatedAt: DateTime.makeUnsafe(row.updated_at),
+  const zone = Hostnames.zoneOf(hostname);
+  const zoneToken = yield* zoneTokenOf(claim.orgId);
+  const http: Gateway.Domain = {
+    ...common,
+    kind: claim.kind,
+    acmeState: claim.acmeState,
+    dnsIntegrationId: claim.dnsIntegrationId,
+    originLock: claim.originLock,
+    provisionDns: claim.provisionDns,
+    proxied: claim.proxied,
+    dns: claim.dnsState === null ? null : { state: claim.dnsState, detail },
+    routeRevision: claim.routeRevision,
+    redirect: claim.redirect,
+    routes: claim.routes,
+    verification: {
+      ...verificationOf(hostname, claim.token),
+      verifiedAt: claim.verifiedAt,
+      method: claim.method,
+      zone: claim.zone,
+      by: claim.by,
+      zoneRecord: zone === null ? null : verificationOf(zone, zoneToken),
+    },
+    certificate: yield* certificateOf(claim),
+    dnsWarning:
+      claim.dnsLostAt === null || claim.dnsLostDetail === null
+        ? null
+        : { since: claim.dnsLostAt, detail: claim.dnsLostDetail },
+    lastCheck: claim.lastCheck,
+  };
+  return http;
 });
 
-export const directDomainOf = (row: DirectRow): Gateway.DirectDomain => ({
-  id: row.id,
-  unitId: row.unit_id,
-  portId: row.port_id,
-  hostname: row.hostname,
-  kind: "direct",
-  dnsIntegrationId: row.dns_integration_id,
-  dns: { state: row.dns_state, detail: row.dns_detail },
-  primary: row.is_primary === 1,
-  createdAt: DateTime.makeUnsafe(row.created_at),
-  updatedAt: DateTime.makeUnsafe(row.updated_at),
-});
+export const fetchDomain = (where: Where & { readonly id: Ids.DomainClaimId }) =>
+  Effect.flatMap(fetchClaim(where), toDomain);
 
-export interface Where {
-  readonly unit?: Ids.UnitId;
-  readonly id?: Ids.DomainClaimId;
-}
+/** A primary domain supplies `ALLOCO_DOMAIN`, so its server may need a restart. */
+export const primaryMoved = (unit: Ids.UnitId, now: number) =>
+  resourceChanged({
+    scope: Access.unitScope(unit),
+    resourceId: unit,
+    revision: null,
+    kind: "unit",
+    now,
+  });
 
-const rowsWhere = (where: Where & { readonly kind?: Gateway.Domain["kind"] }) =>
-  ReadSql.use(
-    (sql) => sql`
-      SELECT d.id, p.unit_id, u.project_id, j.organisation_id, d.port_id, d.hostname, d.kind,
-        d.verification_token, d.verified_at, d.verification_method, d.verification_zone,
-        d.verification_by, d.last_check_json AS last_check,
-        d.acme_state, d.dns_integration_id, d.origin_lock, d.route_revision,
-        d.dns_lost_at, d.dns_lost_detail, d.dns_provision, d.dns_proxied, d.dns_state, d.dns_detail,
-        ${DomainRoutes.routingSql(sql)}, d.created_at, d.updated_at, d.primary_at,
-        d.id IS (
-          SELECT q.id FROM domain_claim q JOIN unit_port r ON r.id = q.port_id
-          WHERE r.unit_id = p.unit_id
-          ORDER BY ${primaryOrder(sql)} LIMIT 1
-        ) AS is_primary
-      FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-      JOIN unit u ON u.id = p.unit_id
-      JOIN project j ON j.id = u.project_id
-      WHERE ${sql.and([
-        ...(where.unit === undefined ? [] : [sql`p.unit_id = ${where.unit}`]),
-        ...(where.id === undefined ? [] : [sql`d.id = ${where.id}`]),
-        ...(where.kind === undefined ? [] : [sql`d.kind = ${where.kind}`]),
-      ])}
-      ORDER BY d.created_at, d.id
-    `,
-  );
-
-export const selectRows = (where: Where) => rowsWhere(where).pipe(Rows.all(DomainRow));
-
-export const selectHttpRows = (where: Where) =>
-  rowsWhere({ ...where, kind: "http" }).pipe(Rows.all(HttpRow));
-
-export const primaryChange = (before: string | null, after: string | null): PrimaryChange => ({
-  before,
-  after,
-  changed: before !== after,
-});
-
-// Template inputs affect the restart indicator returned by unit reads.
-export const primaryEvents = (unit: Ids.UnitId, changed: boolean, now: number) =>
-  changed
-    ? [
-        resourceChanged({
-          scope: Access.unitScope(unit),
-          resourceId: unit,
-          revision: null,
-          kind: "unit",
-          now,
-        }),
-      ]
-    : [];
-
-export const waitingClaimsGone = (
-  rows: ReadonlyArray<{ readonly id: Ids.DomainClaimId; readonly unit_id: Ids.UnitId }>,
+export const claimsGone = (
+  claims: ReadonlyArray<{ readonly id: Ids.DomainClaimId; readonly unitId: Ids.UnitId }>,
   now: number,
 ) => [
-  ...Arr.map(rows, (row) =>
-    resourceDeleted({ scope: Access.unitScope(row.unit_id), resourceId: row.id, now }),
+  ...Arr.map(claims, ({ id, unitId }) =>
+    resourceDeleted({ scope: Access.unitScope(unitId), resourceId: id, now }),
   ),
-  ...Arr.flatMap(Arr.dedupe(Arr.map(rows, (row) => row.unit_id)), (unit) =>
-    primaryEvents(unit, true, now),
+  ...Arr.map(Arr.dedupe(Arr.map(claims, ({ unitId }) => unitId)), (unit) =>
+    primaryMoved(unit, now),
   ),
 ];
 
-export const domainChanged = (domain: Gateway.Domain, now: number): Events.EventDraft =>
+export const domainChanged = (
+  domain: Pick<Gateway.Domain, "id" | "unitId" | "hostname"> &
+    (
+      | { readonly kind: "direct" }
+      | Pick<Gateway.HttpDomain, "kind" | "routeRevision" | "acmeState">
+    ),
+  now: number,
+): Events.EventDraft =>
   domain.kind === "direct"
     ? resourceChanged({
         scope: Access.unitScope(domain.unitId),
@@ -263,16 +235,3 @@ export const domainChanged = (domain: Gateway.Domain, now: number): Events.Event
 
 export const invalid = (hostname: string, detail: string) =>
   Invalid.make({ code: "invalid_domain", detail: `${hostname}: ${detail}` });
-
-export const waitingClaims = (org?: Ids.OrgId) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT d.id FROM domain_claim d
-      JOIN unit_port p ON p.id = d.port_id
-      JOIN unit u ON u.id = p.unit_id
-      JOIN project j ON j.id = u.project_id
-      WHERE d.kind = 'http' AND d.acme_state = 'waiting_for_dns'
-        ${org === undefined ? sql`` : sql`AND j.organisation_id = ${org}`}
-      ORDER BY d.id
-    `.pipe(Rows.all(ClaimIdRow)),
-  );

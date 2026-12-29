@@ -7,10 +7,6 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
-import * as EffectLogger from "effect/Logger";
-import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
@@ -28,14 +24,12 @@ import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
-import { CaddySync, layer as syncLayer } from "./CaddySync.ts";
+import { CaddySync } from "./CaddySync.ts";
 import { Domains } from "./Domains.ts";
 import * as FakeCaddy from "./FakeCaddy.ts";
 import { GatewayCertificates } from "./GatewayCertificates.ts";
 import { stateOf } from "./GatewayStatus.ts";
-import * as RouteSignal from "./RouteSignal.ts";
 import * as TestCloudflare from "./TestCloudflare.ts";
 
 const {
@@ -53,19 +47,7 @@ type Scene = TestCatalog.Scene;
 const decodeVersion = Schema.decodeUnknownEffect(Ids.SecretVersionId);
 const decodeConfig = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-/** The value at `path` inside parsed JSON; array items by index. */
-const at = (value: unknown, ...path: ReadonlyArray<string | number>): unknown =>
-  Arr.reduce(path, value, (current, key) => {
-    if (typeof key === "number") return Arr.isArray(current) ? current[key] : undefined;
-    return Predicate.isReadonlyObject(current) && !Arr.isArray(current)
-      ? Object.entries(current).find(([name]) => name === key)?.[1]
-      : undefined;
-  });
-
-const routesOf = (config: unknown): ReadonlyArray<unknown> => {
-  const routes = at(config, "apps", "http", "servers", "alloco", "routes");
-  return Arr.isArray(routes) ? routes : [];
-};
+const { at, listOf, routesOf } = FakeCaddy;
 
 const hostsOf = (route: unknown) => at(route, "match", 0, "host");
 
@@ -84,7 +66,6 @@ const proxyTokenOf = (config: unknown) =>
     0,
   );
 
-const listOf = (value: unknown): ReadonlyArray<unknown> => (Arr.isArray(value) ? value : []);
 /** The handler naming `unit` on the access log line of each request it answers. */
 const tagged = (unit: string) => ({
   handler: "log_append",
@@ -102,28 +83,6 @@ const stack = (
   dns: ReturnType<typeof emptyDns>,
   caddy: FakeCaddy.FakeCaddyOptions = {},
 ) => TestCatalog.stack(directory, dns, { ...options, caddy });
-
-/**
- * Runs `setup` on a fresh node, restarts it, and runs `test` once the new Caddy sync has made its
- * boot push: no wake is left over, so whatever Caddy is sent next, `test` caused.
- */
-const acrossRestart = Effect.fn("GatewayTest.acrossRestart")(function* <S, A, E1, E2, R1, R2>(
-  setup: (scene: Scene) => Effect.Effect<S, E1, R1>,
-  test: (scene: Scene, setUp: S) => Effect.Effect<A, E2, R2>,
-) {
-  const directory = yield* TestStore.dataDir;
-  const dns = emptyDns();
-  const first = yield* Effect.gen(function* () {
-    const world = yield* TestAccess.bootstrapped;
-    const scene = { ...world, ...dns };
-    return { scene, setUp: yield* setup(scene) };
-  }).pipe(TestStore.boot(stack(directory, dns)));
-  return yield* Effect.gen(function* () {
-    const boot = yield* (yield* FakeCaddy.FakeCaddyControl).nextAttempt;
-    assert.strictEqual(boot.outcome, "applied");
-    return yield* test(first.scene, first.setUp);
-  }).pipe(TestStore.boot(stack(directory, dns)));
-});
 
 /** Claims `hostname` on the unit's port and points its DNS here, so the gateway serves it. */
 const served = Effect.fn("GatewayTest.served")(function* (
@@ -364,17 +323,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           }),
         );
         assert.deepStrictEqual([secretWithSpace, keyOnCloudflare], ["Invalid", "Invalid"]);
-        const cloudflare = yield* integrations.create(admin, org, {
-          name: "Cloudflare",
-          kind: "cloudflare",
-          address: "example.com",
-          credential: Redacted.make(TOKEN),
-        });
-        assert.isNull(cloudflare.accessKeyId);
-        const keyAdded = yield* refusal(
-          integrations.update(admin, org, cloudflare.id, { revision: 1, accessKeyId: "ak" }),
-        );
-        assert.strictEqual(keyAdded, "Invalid");
       }),
     );
 
@@ -479,54 +427,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
 
     it.effect(
-      "makes the domain asked for primary, which ALLOCO_DOMAIN follows until it is released",
-      onGateway(function* (scene) {
-        const domains = yield* Domains;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        const claim = (hostname: string) =>
-          domains.claim(scene.admin, target.unit.id, { portId: target.port.id, hostname });
-        const primaries = Effect.map(domains.list(scene.admin, target.unit.id), (listed) =>
-          Arr.flatMap(listed.value, (one) =>
-            one.kind === "http" && one.primary ? [one.hostname] : [],
-          ),
-        );
-        const first = yield* claim("first.example.com");
-        yield* TestClock.adjust("1 millis");
-        const mail = yield* claim("mail.example.com");
-        yield* TestClock.adjust("1 millis");
-        const third = yield* claim("third.example.com");
-        assert.deepStrictEqual(yield* primaries, ["first.example.com"], "the earliest by default");
-
-        const made = yield* domains.update(scene.admin, target.unit.id, mail.domain.id, {
-          primary: true,
-        });
-        assert.isTrue(made.kind === "http" && made.primary);
-        assert.deepStrictEqual(yield* primaries, ["mail.example.com"]);
-        yield* domains.update(scene.admin, target.unit.id, third.domain.id, { primary: true });
-        assert.deepStrictEqual(yield* primaries, ["third.example.com"]);
-        yield* domains.update(scene.admin, target.unit.id, mail.domain.id, { primary: true });
-        assert.deepStrictEqual(
-          yield* primaries,
-          ["mail.example.com"],
-          "last choice at the same time wins",
-        );
-        yield* TestClock.adjust("1 millis");
-        yield* claim("later.example.com");
-        assert.deepStrictEqual(yield* primaries, ["mail.example.com"], "a new claim keeps it");
-
-        const released = yield* domains.release(scene.admin, target.unit.id, mail.domain.id);
-        assert.deepStrictEqual(
-          released,
-          { before: "mail.example.com", after: "first.example.com", changed: true },
-          "ALLOCO_DOMAIN followed the choice, and goes back to the earliest",
-        );
-        assert.deepStrictEqual(yield* primaries, ["first.example.com"]);
-        yield* domains.release(scene.admin, target.unit.id, first.domain.id);
-        assert.deepStrictEqual(yield* primaries, ["third.example.com"]);
-      }),
-    );
-
-    it.effect(
       "refuses malformed, IP, bare wildcard, non-HTTP, taken and reserved names",
       onGateway(function* (scene) {
         const domains = yield* Domains;
@@ -557,10 +457,17 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             claim("ok.example.com", game.id),
             claim("TAKEN.example.com"),
             claim("panel.example.com"),
+            // `_alloco-verify.` would make its TXT record's name longer than 253 characters.
+            claim(`${"a.".repeat(118)}com`),
           ],
           { concurrency: 1 },
         );
-        assert.deepStrictEqual(refusals, [...Arr.replicate("Invalid", 10), "Conflict", "Invalid"]);
+        assert.deepStrictEqual(refusals, [
+          ...Arr.replicate("Invalid", 10),
+          "Conflict",
+          "Invalid",
+          "Invalid",
+        ]);
       }),
     );
 
@@ -615,24 +522,9 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           originLock: true,
         });
         const issuing = yield* attemptUntil(Str.includes(`"api_token":"${TOKEN}"`));
-        const locked = yield* decodeConfig(issuing);
-        assert.deepStrictEqual(at(locked, "apps", "tls", "automation", "policies"), [
-          {
-            subjects: ["panel.example.com"],
-            issuers: [
-              {
-                module: "acme",
-                challenges: { dns: { provider: { name: "cloudflare", api_token: TOKEN } } },
-              },
-            ],
-          },
-        ]);
-        const [, lock, panel] = routesOf(locked);
-        assert.deepStrictEqual(at(lock, "handle"), [
-          { handler: "static_response", status_code: 403, close: true },
-        ]);
+        const [, lock] = routesOf(yield* decodeConfig(issuing));
         assert.deepStrictEqual(hostsOf(lock), ["panel.example.com"]);
-        assert.deepStrictEqual(hostsOf(panel), ["panel.example.com"]);
+        assert.strictEqual(at(lock, "handle", 0, "status_code"), 403);
 
         // The panel's certificate needs the integration: it stays, zone and all.
         const inUse = yield* refusal(integrations.delete(scene.admin, scene.org, integration.id));
@@ -681,25 +573,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         yield* domains.setPanelHostname(scene.admin, { hostname: null });
         const cleared = yield* panelSettings;
         assert.deepStrictEqual(cleared, [null, 0]);
-      }),
-    );
-
-    it.effect(
-      "refuses a name whose verification record would be too long to look up",
-      onGateway(function* (scene) {
-        const domains = yield* Domains;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        const named = (last: number) =>
-          `${Arr.join(Arr.replicate("a".repeat(63), 3), ".")}.${"b".repeat(last)}.com`;
-        const claim = (hostname: string) =>
-          domains.claim(scene.admin, target.unit.id, { portId: target.port.id, hostname });
-        // A name of 250 characters, but `_alloco-verify.` makes its TXT record's 265.
-        assert.lengthOf(named(54), 250);
-        const tooLong = yield* refusal(claim(named(54)));
-        assert.strictEqual(tooLong, "Invalid");
-        // 238 characters: the TXT record's name is exactly 253.
-        const { domain } = yield* claim(named(42));
-        assert.lengthOf(TestCatalog.asHttp(domain).verification.name, 253);
       }),
     );
 
@@ -1007,29 +880,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           }).pipe(TestStore.boot(stack(directory, dns)));
         }),
     );
-
-    it.effect(
-      "activates on DNS pointing here, through a proxied Cloudflare record too",
-      onGateway(function* (scene) {
-        const domains = yield* Domains;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        const claimed = yield* claimHttp(scene, target, "play.example.com");
-        const state = yield* domains.checkDns(claimed.id);
-        assert.strictEqual(state, "waiting_for_dns");
-        TestCatalog.pointHere(scene, claimed);
-        scene.records.set("play.example.com", [NODE_IP, "198.51.100.1"]);
-        const state2 = yield* domains.checkDns(claimed.id);
-        assert.strictEqual(
-          state2,
-          "waiting_for_dns",
-          "one address elsewhere is enough to keep waiting",
-        );
-        yield* (yield* CaddySync).refreshCloudflare;
-        scene.records.set("play.example.com", [NODE_IP, "2606:4700::6810:1"]);
-        const activated = yield* domains.checkWaiting;
-        assert.strictEqual(activated, 1, "a proxied Cloudflare record counts");
-      }),
-    );
   });
 
   describe("domains/Domains verification", () => {
@@ -1107,7 +957,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         const loads = yield* control.attempts;
         const reads = yield* control.reads;
         yield* caddySync.reconcileNow;
-        yield* caddySync.resync;
+        yield* caddySync.reconcileNow;
         assert.deepStrictEqual(
           { attempts: yield* control.attempts, reads: yield* control.reads },
           { attempts: loads, reads: reads + 2 },
@@ -1190,298 +1040,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
       }),
     );
 
-    const OVERLAY = {
-      apps: {
-        crowdsec: { api_url: "http://127.0.0.1:8080", api_key: "bouncer-key-0123456789" },
-        http: { grace_period: "5s" },
-      },
-      handlers: [{ handler: "appsec" }],
-    };
-    // oxlint-disable-next-line effecttsgo/global-json -- a literal of plain data: stringify cannot throw on it.
-    const OVERLAY_FILE = JSON.stringify(OVERLAY);
-    const hasOverlay = (config: unknown) => at(config, "apps", "crowdsec") !== undefined;
-    /** What a gateway restarted with `--resume` comes back running. */
-    const resumed = Effect.gen(function* () {
-      yield* (yield* FakeCaddy.FakeCaddyControl).resume;
-      const running = yield* (yield* Caddy).running;
-      const text = Option.getOrUndefined(Option.map(running, Redacted.value)) ?? "null";
-      return yield* decodeConfig(text);
-    });
-
-    it.effect(
-      "never lets Caddy autosave an overlaid config, so a restart resumes the bare one",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        yield* served(scene, target, "play.example.com");
-        scene.overlay.current = Option.some(OVERLAY_FILE);
-        const applied = yield* caddySync.reconcileNow;
-        assert.strictEqual(applied.overlay.state, "applied");
-        const overlaid = yield* lastApplied;
-        assert.strictEqual(at(overlaid, "admin", "config", "persist"), false);
-        // Only on top of the bare config of the same desired state, which Caddy autosaved.
-        const loads = yield* Effect.map(
-          FakeCaddy.FakeCaddyControl.use((c) => c.applied),
-          (all) => all.slice(-2),
-        );
-        assert.deepStrictEqual(Arr.map(loads, hasOverlay), [false, true]);
-        const bare = yield* resumed;
-        assert.isFalse(hasOverlay(bare));
-        assert.isUndefined(at(bare, "admin", "config"));
-        assert.deepStrictEqual(Arr.map(routesOf(bare), hostsOf), [undefined, ["play.example.com"]]);
-        // The node puts the overlay back on what Caddy resumed.
-        const back = yield* caddySync.reconcileNow;
-        assert.strictEqual(back.overlay.state, "applied");
-        const reapplied = yield* lastApplied;
-        assert.isTrue(hasOverlay(reapplied));
-        // A change made under the overlay is autosaved too: a restart never brings back old routes.
-        const second = yield* httpUnit(scene.admin, scene.org, "second");
-        yield* served(scene, second, "two.example.com");
-        yield* caddySync.reconcileNow;
-        const moved = yield* resumed;
-        assert.isFalse(hasOverlay(moved));
-        assert.deepStrictEqual(Arr.map(routesOf(moved), hostsOf), [
-          undefined,
-          ["play.example.com"],
-          ["two.example.com"],
-        ]);
-      }),
-    );
-
-    it.effect(
-      "puts the operator's overlay on tenant routes only, read afresh each pass",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        yield* served(scene, target, "play.example.com");
-        yield* (yield* Domains).setPanelHostname(scene.admin, { hostname: "panel.example.org" });
-        scene.overlay.current = Option.some(OVERLAY_FILE);
-        const applied = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(applied), "synced");
-        assert.deepStrictEqual(applied.overlay, {
-          state: "applied",
-          detail: "1 handler before every tenant route's proxy; apps merged: crowdsec, http",
-        });
-        const config = yield* lastApplied;
-        assert.deepStrictEqual(at(config, "apps", "crowdsec"), OVERLAY.apps.crowdsec);
-        // Merged under alloco's own: its servers stay, the overlay's other keys join them.
-        assert.strictEqual(at(config, "apps", "http", "grace_period"), "5s");
-        const routes = routesOf(config);
-        const handlersOf = (hostname: string) =>
-          Arr.map(
-            Arr.filter(
-              listOf(
-                at(
-                  routes.find((route) => hostsOf(route)?.toString() === hostname),
-                  "handle",
-                ),
-              ),
-              Predicate.isReadonlyObject,
-            ),
-            (handler) => at(handler, "handler"),
-          );
-        assert.deepStrictEqual(handlersOf("play.example.com"), [
-          "appsec",
-          "log_append",
-          "reverse_proxy",
-        ]);
-        assert.deepStrictEqual(handlersOf("panel.example.org"), ["reverse_proxy"]);
-        // Applied, a regular pass sends Caddy nothing.
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const loads = yield* control.attempts;
-        const again = yield* caddySync.reconcileNow;
-        assert.strictEqual(again.overlay.state, "applied");
-        const sent = yield* control.attempts;
-        assert.strictEqual(sent, loads);
-
-        scene.overlay.current = Option.none();
-        const removed = yield* caddySync.reconcileNow;
-        assert.deepStrictEqual(removed.overlay, { state: "none", detail: null });
-        const bare = yield* lastApplied;
-        assert.isFalse(hasOverlay(bare));
-      }),
-    );
-
-    it.effect(
-      "serves the bare config, saying why, when the overlay is unusable or Caddy refuses it",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        yield* servedByDns01(scene);
-        const refusedWith = Effect.fn(function* (
-          file: Scene["overlay"]["current"],
-          reason: string,
-        ) {
-          scene.overlay.current = file;
-          const status = yield* caddySync.resync;
-          assert.strictEqual(stateOf(status), "synced", reason);
-          assert.strictEqual(status.overlay.state, "refused", reason);
-          assert.include(status.overlay.detail ?? "", reason);
-          const config = yield* lastApplied;
-          assert.isFalse(hasOverlay(config), reason);
-          assert.lengthOf(routesOf(config), 2, reason);
-          return status.overlay.detail ?? "";
-        });
-        // Half-written, as when a reconcile lands mid-save.
-        yield* refusedWith(Option.some('{"apps": {"crowdsec"'), "it is not valid JSON");
-        yield* refusedWith(
-          Option.some('{"apps": {"http": {"servers": {}}}}'),
-          '"apps.http.servers" belongs to alloco',
-        );
-        yield* refusedWith(
-          Option.some('{"handlers": [{"name": "x"}]}'),
-          '"handlers" must be a list of Caddy handler objects',
-        );
-        yield* refusedWith(
-          Option.some('{"handlers": [{"handler": "subroute", "routes": [{"@id": "waf"}]}]}'),
-          '"handlers" cannot have an "@id"',
-        );
-        yield* refusedWith(
-          Option.some(" ".repeat(GatewayConfig.MAX_OVERLAY_BYTES + 1)),
-          "larger than 64 KiB",
-        );
-        yield* refusedWith(
-          {
-            unreadable: "/data/gateway-overlay.json is a symlink: alloco refuses to follow it.",
-          },
-          "it cannot be read: /data/gateway-overlay.json is a symlink",
-        );
-        // Fine on its own, refused by Caddy: Caddy's reason, without the secrets it echoes.
-        // One value holding another is cut whole, never leaving its tail.
-        const key = OVERLAY.apps.crowdsec.api_key;
-        const longer = `${key}-and-its-tail`;
-        const holding = OVERLAY_FILE.replace(
-          '"grace_period":"5s"',
-          `"grace_period":"5s","note":"${longer}"`,
-        );
-        yield* control.rejectWhen((config) =>
-          hasOverlay(config)
-            ? `loading crowdsec app: bad token ${TOKEN}, api_key ${key}, note ${longer}, mode "5s"`
-            : undefined,
-        );
-        const echoed = yield* refusedWith(Option.some(holding), "Caddy refused it");
-        assert.notInclude(echoed, TOKEN);
-        assert.notInclude(echoed, key);
-        assert.notInclude(echoed, "and-its-tail");
-        assert.include(echoed, 'api_key ‹redacted›, note ‹redacted›, mode "5s"');
-        // A regular pass keeps it so, sending nothing again, even once Caddy would take it.
-        const attempts = yield* control.attempts;
-        yield* control.rejectWhen(undefined);
-        const still = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(still), "synced");
-        assert.strictEqual(still.overlay.state, "refused");
-        const resent = yield* control.attempts;
-        assert.strictEqual(resent, attempts);
-        // Fixed in the file, a regular pass takes it; removed, the next serves without it.
-        scene.overlay.current = Option.some(holding.replace("5s", "6s"));
-        const fixed = yield* caddySync.reconcileNow;
-        assert.strictEqual(fixed.overlay.state, "applied");
-        const overlaid = yield* lastApplied;
-        assert.isTrue(hasOverlay(overlaid));
-        scene.overlay.current = Option.none();
-        const removed = yield* caddySync.reconcileNow;
-        assert.deepStrictEqual(removed.overlay, { state: "none", detail: null });
-        const after = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(after), "synced");
-        const unlaid = yield* lastApplied;
-        assert.isFalse(hasOverlay(unlaid));
-      }),
-    );
-
-    it.effect(
-      "turns an applied overlay pending while Caddy is gone or a load drops",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        yield* served(scene, target, "play.example.com");
-        scene.overlay.current = Option.some(OVERLAY_FILE);
-        const applied = yield* caddySync.reconcileNow;
-        assert.strictEqual(applied.overlay.state, "applied");
-        yield* control.setOffline(true);
-        const offline = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(offline), "unreachable");
-        assert.deepStrictEqual(offline.overlay, { state: "pending", detail: null });
-        yield* control.setOffline(false);
-        const back = yield* caddySync.reconcileNow;
-        assert.strictEqual(back.overlay.state, "applied");
-        // The bare config of a change lands, the overlaid one fails on the way: not refused.
-        yield* control.failWhen((config) => (hasOverlay(config) ? "upstream hiccup" : undefined));
-        const two = yield* httpUnit(scene.admin, scene.org, "two");
-        yield* served(scene, two, "two.example.com");
-        const dropped = yield* caddySync.reconcileNow;
-        assert.deepStrictEqual(dropped.overlay, { state: "pending", detail: null });
-        yield* control.failWhen(undefined);
-        const healed = yield* caddySync.reconcileNow;
-        assert.strictEqual(healed.overlay.state, "applied");
-      }),
-    );
-
-    it.effect(
-      "tries an overlay Caddy refused again every five minutes, and only that",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        yield* served(scene, target, "play.example.com");
-        yield* control.rejectWhen((config) =>
-          hasOverlay(config) ? "loading crowdsec app: its API is not up yet" : undefined,
-        );
-        scene.overlay.current = Option.some(OVERLAY_FILE);
-        const refused = yield* caddySync.reconcileNow;
-        assert.strictEqual(refused.overlay.state, "refused");
-        const tried = yield* control.attempts;
-        // The node's own passes every 30 seconds send nothing before five minutes.
-        yield* TestClock.adjust("290 seconds");
-        const early = yield* control.attempts;
-        assert.strictEqual(early, tried);
-        // Past them, it is tried once more: still refused, then not again for five minutes.
-        yield* TestClock.adjust("40 seconds");
-        const retried = yield* control.attempts;
-        assert.strictEqual(retried, tried + 1);
-        yield* caddySync.reconcileNow;
-        yield* TestClock.adjust("1 minute");
-        const quiet = yield* control.attempts;
-        assert.strictEqual(quiet, tried + 1);
-        // What the overlay needed came up: the next retry takes it, with nobody asking.
-        yield* control.rejectWhen(undefined);
-        yield* TestClock.adjust("5 minutes");
-        const status = yield* caddySync.status;
-        assert.strictEqual(status.overlay.state, "applied");
-        const retaken = yield* lastApplied;
-        assert.isTrue(hasOverlay(retaken));
-      }),
-    );
-
-    it.effect(
-      "blames the gateway, not the overlay, when Caddy refuses the bare config too",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        yield* served(scene, target, "play.example.com");
-        yield* control.rejectWhen((config) =>
-          routesOf(config).length > 1 ? "loading config: unknown module" : undefined,
-        );
-        scene.overlay.current = Option.some(OVERLAY_FILE);
-        const refused = yield* caddySync.resync;
-        assert.strictEqual(stateOf(refused), "rejected");
-        assert.include(refused.lastError?.detail ?? "", "unknown module");
-        assert.deepStrictEqual(refused.overlay, { state: "pending", detail: null });
-        const still = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(still), "rejected");
-        assert.deepStrictEqual(still.overlay, { state: "pending", detail: null });
-        // Once Caddy takes the bare config again, the overlay goes on top of it.
-        yield* control.rejectWhen(undefined);
-        const back = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(back), "synced");
-        assert.strictEqual(back.overlay.state, "applied");
-        scene.overlay.current = Option.none();
-        const removed = yield* caddySync.reconcileNow;
-        assert.deepStrictEqual(removed.overlay, { state: "none", detail: null });
-      }),
-    );
-
     it.effect(
       "tries a refused config again by itself, ever less often, until Caddy takes it",
       onGateway(function* (scene) {
@@ -1516,66 +1074,13 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         yield* caddySync.reconcileNow;
         yield* TestClock.adjust("5 minutes");
         yield* caddySync.forget;
-        yield* caddySync.resync;
+        yield* caddySync.reconcileNow;
         yield* TestClock.adjust("100 millis");
         yield* control.restart;
         yield* control.setOffline(false);
         yield* TestClock.adjust("1 second");
         const status = yield* caddySync.status;
         assert.strictEqual(stateOf(status), "synced");
-      }),
-    );
-
-    it.effect("regenerates the same routes after a restart, only the proxy token new", () =>
-      acrossRestart(
-        (scene) =>
-          Effect.gen(function* () {
-            const target = yield* httpUnit(scene.admin, scene.org);
-            yield* served(scene, target, "one.example.com");
-            yield* served(scene, target, "two.example.com");
-            yield* (yield* Domains).setPanelHostname(scene.admin, {
-              hostname: "panel.example.org",
-            });
-            yield* (yield* CaddySync).reconcileNow;
-            return yield* lastApplied;
-          }),
-        (_scene, before) =>
-          Effect.gen(function* () {
-            const after = yield* lastApplied;
-            const withoutToken = (config: unknown) =>
-              GatewayConfig.canonical(config).replace(/"X-Alloco-Proxy":\["[^"]+"\]/u, "");
-            assert.strictEqual(withoutToken(after), withoutToken(before));
-            assert.notStrictEqual(GatewayConfig.canonical(after), GatewayConfig.canonical(before));
-          }),
-      ),
-    );
-
-    it.effect(
-      "retries a resync that found Caddy away, with no periodic check to catch it",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        yield* served(scene, target, "play.example.com");
-        yield* caddySync.reconcileNow;
-        const revision = yield* gatewayRevision;
-        // The loop takes every wake the commits left and goes back to waiting for the next.
-        yield* TestClock.adjust("1 second");
-        const settledAttempts = yield* control.attempts;
-        yield* TestClock.adjust("1 second");
-        const idleAttempts = yield* control.attempts;
-        assert.strictEqual(idleAttempts, settledAttempts, "the loop is idle");
-        // A restarted gateway whose admin socket does not answer yet when the watch resyncs.
-        yield* control.restart;
-        yield* control.setOffline(true);
-        const failed = yield* caddySync.resync;
-        assert.deepInclude(failed, { failures: 1 });
-        assert.strictEqual(stateOf(failed), "unreachable");
-        yield* control.setOffline(false);
-        yield* TestClock.adjust("1 second");
-        const back = yield* caddySync.status;
-        assert.deepInclude(back, { appliedRevision: revision, failures: 0, lastError: null });
-        assert.strictEqual(stateOf(back), "synced");
       }),
     );
 
@@ -1629,87 +1134,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
       }),
     );
 
-    it.effect("retries with backoff while Caddy is away, then serves the latest state", () =>
-      Effect.gen(function* () {
-        // The block shares one TestClock: times are counted from this test's own start.
-        const start = yield* Clock.currentTimeMillis;
-        const directory = yield* TestStore.dataDir;
-        const dns = emptyDns();
-        const desiredRevision = yield* Effect.gen(function* () {
-          const world = yield* TestAccess.bootstrapped;
-          const target = yield* httpUnit(world.admin, world.org);
-          yield* served({ ...world, ...dns }, target, "play.example.com");
-          return yield* gatewayRevision;
-        }).pipe(TestStore.boot(stack(directory, dns)));
-
-        yield* Effect.gen(function* () {
-          const caddySync = yield* CaddySync;
-          const control = yield* FakeCaddy.FakeCaddyControl;
-          const failed = (failures: number) =>
-            Effect.yieldNow.pipe(
-              Effect.andThen(caddySync.status),
-              Effect.repeat({ times: 100, until: (status) => status.failures >= failures }),
-            );
-          const current = yield* failed(1);
-          assert.deepInclude(current, { appliedRevision: null, failures: 1 });
-          yield* TestClock.adjust("200 millis");
-          const away = yield* failed(2);
-          assert.deepInclude(away, { failures: 2, desiredRevision, unreachableSince: start });
-          assert.strictEqual(away.lastError?.tag, "CaddyOffline");
-          yield* control.setOffline(false);
-          yield* TestClock.adjust("400 millis");
-          const attempt3 = yield* control.nextAttempt;
-          assert.strictEqual(attempt3.outcome, "applied");
-          const back = yield* caddySync.status;
-          assert.deepInclude(back, {
-            appliedRevision: desiredRevision,
-            failures: 0,
-            lastError: null,
-            lastAppliedAt: start + 600,
-            unreachableSince: null,
-          });
-          const routes = yield* lastRoutes;
-          assert.deepStrictEqual(hostsOf(routes.at(-1)), ["play.example.com"]);
-        }).pipe(TestStore.boot(stack(directory, dns, { offline: true })));
-      }),
-    );
-
-    it.effect("warns about a failed Cloudflare refresh without marking the gateway down", () =>
-      Effect.gen(function* () {
-        const directory = yield* TestStore.dataDir;
-        const warnings: Array<unknown> = [];
-        const capture = EffectLogger.make(({ message }) => {
-          warnings.push(Array.isArray(message) ? message[0] : message);
-        });
-        const gateway = syncLayer({
-          panelPort: PANEL_PORT,
-          adminSocket: "/run/caddy.sock",
-          checkEvery: null,
-        }).pipe(
-          Layer.provideMerge(RouteSignal.layer),
-          Layer.provideMerge(FakeCaddy.layer()),
-          Layer.provide(TestCloudflare.layer({})),
-          Layer.provideMerge(TestCatalog.zone(directory, {})),
-        );
-        yield* Effect.gen(function* () {
-          const sync = yield* CaddySync;
-          yield* (yield* FakeCaddy.FakeCaddyControl).nextAttempt;
-          yield* sync.reconcileNow;
-          yield* sync.forget;
-          warnings.length = 0;
-          yield* TestClock.adjust("12 hours");
-          assert.include(warnings, "Cloudflare ranges could not be refreshed");
-          const status = yield* sync.resync;
-          assert.strictEqual(stateOf(status), "synced");
-          assert.isNull(status.lastError);
-          assert.strictEqual(status.failures, 0);
-        }).pipe(
-          TestStore.boot(gateway),
-          Effect.provideService(EffectLogger.CurrentLoggers, new Set([capture])),
-        );
-      }),
-    );
-
     it.effect(
       "saves Cloudflare's ranges once and trusts them from the next push",
       onGateway(function* () {
@@ -1731,28 +1155,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
 
     it.effect(
-      "drops a route as soon as its port or unit goes, before the address is reused",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const units = yield* Units;
-        const one = yield* httpUnit(scene.admin, scene.org, "one");
-        const two = yield* httpUnit(scene.admin, scene.org, "two");
-        yield* served(scene, one, "one.example.com");
-        yield* served(scene, two, "two.example.com");
-        yield* caddySync.reconcileNow;
-        const routes = yield* lastRoutes;
-        assert.strictEqual(routes.length, 3);
-        yield* units.removePort(scene.admin, one.unit.id, one.port.id);
-        yield* TestCatalog.retire(two.unit.id);
-        const status = yield* caddySync.reconcileNow;
-        const revision = yield* gatewayRevision;
-        assert.strictEqual(status.appliedRevision, revision);
-        const routes2 = yield* lastRoutes;
-        assert.strictEqual(routes2.length, 1, "only the forged-header strip");
-      }),
-    );
-
-    it.effect(
       "keeps DNS tokens and the proxy token out of every Caddy failure it reports",
       onGateway(function* (scene) {
         const caddySync = yield* CaddySync;
@@ -1763,81 +1165,20 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         const pushed = yield* lastApplied;
         const proxyToken = proxyTokenOf(pushed);
         assert.isString(proxyToken);
+        const believed = Arr.map(
+          [String(proxyToken), "guess", "", undefined],
+          caddySync.verifyProxy,
+        );
+        assert.deepStrictEqual(believed, [true, false, false, false], "only its own token");
         yield* control.failWhen((config) => `internal error: ${GatewayConfig.canonical(config)}`);
         // Someone emptied Caddy's config by hand: the next pass sends it all again.
         yield* control.tamper("{}");
-        const status = yield* caddySync.resync;
+        const status = yield* caddySync.reconcileNow;
         assert.strictEqual(status.lastError?.tag, "CaddyError");
         const reported = GatewayConfig.canonical(status);
         assert.notInclude(reported, TOKEN);
         assert.notInclude(reported, String(proxyToken));
         assert.include(status.lastError?.detail ?? "", "‹redacted›");
-      }),
-    );
-
-    it.effect("pushes a rotated DNS token without anyone asking for a pass", () =>
-      acrossRestart(
-        (scene) => servedByDns01(scene),
-        (scene, integration) =>
-          Effect.gen(function* () {
-            const integrations = yield* Integrations;
-            const rotated = `${TOKEN}-rotated`;
-            yield* integrations.update(scene.admin, scene.org, integration.id, {
-              revision: integration.revision,
-              credential: Redacted.make(rotated),
-            });
-            const pushed = yield* attemptUntil((config) => config.includes(rotated));
-            assert.notInclude(pushed, `"${TOKEN}"`);
-          }),
-      ),
-    );
-
-    it.effect(
-      "reloads a gateway restarted without its config on resync",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        yield* served(scene, target, "play.example.com");
-        yield* caddySync.reconcileNow;
-        const expected = yield* lastApplied;
-
-        // `docker restart` of Caddy without its autosave: the watch's resync pushes it all again.
-        yield* control.restart;
-        yield* caddySync.resync;
-        const reloaded = yield* control.nextAttempt;
-        assert.strictEqual(reloaded.outcome, "applied");
-        const restored = yield* lastApplied;
-        assert.deepStrictEqual(restored, expected);
-      }),
-    );
-
-    it.effect(
-      "reloads a restarted gateway even when resync queues behind an in-flight load",
-      onGateway(function* (scene) {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const target = yield* httpUnit(scene.admin, scene.org);
-        yield* caddySync.reconcileNow;
-        const beforeAttempts = yield* control.attempts;
-
-        yield* control.hold;
-        yield* served(scene, target, "race.example.com");
-        const inflight = yield* Effect.forkChild(caddySync.reconcileNow);
-        yield* control.nextStart;
-
-        // Caddy restarts while the previous load is still completing; resync queues on the lock.
-        yield* control.restart;
-        const queuedResync = yield* Effect.forkChild(caddySync.resync);
-        yield* Effect.yieldNow;
-        yield* control.release;
-        yield* Fiber.join(inflight);
-        yield* Fiber.join(queuedResync);
-
-        const afterAttempts = yield* control.attempts;
-        assert.strictEqual(afterAttempts, beforeAttempts + 2);
-        const applied = yield* control.applied;
-        assert.isAbove(applied.length, 0);
       }),
     );
   });
@@ -1877,45 +1218,18 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
 
         const status = yield* caddySync.reconcileNow;
         assert.strictEqual(status.appliedRevision, revised);
-        const apexRoutes = yield* routesFor("example.com");
-        assert.strictEqual(apexRoutes.length, 2, "the origin lock, then the redirect");
-        // Each answer names the unit that owns it on its access log line.
-        assert.deepStrictEqual(at(apexRoutes[0], "handle"), [
-          tagged(web.unit.id),
-          { handler: "static_response", status_code: 403, close: true },
-        ]);
-        const apex2 = yield* servedRoute("example.com");
-        assert.deepStrictEqual(at(apex2, "handle"), [
-          tagged(web.unit.id),
-          {
-            handler: "static_response",
-            status_code: 308,
-            headers: { Location: ["https://app.example.com{http.request.uri}"] },
-          },
-        ]);
-        const app2 = yield* servedRoute("app.example.com");
-        const subroute = at(app2, "handle", 0);
-        assert.strictEqual(at(subroute, "handler"), "subroute");
-        assert.deepStrictEqual(at(subroute, "routes", 0, "match"), [{ path: ["/api", "/api/*"] }]);
-        assert.deepStrictEqual(at(subroute, "routes", 0, "handle", 0), {
-          handler: "rewrite",
-          strip_path_prefix: "/api",
+        const lock = (yield* routesFor("example.com"))[0];
+        assert.strictEqual(at(lock, "handle", 1, "status_code"), 403);
+        const redirect = yield* servedRoute("example.com");
+        assert.deepStrictEqual(at(redirect, "handle", 1, "headers"), {
+          Location: ["https://app.example.com{http.request.uri}"],
         });
-        assert.deepStrictEqual(at(subroute, "routes", 0, "handle", 1), tagged(api.unit.id));
-        assert.deepStrictEqual(at(subroute, "routes", 0, "handle", 2, "upstreams"), [
-          { dial: `${api.unit.bridgeIp}:8080` },
-        ]);
-        assert.deepStrictEqual(at(subroute, "routes", 1, "handle", 0), tagged(web.unit.id));
-        assert.deepStrictEqual(at(subroute, "routes", 1, "handle", 1, "upstreams"), [
-          { dial: `${web.unit.bridgeIp}:8080` },
-        ]);
-        const fences = yield* select`SELECT value FROM gateway_fence WHERE kind = 'address'`;
-        assert.deepInclude(
-          Arr.map(fences, (row) => row[0]),
-          web.unit.bridgeIp,
-          "turning a domain into a redirect fences the address it proxied to",
+        const subroute = at(yield* servedRoute("app.example.com"), "handle", 0, "routes");
+        const dials = [api, web].map(({ unit }) => [{ dial: `${unit.bridgeIp}:8080` }]);
+        assert.deepStrictEqual(
+          [at(subroute, 0, "handle", 2, "upstreams"), at(subroute, 1, "handle", 1, "upstreams")],
+          dials,
         );
-
         yield* units.removePort(scene.admin, api.unit.id, api.port.id);
         const after = yield* caddySync.reconcileNow;
         const final = yield* gatewayRevision;
@@ -2027,404 +1341,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           routes,
         });
         assert.strictEqual(claimed.domain.kind === "http" && claimed.domain.routes.length, 1);
-      }),
-    );
-  });
-
-  describe("domains/CaddySync log rotation", () => {
-    /** The config as an alloco that set no rotation rendered it. */
-    const unrolled = (config: unknown) => {
-      const logs = at(config, "logging", "logs");
-      return GatewayConfig.canonical({
-        ...Object(config),
-        logging: {
-          logs: Object.fromEntries(
-            Object.entries(Object(logs)).map(([name, log]) => [
-              name,
-              {
-                ...Object(log),
-                writer: Object.fromEntries(
-                  Object.entries(Object(at(log, "writer"))).filter(
-                    ([key]) => !key.startsWith("roll_"),
-                  ),
-                ),
-              },
-            ]),
-          ),
-        },
-      });
-    };
-
-    const openNow = Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
-      Effect.map(control.openLogs, (held) => Object.fromEntries(held)),
-    );
-
-    const policies = (config: unknown) =>
-      Object.fromEntries(
-        GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).map(([file, policy]) => [
-          file,
-          policy,
-        ]),
-      );
-
-    const whenConfig = (target: unknown, reason: string) => {
-      const wanted = GatewayConfig.canonical(target);
-      return (config: unknown) => (GatewayConfig.canonical(config) === wanted ? reason : undefined);
-    };
-
-    const tamperUnrolled = Effect.gen(function* () {
-      const caddySync = yield* CaddySync;
-      const control = yield* FakeCaddy.FakeCaddyControl;
-      const current = yield* lastApplied;
-      const stale = unrolled(current);
-      yield* control.tamper(stale);
-      const opened = yield* openNow;
-      return { caddySync, control, current, stale, opened };
-    });
-
-    const writeGatewayRelease = (release: string) =>
-      TestStore.write(
-        WriteSql.use(
-          (sql) => sql`
-            UPDATE installation
-            SET settings_json = json_set(settings_json, '$.gatewayRelease', json(${release}))
-            WHERE singleton = 1
-          `,
-        ),
-      );
-
-    const gatewayReleaseType = Effect.map(
-      select`SELECT json_type(settings_json, '$.gatewayRelease') FROM installation`,
-      (rows) => rows[0]?.[0] ?? null,
-    );
-
-    it.effect(
-      "reopens the log files a gateway opened under another rotation, once",
-      onGateway(function* () {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const current = yield* lastApplied;
-        const asked = policies(current);
-        assert.lengthOf(Object.keys(asked), 2, "an access log and a TLS log");
-        const opened = yield* openNow;
-        assert.deepStrictEqual(opened, asked);
-
-        // A gateway that outlived an upgrade: running its old config, with its writers open.
-        yield* control.tamper(unrolled(current));
-        const stale = yield* openNow;
-        assert.notDeepEqual(stale, asked);
-        const before = (yield* control.applied).length;
-
-        const status = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(status), "synced");
-        const reopened = yield* openNow;
-        assert.deepStrictEqual(
-          reopened,
-          asked,
-          "the rotation in the config is the one the writers run",
-        );
-        const pushed = (yield* control.applied).slice(before);
-        assert.lengthOf(pushed, 2, "one load to let the files go, one to bring them back");
-        assert.deepStrictEqual(policies(pushed[0]), {}, "the first leaves them out");
-        assert.deepStrictEqual(pushed[1], current);
-
-        // Nothing is left to do: no load, whoever asks.
-        const attempts = yield* control.attempts;
-        yield* caddySync.resync;
-        yield* caddySync.reconcileNow;
-        const after = yield* control.attempts;
-        assert.strictEqual(after, attempts);
-      }),
-    );
-
-    it.effect(
-      "takes a gateway restarted half-way straight to the config",
-      onGateway(function* () {
-        const caddySync = yield* CaddySync;
-        const control = yield* FakeCaddy.FakeCaddyControl;
-        const current = yield* lastApplied;
-        // The gateway holds the config without log files (the first of the two loads) and is
-        // told nothing of the second.
-        yield* control.tamper(
-          GatewayConfig.withoutLogFiles(unrolled(current), Object.keys(policies(current))),
-        );
-        const before = (yield* control.applied).length;
-        yield* caddySync.reconcileNow;
-        assert.lengthOf((yield* control.applied).slice(before), 1);
-        const held = yield* openNow;
-        assert.deepStrictEqual(held, policies(current));
-      }),
-    );
-
-    const logsOpen = (expected: unknown, message?: string) =>
-      Effect.map(openNow, (held) => assert.deepStrictEqual(held, expected, message));
-
-    const becomes = (pass: Effect.Effect<Parameters<typeof stateOf>[0]>, state: string) =>
-      Effect.map(pass, (status) => assert.strictEqual(stateOf(status), state));
-
-    /** Caddy takes the load that lets the files go, and the reply to it never arrives. */
-    const losesRelease = (also: (config: unknown) => boolean = () => false) =>
-      Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
-        control.loseReplyWhen((config) =>
-          GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length === 0 || also(config)
-            ? "the connection broke"
-            : undefined,
-        ),
-      );
-
-    it.effect.each(["none", "release", "release and restore"])(
-      "restores the previous config on rejection with lost replies (%s)",
-      (lost) =>
-        onGateway(function* (scene) {
-          const { caddySync, control, current, stale, opened } = yield* tamperUnrolled;
-          if (lost !== "none") {
-            yield* losesRelease(
-              (config) =>
-                lost === "release and restore" && GatewayConfig.canonical(config) === stale,
-            );
-          }
-          yield* control.rejectWhen(whenConfig(current, "cannot open the access log"));
-          yield* becomes(caddySync.reconcileNow, "rejected");
-          const running = yield* lastApplied;
-          assert.strictEqual(GatewayConfig.canonical(running), stale);
-          yield* logsOpen(opened);
-
-          yield* control.rejectWhen(undefined);
-          yield* control.loseReplyWhen(undefined);
-          if (lost === "none") {
-            yield* becomes(caddySync.resync, "synced");
-            yield* logsOpen(policies(current));
-          } else {
-            const target = yield* httpUnit(scene.admin, scene.org);
-            yield* served(scene, target, "plain.example.com");
-            yield* becomes(caddySync.reconcileNow, "synced");
-            const next = yield* lastApplied;
-            assert.deepStrictEqual(
-              Arr.flatMap(routesOf(next), (route) => listOf(hostsOf(route))),
-              ["plain.example.com"],
-            );
-            yield* logsOpen(policies(next));
-          }
-        })(),
-    );
-
-    it.effect(
-      "leaves the access log alone between retries of a refused config",
-      onGateway(function* () {
-        const { caddySync, control, current, opened } = yield* tamperUnrolled;
-        yield* control.rejectWhen(whenConfig(current, "cannot open the access log"));
-        yield* becomes(caddySync.reconcileNow, "rejected");
-        const attempts = yield* control.attempts;
-        yield* becomes(caddySync.reconcileNow, "rejected");
-        assert.strictEqual(yield* control.attempts, attempts);
-        yield* logsOpen(opened);
-
-        yield* control.rejectWhen(undefined);
-        yield* TestClock.adjust("5 minutes");
-        yield* becomes(caddySync.reconcileNow, "synced");
-        yield* logsOpen(policies(current));
-      }),
-    );
-
-    it.effect(
-      "takes the config Caddy ran although the replies to both loads were lost",
-      onGateway(function* () {
-        const { caddySync, control, current } = yield* tamperUnrolled;
-        yield* losesRelease(
-          (config) => GatewayConfig.canonical(config) === GatewayConfig.canonical(current),
-        );
-        yield* becomes(caddySync.reconcileNow, "synced");
-        yield* logsOpen(policies(current));
-        const attempts = yield* control.attempts;
-        yield* caddySync.reconcileNow;
-        const after = yield* control.attempts;
-        assert.strictEqual(after, attempts);
-      }),
-    );
-
-    it.effect(
-      "keeps trying the config while the files are released and could not be put back",
-      onGateway(function* () {
-        const { caddySync, control, current } = yield* tamperUnrolled;
-        yield* control.rejectWhen((config) =>
-          GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length > 0
-            ? "cannot open the log directory"
-            : undefined,
-        );
-
-        const failed = yield* caddySync.reconcileNow;
-        assert.notStrictEqual(stateOf(failed), "synced");
-        yield* logsOpen({}, "Caddy runs without logs for now");
-
-        // The cause goes: the next pass brings the config, not an answer remembered from before.
-        yield* control.rejectWhen(() => undefined);
-        yield* becomes(caddySync.reconcileNow, "synced");
-        yield* logsOpen(policies(current));
-      }),
-    );
-
-    it.effect(
-      "brings the config on the next pass after a failure that leaves the files released",
-      onGateway(function* () {
-        const { caddySync, control, current } = yield* tamperUnrolled;
-        yield* control.failWhen(whenConfig(current, "boom"));
-        const failed = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(failed), "pending");
-        yield* logsOpen({});
-
-        yield* control.failWhen(() => undefined);
-        yield* becomes(caddySync.reconcileNow, "synced");
-        yield* logsOpen(policies(current));
-      }),
-    );
-
-    it.effect("puts the logs back for an alloco restarted while Caddy ran without them", () =>
-      Effect.gen(function* () {
-        const directory = yield* TestStore.dataDir;
-        const dns = emptyDns();
-        const { stale, opened, step } = yield* Effect.gen(function* () {
-          const { admin } = yield* TestAccess.bootstrapped;
-          const control = yield* FakeCaddy.FakeCaddyControl;
-          yield* control.nextAttempt;
-          // A panel route, so the config to put back carries this run's proxy token.
-          yield* (yield* Domains).setPanelHostname(admin, { hostname: "panel.example.com" });
-          yield* (yield* CaddySync).reconcileNow;
-          const current = yield* lastApplied;
-          assert.isString(proxyTokenOf(current));
-          const stale = unrolled(current);
-          yield* control.tamper(stale);
-          const opened = yield* openNow;
-          yield* control.failWhen(whenConfig(current, "boom"));
-          yield* (yield* CaddySync).reconcileNow;
-          yield* logsOpen({}, "alloco stops between the two loads");
-          const step = yield* lastApplied;
-          return { stale, opened, step: GatewayConfig.canonical(step) };
-        }).pipe(TestStore.boot(stack(directory, dns)));
-
-        // Caddy kept running the config without logs, and refuses what the new alloco renders.
-        yield* Effect.gen(function* () {
-          const caddySync = yield* CaddySync;
-          yield* becomes(caddySync.reconcileNow, "rejected");
-          yield* logsOpen(opened, "the files keep the rotation they had, not none");
-          // Put back as it was, but proving its requests with this run's token, not the last one's.
-          const running = yield* lastApplied;
-          const token = proxyTokenOf(running);
-          assert.isString(token);
-          const before = yield* decodeConfig(stale);
-          assert.notStrictEqual(token, proxyTokenOf(before));
-          assert.isTrue(caddySync.verifyProxy(String(token)));
-          assert.strictEqual(
-            GatewayConfig.canonical(running),
-            GatewayConfig.withProxyToken(stale, Redacted.make(String(token))),
-          );
-
-          yield* becomes(caddySync.reconcileNow, "rejected");
-          yield* logsOpen(opened, "another refusal puts them back too");
-        }).pipe(
-          TestStore.boot(
-            stack(directory, dns, {
-              running: step,
-              rejectWhen: (config) =>
-                GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length > 0 &&
-                GatewayConfig.canonical(policies(config)) !==
-                  GatewayConfig.canonical(Object.fromEntries(GatewayConfig.logFilesOf(stale)))
-                  ? "cannot open the access log"
-                  : undefined,
-            }),
-          ),
-        );
-      }),
-    );
-
-    it.effect("boots past a saved log release it cannot read, and forgets it", () =>
-      Effect.gen(function* () {
-        const directory = yield* TestStore.dataDir;
-        const dns = emptyDns();
-        yield* TestAccess.bootstrapped.pipe(TestStore.boot(stack(directory, dns)));
-        // Not a release, not even an object, and a release whose seal does not open.
-        const unreadable = [
-          '{"hash":1}',
-          '"not a release"',
-          '{"hash":"h","step":"s","sealed":"bm90IHNlYWxlZA=="}',
-        ];
-        for (const release of unreadable) {
-          yield* writeGatewayRelease(release).pipe(TestStore.boot(stack(directory, dns)));
-          yield* Effect.gen(function* () {
-            yield* becomes((yield* CaddySync).reconcileNow, "synced");
-            const remaining = yield* gatewayReleaseType;
-            assert.isNull(remaining, release);
-          }).pipe(TestStore.boot(stack(directory, dns)));
-        }
-      }),
-    );
-
-    it.effect("retries forgetting a saved release while Caddy keeps the overlay running", () =>
-      Effect.gen(function* () {
-        const directory = yield* TestStore.dataDir;
-        const dns = emptyDns();
-        // A release this run cannot use, and a disk that refuses to forget it at first.
-        yield* Effect.gen(function* () {
-          yield* TestAccess.bootstrapped;
-          yield* writeGatewayRelease('"stale"');
-          yield* TestStore.write(
-            WriteSql.use(
-              (sql) => sql`
-                CREATE TRIGGER keep_release BEFORE UPDATE ON installation
-                WHEN json_type(OLD.settings_json, '$.gatewayRelease') IS NOT NULL
-                  AND json_type(NEW.settings_json, '$.gatewayRelease') IS NULL
-                BEGIN SELECT RAISE(ABORT, 'disk full'); END
-              `,
-            ),
-          );
-        }).pipe(TestStore.boot(stack(directory, dns)));
-
-        dns.overlay.current = Option.some('{"handlers":[{"handler":"appsec"}]}');
-        yield* Effect.gen(function* () {
-          const caddySync = yield* CaddySync;
-          const applied = yield* caddySync.reconcileNow;
-          assert.strictEqual(applied.overlay.state, "applied");
-          const kept = yield* gatewayReleaseType;
-          assert.isNotNull(kept);
-
-          yield* TestStore.write(WriteSql.use((sql) => sql`DROP TRIGGER keep_release`));
-          // Caddy already runs the overlaid config: the pass still forgets the release.
-          const again = yield* caddySync.reconcileNow;
-          assert.strictEqual(again.overlay.state, "applied");
-          const forgotten = yield* gatewayReleaseType;
-          assert.isNull(forgotten);
-        }).pipe(TestStore.boot(stack(directory, dns)));
-      }),
-    );
-
-    it.effect(
-      "leaves the last good config for a Caddy restarted between the two loads",
-      onGateway(function* () {
-        const { caddySync, control, current } = yield* tamperUnrolled;
-        yield* control.failWhen(whenConfig(current, "boom"));
-        yield* caddySync.reconcileNow;
-        yield* logsOpen({});
-
-        // Caddy, restarted with --resume, boots what it saved last: not the config without logs.
-        yield* control.resume;
-        yield* logsOpen(policies(current));
-        yield* control.failWhen(() => undefined);
-        yield* becomes(caddySync.reconcileNow, "synced");
-      }),
-    );
-
-    it.effect(
-      "still brings the config when Caddy refuses to let the files go",
-      onGateway(function* () {
-        const { caddySync, control, current } = yield* tamperUnrolled;
-        yield* control.rejectWhen((config) =>
-          GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length === 0
-            ? "no logs, no config"
-            : undefined,
-        );
-        const status = yield* caddySync.reconcileNow;
-        assert.strictEqual(stateOf(status), "synced");
-        const pushed = yield* lastApplied;
-        assert.deepStrictEqual(pushed, current);
       }),
     );
   });

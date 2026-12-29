@@ -1,6 +1,6 @@
 import * as Layer from "effect/Layer";
 
-import * as ServerSecrets from "#catalog/UnitSecrets.ts";
+import * as UnitSecrets from "#catalog/UnitSecrets.ts";
 
 import * as AccessLog from "./AccessLog.ts";
 import * as CaddySync from "./CaddySync.ts";
@@ -16,6 +16,6 @@ export const layer = (
     Layer.provideMerge(Certificates.layer(options)),
     Layer.provideMerge(CaddySync.layer(options)),
     Layer.provideMerge(
-      AccessLog.layer({ accessLog: options.accessLog }).pipe(Layer.provide(ServerSecrets.layer)),
+      AccessLog.layer({ accessLog: options.accessLog }).pipe(Layer.provide(UnitSecrets.layer)),
     ),
   );

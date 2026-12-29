@@ -18,9 +18,8 @@ describe("domains/DnsAddresses", () => {
       // An IPv4 address in IPv6 dress is the IPv4 address.
       ["::ffff:8.8.8.8", "8.8.8.8"],
       ["::FFFF:808:808", "8.8.8.8"],
-      // NAT64 and 6to4 reach the IPv4 address they embed.
+      // A NAT64 gateway reaches the IPv4 address it embeds.
       ["64:ff9b::8.8.8.8", "64:ff9b::808:808"],
-      ["2002:808:808::1", "2002:808:808::1"],
     ] as const;
     for (const [address, canonical] of taken) {
       assert.strictEqual(DnsAddresses.publicAddress(address), canonical, address);
@@ -63,9 +62,7 @@ describe("domains/DnsAddresses", () => {
       "64:ff9b::a9fe:a9fe",
       "64:ff9b:1::10.0.0.1",
       "2002:a00:1::1",
-      "2002:7f00:1::1",
-      "2002:c0a8:101::1",
-      "2002:ac10:1::",
+      "2002:808:808::1",
       // Multicast, broadcast and reserved.
       "224.0.0.251",
       "239.255.255.250",

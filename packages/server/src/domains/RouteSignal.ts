@@ -1,7 +1,8 @@
 import * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
+import type * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Queue from "effect/Queue";
+
+import * as Wakes from "./Wakes.ts";
 
 interface Shape {
   /** Signals `CaddySync` that desired routes changed; non-blocking and coalesces pending wakes. */
@@ -15,11 +16,4 @@ export class RouteSignal extends Context.Service<RouteSignal, Shape>()(
   "alloco/domains/RouteSignal",
 ) {}
 
-const make = Effect.map(Queue.sliding<void>(1), (wakes) =>
-  RouteSignal.of({
-    wake: Effect.asVoid(Queue.offer(wakes, undefined)),
-    next: Queue.take(wakes),
-  }),
-);
-
-export const layer = Layer.effect(RouteSignal, make);
+export const layer = Layer.effect(RouteSignal, Wakes.make);

@@ -168,44 +168,33 @@ layer(BunFileSystem.layer, { buildPerTest: true })("domains/Caddy", (it) => {
     }),
   );
 
-  it("tells a name's last issuance failure from Caddy's log, cleared by a success", () => {
-    const line = (fields: Record<string, string>) =>
-      Object.entries({ level: "info", ...fields })
-        .map(([key, value]) => `"${key}":"${value}"`)
-        .join(",")
-        .replace(/^(.*)$/u, "{$1}");
-    const failed = line({
-      level: "error",
-      logger: "tls.obtain",
-      msg: "could not get certificate from issuer",
-      identifier: "bad.example.com",
-      error: "HTTP 400 urn:ietf:params:acme:error:rejectedIdentifier",
-    });
-    const obtained = line({
-      logger: "tls.obtain",
-      msg: "certificate obtained successfully",
-      identifier: "bad.example.com",
-    });
-    const other = line({
-      level: "error",
-      msg: "could not get certificate from issuer",
-      identifier: "ok.example.com",
-      error: "elsewhere",
-    });
-    assert.strictEqual(
-      Caddy.lastIssuanceFailure([failed, other, "not json"], "bad.example.com"),
-      "HTTP 400 urn:ietf:params:acme:error:rejectedIdentifier",
-    );
-    assert.isUndefined(Caddy.lastIssuanceFailure([failed, obtained], "bad.example.com"));
-    assert.isUndefined(Caddy.lastIssuanceFailure([other], "bad.example.com"));
-    // A renewal that worked clears an older failure too.
-    const renewed = line({
-      logger: "tls.renew",
-      msg: "certificate renewed successfully",
-      identifier: "bad.example.com",
-    });
-    assert.isUndefined(Caddy.lastIssuanceFailure([failed, renewed], "bad.example.com"));
-  });
+  it.effect("tells why a name has no certificate from Caddy's log, until one is issued", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-caddy-" });
+      const tlsLog = `${directory}/tls.log`;
+      // Nothing serves this port, so only the log can tell.
+      const caddy = yield* liveCaddy(`${directory}/admin.sock`, { tlsLog, httpsPort: 1 });
+      const seenAfter = Effect.fnUntraced(function* (...lines: ReadonlyArray<string>) {
+        yield* fs.writeFileString(tlsLog, lines.join("\n"));
+        return yield* caddy.certificate("bad.example.com", "bad.example.com");
+      });
+      const failed = `{"level":"error","identifier":"bad.example.com","error":"rejectedIdentifier"}`;
+      const done = (verb: string) =>
+        `{"msg":"certificate ${verb} successfully","identifier":"bad.example.com"}`;
+      const pending = { state: "pending" } as const;
+      assert.deepStrictEqual(
+        [
+          yield* caddy.certificate("bad.example.com", "bad.example.com"),
+          yield* seenAfter(failed, '{"identifier":"ok.example.com","error":"other"}', "not json"),
+          yield* seenAfter(failed, done("obtained")),
+          yield* seenAfter(failed, done("renewed")),
+          yield* seenAfter('{"identifier":"sub.bad.example.com","error":"other"}'),
+        ],
+        [pending, { state: "failed", reason: "rejectedIdentifier" }, pending, pending, pending],
+      );
+    }),
+  );
 
   it.effect("refuses to call Caddy from inside a write transaction", () =>
     Effect.gen(function* () {
@@ -226,7 +215,7 @@ describe("domains/Cloudflare", () => {
       Effect.gen(function* () {
         const cloudflare = yield* CloudflareIps.CloudflareIps;
         const ranges = yield* cloudflare.fetchRanges;
-        assert.deepStrictEqual(ranges, { v4: TestCloudflare.V4, v6: TestCloudflare.V6 });
+        assert.deepStrictEqual(ranges, [...TestCloudflare.V4, ...TestCloudflare.V6]);
       }),
     );
   });
@@ -238,10 +227,22 @@ describe("domains/Cloudflare", () => {
       url: V6_URL,
       status: 200,
       body: "2400:cb00::/32\n2606:4700::/129\n",
-      detail: '"2606:4700::/129" is not a network CIDR',
+      detail: '"2606:4700::/129" is not a network',
     },
-    { name: "an empty list", url: V4_URL, status: 200, body: "\n \n", detail: "the list is empty" },
-    { name: "an error answer", url: V6_URL, status: 503, body: "busy", detail: "HTTP 503" },
+    {
+      name: "an empty list",
+      url: V4_URL,
+      status: 200,
+      body: "\n \n",
+      detail: '"" is not a network',
+    },
+    {
+      name: "an error answer",
+      url: V6_URL,
+      status: 503,
+      body: "busy",
+      detail: `StatusCode: non 2xx status code (503 GET ${V6_URL})`,
+    },
     {
       name: "an oversized list",
       url: V4_URL,
@@ -265,43 +266,24 @@ describe("domains/Cloudflare", () => {
     ),
   );
 
-  it("parses network CIDRs strictly and tells which addresses they hold", () => {
-    const valid = [
-      "0.0.0.0/0",
-      "10.42.0.0/16",
-      "2400:cb00::/32",
-      "::/0",
-      "2a06:98c0::/29",
-      "::ffff:1.2.3.4/128",
-    ];
-    const invalid = [
+  it("tells which addresses the networks hold, and skips what is not a network", () => {
+    const edge = [...TestCloudflare.V4, ...TestCloudflare.V6];
+    const holds = (address: string, networks: ReadonlyArray<string> = edge) =>
+      CloudflareIps.contains(networks, address);
+    for (const address of ["173.245.63.255", "2606:4700:0:1::7", "2606:4700:0:1:0:0:0:7"]) {
+      assert.isTrue(holds(address), address);
+    }
+    for (const address of ["173.245.64.0", "2606:4701::1", "not an address"]) {
+      assert.isFalse(holds(address), address);
+    }
+    for (const network of [
       "10.042.0.0/16",
-      "256.0.0.0/8",
       "10.0.0.0/33",
       "10.0.0.0",
       "10.0.0.0/8/8",
-      "2400:::/32",
-      "1:2:3:4:5:6:7:8:9/128",
-      "::ffff:1.2.3/128",
-      "::ffff:1.2.3.400/128",
-      "1.2.3.4::/128",
-      "1:2:3:4:5:6:7:1.2.3.4/128",
       "10.0.0.0/08",
-    ];
-    for (const cidr of valid) assert.isDefined(CloudflareIps.parseCidr(cidr), cidr);
-    for (const cidr of invalid) assert.isUndefined(CloudflareIps.parseCidr(cidr), cidr);
-    const edge = [...TestCloudflare.V4, ...TestCloudflare.V6];
-    assert.isTrue(CloudflareIps.contains(edge, "173.245.63.255"));
-    assert.isFalse(CloudflareIps.contains(edge, "173.245.64.0"));
-    assert.isTrue(CloudflareIps.contains(edge, "2606:4700:0:1::7"));
-    assert.isTrue(CloudflareIps.contains(edge, "2606:4700:0:1:0:0:0:7"), "eight groups, no `::`");
-    assert.isFalse(CloudflareIps.contains(edge, "2606:4701::1"));
-    assert.isFalse(CloudflareIps.contains(edge, "not an address"));
-    assert.isTrue(CloudflareIps.contains(["2001:db8::c000:200/127"], "2001:db8::192.0.2.1"));
-    assert.deepStrictEqual(CloudflareIps.parseList("2400:CB00::/32\n", "v6"), ["2400:cb00::/32"]);
-    assert.strictEqual(
-      CloudflareIps.parseList("10.0.0.0/8", "v6"),
-      '"10.0.0.0/8" is not an IPv6 network',
-    );
+    ]) {
+      assert.isFalse(holds("10.0.0.1", [network]), network);
+    }
   });
 });

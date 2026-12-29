@@ -1,12 +1,5 @@
-/**
- * Which IP addresses a domain check sends DNS questions to. A zone's delegation says where its
- * nameservers are, so whoever holds a zone chooses those addresses: a check asks one only when it
- * is a globally routable unicast address, never one inside the node, its networks, or a reserved
- * range. The recursive resolvers are the node admin's own choice and may be private: see `DnsResolvers`.
- */
+/** Which IP addresses are out on the internet, and not inside the node or its networks. */
 import * as NodeNet from "node:net";
-
-import * as Arr from "effect/Array";
 
 type Subnet = readonly [network: string, prefix: number];
 
@@ -28,78 +21,42 @@ const RESERVED_V4: ReadonlyArray<Subnet> = [
   ["224.0.0.0", 4],
   ["240.0.0.0", 4],
 ];
-
-/** RFC 4291 §2.4: every global unicast address IANA has allocated lies in `2000::/3`. */
-const GLOBAL_V6: Subnet = ["2000::", 3];
-/** RFC 6052 §2.1: the well-known prefix a NAT64 translates to the IPv4 address in the last 32 bits. */
-const NAT64: Subnet = ["64:ff9b::", 96];
-
-/** IANA IPv6 Special-Purpose Address Registry: the blocks of `2000::/3` that are not globally reachable. */
+/** The same for IPv6, and 6to4 (`2002::/16`), which tunnels to any IPv4 address, private ones too. */
 const RESERVED_V6: ReadonlyArray<Subnet> = [
   ["2001::", 23],
   ["2001:db8::", 32],
+  ["2002::", 16],
   ["3fff::", 20],
 ];
 
-const MAPPED = /^::ffff:([a-f0-9]+):([a-f0-9]+)$/u;
-
-const hextets = (network: string) => {
-  const [a = 0, b = 0, c = 0, d = 0] = Arr.map(network.split("."), Number);
-  return `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
-};
-
-/**
- * RFC 3056 §2: a 6to4 address is `2002:` then the IPv4 address its packets are tunnelled to, so the
- * prefix that embeds a reserved IPv4 block is as unreachable as the block.
- */
-const sixToFour = ([network, prefix]: Subnet): Subnet => [
-  `2002:${hextets(network)}::`,
-  16 + prefix,
-];
-
-const translated = ([network, prefix]: Subnet): Subnet => [`64:ff9b::${network}`, 96 + prefix];
-
-const listOf = (v4: ReadonlyArray<Subnet>, v6: ReadonlyArray<Subnet>) => {
-  const list = new NodeNet.BlockList();
-  for (const [network, prefix] of v4) list.addSubnet(network, prefix, "ipv4");
-  for (const [network, prefix] of v6) list.addSubnet(network, prefix, "ipv6");
-  return list;
-};
-
-const reserved = listOf(RESERVED_V4, [
-  ...RESERVED_V6,
-  ...Arr.map(RESERVED_V4, sixToFour),
-  ...Arr.map(RESERVED_V4, translated),
-]);
-const routable = listOf([], [GLOBAL_V6, NAT64]);
-
-interface Parsed {
-  readonly family: "ipv4" | "ipv6";
-  readonly address: string;
+const reserved = new NodeNet.BlockList();
+for (const [network, prefix] of RESERVED_V4) {
+  reserved.addSubnet(network, prefix, "ipv4");
+  // A NAT64 gateway turns the last 32 bits of this prefix into the IPv4 address it connects to.
+  reserved.addSubnet(`64:ff9b::${network}`, 96 + prefix, "ipv6");
 }
+for (const [network, prefix] of RESERVED_V6) reserved.addSubnet(network, prefix, "ipv6");
 
-/**
- * `address` as the kernel reads it: lowercase, zeros compressed, and an IPv4-mapped IPv6 address
- * (RFC 4291 §2.5.5.2, which a dual-stack socket sends as IPv4) as the IPv4 address it is.
- */
-const parse = (address: string): Parsed | undefined => {
-  const family = NodeNet.isIP(address);
-  if (family === 0) return undefined;
-  if (family === 4) return { family: "ipv4", address };
-  if (address.includes("%")) return undefined;
-  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1);
-  const mapped = MAPPED.exec(canonical);
-  if (mapped === null) return { family: "ipv6", address: canonical };
-  const high = Number.parseInt(mapped[1] ?? "", 16);
-  const low = Number.parseInt(mapped[2] ?? "", 16);
-  return { family: "ipv4", address: `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}` };
-};
+/** RFC 4291 §2.4: every global unicast address allocated so far lies in `2000::/3`. */
+const routable = new NodeNet.BlockList();
+routable.addSubnet("2000::", 3, "ipv6");
+routable.addSubnet("64:ff9b::", 96, "ipv6");
+
+/** An IPv4 address in IPv6 dress, which the kernel connects to as IPv4. */
+const MAPPED = /^::ffff:([a-f0-9]+):([a-f0-9]+)$/u;
 
 /** The canonical spelling of `address` when it is a globally routable unicast address. */
 export const publicAddress = (address: string): string | undefined => {
-  const parsed = parse(address);
-  if (parsed === undefined || reserved.check(parsed.address, parsed.family)) return undefined;
-  return parsed.family === "ipv4" || routable.check(parsed.address, "ipv6")
-    ? parsed.address
+  const family = NodeNet.isIP(address);
+  if (family === 4) return reserved.check(address, "ipv4") ? undefined : address;
+  if (family === 0 || address.includes("%")) return undefined;
+  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1);
+  const mapped = MAPPED.exec(canonical);
+  if (mapped !== null) {
+    const [high = 0, low = 0] = mapped.slice(1).map((group) => Number.parseInt(group, 16));
+    return publicAddress(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+  }
+  return routable.check(canonical, "ipv6") && !reserved.check(canonical, "ipv6")
+    ? canonical
     : undefined;
 };

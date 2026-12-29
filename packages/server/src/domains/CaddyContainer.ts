@@ -1,9 +1,4 @@
-/**
- * Managed Caddy gateway container lifecycle: runs in the host network namespace with restart
- * policy `always`, pushes config on every start, heals manual stops/removals, and restarts the
- * container if its admin socket becomes unresponsive, up to `MAX_ADMIN_RESTARTS` times in a row
- * before leaving it serving. Unmanaged when no image is configured.
- */
+/** The gateway container: made and started when it is not there, restarted when Caddy stops answering. */
 import { FileMode, Ownership, System } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
@@ -11,15 +6,15 @@ import { MiB } from "@alloco/core/http/BoundedBody.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
+import { specHash } from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import { type EngineFailure, EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
+import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import type {
   ContainerCreateSpec,
   ContainerId,
   ContainerInspect,
   ContainerSummary,
 } from "@alloco/runtime/engine/EngineTypes.ts";
-import { specHash } from "@alloco/runtime/engine/Hardening.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
 import { gatewayMounts } from "@alloco/runtime/engine/VolumePresence.ts";
 import * as Arr from "effect/Array";
@@ -35,61 +30,18 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
-import type * as Scope from "effect/Scope";
+
+import { PRIVATE_DIRECTORY } from "#store/Preflight.ts";
 
 import { CaddySync } from "./CaddySync.ts";
 import { GatewayRuntimeFailed } from "./DomainErrors.ts";
-import * as Identity from "./DomainIdentity.ts";
 import * as GatewayPorts from "./GatewayPorts.ts";
-import * as Restarts from "./GatewayRestarts.ts";
-
-export { MAX_ADMIN_RESTARTS } from "./GatewayRestarts.ts";
-
-interface Observation {
-  readonly container: System.GatewayContainer;
-  readonly current: boolean;
-  readonly sync: Effect.Success<CaddySync["Service"]["status"]>;
-}
-
-interface Instance {
-  readonly id: ContainerId;
-  readonly key: string;
-  readonly cpuLimitCores: number | null;
-}
-
-interface Shape {
-  /** Last observed running instance, so metrics can read its cgroup without polling the engine. */
-  readonly instance: Effect.Effect<Instance | null>;
-  readonly status: Effect.Effect<System.GatewayContainer>;
-  /**
-   * One consistent observation of the gateway container, whether it runs to this node's spec, and
-   * its sync state after accounting for any container replacement or restart.
-   */
-  readonly observe: Effect.Effect<Observation>;
-  /**
-   * Whether the gateway runs to this node's spec and Caddy was seen running a config of this node
-   * since that container last started: one replaced or restarted since counts only once read.
-   * `restarting` is not running.
-   */
-  readonly serving: Effect.Effect<boolean>;
-  /** Creates, replaces, or starts the gateway container to match this node's spec; rearms held restarts, restarting a gateway they were held on. The config push that follows is the caller's. */
-  readonly ensureRunning: Effect.Effect<System.GatewayContainer, GatewayRuntimeFailed>;
-  /** Watches gateway container events and heals deaths/unresponsive admin sockets until the scope closes. */
-  readonly keepRunning: Effect.Effect<void, never, Scope.Scope>;
-}
-
-export class CaddyContainer extends Context.Service<CaddyContainer, Shape>()(
-  "alloco/domains/CaddyContainer",
-) {}
 
 export interface Options {
-  /** Pinned xcaddy image reference (never a floating tag). */
   readonly image: string;
-  /** Admin unix socket path; its parent directory is bind-mounted at the same path inside the container. */
+  /** Its directory is mounted at the same path inside the container, as is `logDir`. */
   readonly adminSocket: string;
-  /** Directory for Caddy JSON logs, bind-mounted at the same path inside the container. */
   readonly logDir: string;
-  /** CPU and memory caps for the container; defaults to `DEFAULT_RESOURCES`. */
   readonly resources?: Resources | undefined;
   readonly gatewayPorts?: GatewayPorts.GatewayPorts | undefined;
 }
@@ -104,7 +56,6 @@ export const DEFAULT_RESOURCES: Resources = {
   memoryBytes: System.DEFAULT_NODE_SETTINGS.gatewayMemoryMib * MiB,
 };
 
-/** The container's limits from the node settings' `gatewayCpuMillis` and `gatewayMemoryMib`. */
 export const resourcesOf = (limits: {
   readonly gatewayCpuMillis: number;
   readonly gatewayMemoryMib: number;
@@ -117,7 +68,6 @@ const GATEWAY = { [Label.kind]: "gateway" } as const;
 const ROOT_UID = Ownership.containerUid(0);
 const ROOT_GID = Ownership.containerGid(0);
 const STOP_SECONDS = 10;
-const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 /** Readable by a log shipper running as another user, without `CAP_DAC_READ_SEARCH`. */
 const LOG_DIRECTORY = FileMode.of({
   owner: { r: true, w: true, x: true },
@@ -125,16 +75,11 @@ const LOG_DIRECTORY = FileMode.of({
   other: { r: true, x: true },
 });
 
-const unmanaged: System.GatewayContainer = {
-  state: "unmanaged",
-  image: null,
-  startedAt: null,
-  lastRestart: null,
-  restartsHeldSince: null,
-};
-
-const refused = (error: EngineFailure | { readonly _tag: string; readonly message: string }) =>
-  GatewayRuntimeFailed.make({ detail: `${error._tag}: ${error.message}` });
+/** How many restarts in a row a silent admin socket gets before the gateway is left serving. */
+export const MAX_ADMIN_RESTARTS = 3;
+const MINUTE = 60_000;
+/** Shorter answers would let a gateway that goes silent after each restart be restarted forever. */
+const RECOVERED_AFTER = 15 * MINUTE;
 
 /** Runs as root to bind ports below 1024: `no_new_privs` makes the kernel ignore file capabilities. */
 export const specOf = (installation: string, options: Options): ContainerCreateSpec<"gateway"> => {
@@ -172,20 +117,8 @@ const volumeNames = (installation: string) => ({
   config: objectName(installation, "gateway", "config"),
 });
 
-type KnownGateway = ContainerSummary & {
-  readonly state: Exclude<ContainerSummary["state"], "unknown">;
-};
-
-/** The engine restarts a `restarting` gateway by itself, while a `paused` one stays paused. */
-const stateOf = (summary: KnownGateway): System.GatewayContainerState => {
-  if (summary.state === "paused") return "paused";
-  return summary.state === "running" || summary.state === "restarting" ? "running" : "stopped";
-};
-
 /** `running` is also true for a restarting or paused container. */
-export const inspectedStateOf = (
-  state: ContainerInspect["state"],
-): System.GatewayContainerState => {
+const inspectedStateOf = (state: ContainerInspect["state"]): System.GatewayContainerState => {
   if (state.status === "restarting") return "restarting";
   if (state.paused) return "paused";
   return state.running ? "running" : "stopped";
@@ -196,9 +129,10 @@ const HEAL_RETRY = Schedule.exponential(Duration.seconds(1)).pipe(
     Effect.succeed(Duration.min(duration, Duration.seconds(30))),
   ),
 );
-
 const RECHECK_EVERY = Duration.seconds(30);
-const WATCHED = ["start", "die", "destroy"];
+
+/** The engine starts a `restarting` gateway again by itself. */
+const runs = ({ state }: ContainerSummary) => state === "running" || state === "restarting";
 
 const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   const engine = yield* Engine;
@@ -208,434 +142,314 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   const path = yield* Path.Path;
   const spec = specOf(engine.installation, options);
   const specLabel = specHash(spec);
-  const volumes = volumeNames(engine.installation);
   const changing = yield* Lease.mutex(LockOrder.Locks.gatewayRuntime);
-  /** What only runs while holding `changing`. */
-  type Changing<S> = Lease.Locked<typeof LockOrder.Locks.gatewayRuntime, void, S>;
   const lastRestart = yield* Ref.make<System.GatewayRestart | null>(null);
-  const adminRestarts = yield* Ref.make<Restarts.Budget>(Restarts.armed);
-  const heldSince = Effect.map(Ref.get(adminRestarts), (budget) =>
-    budget._tag === "held" ? DateTime.makeUnsafe(budget.since) : null,
-  );
+  const restarts = yield* Ref.make<{ readonly inRow: number; readonly heldSince: number | null }>({
+    inRow: 0,
+    heldSince: null,
+  });
+  /** The running container last seen, by ID and start time; what Caddy said before is void. */
+  const instance = yield* Ref.make<{
+    readonly id: ContainerId;
+    readonly key: string;
+    readonly cpuLimitCores: number | null;
+  } | null>(null);
 
-  /** Filters gateway containers through `Identity.whose` so foreign installations are never touched. */
+  /** This installation's gateway containers, the one to keep first. */
   const own = Effect.gen(function* () {
     const found = yield* engine.listContainers(GATEWAY);
-    const ours: Array<KnownGateway> = [];
-    for (const container of found) {
-      if (Identity.whose(engine.installation, { labels: container.labels }).kind !== "ours")
-        continue;
-      const { state } = container;
-      if (state === "unknown") {
-        return yield* EngineOffline.make({
-          operation: "inspect gateway",
-          containerId: container.id,
-          cause: state,
-        });
-      }
-      ours.push({ ...container, state });
+    const ours = Arr.filter(
+      found,
+      ({ labels }) => labels[Label.installation] === engine.installation,
+    );
+    const unknown = ours.find(({ state }) => state === "unknown");
+    if (unknown !== undefined) {
+      const { id: containerId, state: cause } = unknown;
+      return yield* EngineOffline.make({ operation: "inspect gateway", containerId, cause });
     }
     return Arr.sort(
       ours,
-      Order.mapInput(Order.Number, (found: KnownGateway) =>
-        found.labels[Label.spec] === specLabel ? (stateOf(found) === "running" ? 0 : 1) : 2,
+      Order.mapInput(Order.Number, (each: ContainerSummary) =>
+        each.labels[Label.spec] !== specLabel ? 2 : runs(each) ? 0 : 1,
       ),
     );
   });
-  const current = Effect.map(own, Arr.head);
 
-  /**
-   * The running container Caddy's config was last read under, as `id@startedAt`; `null` before
-   * alloco has observed one or once it starts one. Any unseen instance voids earlier reads.
-   */
-  const instance = yield* Ref.make<Instance | null>(null);
-  const forgetGateway = Ref.set(instance, null).pipe(Effect.andThen(caddySync.forget));
-  const noteInstance = (inspected: ContainerInspect) => {
-    const {
-      id,
-      state: { startedAt },
-      hostConfig: { cpuPeriod, cpuQuota },
-    } = inspected;
-    const cpuLimitCores = cpuPeriod > 0 && cpuQuota > 0 ? cpuQuota / cpuPeriod : null;
-    const seen = `${id}@${startedAt ?? ""}`;
-    return Ref.getAndSet(instance, { id, key: seen, cpuLimitCores }).pipe(
-      Effect.flatMap((before) =>
-        before?.key === seen ? Effect.void : Effect.andThen(caddySync.forget, caddySync.wake),
-      ),
-      Effect.as(seen),
+  const describe = (state: System.GatewayContainerState, image: string, startedAt: string | null) =>
+    Effect.zipWith(
+      Ref.get(lastRestart),
+      Ref.get(restarts),
+      (restart, { heldSince }): System.GatewayContainer => ({
+        state,
+        image,
+        startedAt: startedAt === null ? null : DateTime.makeUnsafe(startedAt),
+        lastRestart: restart,
+        restartsHeldSince: heldSince === null ? null : DateTime.makeUnsafe(heldSince),
+      }),
     );
-  };
 
-  const inspectDetail = Effect.fn("CaddyContainer.inspectDetail")(function* (id: ContainerId) {
+  const inspect = Effect.fn("CaddyContainer.inspect")(function* (id: ContainerId) {
     const inspected = yield* engine.inspectContainer(id);
     const state = inspectedStateOf(inspected.state);
-    const seen = state === "running" ? yield* noteInstance(inspected) : null;
-    const container: System.GatewayContainer = {
-      state,
-      image: inspected.image,
-      startedAt:
-        state === "running" && inspected.state.startedAt !== null
-          ? DateTime.makeUnsafe(inspected.state.startedAt)
-          : null,
-      lastRestart: yield* Ref.get(lastRestart),
-      restartsHeldSince: yield* heldSince,
-    };
-    return {
-      container,
-      current: state === "running" && inspected.labels[Label.spec] === specLabel,
-      seen,
-    };
+    const key = state === "running" ? `${id}@${inspected.state.startedAt ?? ""}` : null;
+    if (key !== null) {
+      const { cpuPeriod, cpuQuota } = inspected.hostConfig;
+      const cpuLimitCores = cpuPeriod > 0 && cpuQuota > 0 ? cpuQuota / cpuPeriod : null;
+      const before = yield* Ref.getAndSet(instance, { id, key, cpuLimitCores });
+      if (before?.key !== key) yield* Effect.andThen(caddySync.forget, caddySync.wake);
+    }
+    const {
+      image,
+      state: { startedAt },
+    } = inspected;
+    const container = yield* describe(state, image, state === "running" ? startedAt : null);
+    return { container, key, current: key !== null && inspected.labels[Label.spec] === specLabel };
   });
 
-  const describe = (id: ContainerId) => Effect.map(inspectDetail(id), ({ container }) => container);
-
   const absent = (state: "missing" | "engine_offline") =>
-    Effect.zipWith(Ref.get(lastRestart), heldSince, (restart, held): System.GatewayContainer => ({
-      state,
-      image: options.image,
-      startedAt: null,
-      lastRestart: restart,
-      restartsHeldSince: held,
+    Effect.map(describe(state, options.image, null), (container) => ({
+      container,
+      key: null,
+      current: false,
     }));
 
-  const status = current.pipe(
-    Effect.flatMap((found) =>
-      found._tag === "None" ? absent("missing") : describe(found.value.id),
-    ),
+  const look = own.pipe(
+    Effect.flatMap(([kept]) => (kept === undefined ? absent("missing") : inspect(kept.id))),
     Effect.catch((error) => absent(error._tag === "EngineOffline" ? "engine_offline" : "missing")),
   );
 
-  const ensureImage = engine
-    .inspectImage(options.image)
-    .pipe(
-      Effect.catchTags({ EngineNotFound: () => engine.pullImage(options.image) }),
-      Effect.asVoid,
-    );
-
-  const ensureVolumes = Effect.forEach(
-    [volumes.data, volumes.config],
-    (name) =>
-      engine.inspectVolume(name).pipe(
-        Effect.asVoid,
-        Effect.catchTags({
-          EngineNotFound: () =>
-            engine
-              .createVolume({ name, kind: "gateway-volume" })
-              .pipe(Effect.andThen(logger.emit("gateway.volume.created", { volume: name }))),
-        }),
-      ),
-    { concurrency: 1, discard: true },
-  );
-
-  /** Recreates and chmods the bind-mounted directories on every start because `mkdir -p` preserves existing modes. */
+  /** `mkdir` leaves an existing directory's mode as it is. */
   const ensureDirectories = Effect.forEach(
     [
       [path.dirname(options.adminSocket), PRIVATE_DIRECTORY],
       [options.logDir, LOG_DIRECTORY],
     ] as const,
     ([directory, mode]) =>
-      fs
-        .makeDirectory(directory, { recursive: true, mode })
-        .pipe(Effect.andThen(fs.chmod(directory, mode))),
+      Effect.andThen(
+        fs.makeDirectory(directory, { recursive: true, mode }),
+        fs.chmod(directory, mode),
+      ),
     { concurrency: 1, discard: true },
-  ).pipe(Effect.mapError(refused));
+  );
 
-  const startAndPush = (id: ContainerId) =>
-    ensureDirectories.pipe(
-      Effect.andThen(forgetGateway),
-      Effect.andThen(engine.startContainer(id)),
-      Effect.andThen(describe(id)),
-      Effect.tap(() => caddySync.resync),
+  const ensureVolume = (name: string) =>
+    engine.inspectVolume(name).pipe(
+      Effect.asVoid,
+      Effect.catchTags({
+        EngineNotFound: () =>
+          Effect.andThen(
+            engine.createVolume({ name, kind: "gateway-volume" }),
+            logger.emit("gateway.volume.created", { volume: name }),
+          ),
+      }),
     );
 
-  const create = Effect.gen(function* () {
-    yield* ensureImage;
+  const start = Effect.fn("CaddyContainer.start")(function* (id: ContainerId) {
     yield* ensureDirectories;
-    yield* ensureVolumes;
-    const mounts = yield* gatewayMounts(engine, spec.mounts ?? []).pipe(Effect.mapError(refused));
+    yield* Ref.set(instance, null);
+    yield* caddySync.forget;
+    yield* engine.startContainer(id);
+    return (yield* inspect(id)).container;
+  });
+
+  const startAndPush = (id: ContainerId) => Effect.tap(start(id), () => caddySync.reconcileNow);
+
+  const create = Effect.gen(function* () {
+    yield* engine
+      .inspectImage(options.image)
+      .pipe(
+        Effect.asVoid,
+        Effect.catchTags({ EngineNotFound: () => engine.pullImage(options.image) }),
+      );
+    yield* ensureDirectories;
+    const { data, config } = volumeNames(engine.installation);
+    yield* Effect.andThen(ensureVolume(data), ensureVolume(config));
+    const mounts = yield* gatewayMounts(engine, spec.mounts ?? []);
     const id = yield* engine.createContainer({ ...spec, mounts });
     yield* logger.emit("gateway.container.created", { image: options.image });
     return yield* startAndPush(id);
   });
 
-  const replace = (existing: ContainerSummary) =>
-    engine.removeContainer(existing.id, { force: true }).pipe(Effect.andThen(create));
-
-  /** Keeps the best matching container (current spec, running first) and force-removes duplicates. */
+  /** Removes every gateway of this installation but the one it returns. */
   const single = Effect.gen(function* () {
     const [kept, ...extra] = yield* own;
-    yield* Effect.forEach(
-      extra,
-      (found) =>
-        engine
-          .removeContainer(found.id, { force: true })
-          .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void })),
-      { concurrency: 1, discard: true },
-    );
+    for (const { id } of extra) {
+      yield* engine
+        .removeContainer(id, { force: true })
+        .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
+    }
     if (extra.length > 0) {
       yield* logger.emit("gateway.container.duplicates_removed", { count: extra.length });
     }
     return kept;
   });
 
-  const convergeLocked = Effect.fn("CaddyContainer.convergeLocked")(function* <S>(
-    lease: Changing<S>,
-  ) {
-    yield* lease.value;
+  const converge = Effect.gen(function* () {
     const existing = yield* single;
     if (existing === undefined) return yield* create;
-    if (existing.labels[Label.spec] !== specLabel) return yield* replace(existing);
-    const state = stateOf(existing);
-    if (state === "running") return yield* describe(existing.id);
-    if (state !== "paused") return yield* startAndPush(existing.id);
-    return yield* engine.unpauseContainer(existing.id).pipe(
-      Effect.andThen(logger.emit("gateway.container.unpaused", {})),
-      Effect.andThen(describe(existing.id)),
-      Effect.tap(() => caddySync.resync),
-    );
-  });
+    if (existing.labels[Label.spec] !== specLabel) {
+      yield* engine.removeContainer(existing.id, { force: true });
+      return yield* create;
+    }
+    if (existing.state === "paused") {
+      yield* engine.unpauseContainer(existing.id);
+      yield* logger.emit("gateway.container.unpaused", {});
+      yield* caddySync.reconcileNow;
+    } else if (!runs(existing)) {
+      return yield* startAndPush(existing.id);
+    }
+    return (yield* inspect(existing.id)).container;
+  }).pipe(Effect.withSpan("CaddyContainer.converge"));
 
-  const locked = <A>(
-    use: Lease.Use<
-      typeof LockOrder.Locks.gatewayRuntime,
-      void,
-      A,
-      EngineFailure | GatewayRuntimeFailed
-    >,
-  ) =>
-    changing
-      .use(use)
-      .pipe(
-        Effect.mapError((error): GatewayRuntimeFailed =>
-          error._tag === "GatewayRuntimeFailed" ? error : refused(error),
-        ),
-      );
-
-  /**
-   * Stops and starts a gateway whose admin socket went silent at `unreachableSince`, counting the
-   * restart. The config push is the caller's.
-   */
-  const restartSilent = Effect.fn("CaddyContainer.restartSilent")(function* <S>(
-    lease: Changing<S>,
-    id: ContainerId,
-    unreachableSince: number,
-    attempt: Extract<Restarts.Budget, { _tag: "armed" }>,
+  /** Restarts a gateway silent since `since`, unless it is gone or has answered in the meantime. */
+  const restartSilent = Effect.fn("CaddyContainer.restartSilent")(function* (
+    since: number,
+    inRow: number,
   ) {
-    yield* lease.value;
-    if ((yield* describe(id)).state !== "running") return;
-    const now = yield* Clock.currentTimeMillis;
-    if (!(yield* caddySync.claimRestart(unreachableSince))) return;
-    yield* Ref.set(instance, null);
-    const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
+    const found = yield* single;
+    if (found === undefined || (yield* inspect(found.id)).container.state !== "running") return;
+    if ((yield* caddySync.status).unreachableSince !== since) return;
+    const iso = DateTime.formatIso(DateTime.makeUnsafe(since));
     yield* Ref.set(lastRestart, {
-      at: DateTime.makeUnsafe(now),
-      reason: `its admin socket answered nothing since ${since}`,
+      at: yield* DateTime.now,
+      reason: `its admin socket answered nothing since ${iso}`,
     });
-    yield* Ref.set(adminRestarts, attempt);
-    yield* logger.emit("gateway.admin.unresponsive", { since, restart: attempt.inRow }, "warn");
-    yield* engine.stopContainer(id, { timeoutSeconds: STOP_SECONDS });
-    yield* ensureDirectories;
-    yield* engine.startContainer(id);
-    yield* describe(id);
+    yield* Ref.set(restarts, { inRow, heldSince: null });
+    yield* logger.emit("gateway.admin.unresponsive", { since: iso, restart: inRow }, "warn");
+    yield* engine.stopContainer(found.id, { timeoutSeconds: STOP_SECONDS });
+    yield* start(found.id);
   });
 
-  /**
-   * Rearms held restarts. A gateway they were held on is restarted before this answers, so the
-   * sync the caller follows with reaches the Caddy that came back, not the silent one going down.
-   */
-  const ensureRunning = locked((lease) =>
-    Effect.gen(function* () {
-      const before = yield* Ref.getAndSet(adminRestarts, Restarts.armed);
-      const attempt = Restarts.next(before, { _tag: "Sync" });
-      if (attempt._tag === "armed" && attempt.inRow > 0) {
+  /** Makes the gateway run to this node's spec. Asked for on held restarts, it restarts once more. */
+  const ensureRunning = changing
+    .use(
+      Effect.gen(function* () {
+        const { heldSince } = yield* Ref.getAndSet(restarts, { inRow: 0, heldSince: null });
         const { unreachableSince } = yield* caddySync.status;
-        const found = yield* single;
-        if (
-          unreachableSince !== null &&
-          found !== undefined &&
-          found.labels[Label.spec] === specLabel &&
-          stateOf(found) === "running"
-        ) {
-          yield* restartSilent(lease, found.id, unreachableSince, attempt);
-          return yield* describe(found.id);
+        if (heldSince !== null && unreachableSince !== null) {
+          yield* restartSilent(unreachableSince, 1);
         }
-      }
-      return yield* convergeLocked(lease);
-    }),
-  );
+        return yield* converge;
+      }),
+    )
+    .pipe(
+      Effect.mapError((error) =>
+        GatewayRuntimeFailed.make({ detail: `${error._tag}: ${error.message}` }),
+      ),
+    );
 
-  /** Coalesces concurrent death events into at most one queued heal. */
+  /** Several deaths at once need one heal. */
   const heals = yield* Queue.dropping<void>(1);
   const healSoon = Effect.asVoid(Queue.offer(heals, undefined));
-
-  const heal = locked(convergeLocked).pipe(
+  const heal = changing.use(converge).pipe(
     Effect.tapError((error) => Effect.logWarning("gateway container not running; retrying", error)),
     Loops.retry({ schedule: HEAL_RETRY }),
   );
 
-  /**
-   * Subscribes to gateway container events: resyncs config on `start` and queues a heal on
-   * `die`/`destroy`. Triggers a heal immediately after subscribing (and a resync after reconnect)
-   * so events missed while disconnected are not lost.
-   */
+  /** Each new subscription looks at the gateway once, for what it missed before. */
   const watch = Effect.gen(function* () {
-    let reconnecting = false;
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const stream = yield* engine.events({
-          type: ["container"],
-          event: WATCHED,
-          labels: GATEWAY,
-        });
-        yield* healSoon;
-        if (reconnecting) {
-          yield* caddySync.resync;
-          reconnecting = false;
-        }
-        yield* Loops.each(stream, (event) =>
-          event.action === "start"
-            ? Effect.andThen(caddySync.resync, logger.emit("gateway.container.started", {}))
-            : healSoon,
-        );
-        reconnecting = true;
-      }),
-    ).pipe(
-      Effect.catch((error) => {
-        reconnecting = true;
-        return logger.emit("gateway.watch.failed", { reason: error._tag }, "warn");
-      }),
-      Loops.repeat({ schedule: Schedule.spaced("5 seconds") }),
+    const events = yield* engine.events({
+      type: ["container"],
+      event: ["start", "die", "destroy"],
+      labels: GATEWAY,
+    });
+    yield* healSoon;
+    yield* Loops.each(events, (event) =>
+      event.action === "start"
+        ? Effect.andThen(caddySync.reconcileNow, logger.emit("gateway.container.started", {}))
+        : healSoon,
     );
-  });
-
-  const restartUnresponsive = changing.use((lease) =>
-    Effect.gen(function* () {
-      const { unreachableSince, answeringSince } = yield* caddySync.status;
-      const at = yield* Clock.currentTimeMillis;
-      const before = yield* Ref.get(adminRestarts);
-      if (unreachableSince === null) {
-        if (answeringSince !== null) {
-          yield* Ref.set(
-            adminRestarts,
-            Restarts.next(before, { _tag: "Answered", at, since: answeringSince }),
-          );
-        }
-        return;
-      }
-      const previous = yield* Ref.get(lastRestart);
-      const attempt = Restarts.next(before, {
-        _tag: "Silent",
-        at,
-        since: unreachableSince,
-        previous: previous === null ? null : DateTime.toEpochMillis(previous.at),
-      });
-      if (attempt === before) return;
-      if (attempt._tag === "held") {
-        yield* Ref.set(adminRestarts, attempt);
-        const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
-        return yield* logger.emit(
-          "gateway.admin.restarts_held",
-          { since, restarts: Restarts.MAX_ADMIN_RESTARTS },
-          "warn",
-        );
-      }
-      const found = yield* single;
-      if (found === undefined || stateOf(found) !== "running") return;
-      yield* restartSilent(lease, found.id, unreachableSince, attempt);
-      yield* caddySync.resync;
-    }),
+  }).pipe(
+    Effect.scoped,
+    Effect.catch((error) => logger.emit("gateway.watch.failed", { reason: error._tag }, "warn")),
+    Loops.repeat({ schedule: Schedule.spaced("5 seconds") }),
   );
 
+  const restartUnresponsive = Effect.gen(function* () {
+    const { unreachableSince: since, answeringSince } = yield* caddySync.status;
+    const now = yield* Clock.currentTimeMillis;
+    const { inRow, heldSince } = yield* Ref.get(restarts);
+    if (since === null) {
+      if (answeringSince !== null && now - answeringSince >= RECOVERED_AFTER) {
+        yield* Ref.set(restarts, { inRow: 0, heldSince: null });
+      }
+      return;
+    }
+    const last = yield* Ref.get(lastRestart);
+    const restartedAt = inRow === 0 || last === null ? -Infinity : DateTime.toEpochMillis(last.at);
+    if (heldSince !== null || now - since < 2 * MINUTE) return;
+    if (now - restartedAt < 2 ** inRow * MINUTE) return;
+    if (inRow < MAX_ADMIN_RESTARTS) return yield* restartSilent(since, inRow + 1);
+    yield* Ref.set(restarts, { inRow, heldSince: now });
+    yield* logger.emit("gateway.admin.restarts_held", { restarts: inRow }, "warn");
+  });
+
   const recheck = Effect.gen(function* () {
-    const { state } = yield* status;
+    const { state } = (yield* look).container;
     if (state === "stopped" || state === "missing" || state === "paused") yield* healSoon;
     if (state === "running") {
-      yield* restartUnresponsive.pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("gateway restart after an unresponsive admin socket failed", error),
-        ),
-      );
+      yield* changing
+        .use(restartUnresponsive)
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("gateway restart after an unresponsive admin socket failed", error),
+          ),
+        );
     }
   }).pipe(Effect.delay(RECHECK_EVERY), Loops.forever);
 
-  const keepRunning = Effect.gen(function* () {
-    yield* Queue.take(heals).pipe(
-      Effect.andThen(heal),
-      Effect.catchCause((cause) => Effect.logWarning("gateway container heal stopped", cause)),
-      Loops.forever,
-      Background.forkScoped,
-    );
-    yield* Background.forkScoped(watch);
-    yield* Background.forkScoped(recheck);
-  });
-
   const observe = Effect.gen(function* () {
-    const looked = yield* current.pipe(
-      Effect.flatMap((found) =>
-        found._tag === "None"
-          ? Effect.map(absent("missing"), (container) => ({
-              container,
-              current: false,
-              seen: null,
-            }))
-          : inspectDetail(found.value.id),
-      ),
-      Effect.catch((error) =>
-        Effect.map(
-          absent(error._tag === "EngineOffline" ? "engine_offline" : "missing"),
-          (container) => ({
-            container,
-            current: false,
-            seen: null,
-          }),
-        ),
-      ),
-    );
+    const { container, key, current } = yield* look;
     const sync = yield* caddySync.status;
-    if (looked.seen !== null && (yield* Ref.get(instance))?.key !== looked.seen) {
-      return {
-        container: looked.container,
-        current: false,
-        sync: { ...sync, appliedRevision: null },
-      };
-    }
-    return { container: looked.container, current: looked.current, sync };
+    // Restarted while this looked, its Caddy has yet to be read.
+    return key !== null && (yield* Ref.get(instance))?.key !== key
+      ? { container, current: false, sync: { ...sync, appliedRevision: null } }
+      : { container, current, sync };
   });
 
-  const serving = Effect.map(
-    observe,
-    ({ container, current: runsCurrent, sync }) =>
-      runsCurrent && container.state === "running" && sync.appliedRevision !== null,
-  );
-
-  return CaddyContainer.of({
+  return {
+    /** The running container last seen, for metrics. */
     instance: Ref.get(instance),
-    status,
+    status: Effect.map(look, ({ container }) => container),
+    /** The container, whether it runs to this node's spec, and where its Caddy stands. */
     observe,
-    serving,
     ensureRunning,
-    keepRunning,
-  });
+    /** Keeps the gateway running until the scope closes. */
+    keepRunning: Effect.gen(function* () {
+      yield* Queue.take(heals).pipe(
+        Effect.andThen(heal),
+        Effect.catchCause((cause) => Effect.logWarning("gateway container heal stopped", cause)),
+        Loops.forever,
+        Background.forkScoped,
+      );
+      yield* Background.forkScoped(watch);
+      yield* Background.forkScoped(recheck);
+    }),
+  };
 });
 
-/** Returns a no-op `unmanaged` service when `options` is undefined. */
+export class CaddyContainer extends Context.Service<CaddyContainer>()(
+  "alloco/domains/CaddyContainer",
+  { make },
+) {}
+
+const unmanaged = Effect.map(CaddySync, (caddySync): CaddyContainer["Service"] => {
+  const container: System.GatewayContainer = {
+    state: "unmanaged",
+    image: null,
+    startedAt: null,
+    lastRestart: null,
+    restartsHeldSince: null,
+  };
+  return {
+    instance: Effect.succeed(null),
+    status: Effect.succeed(container),
+    observe: Effect.map(caddySync.status, (sync) => ({ container, current: true, sync })),
+    ensureRunning: Effect.succeed(container),
+    keepRunning: Effect.void,
+  };
+});
+
+/** Without `options` the gateway is somebody else's to run. */
 export const layer = (options: Options | undefined) =>
-  options === undefined
-    ? Layer.effect(
-        CaddyContainer,
-        Effect.map(CaddySync, (caddySync) =>
-          CaddyContainer.of({
-            instance: Effect.succeed(null),
-            status: Effect.succeed(unmanaged),
-            observe: Effect.map(caddySync.status, (sync) => ({
-              container: unmanaged,
-              current: true,
-              sync,
-            })),
-            serving: Effect.succeed(true),
-            ensureRunning: Effect.succeed(unmanaged),
-            keepRunning: Effect.void,
-          }),
-        ),
-      )
-    : Layer.effect(CaddyContainer, make(options));
+  Layer.effect(CaddyContainer, options === undefined ? unmanaged : make(options));
