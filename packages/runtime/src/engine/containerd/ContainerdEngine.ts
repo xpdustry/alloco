@@ -156,8 +156,7 @@ const isNode = ({ extensions, labels }: Api.Container) =>
   extensions[Records.SELF] !== undefined || labels[Label.tool] !== undefined;
 
 /** What runc says when the image lacks the program or the directory, or its user may not use it. */
-const UNRUNNABLE =
-  /exec: ".*": |exec .*: (?:no such file or directory|permission denied|exec format error)|chdir to cwd /u;
+const UNRUNNABLE = /exec: ".*": |chdir to cwd /u;
 
 const whileOffline = {
   while: (error: { readonly _tag: string }) => error._tag === "EngineOffline",
