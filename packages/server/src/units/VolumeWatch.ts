@@ -47,59 +47,54 @@ const watched = ReadDb.use((readDb) =>
   readDb.read(
     ReadSql.use((sql) =>
       sql`
-        SELECT v.id, v.name, v.project_id, EXISTS (
-          SELECT 1 FROM alert a
-          WHERE a.kind = ${KIND} AND a.subject = 'volume:' || v.id
-            AND a.resolved_at IS NULL
-        ) AS open
-        FROM volume v
-        JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
-        JOIN volume_allocation l ON l.volume_id = v.id AND l.released_at IS NULL
-        WHERE v.deleted_at IS NULL AND ${unlocked(sql)}
-        ORDER BY v.id
-      `.pipe(Rows.all(WatchedRow)),
+      SELECT v.id, v.name, v.project_id, EXISTS (
+        SELECT 1 FROM alert a
+        WHERE a.kind = ${KIND} AND a.subject = 'volume:' || v.id
+          AND a.resolved_at IS NULL
+      ) AS open
+      FROM volume v
+      JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
+      JOIN volume_allocation l ON l.volume_id = v.id AND l.released_at IS NULL
+      WHERE v.deleted_at IS NULL AND ${unlocked(sql)}
+      ORDER BY v.id
+    `.pipe(Rows.all(WatchedRow)),
     ),
   ),
 );
 
 /** Files the alert as `near` says, unless the volume is no longer the one that was measured. */
 const settle = Effect.fn("VolumeWatch.settle")(function* (
-  volume: Watched,
+  { id, name, project_id: project }: Watched,
   capBytes: number,
   near: boolean,
 ) {
-  const commits = yield* CommitCoordinator;
   const at = yield* Clock.currentTimeMillis;
-  const subject = `volume:${volume.id}`;
-  yield* commits.commit(
-    Effect.gen(function* () {
-      const sql = yield* ReadSql;
-      const same = yield* sql`
-        SELECT 1 FROM volume v
-        WHERE v.id = ${volume.id} AND v.deleted_at IS NULL AND v.cap_bytes = ${capBytes}
-          AND ${unlocked(sql)}
-      `.values;
-      if (same.length === 0) return { result: undefined, events: [] };
-      if (!near) {
-        return { result: undefined, events: yield* Alerts.resolve(KIND, subject, at) };
-      }
-      const raised = yield* Alerts.raise({
-        kind: KIND,
-        severity: "warning",
-        scope: Access.projectScope(volume.project_id),
-        subject,
-        summary: `The volume ${volume.name} is close to its disk or file limit.`,
-        detail: { volume: volume.name },
-        at,
-      });
-      return { result: undefined, events: [raised] };
-    }),
-  );
+  const subject = `volume:${id}`;
+  const body = Effect.gen(function* () {
+    const sql = yield* ReadSql;
+    const same = yield* sql`
+      SELECT 1 FROM volume v
+      WHERE v.id = ${id} AND v.deleted_at IS NULL AND v.cap_bytes = ${capBytes}
+        AND ${unlocked(sql)}
+    `;
+    if (same.length === 0) return { result: undefined };
+    const alert = {
+      kind: KIND,
+      severity: "warning",
+      scope: Access.projectScope(project),
+      subject,
+      summary: `The volume ${name} is close to its disk or file limit.`,
+      detail: { volume: name },
+      at,
+    } as const;
+    const events = near ? [yield* Alerts.raise(alert)] : yield* Alerts.resolve(KIND, subject, at);
+    return { result: undefined, events };
+  });
+  yield* CommitCoordinator.use(({ commit }) => commit(body));
 });
 
 const check = Effect.fnUntraced(function* (volume: Watched) {
-  const volumes = yield* Volumes;
-  const usage = yield* volumes.measureUsage(volume.id);
+  const usage = yield* Volumes.use((volumes) => volumes.measureUsage(volume.id));
   // A walk cut short counted only part of the volume, which says nothing about how full it is.
   if (usage.unmeasured !== undefined) return;
   const part = Math.max(

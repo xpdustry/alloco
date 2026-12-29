@@ -1,14 +1,20 @@
 /**
  * The readiness checks alloco makes itself: a TCP connect or one HTTP request from the node to the
- * unit's own address on its project's bridge. Each is bounded by a hard timer and never fails:
- * whatever goes wrong is the answer.
+ * unit's own address on its project's bridge, or a line its console prints. None fails: whatever
+ * goes wrong is the answer.
  */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- one bare GET on a fresh socket, redirects unfollowed, under this module's own deadline: no client, pool or retry.
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 
-import { Catalog } from "@alloco/contract";
+import { Catalog, type Ids } from "@alloco/contract";
+import type { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import type * as Decisions from "./reconciler/Decisions.ts";
+import type * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 
 export type Check = Extract<Catalog.UnitReadiness, { readonly type: "tcp" | "http" }>;
 
@@ -28,7 +34,7 @@ const codeOf = (error: unknown) =>
     ? error.code
     : "error";
 
-export const unreachable = (port: number, error: unknown): Answer => {
+const unreachable = (port: number, error: unknown): Answer => {
   const code = codeOf(error);
   return {
     ok: false,
@@ -119,3 +125,54 @@ export const live: Probe = (address, check) =>
 /** For a fake node, whose units have no bridge to be asked over: every check answers yes. */
 export const accepting: Probe = (_address, check) =>
   Effect.succeed({ ok: true, detail: `Port ${check.port} accepts connections.` });
+
+const NOT_CAPTURED: Answer = { ok: false, detail: "The console of this run is not captured yet." };
+/** How much of the console one check reads; the next goes on from there. */
+const CONSOLE_PAGES = 4;
+const CONSOLE_PAGE_LINES = 5000;
+
+/** Asks a unit's open run once, reading its console on from line `probeSeq`. */
+export const make = (broker: Option.Option<ConsoleBroker["Service"]>, probe: Probe) => {
+  const printed = Effect.fnUntraced(function* (
+    unitId: Ids.UnitId,
+    { firstSeq }: ReconcileRows.Read,
+    run: Decisions.OpenRun,
+    probeSeq: number | null,
+    doneLine: string,
+  ) {
+    const missed = { answer: NOT_CAPTURED, probeSeq };
+    if (Option.isNone(broker)) return missed;
+    const console = broker.value;
+    const first =
+      firstSeq ?? console.runLines(unitId, run.containerId, run.generation)?.firstSeq ?? null;
+    if (first === null) return missed;
+    let cursor = probeSeq ?? first - 1;
+    for (let page = 0; page < CONSOLE_PAGES; page += 1) {
+      const found = yield* Effect.option(console.readAfter(unitId, cursor, CONSOLE_PAGE_LINES));
+      if (Option.isNone(found)) return missed;
+      const { lines } = found.value;
+      if (Arr.some(lines, ({ stream, text }) => stream !== "stdin" && text.includes(doneLine))) {
+        const answer = { ok: true, detail: `The console printed "${doneLine}".` };
+        return { answer, probeSeq: null };
+      }
+      const last = lines.at(-1);
+      if (last === undefined) break;
+      cursor = last.seq;
+    }
+    const answer = { ok: false, detail: `The console has not printed "${doneLine}" yet.` };
+    return { answer, probeSeq: cursor };
+  });
+  return (
+    unitId: Ids.UnitId,
+    read: ReconcileRows.Read,
+    run: Decisions.OpenRun,
+    probeSeq: number | null,
+  ) => {
+    const check = read.readiness;
+    if (check.type === "console") return printed(unitId, read, run, probeSeq, check.doneLine);
+    if (check.type !== "tcp" && check.type !== "http") {
+      return Effect.die(`A ${check.type} readiness is not probed`);
+    }
+    return Effect.map(probe(read.bridgeIp, check), (answer) => ({ answer, probeSeq: null }));
+  };
+};

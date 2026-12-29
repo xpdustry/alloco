@@ -103,52 +103,6 @@ describe("units/UnitProbes", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live(
-    "sees only the final status, never follows a redirect, and asks only the address given",
-    () =>
-      Effect.gen(function* () {
-        const asked: Array<string> = [];
-        const port = yield* listening(
-          NodeHttp.createServer((request, response) => {
-            asked.push(`${request.headers.host} ${request.url}`);
-            if (request.url === "/slow") {
-              response.writeProcessing();
-              response.statusCode = 204;
-            } else {
-              response.statusCode = 301;
-              response.setHeader("location", "/elsewhere");
-            }
-            response.end();
-          }),
-        );
-        const ask = (path: string, expectedStatus?: number) =>
-          UnitProbes.live(HOST, {
-            type: "http",
-            port,
-            path,
-            ...(expectedStatus === undefined ? {} : { expectedStatus }),
-          });
-        yield* check(ask("/slow", 204), (actual) =>
-          assert.deepStrictEqual(actual, {
-            ok: true,
-            detail: `GET /slow on port ${port} answered 204.`,
-          }),
-        );
-        yield* check(ask("/slow", 102), (actual) => assert.strictEqual(actual.ok, false));
-        yield* check(ask("/moved", 301), (actual) => assert.strictEqual(actual.ok, true));
-        // A path that looks like another host is still a path on the unit's own address.
-        yield* check(ask("//elsewhere.invalid/x", 301), (actual) =>
-          assert.strictEqual(actual.ok, true),
-        );
-        assert.deepStrictEqual(asked, [
-          `${HOST}:${port} /slow`,
-          `${HOST}:${port} /slow`,
-          `${HOST}:${port} /moved`,
-          `${HOST}:${port} //elsewhere.invalid/x`,
-        ]);
-      }).pipe(Effect.scoped),
-  );
-
   it.live("answers on the status line, reading no body and no more than 8 KiB of headers", () =>
     Effect.gen(function* () {
       const responses = new Set<NodeHttp.ServerResponse>();

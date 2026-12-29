@@ -1,23 +1,22 @@
 /**
- * Which credentials a registry call carries. An organisation's `registry` integration for the
- * registry Docker reads the reference as naming wins; Docker Hub falls back to the node's own
- * account; anything else goes anonymously. The daemon gets them per request (`X-Registry-Auth`)
- * and never keeps them.
+ * Which account a registry call signs in with: the organisation's `registry` integration for that
+ * registry, else the node's own account for Docker Hub, else none. The engine gets it with each
+ * request and never keeps it.
  */
 import { Ids, type System } from "@alloco/contract";
 import * as ImageReference from "@alloco/core/images/ImageReference.ts";
 import { DOCKER_HUB } from "@alloco/core/images/ImageReference.ts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import * as Writes from "#access/Writes.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
-import { Conflict, Invalid } from "#store/StoreErrors.ts";
+import { Invalid } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 const DOCKER_HUB_ALIASES = new Set([DOCKER_HUB, "index.docker.io", "registry-1.docker.io"]);
@@ -28,13 +27,6 @@ export const canonicalRegistry = (host: string): string => {
   return DOCKER_HUB_ALIASES.has(lower) ? DOCKER_HUB : lower;
 };
 
-/** The registry the engine calls for `ref`, as alloco keys it. None when `ref` does not parse. */
-export const registryOf = (ref: string): Option.Option<string> =>
-  Result.match(ImageReference.parse(ref), {
-    onSuccess: (parsed) => Option.some(canonicalRegistry(parsed.domain)),
-    onFailure: () => Option.none(),
-  });
-
 /** What a registry call signs in with; the engine sends it as `X-Registry-Auth`. */
 interface RegistryAuth {
   readonly username: string;
@@ -42,59 +34,27 @@ interface RegistryAuth {
   readonly serveraddress: string;
 }
 
-/** A stored account: its username and the sealed secret signing it in. */
-interface Account {
-  readonly username: string;
-  readonly secret: Ids.SecretVersionId;
-}
-
-/**
- * The account a call to `registry` signs in with: the organisation's own for that registry, else
- * the node's Docker Hub account for Docker Hub, else none.
- */
-export const select = <A>(
-  registry: string,
-  organisation: Option.Option<A>,
-  dockerHub: Option.Option<A>,
-): Option.Option<A> =>
-  Option.orElse(organisation, () => (registry === DOCKER_HUB ? dockerHub : Option.none()));
-
 const AccountRow = Schema.Struct({
-  username: Schema.NullOr(Schema.String),
-  secret: Schema.NullOr(Ids.SecretVersionId),
-});
-
-const accountOf = (row: Option.Option<typeof AccountRow.Type>): Option.Option<Account> =>
-  Option.flatMap(row, (found) =>
-    found.username === null || found.secret === null
-      ? Option.none()
-      : Option.some({ username: found.username, secret: found.secret }),
-  );
-
-const organisationAccount = (project: Ids.ProjectId, registry: string) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT i.username AS username, i.credential_secret_version_id AS secret
-      FROM integration i JOIN project p ON p.organisation_id = i.organisation_id
-      WHERE p.id = ${project} AND i.kind = 'registry' AND i.address = ${registry}
-    `.pipe(Rows.oneOption(AccountRow), Effect.map(accountOf)),
-  );
-
-const RegistryAccountRow = Schema.Struct({
   registry: Schema.String,
-  username: Schema.NullOr(Schema.String),
-  secret: Schema.NullOr(Ids.SecretVersionId),
+  username: Schema.String,
+  secret: Ids.SecretVersionId,
 });
 
-const organisationAccounts = (project: Ids.ProjectId) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT i.address AS registry, i.username AS username,
-        i.credential_secret_version_id AS secret
-      FROM integration i JOIN project p ON p.organisation_id = i.organisation_id
-      WHERE p.id = ${project} AND i.kind = 'registry'
-    `.pipe(Rows.all(RegistryAccountRow)),
-  );
+/** The account of each registry `project`'s organisation can sign in to, its own before the node's. */
+const accountsOf = Effect.fn("Registries.accountsOf")(function* (project: Ids.ProjectId) {
+  const sql = yield* ReadSql;
+  const rows = yield* sql`
+    SELECT ${DOCKER_HUB} AS registry, docker_hub_username AS username,
+      docker_hub_secret_version_id AS secret, 0 AS own
+    FROM installation WHERE username IS NOT NULL AND secret IS NOT NULL
+    UNION ALL
+    SELECT i.address, i.username, i.credential_secret_version_id, 1
+    FROM integration i JOIN project p ON p.organisation_id = i.organisation_id
+    WHERE p.id = ${project} AND i.kind = 'registry' AND i.credential_secret_version_id IS NOT NULL
+    ORDER BY own
+  `.pipe(Rows.all(AccountRow));
+  return new Map(rows.map((row) => [row.registry, row]));
+});
 
 const DockerHubRow = Schema.Struct({
   username: Schema.NullOr(Schema.String),
@@ -102,152 +62,87 @@ const DockerHubRow = Schema.Struct({
   revision: Schema.Int,
 });
 
-const readDockerHubRow = ReadSql.use((sql) =>
+const dockerHub = ReadSql.use((sql) =>
   sql`
     SELECT docker_hub_username AS username, docker_hub_secret_version_id AS secret,
       docker_hub_revision AS revision
-    FROM installation WHERE singleton = 1
+    FROM installation
   `.pipe(Rows.one(DockerHubRow)),
 );
 
 /** The node's Docker Hub account as the API shows it: the token never leaves. */
-export const readDockerHub = Effect.map(readDockerHubRow, (row): System.DockerHubCredential => ({
-  username: row.username,
-  hasCredential: row.secret !== null,
-  revision: row.revision,
-}));
+export const readDockerHub = Effect.map(
+  dockerHub,
+  ({ revision, secret, username }): System.DockerHubCredential => ({
+    username,
+    hasCredential: secret !== null,
+    revision,
+  }),
+);
 
-/** The credentials a resolve or pull of `ref` for `project`'s organisation carries, if any. */
-const authFor = Effect.fn("Registries.authFor")(function* (project: Ids.ProjectId, ref: string) {
-  // The daemon would call a registry alloco cannot name: it goes there anonymously.
-  const parsed = registryOf(ref);
-  if (Option.isNone(parsed)) return undefined;
-  const registry = parsed.value;
-  const readDb = yield* ReadDb;
-  const secrets = yield* Secrets;
-  const { organisation, dockerHub } = yield* readDb.read(
-    Effect.all(
-      {
-        organisation: organisationAccount(project, registry),
-        dockerHub: Effect.map(readDockerHubRow, (row) => accountOf(Option.some(row))),
-      },
-      { concurrency: 1 },
-    ),
-  );
-  const chosen = select(registry, organisation, dockerHub);
-  if (Option.isNone(chosen)) return undefined;
-  // A secret that no longer opens is a broken node, not a registry refusal.
-  const password = yield* Effect.orDie(secrets.decryptVersion(chosen.value.secret));
-  const auth: RegistryAuth = {
-    username: chosen.value.username,
-    password,
-    serveraddress: registry,
-  };
-  return auth;
-});
-
-/**
- * Every account a pull for `project`'s organisation may sign in with, by registry: its own,
- * plus the node's Docker Hub account where it has none for Docker Hub.
- */
-const authsFor = Effect.fn("Registries.authsFor")(function* (project: Ids.ProjectId) {
-  const readDb = yield* ReadDb;
-  const secrets = yield* Secrets;
-  const { organisation, dockerHub } = yield* readDb.read(
-    Effect.all(
-      {
-        organisation: organisationAccounts(project),
-        dockerHub: Effect.map(readDockerHubRow, (row) => accountOf(Option.some(row))),
-      },
-      { concurrency: 1 },
-    ),
-  );
-  const accounts = new Map<string, Account>();
-  for (const row of organisation) {
-    const account = accountOf(Option.some(row));
-    if (Option.isSome(account)) accounts.set(row.registry, account.value);
-  }
-  const hub = select(DOCKER_HUB, Option.fromNullishOr(accounts.get(DOCKER_HUB)), dockerHub);
-  if (Option.isSome(hub)) accounts.set(DOCKER_HUB, hub.value);
-  const auths = yield* Effect.forEach(
-    accounts,
-    ([registry, account]) =>
-      // A secret that no longer opens is a broken node, not a registry refusal.
-      Effect.map(Effect.orDie(secrets.decryptVersion(account.secret)), (password) => {
-        const auth: RegistryAuth = {
-          username: account.username,
-          password,
-          serveraddress: registry,
-        };
-        return [registry, auth] as const;
-      }),
-    { concurrency: 1 },
-  );
-  return Object.fromEntries(auths);
-});
-
-/** Saves the node's Docker Hub account a caller read at `revision`, inside its commit. */
-const writeDockerHub = Effect.fn("Registries.writeDockerHub")(function* (
-  edit: System.DockerHubCredentialUpdate,
-  now: number,
-) {
-  const sql = yield* WriteSql;
-  const secrets = yield* Secrets;
-  const current = yield* readDockerHubRow;
-  if (current.revision !== edit.revision) {
-    return yield* Conflict.make({
-      code: "stale_revision",
-      detail: `The Docker Hub account changed since revision ${edit.revision}. Reload and retry.`,
-    });
-  }
-  const username = edit.username === null ? null : edit.username.trim();
-  if (username === "" || (username !== null && /\s/u.test(username))) {
-    return yield* Invalid.make({
-      code: "invalid_integration",
-      detail: "The username cannot be blank or hold spaces.",
-    });
-  }
-  const credential = edit.credential;
-  if (credential !== undefined && (credential === "" || /\s/u.test(credential))) {
-    return yield* Invalid.make({
-      code: "invalid_integration",
-      detail: "The token cannot be blank or hold spaces.",
-    });
-  }
-  const secret =
-    username === null
-      ? null
-      : credential === undefined
-        ? current.secret
-        : yield* secrets.createVersion({
-            scope: "node",
-            keyName: `registry:${DOCKER_HUB}`,
-            plaintext: Redacted.make(credential),
-          });
-  if (username !== null && secret === null) {
-    return yield* Invalid.make({
-      code: "invalid_integration",
-      detail: "Send the account's token with its username.",
-    });
-  }
-  yield* sql`
-    UPDATE installation
-    SET docker_hub_username = ${username}, docker_hub_secret_version_id = ${secret},
-      docker_hub_revision = docker_hub_revision + 1, updated_at = ${now}
-    WHERE singleton = 1
-  `;
-  return yield* readDockerHub;
-});
+const invalid = (detail: string) => Invalid.make({ code: "invalid_integration", detail });
 
 export const Registries = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const secrets = yield* Secrets;
-  const bind = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(Effect.provideService(ReadDb, readDb), Effect.provideService(Secrets, secrets));
-  return {
-    authFor: (project: Ids.ProjectId, ref: string) => bind(authFor(project, ref)),
-    authsFor: (project: Ids.ProjectId) => bind(authsFor(project)),
-    writeDockerHub: (edit: System.DockerHubCredentialUpdate, now: number) =>
-      bind(writeDockerHub(edit, now)),
-  };
+
+  const open = ({ registry, secret, username }: typeof AccountRow.Type) =>
+    // A secret that no longer opens is a broken node, not a registry refusal.
+    Effect.map(Effect.orDie(secrets.decryptVersion(secret)), (password): RegistryAuth => ({
+      username,
+      password,
+      serveraddress: registry,
+    }));
+
+  /** What a resolve or pull of `ref` for `project` signs in with, if anything. */
+  const authFor = Effect.fn("Registries.authFor")(function* (project: Ids.ProjectId, ref: string) {
+    const parsed = ImageReference.parse(ref);
+    if (Result.isFailure(parsed)) return undefined;
+    const accounts = yield* readDb.read(accountsOf(project));
+    const account = accounts.get(canonicalRegistry(parsed.success.domain));
+    return account === undefined ? undefined : yield* open(account);
+  });
+
+  /** Every account by registry: a build cannot know which ones its Dockerfile calls. */
+  const authsFor = Effect.fn("Registries.authsFor")(function* (project: Ids.ProjectId) {
+    const accounts = yield* readDb.read(accountsOf(project));
+    const auths = yield* Effect.forEach(accounts.values(), open, { concurrency: 1 });
+    return Object.fromEntries(auths.map((auth) => [auth.serveraddress, auth]));
+  });
+
+  /** Saves the node's Docker Hub account a caller read at `revision`, inside its commit. */
+  const writeDockerHub = Effect.fn("Registries.writeDockerHub")(function* (
+    { credential, revision, username: given }: System.DockerHubCredentialUpdate,
+    now: number,
+  ) {
+    const sql = yield* WriteSql;
+    const current = yield* dockerHub;
+    if (current.revision !== revision) {
+      return yield* Writes.stale("The Docker Hub account", revision);
+    }
+    const username = given?.trim() ?? null;
+    if ([username, credential].some((text) => typeof text === "string" && /^$|\s/u.test(text))) {
+      return yield* invalid("The username and the token cannot be blank or hold spaces.");
+    }
+    const isKept = username === null || credential === undefined;
+    const sealed = isKept
+      ? current.secret
+      : yield* secrets.createVersion({
+          scope: "node",
+          keyName: `registry:${DOCKER_HUB}`,
+          plaintext: Redacted.make(credential),
+        });
+    if (username !== null && sealed === null) {
+      return yield* invalid("Send the account's token with its username.");
+    }
+    yield* sql`
+      UPDATE installation
+      SET docker_hub_username = ${username},
+        docker_hub_secret_version_id = ${username === null ? null : sealed},
+        docker_hub_revision = docker_hub_revision + 1, updated_at = ${now}
+    `;
+    return yield* readDockerHub;
+  });
+
+  return { authFor, authsFor, writeDockerHub };
 });

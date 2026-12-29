@@ -8,11 +8,9 @@ import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -27,7 +25,6 @@ import * as BuildLogs from "./BuildLogs.ts";
 import * as Builds from "./Builds.ts";
 import * as BuildSteps from "./BuildSteps.ts";
 import * as FakeBuildKit from "./FakeBuildKit.ts";
-import * as RegistryAuths from "./RegistryAuths.ts";
 
 export const REPOSITORY = "https://github.com/acme/app";
 const WORKER = "alloco/alloco:test";
@@ -62,20 +59,6 @@ export const built = Effect.fn("TestBuilds.built")(function* (
   return id;
 });
 
-/** The one registry the test world's organisations sign in to, as `robot`. */
-export const REGISTRY = "registry.example.test";
-export const REGISTRY_PASSWORD = "registry-password-0123";
-
-const registries = Layer.succeed(
-  RegistryAuths.RegistryAuths,
-  RegistryAuths.RegistryAuths.of({
-    authsFor: () =>
-      Effect.succeed({
-        [REGISTRY]: { username: "robot", password: Redacted.make(REGISTRY_PASSWORD) },
-      }),
-  }),
-);
-
 export type Script = (
   resolved: Resolved,
 ) => Effect.Effect<Option.Option<{ readonly exitCode: number; readonly logs: string }>>;
@@ -89,28 +72,22 @@ export type Rewire = (
   steps: Readonly<Record<string, StepDefinitions.StepHandler>>,
 ) => Readonly<Record<string, StepDefinitions.StepHandler>>;
 
-const zone = (
-  script: Script,
-  decorate: Decorate,
-  cancelPoll: Duration.Input | undefined,
-  rewire: Rewire,
-) =>
+const zone = (script: Script, decorate: Decorate, rewire: Rewire, engineDir?: string) =>
   Builds.layer.pipe(
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.map(BuildSteps.BuildSteps, (steps) => ({ steps: rewire(steps.steps) })),
       ),
     ),
-    Layer.provideMerge(
-      BuildSteps.layer({ workerImage: WORKER, cancelPoll, checkHealth: Effect.void }).pipe(
-        Layer.provide(registries),
-      ),
-    ),
+    Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER, checkHealth: Effect.void })),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(QuotaGuard.settled(true)),
     Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(Layer.mergeAll(FakeBuildKit.layer, BuildLogs.layer, BuildOutput.layerNone)),
+    Layer.provideMerge(Layer.mergeAll(FakeBuildKit.layer, BuildLogs.layer)),
     Layer.provideMerge(Layer.mergeAll(Secrets.layer, VolumeStartLocks.layer, FakeHost.layer)),
+    Layer.provideMerge(
+      engineDir === undefined ? BuildOutput.layerNone : BuildOutput.layer(engineDir),
+    ),
     Layer.provideMerge(Layer.fresh(TestOps.workersOn)),
     Layer.provideMerge(Layer.effect(Engine, Effect.flatMap(Engine, decorate))),
     Layer.provideMerge(
@@ -125,13 +102,13 @@ const zone = (
     ),
   );
 
-/** Boots the builds zone over a bootstrapped test world; pass a coarser `cancelPoll` when advancing `TestClock` by minutes. */
+/** Boots the builds zone over a bootstrapped test world. */
 export const world = <A, E, R>(
   test: (world: TestAccess.World) => Effect.Effect<A, E, R>,
   script: Script = nothing,
   decorate: Decorate = Effect.succeed,
-  cancelPoll?: Duration.Input,
   rewire: Rewire = (steps) => steps,
+  engineDir?: string,
 ) =>
   TestAccess.world((seeded) =>
     Effect.gen(function* () {
@@ -139,7 +116,7 @@ export const world = <A, E, R>(
       yield* (yield* FakeHostControl).addDirectory(VOLUMES);
       return yield* test(seeded);
       // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the per-test entry point over the seeded access world.
-    }).pipe(Effect.provide(zone(script, decorate, cancelPoll, rewire))),
+    }).pipe(Effect.provide(zone(script, decorate, rewire, engineDir))),
   );
 
 export const settled = Effect.fn("TestBuilds.settled")(function* (operation: Ids.OperationId) {

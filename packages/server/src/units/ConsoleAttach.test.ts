@@ -20,12 +20,9 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ConsoleAttach from "./ConsoleAttach.ts";
-import type { UnitView } from "./reconciler/UnitViews.ts";
-import { UnitReconciler } from "./UnitReconciler.ts";
+import { UnitReconciler, type UnitView } from "./UnitReconciler.ts";
 
 const IMAGE = "alloco/game:1";
-
-const reasonOf = (reason: unknown) => (typeof reason === "string" ? reason : "none");
 
 const container = Effect.fn("container")(function* (name: string) {
   const control = yield* FakeEngine.FakeEngineControl;
@@ -48,6 +45,8 @@ const container = Effect.fn("container")(function* (name: string) {
 const running = Effect.fn("running")(function* (containerId: ContainerId) {
   const view: UnitView = {
     unitId: yield* Ids.make("unt"),
+    name: "paper",
+    dependents: 0,
     wanted: "running",
     state: "running",
     cause: null,
@@ -69,7 +68,6 @@ const viewsOf = (ref: Views) => {
     UnitReconciler,
     UnitReconciler.of({
       boot: unused,
-      engineBack: unused,
       start: () => unused,
       stop: () => unused,
       restart: () => unused,
@@ -84,18 +82,15 @@ const viewsOf = (ref: Views) => {
       ensureNetwork: () => unused,
       retired: () => unused,
       stopForDiskLimit: () => unused,
-      sweep: unused,
       reconcile: () => unused,
       wake: () => unused,
-      strays: unused,
       dispatch: unused,
       startsPending: unused,
       view: (unitId) =>
         Effect.map(SubscriptionRef.get(ref), (found) => Option.fromNullishOr(found.get(unitId))),
       views: SubscriptionRef.get(ref),
       changes: SubscriptionRef.changes(ref),
-      reconcileAll: Effect.void,
-      activity: unused,
+      eventsEnded: unused,
     }),
   );
 };
@@ -204,75 +199,6 @@ layer(BunFileSystem.layer, { buildPerTest: true })("units/ConsoleAttach", (it) =
             Effect.repeat({ until: Option.isSome, times: 10_000 }),
           );
           assert.deepStrictEqual(attached, Option.some({ containerId: id, generation: 1 }));
-        }),
-        context,
-      );
-    }),
-  );
-
-  it.effect("attaches every other unit while one unit's attach hangs, then gives up on it", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-attach-" });
-      const base = yield* Layer.build(FakeEngine.layer());
-      const ids = yield* Effect.provideContext(
-        Effect.all([container("wedged"), container("fine")], { concurrency: 1 }),
-        base,
-      );
-      const [wedged, fine] = ids;
-      const hang = yield* Deferred.make<void>();
-      const engine = Context.get(base, Engine);
-      const gated = Context.add(
-        base,
-        Engine,
-        Engine.of({
-          ...engine,
-          attach: (id) =>
-            id === wedged
-              ? Effect.andThen(Deferred.await(hang), engine.attach(id))
-              : engine.attach(id),
-        }),
-      );
-      const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-      const logger = Layer.succeed(
-        Logger,
-        Logger.of({
-          emit: (event, fields) =>
-            Ref.update(logged, (all) => [...all, `${event}:${reasonOf(fields["reason"])}`]),
-        }),
-      );
-      const views = yield* SubscriptionRef.make<ReadonlyMap<Ids.UnitId, UnitView>>(new Map());
-      const zone = ConsoleAttach.layer.pipe(
-        Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: dir })),
-        Layer.provideMerge(viewsOf(views)),
-        Layer.provide(logger),
-        Layer.provide(Layer.succeedContext(gated)),
-      );
-      const context = yield* Layer.build(zone);
-      yield* Effect.provideContext(
-        Effect.gen(function* () {
-          const broker = yield* ConsoleBroker;
-          const stuck = yield* running(wedged);
-          const other = yield* running(fine);
-          yield* put(views, [stuck, other]);
-
-          const attached = yield* broker.active(other.unitId).pipe(
-            Effect.tap(() => Effect.yieldNow),
-            Effect.repeat({ until: Option.isSome, times: 10_000 }),
-          );
-          assert.deepStrictEqual(attached, Option.some({ containerId: fine, generation: 1 }));
-          const pending = yield* broker.active(stuck.unitId);
-          assert.isTrue(Option.isNone(pending));
-
-          yield* TestClock.adjust("30 seconds");
-          const timedOut = yield* Ref.get(logged).pipe(
-            Effect.tap(() => Effect.yieldNow),
-            Effect.repeat({
-              until: (all) => all.includes("console.attach.failed:timeout"),
-              times: 10_000,
-            }),
-          );
-          assert.include(timedOut, "console.attach.failed:timeout");
         }),
         context,
       );

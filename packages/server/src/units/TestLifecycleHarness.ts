@@ -1,6 +1,5 @@
 import { type Catalog, Ids } from "@alloco/contract";
 import { Logger } from "@alloco/core/observability/Logger.ts";
-import * as ConsoleBrokerLayer from "@alloco/runtime/console/ConsoleBroker.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { type EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
 import {
@@ -8,11 +7,7 @@ import {
   type ContainerInspect,
   type EngineEvent,
 } from "@alloco/runtime/engine/EngineTypes.ts";
-import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
-import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
-import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
-import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -21,7 +16,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as PubSub from "effect/PubSub";
 import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -30,56 +24,36 @@ import * as TestClock from "effect/testing/TestClock";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as BuildDisks from "#builds/BuildDisks.ts";
-import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import { Projects } from "#catalog/Projects.ts";
-import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/Units.ts";
 import * as TestOps from "#ops/TestOps.ts";
-import * as StorageLayer from "#storage/StorageLayer.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as Volumes from "#storage/Volumes.ts";
-import * as VolumeSteps from "#storage/VolumeSteps.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import { EngineWatcher } from "./EngineWatcher.ts";
-import type { Activity, UnitView } from "./reconciler/UnitViews.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import type * as UnitProbes from "./UnitProbes.ts";
-import { UnitReconciler } from "./UnitReconciler.ts";
-import * as UnitsLayer from "./UnitsLayer.ts";
+import { UnitReconciler, type UnitView } from "./UnitReconciler.ts";
 
 export const MiB = 1024 * 1024;
 export const GiB = 1024 * MiB;
-const VOLUMES = "/srv/alloco/volumes";
-export const MANAGED = "/srv/alloco/managed";
 export const IMAGE = "registry.example/paper@sha256:abc";
 export const WAIT_MS = 300_000;
 const EIGHT_DAYS = 8 * 86_400_000;
-export const RING_HORIZON_MS = 3_600_000;
 
 /**
  * One-shot gates a test closes to hold an engine call where it is, and one-shot effects a test
  * runs right after one returns.
  */
 const idleHooks = Effect.gen(function* () {
-  const renamed: { id: string | null; name: string } = { id: null, name: "" };
   const stopTimeouts: Array<number | undefined> = [];
-  const hangEvents = { on: false };
   return {
     start: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
-    info: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
-    createNetwork: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
     afterCreate: yield* Ref.make(Option.none<Effect.Effect<void>>()),
     // A failure here simulates losing the response after the engine started the container.
     afterStart: yield* Ref.make(Option.none<Effect.Effect<void, EngineFailure>>()),
-    slowStats: yield* Ref.make(Option.none<ContainerId>()),
-    // A dead stream ends at once. A hung subscription never answers.
-    deadEvents: yield* Ref.make(false),
-    hangEvents,
-    renamed,
     inspect: yield* Ref.make(
       Option.none<{
         readonly id: ContainerId;
@@ -109,8 +83,6 @@ const gatedEngine = (hooks: Hooks) =>
     Effect.map(Engine, (engine) =>
       Engine.of({
         ...engine,
-        createNetwork: (spec) =>
-          Effect.andThen(passGate(hooks.createNetwork), engine.createNetwork(spec)),
         createContainer: (spec) =>
           Effect.tap(engine.createContainer(spec), () => runHook(hooks.afterCreate)),
         startContainer: (id) =>
@@ -131,40 +103,21 @@ const gatedEngine = (hooks: Hooks) =>
               ? override.value.result
               : engine.inspectContainer(id),
           ),
-        info: Effect.andThen(passGate(hooks.info), engine.info),
-        listContainers: (labels) =>
-          Effect.map(engine.listContainers(labels), (found) =>
-            Arr.map(found, (container) =>
-              container.id === hooks.renamed.id
-                ? { ...container, name: hooks.renamed.name }
-                : container,
-            ),
-          ),
         events: (filters) =>
-          Effect.flatMap(Ref.get(hooks.deadEvents), (dead) =>
-            hooks.hangEvents.on
-              ? Effect.never
-              : dead
-                ? Effect.succeed(Stream.empty)
-                : Effect.map(
-                    engine.events(filters),
-                    Stream.mapEffect((event) =>
-                      Ref.get(hooks.beforeEvent).pipe(
-                        Effect.flatMap((hook) => hook(event)),
-                        Effect.as({
-                          ...event,
-                          timeNano:
-                            event.attributes["test.timeNano"] === undefined
-                              ? event.timeNano
-                              : BigInt(event.attributes["test.timeNano"]),
-                        }),
-                      ),
-                    ),
-                  ),
-          ),
-        traffic: (id) =>
-          Effect.flatMap(Ref.get(hooks.slowStats), (slow) =>
-            Option.contains(slow, id) ? Effect.never : engine.traffic(id),
+          Effect.map(
+            engine.events(filters),
+            Stream.mapEffect((event) =>
+              Ref.get(hooks.beforeEvent).pipe(
+                Effect.flatMap((hook) => hook(event)),
+                Effect.as({
+                  ...event,
+                  timeNano:
+                    event.attributes["test.timeNano"] === undefined
+                      ? event.timeNano
+                      : BigInt(event.attributes["test.timeNano"]),
+                }),
+              ),
+            ),
           ),
       }),
     ),
@@ -180,38 +133,13 @@ export const zone = (
   directory: string,
   hooks: Hooks,
   logged: Ref.Ref<ReadonlyArray<string>>,
-  options: UnitsLayer.Options,
-  outside = Layer.merge(FakeEngine.layer(), FakeHost.layer),
+  options: TestLifecycle.Options,
 ) =>
-  UnitsLayer.layer({
-    volumesDir: VOLUMES,
-    managedDir: MANAGED,
+  TestLifecycle.zone(directory, {
     ...options,
-  }).pipe(
-    Layer.provideMerge(
-      TestOps.operationRunner(
-        Effect.map(VolumeSteps.VolumeSteps, (provisioner) => ({
-          steps: provisioner.steps,
-        })),
-      ),
-    ),
-    Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildDisks.layer({ volumesDir: VOLUMES }))),
-    Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
-    Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),
-    Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(
-      TestCatalog.gateway({
-        adminSocket: "/run/alloco/gateway/admin.sock",
-        panelPort: 4180,
-        records: new Map(),
-      }),
-    ),
-    Layer.provideMerge(TestCatalog.zone(directory, {})),
-    Layer.provideMerge(
-      TestOps.workersOn.pipe(Layer.provideMerge(gatedEngine(hooks)), Layer.provideMerge(outside)),
-    ),
-    Layer.provideMerge(recordingLogger(logged)),
-  );
+    gate: gatedEngine(hooks),
+    logger: recordingLogger(logged),
+  });
 
 interface Scene {
   readonly directory: string;
@@ -220,18 +148,10 @@ interface Scene {
   readonly project: Catalog.Project;
   readonly hooks: Hooks;
   readonly logged: Effect.Effect<ReadonlyArray<string>>;
-  readonly engine: Engine["Service"];
-  readonly control: FakeEngineControl["Service"];
-  readonly host: FakeHostControl["Service"];
-  readonly supervisor: UnitReconciler["Service"];
-  readonly watcher: EngineWatcher["Service"];
 }
 
 /** The engine and host a node runs on, kept across its reboots. */
-const machine = Effect.map(
-  Layer.build(Layer.merge(FakeEngine.layer(), FakeHost.layer)),
-  Layer.succeedContext,
-);
+const machine = Effect.map(Layer.build(TestLifecycle.machine), Layer.succeedContext);
 
 /**
  * What a SIGKILL leaves of the node in `directory`, put in `copy`: every committed write as of
@@ -252,35 +172,20 @@ const arrived = Effect.fn("arrived")(function* (
   const { admin, org } = yield* TestAccess.bootstrapped;
   const projects = yield* Projects;
   const project = yield* projects.create(admin, org, { name: "games" });
-  const engine = yield* Engine;
   const control = yield* FakeEngineControl;
-  const host = yield* FakeHostControl;
   yield* control.addImage(IMAGE);
   yield* TestLifecycle.recovered;
   const supervisor = yield* UnitReconciler;
-  const watcher = yield* EngineWatcher;
   yield* supervisor.boot;
-  const scene: Scene = {
-    directory,
-    admin,
-    org,
-    project,
-    hooks,
-    logged: Ref.get(logged),
-    engine,
-    control,
-    host,
-    supervisor,
-    watcher,
-  };
+  const scene: Scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
   return scene;
 });
 
 export const onNode = Effect.fn("onNode")(function* <
   A,
   Y extends Effect.Effect<unknown, unknown, unknown>,
->(test: (scene: Scene) => Generator<Y, A, unknown>, options: UnitsLayer.Options = {}) {
-  const directory = yield* TestStore.dataDir;
+>(test: (scene: Scene) => Generator<Y, A, unknown>, options: TestLifecycle.Options = {}) {
+  const directory = yield* TestLifecycle.dataDir;
   const hooks = yield* idleHooks;
   const logged = yield* Ref.make<ReadonlyArray<string>>([]);
   return yield* Effect.flatMap(arrived(directory, hooks, logged), Effect.fnUntraced(test)).pipe(
@@ -292,18 +197,18 @@ export const onNode = Effect.fn("onNode")(function* <
  * A node on a machine that outlives it: `boot` starts alloco on the same store, engine and host
  * each time, and `arrive`, run in the first boot, makes `onNode`'s scene.
  */
-export const onMachine = Effect.fn("onMachine")(function* (options: UnitsLayer.Options = {}) {
-  const directory = yield* TestStore.dataDir;
+export const onMachine = Effect.fn("onMachine")(function* (options: TestLifecycle.Options = {}) {
+  const directory = yield* TestLifecycle.dataDir;
   const hooks = yield* idleHooks;
   const logged = yield* Ref.make<ReadonlyArray<string>>([]);
   const outside = yield* machine;
-  const boot = TestStore.boot(zone(directory, hooks, logged, options, outside));
+  const boot = TestStore.boot(zone(directory, hooks, logged, { ...options, outside }));
   return { directory, hooks, logged, outside, boot, arrive: arrived(directory, hooks, logged) };
 });
 
 export const write = TestStore.write;
 
-export const { SPEC, desireSpec: desire } = TestLifecycle;
+export const { MANAGED, SPEC, desireSpec: desire } = TestLifecycle;
 
 export const server = Effect.fn("server")(function* (
   scene: Scene,
@@ -368,38 +273,7 @@ export const runtimeOf = Effect.fn("runtimeOf")(function* (unitId: Ids.UnitId) {
 export const unitIs = (unitId: Ids.UnitId, check: (unit: UnitView) => boolean) =>
   Effect.asVoid(TestLifecycle.unitIs(unitId, check));
 
-/** The next activity the reconciler reports that `wanted` matches. */
-export const awaitActivity = (
-  subscription: PubSub.Subscription<Activity>,
-  wanted: (activity: Activity) => boolean,
-): Effect.Effect<Activity> =>
-  PubSub.take(subscription).pipe(
-    Effect.filterOrElse(wanted, () => awaitActivity(subscription, wanted)),
-  );
-
-/** Waits until the reconciler has observed every one of `containerIds` start, in any order. */
-export const awaitStarted = (
-  subscription: PubSub.Subscription<Activity>,
-  containerIds: ReadonlyArray<string>,
-): Effect.Effect<void> =>
-  containerIds.length === 0
-    ? Effect.void
-    : Effect.flatMap(
-        awaitActivity(
-          subscription,
-          (entry) =>
-            entry._tag === "observed" &&
-            entry.action === "start" &&
-            containerIds.includes(entry.containerId),
-        ),
-        (entry) =>
-          awaitStarted(
-            subscription,
-            containerIds.filter((id) => entry._tag !== "observed" || id !== entry.containerId),
-          ),
-      );
-
-export const { startNow, stopNow } = TestLifecycle;
+export const { restartsAfter, startNow, stopNow } = TestLifecycle;
 
 export const containerOf = Effect.fn("containerOf")(function* (unitId: Ids.UnitId) {
   const unit = yield* runtimeOf(unitId);
@@ -407,7 +281,7 @@ export const containerOf = Effect.fn("containerOf")(function* (unitId: Ids.UnitI
   return ContainerId.make(unit.containerId ?? "");
 });
 
-export const { straysNow, recorded } = TestLifecycle;
+export const { recorded } = TestLifecycle;
 
 export const expectRuntime = (unitId: Ids.UnitId, expected: Partial<UnitView>, message?: string) =>
   Effect.map(runtimeOf(unitId), (unit) => assert.deepInclude(unit, expected, message));
@@ -517,7 +391,7 @@ export const wantRunning = (units: ReadonlyArray<Ids.UnitId>) =>
 /** Every automatic start the node owes, queued together and granted by rank, as when the engine is back. */
 export const automatic = Effect.gen(function* () {
   const reconciler = yield* UnitReconciler;
-  yield* reconciler.engineBack;
+  yield* reconciler.boot;
   yield* recorded;
 });
 

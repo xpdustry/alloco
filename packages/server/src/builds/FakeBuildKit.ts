@@ -16,20 +16,10 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-import { BuildKit, imageTag, type Probe, type ResultReader, runOn } from "./BuildKit.ts";
+import { BuildKit, imageTag, type Probe, runOn } from "./BuildKit.ts";
 import { COMMIT_PREFIX } from "./GitFetch.ts";
 
-export const FAKE_BUILDER_IMAGE = "moby/buildkit:fake-rootless";
-
-/** The fake builder prints the metadata a real one writes to its scratch. */
-const RESULT_PREFIX = "fake-result ";
-
-const printedResult: ResultReader = (_job, logs) =>
-  Effect.succeed(
-    Option.map(Arr.findLast(Str.split(logs, "\n"), Str.startsWith(RESULT_PREFIX)), (line) =>
-      line.slice(RESULT_PREFIX.length),
-    ),
-  );
+const FAKE_BUILDER_IMAGE = "moby/buildkit:fake-rootless";
 
 const sha = (text: string | Uint8Array) => `sha256:${Crypto.sha256Hex(text)}`;
 const blob = (digest: string) => `blobs/sha256/${digest.slice("sha256:".length)}`;
@@ -57,13 +47,12 @@ export const fakeImage = (build: Ids.BuildId) => {
       },
     ],
   });
-  const bytes = archive(
+  return archive(
     entry({ name: blob(sha(config)), content: config }),
     entry({ name: blob(sha(layer)), content: new TextDecoder("latin1").decode(layer) }),
     entry({ name: blob(sha(manifest)), content: manifest }),
     entry({ name: "index.json", content: index }),
   );
-  return { bytes, digest: sha(manifest) };
 };
 
 const isBuildId = Schema.is(Ids.BuildId);
@@ -87,11 +76,9 @@ export const succeeded = (
     if (!runsBuildKit(resolved)) {
       return { exitCode: 0, logs: `fetching the source\n${COMMIT_PREFIX}${fakeCommit(build)}\n` };
     }
-    const image = fakeImage(build);
-    const result = canonicalJson({ "containerimage.digest": image.digest });
     return {
       exitCode: 0,
-      logs: `#1 [internal] load build definition from Dockerfile\n#2 exporting to oci image format\n${RESULT_PREFIX}${result}\n`,
+      logs: "#1 [internal] load build definition from Dockerfile\n#2 exporting to oci image format\n",
     };
   });
 
@@ -128,17 +115,11 @@ const make = Effect.gen(function* () {
   );
   const buildKit = BuildKit.of({
     probe,
-    usable: Effect.flatMap(Ref.get(latest), (known) =>
-      Option.isSome(known) ? Effect.succeed(known.value) : probe,
-    ),
     latest: Ref.get(latest),
-    run: (context, job, onLine) =>
-      Effect.tap(
-        runOn(engine, FAKE_BUILDER_IMAGE, printedResult)(context, job, onLine),
-        (outcome) =>
-          outcome.status === "ok"
-            ? host.feedPipe(`${job.pipe}/image`, fakeImage(job.buildId).bytes)
-            : Effect.void,
+    run: (context, job, onLines) =>
+      Effect.andThen(
+        runOn(engine, FAKE_BUILDER_IMAGE)(context, job, onLines),
+        host.feedPipe(`${job.pipe}/image`, fakeImage(job.buildId)),
       ),
   });
   const control = FakeBuildKitControl.of({

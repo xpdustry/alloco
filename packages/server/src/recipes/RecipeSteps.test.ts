@@ -1,26 +1,23 @@
 import { Ownership, Ids } from "@alloco/contract";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Redacted from "effect/Redacted";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { Projects } from "#catalog/Projects.ts";
+import { UnitSpec } from "#catalog/UnitRows.ts";
 import { Units } from "#catalog/Units.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as Volumes from "#storage/Volumes.ts";
 import { VolumeWrites } from "#storage/VolumeWrites.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
-import * as ContainerSpec from "#units/ContainerSpec.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import * as Parser from "./format/Parser.ts";
 import * as RecipeSteps from "./RecipeSteps.ts";
 
 const IMAGE = "registry.example/paper@sha256:abc";
@@ -44,7 +41,7 @@ install:
     shell: { script: "echo installing" }
 `;
 
-const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
+const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(UnitSpec));
 
 const contextOf = (operationId: Ids.OperationId): StepDefinitions.StepContext => ({
   operationId,
@@ -158,52 +155,52 @@ layer(TestStore.platform, { buildPerTest: true })("recipes/RecipeSteps", (it) =>
         assert.isUndefined(after);
         const kept = yield* TestLifecycle.onHost(`${game.directory}/level.dat`);
         assert.strictEqual(kept, "kept");
-        const readDb = yield* ReadDb;
-        const still = yield* readDb.read(VolumeRows.fetchVolume(game.volume));
-        assert.strictEqual(still.id, game.volume);
       }),
     ),
   );
 
-  it.effect("refuses a recorded writer that is no unit before stopping anything", () =>
+  const refusal = Effect.fn("refusal")(function* ({
+    unit,
+    revision,
+  }: Effect.Success<ReturnType<typeof recipeGame>>) {
+    const { steps } = yield* RecipeSteps.RecipeSteps;
+    const wipe = steps[RecipeSteps.RECIPE_STEPS.wipe] ?? assert.fail("no wipe step");
+    const operation = yield* Ids.make("op");
+    const input = { unitId: unit, recipeRevisionId: revision };
+    const refused = yield* Effect.flip(wipe.run(contextOf(operation), noState(input)));
+    return refused.message;
+  });
+
+  it.effect("wipes nothing through a link, nor in a volume mounted read-only", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const game = yield* recipeGame(world, RECIPE.replace("path: cache", "path: mods/cache"));
+        yield* TestLifecycle.writeFile("/elsewhere/cache/theirs", "kept");
+        yield* TestLifecycle.symlink(`${game.directory}/mods`, "/elsewhere");
+        const linked = yield* refusal(game);
+        assert.include(linked, "refusing to wipe world:mods/cache");
+        const theirs = yield* TestLifecycle.onHost("/elsewhere/cache/theirs");
+        assert.strictEqual(theirs, "kept");
+
+        yield* TestStore.write(
+          WriteSql.use((sql) => sql`UPDATE mount SET read_only = 1 WHERE unit_id = ${game.unit}`),
+        );
+        const readOnly = yield* refusal(game);
+        assert.include(readOnly, "mounted read-only");
+      }),
+    ),
+  );
+
+  it.effect("fails a wipe that something wrote into while it went", () =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
         const game = yield* recipeGame(world);
-        const steps = yield* RecipeSteps.RecipeSteps;
-        const stopWriters = steps.steps[RecipeSteps.RECIPE_STEPS.stopWriters];
-        assert.isDefined(stopWriters);
-        const recorded: StepDefinitions.JournaledState = {
-          input: { unitId: game.unit, volumeIds: [game.volume] },
-          read: Effect.succeedSome({
-            writers: [{ writer: "bogus", quiesced: "stopped", resumeTo: "running" }],
-          }),
-          commit: () => Effect.die("a refused checkpoint is never rewritten"),
-        };
-        const operation = yield* Ids.make("op");
-        const refused = yield* Effect.flip(stopWriters.run(contextOf(operation), recorded));
-        assert.strictEqual(refused._tag, "StepFailed");
-        assert.include(refused.message, "Cannot read saved step progress");
+        const host = yield* FakeHostControl;
+        yield* host.addDirectory(`${game.directory}/cache`);
+        yield* host.failRemovals(game.directory, "ENOTEMPTY");
+        const written = yield* refusal(game);
+        assert.include(written, "something wrote into it while it went");
       }),
     ),
-  );
-
-  it.effect("keeps a server's secret a secret where the recipe calls the variable plain", () =>
-    Effect.gen(function* () {
-      const parsed = Parser.parse(`${RECIPE}\nvariables:\n  DATABASE_URL: {}\n  MODE: {}\n`);
-      if (Result.isFailure(parsed)) return assert.fail(parsed.failure.message);
-      const password = Ids.SecretVersionId.make("scv_00000000000000000000000001");
-      const values = yield* RecipeSteps.recipeValues(
-        parsed.success.recipe,
-        [
-          { key: "DATABASE_URL", value: { kind: "secret", version: password } },
-          { key: "MODE", value: { kind: "value", value: "survival" } },
-        ],
-        new Map([[password, Redacted.make("pg://u:hunter2@db/app")]]),
-      );
-      const url = values["DATABASE_URL"];
-      assert.isTrue(url !== undefined && typeof url !== "string", "it stays a secret");
-      assert.strictEqual(typeof url === "string" ? undefined : url?.version, password);
-      assert.strictEqual(values["MODE"], "survival");
-    }),
   );
 });

@@ -1,13 +1,10 @@
 import { Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
-import { inspectUnitContainer } from "@alloco/runtime/engine/UnitContainer.ts";
 import { ownedVolume } from "@alloco/runtime/engine/VolumePresence.ts";
 import * as Arr from "effect/Array";
-import * as Cause from "effect/Cause";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -22,8 +19,6 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 import { UnitReconciler } from "./UnitReconciler.ts";
-
-const UnitRow = Schema.Struct({ container: Schema.NullOr(Schema.String) });
 
 const NameRow = Schema.Struct({ name: Schema.String });
 
@@ -60,7 +55,7 @@ export const recordedOn = Effect.fn("VolumeMounters.recordedOn")(function* (
   });
 });
 
-export const mergeWriters = (
+const mergeWriters = (
   earlier: ReadonlyArray<Journal.WriterState>,
   added: ReadonlyArray<Journal.WriterState>,
 ): ReadonlyArray<Journal.WriterState> => {
@@ -68,60 +63,41 @@ export const mergeWriters = (
   return [...earlier, ...Arr.filter(added, (writer) => !seen.has(writer.writer))];
 };
 
-export const earlierSteps = Effect.fn("VolumeMounters.earlierSteps")(function* <
+interface Where<I> {
+  readonly operationId: Ids.OperationId;
+  readonly beforeIdx: number;
+  readonly matches: (input: I) => boolean;
+}
+type Codec = Schema.Codec<unknown, unknown>;
+
+/** The operation's steps of `spec` before `beforeIdx` whose input matches. */
+const earlierSteps = Effect.fn("VolumeMounters.earlierSteps")(function* <
   T extends string,
-  I extends Schema.Codec<unknown, unknown>,
-  C extends Schema.Codec<unknown, unknown>,
->(
-  readDb: ReadDb["Service"],
-  spec: StepDefinitions.StepSpec<T, I, C>,
-  where: {
-    readonly operationId: Ids.OperationId;
-    readonly beforeIdx: number;
-    readonly matches: (input: I["Type"]) => boolean;
-  },
-) {
+  I extends Codec,
+  C extends Codec,
+>(readDb: ReadDb["Service"], spec: StepDefinitions.StepSpec<T, I, C>, where: Where<I["Type"]>) {
   const operation = yield* readDb.read(Journal.readOperation(where.operationId));
   const steps = Option.match(operation, { onNone: () => [], onSome: (found) => found.steps });
   const matched: Array<{ readonly step: Journal.StepRecord; readonly input: I["Type"] }> = [];
-  for (const candidate of steps) {
-    if (candidate.tag !== spec.tag || candidate.idx >= where.beforeIdx) continue;
-    const input = yield* spec.decodeInput(candidate.checkpoint.input);
-    if (where.matches(input)) matched.push({ step: candidate, input });
+  for (const step of steps) {
+    if (step.tag !== spec.tag || step.idx >= where.beforeIdx) continue;
+    const input = yield* spec.decodeInput(step.checkpoint.input);
+    if (where.matches(input)) matched.push({ step, input });
   }
   return matched;
 });
 
-export const earlierStep = Effect.fn("VolumeMounters.earlierStep")(function* <
-  T extends string,
-  I extends Schema.Codec<unknown, unknown>,
-  C extends Schema.Codec<unknown, unknown>,
->(
+export const earlierStep = <T extends string, I extends Codec, C extends Codec>(
   readDb: ReadDb["Service"],
   spec: StepDefinitions.StepSpec<T, I, C>,
-  where: {
-    readonly operationId: Ids.OperationId;
-    readonly beforeIdx: number;
-    readonly matches: (input: I["Type"]) => boolean;
-  },
-) {
-  const matched = yield* earlierSteps(readDb, spec, where);
-  return Arr.last(matched);
-});
+  where: Where<I["Type"]>,
+) => Effect.map(earlierSteps(readDb, spec, where), Arr.last);
 
 export const earlierState = Effect.fn("VolumeMounters.earlierState")(function* <
   T extends string,
-  I extends Schema.Codec<unknown, unknown>,
-  C extends Schema.Codec<unknown, unknown>,
->(
-  readDb: ReadDb["Service"],
-  spec: StepDefinitions.StepSpec<T, I, C>,
-  where: {
-    readonly operationId: Ids.OperationId;
-    readonly beforeIdx: number;
-    readonly matches: (input: I["Type"]) => boolean;
-  },
-) {
+  I extends Codec,
+  C extends Codec,
+>(readDb: ReadDb["Service"], spec: StepDefinitions.StepSpec<T, I, C>, where: Where<I["Type"]>) {
   const matched = yield* earlierStep(readDb, spec, where);
   return Option.isSome(matched)
     ? yield* spec.decodeState(matched.value.step)
@@ -148,24 +124,14 @@ export const make = Effect.gen(function* () {
   const reconciler = yield* UnitReconciler;
 
   const runtimeOf = Effect.fn("VolumeMounters.runtimeOf")(function* (unit: Ids.UnitId) {
-    const row = yield* readDb.read(
-      ReadSql.use((sql) =>
-        sql`SELECT applied_container_id AS container FROM unit WHERE id = ${unit}`.pipe(
-          Rows.oneOption(UnitRow),
-        ),
-      ),
-    );
-    const recorded = Option.getOrNull(Option.flatMapNullishOr(row, (found) => found.container));
-    const inspected = yield* inspectUnitContainer(engine, unit, recorded);
-    const container: ContainerId | null = Option.getOrNull(
-      Option.map(inspected, (found) => found.id),
-    );
-    const state = Option.match(inspected, {
-      onNone: (): RuntimeState => "stopped",
-      onSome: (found): RuntimeState =>
-        found.state.paused ? "paused" : found.state.running ? "running" : "stopped",
-    });
-    return { container, state };
+    const found = yield* AppliedContainers.inspect(engine, readDb, unit);
+    const state: RuntimeState =
+      found?.state.paused === true
+        ? "paused"
+        : found?.state.running === true
+          ? "running"
+          : "stopped";
+    return { container: found?.id ?? null, state };
   });
 
   const resume = Effect.fn("VolumeMounters.resume")(function* (
@@ -181,19 +147,17 @@ export const make = Effect.gen(function* () {
     yield* reconciler.unpauseFor(unit);
   });
 
+  /** Resumes each writer, whether or not another could be, then fails as the first that failed. */
   const resumeAll = Effect.fn("VolumeMounters.resumeAll")(function* (
     operationId: Ids.OperationId,
     writers: ReadonlyArray<Journal.WriterState>,
   ) {
-    let firstFailure: Cause.Cause<Effect.Error<ReturnType<typeof resume>>> | undefined;
-    for (const writer of writers) {
-      const exit = yield* Effect.exit(resume(operationId, writer));
-      if (Exit.isFailure(exit)) {
-        if (Cause.hasInterrupts(exit.cause)) return yield* Effect.failCause(exit.cause);
-        if (firstFailure === undefined) firstFailure = exit.cause;
-      }
-    }
-    if (firstFailure !== undefined) return yield* Effect.failCause(firstFailure);
+    const exits = yield* Effect.forEach(
+      writers,
+      (writer) => Effect.exit(resume(operationId, writer)),
+      { concurrency: 1 },
+    );
+    yield* Effect.all(exits, { concurrency: 1, discard: true });
   });
 
   const refuseReaders = Effect.fn("VolumeMounters.refuseReaders")(function* (

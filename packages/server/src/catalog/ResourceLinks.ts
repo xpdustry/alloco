@@ -1,39 +1,34 @@
-import { Access, Ids, Resources } from "@alloco/contract";
+/** Where an ID leads: what holds a row that has no page of its own, and what a short link names. */
+import { Access, Resources } from "@alloco/contract";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 import type { Statement } from "effect/sql";
 
-import type { Viewer } from "#access/AccessPolicy.ts";
+import type { Viewer } from "#access/Authorizer.ts";
+import { seenBy } from "#access/ResourceReads.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
 
-const isProject = Schema.is(Ids.ProjectId);
-const isUnit = Schema.is(Ids.UnitId);
-
-/** Match getProject, getUnit and getOrganisation, including a guest invited to just one server. */
-const visible = Effect.fn("Links.visible")(function* (
+export const parentOf = Effect.fn("Links.parentOf")(function* (
   viewer: Viewer,
-  id: Resources.LinkTarget["id"],
+  id: Resources.ChildId,
 ) {
-  if (isProject(id)) return (yield* viewer.reach(Access.projectScope(id))) !== "none";
-  const decision = yield* viewer.decide(
-    isUnit(id)
-      ? { action: "power.read", targets: { unit: id } }
-      : { action: "org.read", targets: { org: id } },
-  );
-  return decision.status === "allow";
+  const scope = yield* seenBy(viewer, id);
+  const parent = scope === undefined ? undefined : Access.parseScope(scope);
+  return parent?.kind === "unit" || parent?.kind === "org"
+    ? { id, parentId: parent.id }
+    : yield* NotFound.make({ resource: id });
 });
 
-/** Check uniqueness across the whole node, including retired rows, before checking visibility. */
+/** The one target on the node, deleted ones included, whose ID `code` shortens. */
 export const resolveLink = Effect.fn("Links.resolveLink")(function* (
   viewer: Viewer,
   kind: Resources.LinkKind,
   code: string,
 ) {
   const sql = yield* ReadSql;
-  // A long ID's code is its last ten characters, a short one's its whole suffix. Keep `substr`
-  // identical to the indexes in migration 0011.
+  // A long ID's code is its last ten characters, a short one's its whole suffix. The indexes of
+  // migration 0011 are on this exact `substr`.
   const coded = (column: string, prefix: string) =>
     sql`(${sql.literal(column)} = ${`${prefix}_${code}`} OR (substr(${sql.literal(column)}, -10) = ${code}
       AND length(${sql.literal(column)}) = ${prefix.length + 27}))`;
@@ -48,7 +43,11 @@ export const resolveLink = Effect.fn("Links.resolveLink")(function* (
       JOIN project p ON p.id = u.project_id WHERE ${coded("u.id", "unt")} LIMIT 2`,
   } satisfies Readonly<Record<Resources.LinkKind, Statement.Statement<unknown>>>;
   const [target, other] = yield* lookups[kind].pipe(Rows.all(Resources.LinkTarget));
-  if (target === undefined || other !== undefined || !(yield* visible(viewer, target.id))) {
+  if (
+    target === undefined ||
+    other !== undefined ||
+    (yield* seenBy(viewer, target.id)) === undefined
+  ) {
     return yield* NotFound.make({ resource: code });
   }
   return target;

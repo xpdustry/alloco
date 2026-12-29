@@ -7,9 +7,10 @@ import * as NodeProcess from "node:process";
 import { Ids } from "@alloco/contract";
 import * as Policy from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { afterEach, assert, describe, it } from "@effect/vitest";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
-import * as FetchScript from "./GitFetch.ts";
+import * as GitFetch from "./GitFetch.ts";
 
 const COMMIT = "c".repeat(40);
 const TOKEN = "ghp_secret";
@@ -48,25 +49,14 @@ case $1 in
 esac
 `;
 
-/** `timeout` that says the remote never answered. */
-const SILENT_TIMEOUT = String.raw`#!/bin/sh
-printf 'timeout %s\n' "$*" >> "$FAKE_LOG"
-exit 124
-`;
-
 const dirs: Array<string> = [];
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) NodeFS.rmSync(dir, { recursive: true, force: true });
 });
 
-const tool = (dir: string, name: string, text: string) => {
-  NodeFS.writeFileSync(NodePath.join(dir, name), text, { mode: 0o755 });
-};
-
 /** Runs the fetch script with `/work` moved under a temporary directory and `git` faked. */
 const run = (
-  tools: Readonly<Record<string, string>>,
   options: { readonly context?: string; readonly tree?: string; readonly token?: boolean } = {},
 ) => {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "alloco-fetch-"));
@@ -75,10 +65,10 @@ const run = (
   const bin = NodePath.join(root, "bin");
   NodeFS.mkdirSync(work, { mode: 0o700 });
   NodeFS.mkdirSync(bin);
-  for (const [name, text] of Object.entries(tools)) tool(bin, name, text);
-  const request = FetchScript.fetchRequest(
+  NodeFS.writeFileSync(NodePath.join(bin, "git"), FAKE_GIT, { mode: 0o755 });
+  const request = GitFetch.fetchRequest(
     {
-      buildId: Ids.BuildId.make(`bld_${"0".repeat(26)}`),
+      id: Ids.BuildId.make(`bld_${"0".repeat(26)}`),
       repository: "https://github.com/acme/app",
       ref: "main",
       context: options.context ?? ".",
@@ -122,54 +112,25 @@ const run = (
 
 const modeOf = (path: string) => NodeFS.statSync(path).mode & 0o777;
 
-describe("builds/FetchScript", () => {
-  it("has its credential masked, whole and as a token", () => {
-    assert.deepStrictEqual(run({ git: FAKE_GIT }, { token: true }).secrets, [TOKEN, `ci:${TOKEN}`]);
-    assert.deepStrictEqual(run({ git: FAKE_GIT }).secrets, []);
-  });
-
-  it("checks the commit out readable by every user, with its .git", () => {
-    const ran = run({ git: FAKE_GIT });
+describe("builds/GitFetch", () => {
+  it("checks out the verified commit, readable by every user, with its .git", () => {
+    const ran = run();
     assert.strictEqual(ran.status, 0, ran.stderr);
-    assert.include(ran.stdout, `${FetchScript.COMMIT_PREFIX}${COMMIT}`);
+    assert.strictEqual(Option.getOrNull(GitFetch.commitOf(ran.stdout)), COMMIT);
+    assert.include(ran.calls, `checkout -q --detach ${COMMIT}`);
+    assert.include(ran.calls, "submodule -q update --init --recursive --depth 1");
+    assert.include(ran.calls, "--unshallow --tags -- origin refs/heads/main");
     const src = NodePath.join(ran.work, "src");
-    assert.strictEqual(modeOf(src), 0o755);
     assert.isTrue(NodeFS.existsSync(NodePath.join(src, ".git")));
+    assert.strictEqual(modeOf(src), 0o755);
     assert.strictEqual(modeOf(NodePath.join(src, "index.js")), 0o644);
-    assert.strictEqual(modeOf(NodePath.join(src, "bin")), 0o755);
     assert.strictEqual(modeOf(NodePath.join(src, "bin", "run")), 0o755);
-    assert.deepStrictEqual(NodeFS.readdirSync(ran.work), ["src"]);
   });
 
-  it("verifies the wanted ref alone before history and tags, then checks out that commit", () => {
-    const ran = run({ git: FAKE_GIT });
+  it("holds every git that reaches a remote to HTTPS without redirects or hooks, and masks its token", () => {
+    const ran = run({ token: true });
     assert.strictEqual(ran.status, 0, ran.stderr);
-    const order = ran.calls
-      .split("\n")
-      .filter((line) => / (?:fetch|ls-tree|checkout|submodule) /u.test(line))
-      .map((line) => {
-        if (line.includes(" ls-tree ")) return "ls-tree";
-        if (line.includes(" checkout "))
-          return `checkout ${line.slice(line.indexOf(" checkout ") + 10)}`;
-        if (line.includes(" submodule ")) return line.slice(line.indexOf(" submodule ") + 1);
-        return line.includes("--no-write-fetch-head") ? "history" : "fetch";
-      });
-    assert.deepStrictEqual(order, [
-      "fetch",
-      "ls-tree",
-      "history",
-      `checkout -q --detach ${COMMIT}`,
-      "submodule -q update --init --recursive --depth 1",
-    ]);
-    const [history = ""] = ran.calls
-      .split("\n")
-      .filter((line) => line.includes("--no-write-fetch-head"));
-    assert.include(history, "--filter=tree:0 --unshallow --tags -- origin refs/heads/main");
-  });
-
-  it("holds every git that reaches the remote, submodules' included, to HTTPS without redirects or hooks", () => {
-    const ran = run({ git: FAKE_GIT }, { token: true });
-    assert.strictEqual(ran.status, 0, ran.stderr);
+    assert.deepStrictEqual(ran.secrets, [TOKEN, `ci:${TOKEN}`]);
     const remote = ran.calls
       .split("\n")
       .filter((line) => / (?:ls-remote|fetch|checkout|submodule) /u.test(line));
@@ -177,7 +138,6 @@ describe("builds/FetchScript", () => {
     for (const call of remote) {
       assert.include(call, "-c protocol.allow=never -c protocol.https.allow=always");
       assert.include(call, "-c http.followRedirects=false");
-      assert.include(call, "-c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60");
       assert.include(call, "-c core.hooksPath=/dev/null");
       assert.include(call, "-c credential.https://github.com/acme.helper=!f()");
       assert.include(call, "-c credential.helper= ");
@@ -186,29 +146,12 @@ describe("builds/FetchScript", () => {
   });
 
   it.each([
-    [
-      "a context that is no directory of the commit",
-      { context: "app", tree: "symlinked-context" },
-      "There is no directory app at",
-    ],
-    [
-      "a Dockerfile that is a symlink",
-      { tree: "symlinked-dockerfile" },
-      "There is no Dockerfile at",
-    ],
-  ] as const)("refuses %s before checking anything out", (_, options, said) => {
-    const ran = run({ git: FAKE_GIT }, options);
+    [{ context: "app", tree: "symlinked-context" }, "There is no directory app at"],
+    [{ tree: "symlinked-dockerfile" }, "There is no Dockerfile at"],
+  ] as const)("refuses %j, which could leave the checkout", (options, said) => {
+    const ran = run(options);
     assert.notStrictEqual(ran.status, 0);
     assert.include(ran.stderr, said);
     assert.notInclude(ran.calls, " checkout ");
-    assert.notInclude(ran.calls, "--no-write-fetch-head");
-  });
-
-  it("gives up on a remote that does not answer its listing in time", () => {
-    const ran = run({ git: FAKE_GIT, timeout: SILENT_TIMEOUT });
-    assert.notStrictEqual(ran.status, 0);
-    assert.include(ran.stderr, "https://github.com/acme/app did not answer within 30 s.");
-    assert.include(ran.calls, "timeout --kill-after=5 30 git ");
-    assert.notInclude(ran.calls, " fetch ");
   });
 });

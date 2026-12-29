@@ -3,7 +3,6 @@ import { type Phase, type Recipe, stepsOf, variableOf } from "@alloco/contract/r
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import type { Entry } from "#catalog/Environment.ts";
@@ -11,7 +10,6 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 import * as Parser from "./format/Parser.ts";
-import { RecipeInvalid } from "./format/RecipeFormatErrors.ts";
 import { readinessOfRecipe } from "./format/RecipeReadiness.ts";
 
 const YamlRow = Schema.Struct({ yaml: Schema.String });
@@ -20,38 +18,45 @@ export const recipeAt = Effect.fn("RecipeRevisions.recipeAt")(function* (
   revision: Ids.RecipeRevisionId,
 ) {
   const sql = yield* ReadSql;
-  const row = yield* sql`SELECT coalesce(w.yaml, v.yaml) AS yaml FROM recipe_revision v
-    LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id WHERE v.id = ${revision}`.pipe(
-    Rows.oneOr(YamlRow, () =>
-      RecipeInvalid.make({ issues: [`recipe revision ${revision} does not exist`] }),
-    ),
+  const { yaml } = yield* sql`
+    SELECT coalesce(w.yaml, v.yaml) AS yaml FROM recipe_revision v
+    LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id WHERE v.id = ${revision}
+  `.pipe(
+    Rows.oneOr(YamlRow, () => {
+      const message = `recipe revision ${revision} does not exist`;
+      return Parser.RecipeInvalid.make({ issues: [{ path: [], message }] });
+    }),
   );
-  return yield* Effect.fromResult(Parser.parse(row.yaml)).pipe(
-    Effect.map((parsed) => parsed.recipe),
-  );
+  return yield* Effect.fromResult(Parser.parse(yaml));
 });
 
-const DesiredRow = Schema.Struct({ recipe_revision_id: Ids.RecipeRevisionId });
+/** The recipe at `revision`, if it still parses. */
+const readableAt = (revision: Ids.RecipeRevisionId) => Effect.option(recipeAt(revision));
+
+const PinnedRow = Schema.Struct({ recipe_revision_id: Ids.RecipeRevisionId });
 
 /** The recipe `unit`'s next start runs, if it has one that still parses. */
-export const desiredRecipe = (unit: Ids.UnitId) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT s.recipe_revision_id FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
-      WHERE u.id = ${unit} AND s.recipe_revision_id IS NOT NULL
-    `.pipe(Rows.oneOption(DesiredRow)),
-  ).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeedNone,
-        onSome: (row) =>
-          recipeAt(row.recipe_revision_id).pipe(
-            Effect.asSome,
-            Effect.catchTags({ RecipeInvalid: () => Effect.succeedNone }),
-          ),
-      }),
-    ),
-  );
+export const desiredRecipe = Effect.fn("RecipeRevisions.desiredRecipe")(function* (
+  unit: Ids.UnitId,
+) {
+  const sql = yield* ReadSql;
+  const pinned = yield* sql`
+    SELECT s.recipe_revision_id FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
+    WHERE u.id = ${unit} AND s.recipe_revision_id IS NOT NULL
+  `.pipe(Rows.oneOption(PinnedRow));
+  return Option.isNone(pinned) ? Option.none() : yield* readableAt(pinned.value.recipe_revision_id);
+});
+
+export const recipeOfSpec = Effect.fn("RecipeRevisions.recipeOfSpec")(function* (spec: Ids.SpecId) {
+  const sql = yield* ReadSql;
+  const pinned = yield* sql`
+    SELECT recipe_revision_id FROM effective_spec
+    WHERE id = ${spec} AND recipe_revision_id IS NOT NULL
+  `.pipe(Rows.oneOption(PinnedRow));
+  return Option.isNone(pinned)
+    ? Option.none()
+    : yield* Effect.asSome(recipeAt(pinned.value.recipe_revision_id));
+});
 
 /**
  * The variables `recipe` means to be left unset: neither required nor given a default or a
@@ -60,10 +65,10 @@ export const desiredRecipe = (unit: Ids.UnitId) =>
  */
 export const optionalVariables = (recipe: Pick<Recipe, "variables">): ReadonlySet<string> =>
   new Set(
-    Arr.filterMap(Object.entries(recipe.variables), ([name, variable]) =>
+    Object.entries(recipe.variables).flatMap(([name, variable]) =>
       !variable.required && variable.default === undefined && variable.generate === undefined
-        ? Result.succeed(name)
-        : Result.failVoid,
+        ? [name]
+        : [],
     ),
   );
 
@@ -83,47 +88,28 @@ export const unsealedSecret = (
 const RUNNING: Catalog.UnitReadiness = { type: "running" };
 
 /**
- * What a spec's runs are checked by. A recipe unit's spec saved before recipes named a readiness
- * carries none, and stays as saved so that it asks no restart: the recipe revision it pins says
- * what its runs are checked by. A recipe that no longer parses names nothing.
+ * What a spec's runs are checked by. One saved before recipes named a readiness carries none, and
+ * stays as saved so that it asks no restart: the recipe revision it pins says it, if it parses.
  */
 export const checkedBy = (spec: {
   readonly readiness: Catalog.UnitReadiness | null | undefined;
   readonly recipeRevisionId: Ids.RecipeRevisionId | null;
 }) => {
-  if (spec.readiness !== null && spec.readiness !== undefined) {
+  if (spec.readiness !== null && spec.readiness !== undefined)
     return Effect.succeed(spec.readiness);
-  }
   if (spec.recipeRevisionId === null) return Effect.succeed(RUNNING);
-  return recipeAt(spec.recipeRevisionId).pipe(
-    Effect.map((recipe) => readinessOfRecipe(recipe).readiness ?? RUNNING),
-    Effect.catchTags({ RecipeInvalid: () => Effect.succeed(RUNNING) }),
+  return Effect.map(
+    readableAt(spec.recipeRevisionId),
+    Option.match({
+      onNone: () => RUNNING,
+      onSome: (recipe) => readinessOfRecipe(recipe).readiness ?? RUNNING,
+    }),
   );
 };
 
-const RevisionRow = Schema.Struct({ recipe_revision_id: Schema.NullOr(Ids.RecipeRevisionId) });
-
-const revisionOfSpec = (spec: Ids.SpecId) =>
-  ReadSql.use((sql) =>
-    sql`SELECT recipe_revision_id FROM effective_spec WHERE id = ${spec}`.pipe(
-      Rows.oneOption(RevisionRow),
-      Effect.map(Option.flatMap((row) => Option.fromNullishOr(row.recipe_revision_id))),
-    ),
-  );
-
-export const recipeOfSpec = (spec: Ids.SpecId) =>
-  Effect.flatMap(revisionOfSpec(spec), (revision) =>
-    Option.isNone(revision) ? Effect.succeedNone : Effect.asSome(recipeAt(revision.value)),
-  );
-
-const InstallerRow = Schema.Struct({
-  target: Schema.String,
-  recipe_revision_id: Ids.RecipeRevisionId,
-});
+const InstallerRow = Schema.Struct({ ...PinnedRow.fields, target: Schema.String });
 
 const PHASES: ReadonlyArray<Phase> = ["install", "update", "reinstall"];
-
-const installs = (recipe: Recipe) => PHASES.some((phase) => stepsOf(recipe, phase).length > 0);
 
 /**
  * Whether `volume` holds a recipe installer's scratch: a live unit mounts it where its desired or
@@ -140,11 +126,11 @@ export const holdsInstallerScratch = Effect.fn("RecipeRevisions.holdsInstallerSc
     JOIN effective_spec s ON s.id IN (u.desired_spec_id, u.applied_spec_id)
     WHERE m.volume_id = ${volume} AND s.recipe_revision_id IS NOT NULL
   `.pipe(Rows.all(InstallerRow));
-  const installer = yield* Effect.findFirst(rows, (row) =>
-    recipeAt(row.recipe_revision_id).pipe(
-      Effect.map((recipe) => installs(recipe) && recipe.volumes[0]?.target === row.target),
-      Effect.catchTags({ RecipeInvalid: () => Effect.succeed(false) }),
-    ),
-  );
-  return Option.isSome(installer);
+  for (const { target, recipe_revision_id } of rows) {
+    const read = yield* readableAt(recipe_revision_id);
+    const recipe = Option.getOrUndefined(read);
+    const isFirst = recipe?.volumes[0]?.target === target;
+    if (isFirst && PHASES.some((phase) => stepsOf(recipe, phase).length > 0)) return true;
+  }
+  return false;
 });

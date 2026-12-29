@@ -1,13 +1,7 @@
 /**
- * Files in history who sent which commands to a server's console, and when. Only a command's first
- * word: what follows may hold a secret, and Activity's search reads an entry's detail. A server
- * whose console is off never reads what it is sent, so its entries hold no word at all.
- *
- * An entry stands for each time its actor sends that server the same command over the next `WINDOW`,
- * so repeating one a hundred times files a handful, and the ones between cost no write at all.
- *
- * The console never waits for it: someone may be stopping a server because the disk is full, when
- * nothing can be filed. An entry that fails is logged by the node, and the next command tries again.
+ * Files in history who sent which command to a server's console. Only its first word, as the rest
+ * may be a secret, and no word where the console is off. The console never waits for it: somebody
+ * may be stopping a server because the disk is full, when nothing can be filed.
  */
 import type { Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
@@ -18,20 +12,15 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import type { ActionTargets } from "#access/ActionTargets.ts";
-import { type Authorized, Authorizer } from "#access/Authorizer.ts";
+import { type Authorized, Authorizer, type ActionTargets } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import { appendHistory } from "#ops/HistoryEntries.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 
-import { appendHistory } from "./reconciler/ReconcileRows.ts";
-
-/** The panel's Activity joins entries further apart than this into one visit (`history/verbs.ts`). */
+/** The same command by the same actor files once in this long, which the panel shows as one visit. */
 const WINDOW = Duration.toMillis(Duration.minutes(5));
-
-/** What a first word keeps: a line without spaces may run to thousands of characters. */
 const WORD_MAX = 64;
-
-/** Commands of actors on servers remembered; past it the oldest is forgotten, and files again. */
+/** Commands remembered; past it the oldest is forgotten, and files again. */
 const KEPT = 4096;
 
 type SendProof = Authorized<
@@ -40,43 +29,23 @@ type SendProof = Authorized<
   PrincipalLoader.Caller
 >;
 
-/** `null` for a blank line. */
-const firstWord = (line: string) => {
-  const word = line.trim().split(/\s/u, 1)[0] ?? "";
-  return word === "" ? null : Array.from(word).slice(0, WORD_MAX).join("");
-};
-
-/**
- * Whether the server runs with its console on: only then does a command reach it. Only what its
- * container was made with says so: one taken over as it was found has no applied configuration,
- * and what is wanted next may differ from it.
- */
-const consoleOn = Effect.fnUntraced(function* (unitId: Ids.UnitId) {
-  const sql = yield* ReadSql;
-  const rows = yield* sql`
-    SELECT 1 FROM unit u JOIN effective_spec s ON s.id = u.applied_spec_id
-    WHERE u.id = ${unitId} AND u.observed_unconfirmed = 0
-      AND json_extract(s.spec_json, '$.console') = 1
-  `;
-  return rows.length > 0;
-});
-
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const scope = yield* Effect.scope;
   const filed = new Map<string, number>();
 
-  const record = (
-    proof: SendProof,
-    unitId: Ids.UnitId,
-    actor: string,
-    command: string | null,
-    at: number,
-  ) =>
+  const record = (proof: SendProof, unitId: Ids.UnitId, word: string, at: number) =>
     authorizer.record(
       proof,
       Effect.fnUntraced(function* () {
-        const detail = command !== null && (yield* consoleOn(unitId)) ? { command } : {};
+        const sql = yield* ReadSql;
+        const consoleOn = yield* sql`
+          SELECT 1 FROM unit u JOIN effective_spec s ON s.id = u.applied_spec_id
+          WHERE u.id = ${unitId} AND u.observed_unconfirmed = 0
+            AND json_extract(s.spec_json, '$.console') = 1
+        `;
+        const detail = word !== "" && consoleOn.length > 0 ? { command: word } : {};
+        const actor = PrincipalLoader.actorKey(proof.actor);
         const event = yield* appendHistory({
           unitId,
           actor,
@@ -88,30 +57,24 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  /** Files, in the background, that the proof's actor sent the proof's server `line` now. */
   const file = Effect.fnUntraced(function* (proof: SendProof, line: MaskedText) {
     const at = yield* Clock.currentTimeMillis;
     const { unit } = proof.targets;
-    const actor = PrincipalLoader.actorKey(proof.actor);
-    const command = firstWord(line);
-    const key = `${unit} ${actor} ${command ?? ""}`;
+    const first = line.trim().split(/\s/u, 1)[0] ?? "";
+    const word = Array.from(first).slice(0, WORD_MAX).join("");
+    const key = `${unit} ${PrincipalLoader.actorKey(proof.actor)} ${word}`;
     const last = filed.get(key);
     // A clock set back must not silence an actor until it catches up.
     if (last !== undefined && at >= last && at - last < WINDOW) return;
     filed.delete(key);
     filed.set(key, at);
-    const oldest = filed.keys().next().value;
-    if (filed.size > KEPT && oldest !== undefined) filed.delete(oldest);
-    yield* record(proof, unit, actor, command, at).pipe(
+    const [oldest = key] = filed.keys();
+    if (filed.size > KEPT) filed.delete(oldest);
+    yield* record(proof, unit, word, at).pipe(
       Effect.catchCause((cause) => {
         if (filed.get(key) === at) filed.delete(key);
-        return Effect.logWarning(
-          "a console command was not filed in history",
-          {
-            unitId: unit,
-            actor,
-          },
-          cause,
-        );
+        return Effect.logWarning("a console command was not filed in history", { unit }, cause);
       }),
       // A node shutting down still files what was sent.
       Background.forkIn(scope, { uninterruptible: true }),

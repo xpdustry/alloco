@@ -1,169 +1,100 @@
 /**
- * Keeps the console broker attached to every unit's active run and detached when runs end.
- *
- * Attaches whenever the runtime view shows a running container not already attached by `StartUnit`,
- * retries failed attaches with capped backoff without affecting the server, and reconciles on a
- * timer to recover from dropped attach streams.
+ * Keeps the console broker attached to each unit's run. Each unit has a loop of its own, so that
+ * an attach that hangs holds up no other.
  */
 import type { Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
-import * as DriveSlot from "@alloco/core/machines/DriveSlot.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import type { UnitRun, UnitView } from "./reconciler/UnitViews.ts";
-import { UnitReconciler } from "./UnitReconciler.ts";
+import { UnitReconciler, type UnitView } from "./UnitReconciler.ts";
 
 const SETTLE_TIMEOUT = Duration.seconds(30);
-const RETRY_BASE_MS = 1000;
-const RETRY_MAX_MS = 30_000;
+const RETRY_MS = { base: 1000, max: 30_000 } as const;
 const RECHECK_EVERY = Duration.seconds(30);
 
 interface Options {
-  /** Periodic re-reconcile interval; `null` disables the background loop. */
+  /** How often every console is checked again; `null` for never. */
   readonly recheckEvery?: Duration.Duration | null;
 }
 
-/**
- * Follows the units for as long as the node runs, so it has no span: what it does each time starts
- * its own trace, or every settle and recheck would join one endless trace.
- */
-const OWN_TRACE = { root: true };
-
-/**
- * Runs one isolated settle worker per unit so a wedged attach never blocks other units. Concurrent
- * view updates mark the unit dirty so the worker re-settles before exiting.
- */
-const follow = Effect.fnUntraced(function* (options: Options) {
+const follow = Effect.fnUntraced(function* ({ recheckEvery = RECHECK_EVERY }: Options) {
   const reconciler = yield* UnitReconciler;
   const broker = yield* ConsoleBroker;
   const logger = yield* Logger;
-  const scope = yield* Effect.scope;
-  const attached = new Set<Ids.UnitId>();
-  const move = DriveSlot.make<Ids.UnitId>();
-  const failures = new Map<Ids.UnitId, { readonly run: string; readonly count: number }>();
-  const retries = yield* FiberMap.make<Ids.UnitId>();
+  const loops = yield* FiberMap.make<Ids.UnitId>();
+  const wakes = new Map<Ids.UnitId, Latch.Latch>();
 
-  const matches = (
-    active: Option.Option<{ readonly containerId: ContainerId; readonly generation: number }>,
-    run: UnitRun,
-  ) =>
-    Option.isSome(active) &&
-    active.value.containerId === run.containerId &&
-    active.value.generation === run.generation;
-
-  const retryLater = (unitId: Ids.UnitId, run: UnitRun) =>
-    Effect.suspend(() => {
-      const key = `${run.containerId}:${run.generation}`;
-      const previous = failures.get(unitId);
-      const count = previous?.run === key ? previous.count + 1 : 1;
-      failures.set(unitId, { run: key, count });
-      const delay = Duration.millis(Math.min(RETRY_BASE_MS * 2 ** (count - 1), RETRY_MAX_MS));
-      return delay.pipe(
-        Effect.sleep,
-        Effect.andThen(kick(unitId)),
-        Background.run(retries, unitId),
-        Effect.asVoid,
-      );
-    });
-
-  const attach = (unitId: Ids.UnitId, run: UnitRun) =>
-    broker.attach(unitId, ContainerId.make(run.containerId), run.generation).pipe(
-      Effect.andThen(
-        Effect.sync(() => {
-          attached.add(unitId);
-          failures.delete(unitId);
-        }),
-      ),
-      Effect.catch((error) =>
-        Effect.andThen(
-          logger.emit("console.attach.failed", { unitId, reason: error._tag }, "warn"),
-          retryLater(unitId, run),
-        ),
-      ),
-    );
-
-  const detach = (unitId: Ids.UnitId) =>
-    Effect.andThen(
-      Effect.sync(() => attached.delete(unitId)),
-      broker.detach(unitId),
-    );
-
-  // While starting, `StartUnit` owns the pre-start console attach.
-  const starting = (unit: UnitView | undefined) => unit?.starting === true;
-
-  const settleUnit = Effect.fn(
-    "ConsoleAttach.settleUnit",
-    OWN_TRACE,
-  )(function* (unitId: Ids.UnitId) {
-    const views = yield* reconciler.views;
-    const unit = views.get(unitId);
+  /** Whether the console is as the unit's run wants it. A start attaches its own. */
+  const isSettled = Effect.fnUntraced(function* (unitId: Ids.UnitId, unit: UnitView | undefined) {
+    if (unit?.starting === true) return true;
+    const active = yield* Effect.map(broker.active(unitId), Option.getOrNull);
     const run = unit?.run ?? null;
-    const active = yield* broker.active(unitId);
-    if (starting(unit)) return;
-    if (run === null) {
-      failures.delete(unitId);
-      yield* FiberMap.remove(retries, unitId);
-      if (attached.has(unitId) || Option.isSome(active)) yield* detach(unitId);
-      return;
-    }
-    if (matches(active, run)) attached.add(unitId);
-    else yield* attach(unitId, run);
+    return active?.containerId === run?.containerId && active?.generation === run?.generation;
   });
 
-  const onTimeout = Effect.fn(
-    "ConsoleAttach.onTimeout",
-    OWN_TRACE,
-  )(function* (unitId: Ids.UnitId) {
-    yield* logger.emit("console.attach.failed", { unitId, reason: "timeout" }, "warn");
-    const views = yield* reconciler.views;
-    const run = views.get(unitId)?.run ?? null;
-    if (run !== null) yield* retryLater(unitId, run);
+  const settle = Effect.fn("ConsoleAttach.settle", { root: true })(function* (
+    unitId: Ids.UnitId,
+    unit: UnitView | undefined,
+  ) {
+    const run = unit?.run ?? null;
+    if (run === null) return yield* broker.detach(unitId);
+    yield* broker.attach(unitId, ContainerId.make(run.containerId), run.generation);
   });
 
-  const worker = Effect.fnUntraced(function* (unitId: Ids.UnitId, token: symbol) {
-    do {
-      const settled = yield* settleUnit(unitId).pipe(Effect.timeoutOption(SETTLE_TIMEOUT));
-      if (Option.isNone(settled)) yield* onTimeout(unitId);
-    } while (move(unitId, "Settle", token));
-  });
-
-  const kick = (unitId: Ids.UnitId): Effect.Effect<void> =>
-    Effect.suspend(() => {
-      const token = Symbol(unitId);
-      if (!move(unitId, "Claim", token)) return Effect.void;
-      const guarded = worker(unitId, token).pipe(
-        Effect.onError(() => Effect.sync(() => move(unitId, "Interrupt", token))),
-      );
-      return Effect.asVoid(Background.forkIn(scope)(guarded));
-    });
-
-  // Untraced: it runs a few times every 30 s and almost always finds every console as it should
-  // be. What it kicks off traces itself (`settleUnit`).
-  const reconcile = Effect.fnUntraced(function* (views: ReadonlyMap<Ids.UnitId, UnitView>) {
-    for (const [unitId, unit] of views) {
-      if (starting(unit)) continue;
-      const run = unit.run;
-      const active = yield* broker.active(unitId);
-      if (run === null ? Option.isSome(active) : !matches(active, run)) yield* kick(unitId);
-    }
-    for (const unitId of attached) {
-      if ((views.get(unitId)?.run ?? null) === null) yield* kick(unitId);
+  /** Settles the unit each time it is woken, and tries again on its own while it cannot. */
+  const loop = Effect.fnUntraced(function* (unitId: Ids.UnitId, woken: Latch.Latch) {
+    let failed = { run: "", count: 0 };
+    while (true) {
+      yield* woken.close;
+      const unit = (yield* reconciler.views).get(unitId);
+      const settled = yield* isSettled(unitId, unit);
+      const reason = settled
+        ? null
+        : yield* settle(unitId, unit).pipe(
+            Effect.as(null),
+            Effect.timeoutOrElse({
+              duration: SETTLE_TIMEOUT,
+              orElse: () => Effect.succeed("timeout"),
+            }),
+            Effect.catch((error) => Effect.succeed(error._tag)),
+          );
+      if (reason === null) {
+        if ((unit?.run ?? null) === null && unit?.starting !== true) return;
+        yield* woken.await;
+        continue;
+      }
+      yield* logger.emit("console.attach.failed", { unitId, reason }, "warn");
+      const run = `${unit?.run?.containerId}:${unit?.run?.generation}`;
+      failed = { run, count: failed.run === run ? failed.count + 1 : 0 };
+      const delay = Math.min(RETRY_MS.base * 2 ** failed.count, RETRY_MS.max);
+      yield* Effect.raceFirst(woken.await, Effect.sleep(Duration.millis(delay)));
     }
   });
 
-  yield* reconciler.changes.pipe(Loops.each(reconcile), Background.forkScoped);
-  if (options.recheckEvery !== null) {
-    const every = options.recheckEvery ?? RECHECK_EVERY;
-    yield* Effect.sleep(every).pipe(
-      Effect.andThen(Effect.flatMap(reconciler.views, reconcile)),
+  // Untraced: it almost always finds every console as it should be.
+  const check = Effect.fnUntraced(function* (views: ReadonlyMap<Ids.UnitId, UnitView>) {
+    for (const unitId of new Set([...views.keys(), ...wakes.keys()])) {
+      if (yield* isSettled(unitId, views.get(unitId))) continue;
+      const woken = wakes.get(unitId) ?? Latch.makeUnsafe(false);
+      wakes.set(unitId, woken);
+      yield* woken.open;
+      yield* Background.run(loops, unitId, { onlyIfMissing: true })(loop(unitId, woken));
+    }
+  });
+
+  yield* reconciler.changes.pipe(Loops.each(check), Background.forkScoped);
+  if (recheckEvery !== null) {
+    yield* Effect.sleep(recheckEvery).pipe(
+      Effect.andThen(Effect.flatMap(reconciler.views, check)),
       Loops.forever,
       Background.forkScoped,
     );

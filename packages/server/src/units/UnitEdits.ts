@@ -1,149 +1,77 @@
 /**
- * Two-phase unit configuration editing (`planEdit` + `applyEdit`).
- * Multi-step edits (pinning an image or preparing volumes) re-plan inside the final commit
- * transaction so the written plan always matches current state.
+ * An edit of a server's settings: `planEdit` reads what it changes and refuses what cannot be,
+ * `applyEdit` writes it. An edit that pins an image or prepares volumes first is planned again in
+ * the commit that saves it, so what is written always follows from what is there.
  */
-import { Access, Catalog, type Events, Ids } from "@alloco/contract";
-import {
-  type Recipe,
-  variableOf,
-  type Volume as RecipeVolume,
-} from "@alloco/contract/recipe-format";
+import { Access, Catalog, type Events, Ids, RecipeVariables } from "@alloco/contract";
+import { type Recipe, type Volume, variableOf } from "@alloco/contract/recipe-format";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import { isPrepared } from "@alloco/runtime/engine/VolumePresence.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { refuseCustomProcess, refuseUnallowedRecipe } from "#access/Organisations.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
+import { UnitSpec } from "#catalog/UnitRows.ts";
 import { fetchUnit, type Located, processInput, sameProcess } from "#catalog/UnitRows.ts";
-import {
-  type RecordUpdate,
-  sameUnits,
-  type Sees,
-  staleUnit,
-  updateRecord,
-} from "#catalog/Units.ts";
+import { sameUnits, type Sees, staleUnit, updateRecord } from "#catalog/Units.ts";
+import { type StoredVariable, writeVariable } from "#catalog/Variables.ts";
 import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
+import { appendHistory } from "#ops/HistoryEntries.ts";
 import { checkedBy } from "#recipes/RecipeRevisions.ts";
 import { mutateInTx, refuseSharedPlaces } from "#storage/ManagedFilePlacement.ts";
+import type { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { settleOwnership } from "#storage/VolumeMounts.ts";
 import { fetchVolume, incompleteFiles } from "#storage/VolumeRows.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import type { Secrets } from "#store/Secrets.ts";
-import { Invalid } from "#store/StoreErrors.ts";
+import { Conflict, Invalid } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import * as ContainerSpec from "./ContainerSpec.ts";
-import { appendHistory } from "./reconciler/ReconcileRows.ts";
 import { writeDesired } from "./UnitContainers.ts";
-import {
-  type AskedSpec,
-  askedSpec,
-  declaredShareGroup,
-  defaultsOf,
-  projectKeys,
-  invalid,
-  mountsOf,
-  movedLayer,
-  movedRecipeFiles,
-  type MovedValue,
-  movedValuesOf,
-  recipeIdOf,
-  recipeOf,
-  recordedProcess,
-  refuseMisfit,
-  refuseRecipeMisfit,
-  fitsMemory,
-  sealAll,
-  specOfProcess,
-  type StoredVariable,
-  specOfRecipe,
-  startable,
-} from "./UnitSpecs.ts";
-import { writeFiles, writeMounts, writeVariable } from "./UnitWrites.ts";
-
-export interface WantedMount {
-  readonly volumeId: Ids.VolumeId;
-  readonly target: string;
-  readonly readOnly: boolean;
-}
-
-interface EditedMounts {
-  readonly wanted: ReadonlyArray<WantedMount>;
-  readonly attach: ReadonlyArray<WantedMount>;
-  readonly detach: ReadonlyArray<Ids.VolumeId>;
-}
-
-export interface EditPlan {
-  readonly located: Located;
-  readonly before: ContainerSpec.UnitSpec | null;
-  readonly fromRecipe: Recipe | undefined;
-  readonly toRecipe: Recipe | undefined;
-  readonly moved: boolean;
-  /** The revision it ran before the edit, if it runs a recipe. */
-  readonly from: Ids.RecipeRevisionId | null;
-  readonly spec: Option.Option<AskedSpec>;
-  readonly recipeRevisionId: Ids.RecipeRevisionId | null;
-  /** What `values` sets on the server's own variables with a move. */
-  readonly values: ReadonlyArray<MovedValue>;
-  readonly mounts: EditedMounts | null;
-  readonly unprepared: ReadonlyArray<WantedMount>;
-  readonly liveLimits: boolean;
-}
+import * as UnitSpecs from "./UnitSpecs.ts";
+import { invalid } from "./UnitSpecs.ts";
+import { writeFiles, writeMounts } from "./UnitWrites.ts";
 
 export interface Pinned {
-  readonly spec: ContainerSpec.UnitSpec;
+  readonly spec: UnitSpec;
   readonly imageDigest: string;
-}
-
-/** Who an edit is filed under in history, and the operation that saved it, if one did. */
-export interface FiledAs {
-  readonly actor: string;
-  readonly operationId: Ids.OperationId | null;
 }
 
 export interface Applying {
   readonly sees: Sees;
-  readonly filedAs: FiledAs;
+  readonly actor: string;
+  /** The operation that saves the edit, if one does. */
+  readonly operationId: Ids.OperationId | null;
   readonly secrets: Secrets["Service"];
-  /** `null` during pre-step dry-run validation before the image is pinned. */
+  /** `null` while the edit is only checked, before its image is pinned. */
   readonly pinned: Pinned | null;
-  /** The plan's `values`, sealed before the move reached the journal. */
+  /** The plan's `values`, sealed. */
   readonly values: ReadonlyArray<StoredVariable>;
 }
-
-/** What a sealed value tells a plan: a secret's plaintext is no longer known. */
-const asMoved = (variable: StoredVariable): MovedValue =>
-  variable.kind === "value"
-    ? { key: variable.key, kind: "value", value: variable.value }
-    : { key: variable.key, kind: "secret" };
 
 export const mountRefusal = (refused: { readonly message: string }) =>
   Effect.fail(Invalid.make({ code: "invalid_volume", detail: refused.message }));
 
 export const requireRecipeMounts = (
-  declared: ReadonlyArray<RecipeVolume>,
+  declared: ReadonlyArray<Volume>,
   mounts: ReadonlyArray<{ readonly target: string }>,
 ) => {
-  const missing = Arr.findFirst(
-    declared,
-    (volume) => !Arr.some(mounts, (mount) => mount.target === volume.target),
-  );
-  return Option.isSome(missing)
-    ? Effect.fail(
-        invalid(
-          `The recipe's ${missing.value.name} volume needs a mount at ${missing.value.target}.`,
-        ),
-      )
-    : Effect.void;
+  const missing = declared.find(({ target }) => !mounts.some((mount) => mount.target === target));
+  return missing === undefined
+    ? Effect.void
+    : Effect.fail(
+        invalid(`The recipe's ${missing.name} volume needs a mount at ${missing.target}.`),
+      );
 };
 
 export const projectVolume = Effect.fn("UnitEdits.projectVolume")(function* (
@@ -157,30 +85,22 @@ export const projectVolume = Effect.fn("UnitEdits.projectVolume")(function* (
     );
   }
   if (volume.incomplete !== undefined) return yield* incompleteFiles(volumeId);
-  return volume;
 });
 
-export const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
-  a.cpuMillis === b.cpuMillis && a.memoryMiB === b.memoryMiB && a.pidsLimit === b.pidsLimit;
-
 const movedTo = Effect.fn("UnitEdits.movedTo")(function* (
-  located: Located,
+  { unit }: Located,
   revision: Ids.RecipeRevisionId,
 ) {
-  const recipeId = yield* recipeIdOf(revision);
-  if (recipeId !== located.unit.recipeId) {
+  if ((yield* UnitSpecs.recipeIdOf(revision)) !== unit.recipeId) {
     return yield* invalid("A server moves only to another revision of its own recipe.");
   }
-  const recipe = yield* recipeOf(revision);
-  yield* refuseRecipeMisfit(recipe, located.unit.kind, true);
+  const recipe = yield* UnitSpecs.recipeOf(revision);
+  yield* UnitSpecs.refuseRecipeMisfit(recipe, unit.kind, true);
   return recipe;
 });
 
-/** `patch` merged one level deep over the saved process; a `null` it names reads as left out. */
-const patched = (
-  before: ContainerSpec.UnitSpec | null,
-  patch: Catalog.ProcessPatch,
-): Catalog.ProcessInput => {
+/** `patch` over the saved process, one level deep; a `null` in it leaves the field out. */
+const patched = (before: UnitSpec | null, patch: Catalog.ProcessPatch): Catalog.ProcessInput => {
   const saved: Catalog.ProcessInput = before === null ? {} : processInput(before);
   const repointed = patch.image !== undefined || (patch.buildId ?? null) !== null;
   const { console, tmpfs, capAdd, ...merged } = {
@@ -195,174 +115,163 @@ const patched = (
   };
 };
 
+/** The process an edit asks for, or `null` where it is the one the server has. */
 const askedProcess = Effect.fn("UnitEdits.askedProcess")(function* (
-  input: Catalog.UnitUpdate,
-  before: ContainerSpec.UnitSpec | null,
-  from: Ids.RecipeRevisionId | null,
-  fromRecipe: boolean,
+  { unit }: Located,
+  patch: Catalog.ProcessPatch | undefined,
+  { before, from }: Effect.Success<ReturnType<typeof UnitSpecs.recordedProcess>>,
+  moved: boolean,
 ) {
-  if (input.process === undefined) return null;
-  const process = patched(before, input.process);
+  if (patch === undefined) return null;
+  const process = patched(before, patch);
   if (before !== null) {
-    const asked = askedSpec(process);
+    const asked = UnitSpecs.askedSpec(process);
     const readiness = yield* checkedBy({ readiness: before.readiness, recipeRevisionId: from });
     if (sameProcess(before, asked) || sameProcess({ ...before, readiness }, asked)) return null;
   }
-  if (fromRecipe) {
+  if (moved || from !== null || unit.recipeId !== null) {
     return yield* invalid(
       "A server made from a recipe runs its recipe's process: move it to another revision of its recipe instead.",
     );
   }
-  return process;
+  return yield* UnitSpecs.specOfProcess(unit.projectId, process);
 });
 
-const editedMounts = Effect.fn("UnitEdits.editedMounts")(function* (
-  located: Located,
-  input: Catalog.UnitUpdate,
-) {
-  if (input.mounts === undefined) return null;
-  const wanted = Arr.map(input.mounts, (mount): WantedMount => ({
-    volumeId: mount.volumeId,
-    target: mount.target,
-    readOnly: mount.readOnly ?? false,
+const editedMounts = (
+  mounted: ReadonlyArray<Catalog.UnitMount>,
+  asked: Catalog.UnitUpdate["mounts"],
+) => {
+  if (asked === undefined) return null;
+  const wanted = Arr.map(asked, ({ volumeId, target, readOnly = false }): UnitSpecs.UnitMount => ({
+    volumeId,
+    target,
+    readOnly,
   }));
-  const current = yield* mountsOf(located.unit.id);
-  const same = (row: (typeof current)[number], mount: WantedMount) =>
-    row.volume_id === mount.volumeId &&
-    row.target === mount.target &&
-    (row.read_only === 1) === mount.readOnly;
-  const attach = Arr.filter(wanted, (mount) => !Arr.some(current, (row) => same(row, mount)));
-  const detach = Arr.filter(current, (row) => !Arr.some(wanted, (mount) => same(row, mount)));
-  return { wanted, attach, detach: Arr.map(detach, (row) => row.volume_id) };
-});
-
-const unpreparedOf = (mounts: ReadonlyArray<WantedMount>) =>
-  Effect.filter(
-    mounts,
-    (mount) =>
-      Effect.map(fetchVolume(mount.volumeId), (volume) => {
-        const preparation = volume.allocation?.preparation;
-        return preparation === undefined || !isPrepared(preparation);
-      }),
-    { concurrency: 1 },
+  const current = Arr.map(mounted, (mount): UnitSpecs.UnitMount =>
+    Struct.omit(mount, ["volumeName"]),
   );
+  const isIn = (mounts: ReadonlyArray<UnitSpecs.UnitMount>) => (mount: UnitSpecs.UnitMount) =>
+    mounts.some((each) => Equal.equals(each, mount));
+  return {
+    wanted,
+    attach: wanted.filter((mount) => !isIn(current)(mount)),
+    detach: current.filter((mount) => !isIn(wanted)(mount)).map(({ volumeId }) => volumeId),
+  };
+};
 
-/**
- * The revision a server moves to and the values it sets with the move: asked (`given`) or, once
- * journaled, `sealed`. Refuses a revision its variables would not fit afterwards.
- */
-const movedWith = Effect.fn("UnitEdits.movedWith")(function* (
-  located: Located,
-  target: Ids.RecipeRevisionId,
-  given: Catalog.UnitUpdate["values"],
-  sealed: ReadonlyArray<StoredVariable> | undefined,
-) {
-  const toRecipe = yield* movedTo(located, target);
-  const values =
-    sealed === undefined ? yield* movedValuesOf(toRecipe, given) : Arr.map(sealed, asMoved);
-  yield* refuseMisfit(
-    located.unit.id,
-    toRecipe,
-    { own: movedLayer(values), writesDefaults: true },
-    " Send its value with the move, or change it in the server's variables first.",
-  );
-  return { toRecipe, values };
-});
+const isUnprepared = ({ volumeId }: UnitSpecs.UnitMount) =>
+  Effect.map(fetchVolume(volumeId), ({ allocation }) => {
+    const preparation = allocation?.preparation;
+    return preparation === undefined || !isPrepared(preparation);
+  });
 
-/**
- * Values sent without a move. With the revision the server is already set to they have no move to
- * go with, and a retry of a move saved since is told the server changed, as any stale edit is.
- */
-const unmovedValues = Effect.fn("UnitEdits.unmovedValues")(function* (
-  located: Located,
+/** The values sent with a move, for the variables its revision declares. */
+const movedValues = Effect.fn("UnitEdits.movedValues")(function* (
+  { unit }: Located,
   input: Catalog.UnitUpdate,
+  recipe: Recipe | null,
 ) {
-  const sent = Object.keys(input.values ?? {}).length > 0;
-  if (!sent || input.recipeRevisionId === undefined) {
-    return yield* movedValuesOf(undefined, input.values);
+  const asked = Record.toEntries(input.values ?? {});
+  if (asked.length === 0) return [];
+  if (recipe === null) {
+    if (input.recipeRevisionId === undefined) {
+      return yield* invalid("Values go with a move: send the recipeRevisionId they are for.");
+    }
+    // A retry of a move saved since is told the server changed, as any stale edit is.
+    if (input.revision !== unit.revision) return yield* staleUnit(input.revision);
+    return yield* invalid(
+      "The server is already set to this revision, so the values have no move to go with. Change them in its variables.",
+    );
   }
-  if (input.revision !== located.unit.revision) {
-    return yield* staleUnit(located.unit, input.revision);
+  const values: Array<{ key: string; value: string; secret: boolean }> = [];
+  for (const [key, value] of asked) {
+    const declared = variableOf(recipe, key);
+    if (declared === undefined) {
+      return yield* invalid(`${recipe.name} declares no ${key}: values are for its variables.`);
+    }
+    if (UnitSpecs.leftToRecipe(recipe, key, value)) continue;
+    const problem = RecipeVariables.valueProblem(key, declared, value);
+    if (problem !== undefined) return yield* invalid(`${problem}.${MOVE_ADVICE}`);
+    values.push({ key, value, secret: declared.secret });
   }
-  return yield* invalid(
-    "The server is already set to this revision, so the values have no move to go with. Change them in its variables.",
-  );
+  return values;
 });
 
-/**
- * Plans `input` against the server as it stands. `sealed` are its values once sealed: a step that
- * saves a journaled move has those, never `input.values`.
- */
+const MOVE_ADVICE = " Send its value with the move, or change it in the server's variables first.";
+
 export const planEdit = Effect.fn("UnitEdits.planEdit")(function* (
   located: Located,
   input: Catalog.UnitUpdate,
-  sealed?: ReadonlyArray<StoredVariable>,
 ) {
-  const unitId = located.unit.id;
-  const { before, from } = yield* recordedProcess(unitId);
-  const target = input.recipeRevisionId;
-  const moved = target !== undefined && target !== from;
-  const asked = yield* askedProcess(
-    input,
-    before,
-    from,
-    moved || from !== null || located.unit.recipeId !== null,
-  );
-  const fromRecipe = from === null ? undefined : yield* recipeOf(from);
-  const { toRecipe, values } = moved
-    ? yield* movedWith(located, target, input.values, sealed)
-    : { toRecipe: fromRecipe, values: yield* unmovedValues(located, input) };
-  const process = asked === null ? null : yield* specOfProcess(located.unit.projectId, asked);
-  if (process !== null) yield* startable(process);
-  const wanted = moved && toRecipe !== undefined ? specOfRecipe(toRecipe) : process;
-  yield* fitsMemory(wanted ?? before, input.limits ?? located.unit.limits);
-  const edited = yield* editedMounts(located, input);
-  if (moved && toRecipe !== undefined) {
-    yield* requireRecipeMounts(toRecipe.volumes, edited?.wanted ?? (yield* mountsOf(unitId)));
-  }
-  const unprepared = edited === null ? [] : yield* unpreparedOf(edited.wanted);
-  const unchanged = edited !== null && edited.attach.length === 0 && edited.detach.length === 0;
-  // Re-apply limits even if unchanged in DB when the running container still holds older limits.
-  const liveLimits =
-    input.limits !== undefined &&
-    (!sameLimits(input.limits, located.unit.limits) || (yield* UnitConfig.limitsBehind(unitId)));
-  const plan: EditPlan = {
+  const { unit } = located;
+  const recorded = yield* UnitSpecs.recordedProcess(unit.id);
+  const { before, from } = recorded;
+  const revision = input.recipeRevisionId ?? from;
+  const moved = revision !== from;
+  const asked = yield* askedProcess(located, input.process, recorded, moved);
+  const fromRecipe = from === null ? undefined : yield* UnitSpecs.recipeOf(from);
+  const toRecipe = moved && revision !== null ? yield* movedTo(located, revision) : null;
+  const values = yield* movedValues(located, input, toRecipe);
+  const spec = toRecipe === null ? asked : UnitSpecs.specOfRecipe(toRecipe);
+  yield* UnitSpecs.fitsMemory(spec ?? before, input.limits ?? unit.limits);
+  const edited = editedMounts(unit.config.mounts, input.mounts);
+  const mounted = edited?.wanted ?? unit.config.mounts;
+  if (toRecipe !== null) yield* requireRecipeMounts(toRecipe.volumes, mounted);
+  const resized = input.limits !== undefined && !Equal.equals(input.limits, unit.limits);
+  const unprepared = yield* Effect.filter(edited?.wanted ?? [], isUnprepared, { concurrency: 1 });
+  return {
     located,
     before,
-    fromRecipe,
-    toRecipe,
-    moved,
     from,
-    spec: Option.fromNullishOr(wanted),
-    recipeRevisionId: moved ? target : from,
+    fromRecipe,
+    /** The revision's recipe, for a move. */
+    toRecipe,
+    revision,
+    spec,
     values,
-    mounts: unchanged ? null : edited,
+    mounts: edited === null || edited.attach.length + edited.detach.length === 0 ? null : edited,
+    /** The volumes the unit mounts after the edit. */
+    mounted: Arr.map(mounted, ({ volumeId }) => volumeId),
     unprepared,
-    liveLimits,
+    resized,
+    /** Sent again, unchanged limits are applied where the running container has older ones. */
+    liveLimits:
+      resized || (input.limits !== undefined && (yield* UnitConfig.limitsBehind(unit.id))),
+    /** Whether an operation has to pin its image or prepare volumes first. */
+    staged: spec !== null || unprepared.length > 0,
   };
-  return plan;
 });
+export type EditPlan = Effect.Success<ReturnType<typeof planEdit>>;
 
-export const needsSteps = (plan: EditPlan) =>
-  Option.isSome(plan.spec) || plan.unprepared.length > 0;
+/** Each sent key's variable revision when the move was asked for, or `null` where it had none. */
+export const Basis = Schema.Record(Schema.String, Schema.NullOr(Schema.Int));
+const RevisionRow = Schema.Struct({ key: Schema.String, revision: Schema.Int });
 
-export const mountedAfter = Effect.fn("UnitEdits.mountedAfter")(function* (plan: EditPlan) {
-  if (plan.mounts !== null) return Arr.map(plan.mounts.wanted, (mount) => mount.volumeId);
-  const current = yield* mountsOf(plan.located.unit.id);
-  return Arr.map(current, (row) => row.volume_id);
-});
-
-const writeMovedFiles = Effect.fn("UnitEdits.writeMovedFiles")(function* (
-  plan: EditPlan,
-  now: number,
+export const basisOf = Effect.fn("UnitEdits.basisOf")(function* (
+  unit: Ids.UnitId,
+  keys: ReadonlyArray<string>,
 ) {
-  if (!plan.moved || plan.toRecipe === undefined) return;
-  const unitId = plan.located.unit.id;
-  const moved = yield* movedRecipeFiles(unitId, plan.fromRecipe, plan.toRecipe);
-  if (moved.clash !== undefined) {
-    return yield* invalid(`${moved.clash} is already the unit's own, managed another way.`);
-  }
-  yield* writeFiles(moved.files, now);
+  if (keys.length === 0) return {};
+  const sql = yield* ReadSql;
+  const rows = yield* sql`SELECT key, revision FROM variable WHERE unit_id = ${unit}`.pipe(
+    Rows.all(RevisionRow),
+  );
+  const held = new Map(Arr.map(rows, ({ key, revision }) => [key, revision]));
+  return Record.fromEntries(Arr.map(keys, (key) => [key, held.get(key) ?? null]));
+});
+
+/** Refuses a move when a value it would replace was saved, added or removed since `basis`. */
+export const refuseSavedMeanwhile = Effect.fn("UnitEdits.refuseSavedMeanwhile")(function* (
+  unit: Ids.UnitId,
+  basis: typeof Basis.Type,
+) {
+  const now = yield* basisOf(unit, Record.keys(basis));
+  const changed = Record.keys(basis).find((key) => now[key] !== basis[key]);
+  if (changed === undefined) return;
+  return yield* Conflict.make({
+    code: "stale_revision",
+    detail: `${changed} changed since the move was asked for. Check it, then move again.`,
+  });
 });
 
 const OwnRow = Schema.Struct({
@@ -371,125 +280,98 @@ const OwnRow = Schema.Struct({
   value: Schema.NullOr(Schema.String),
 });
 
-const writeMovedDefaults = Effect.fn("UnitEdits.writeMovedDefaults")(function* (
-  plan: EditPlan,
-  secrets: Secrets["Service"],
+/** Writes the files and variables of the revision a server moves to. */
+const writeMove = Effect.fn("UnitEdits.writeMove")(function* (
+  { located, fromRecipe }: EditPlan,
+  recipe: Recipe,
+  { secrets, values }: Applying,
   now: number,
 ) {
-  if (!plan.moved) return;
   const sql = yield* WriteSql;
-  const { unit, organisationId } = plan.located;
+  const { unit, organisationId } = located;
+  const files = yield* UnitSpecs.recipeFiles(unit.id, recipe, fromRecipe);
+  yield* writeFiles(files, now);
+  for (const variable of values) yield* writeVariable({ kind: "unit", id: unit.id }, variable);
   const own = yield* sql`SELECT key, kind, value FROM variable WHERE unit_id = ${unit.id}`.pipe(
     Rows.all(OwnRow),
   );
-  const declaredAs = (key: string) => plan.toRecipe && variableOf(plan.toRecipe, key);
-  // As when a server is made, an empty value for a secret the recipe makes up is one left empty.
-  const [empty, set] = Arr.partition(own, (row) =>
-    row.kind === "value" && row.value === "" && declaredAs(row.key)?.generate !== undefined
-      ? Result.succeed(row)
-      : Result.fail(row),
-  );
-  for (const { key } of empty) {
-    yield* sql`DELETE FROM variable WHERE unit_id = ${unit.id} AND key = ${key}`;
+  const turnedSecret: Array<{ key: string; value: string; secret: true }> = [];
+  const kept: Array<string> = [];
+  for (const { key, kind, value } of own) {
+    if (kind === "value" && UnitSpecs.leftToRecipe(recipe, key, value)) {
+      yield* sql`DELETE FROM variable WHERE unit_id = ${unit.id} AND key = ${key}`;
+      continue;
+    }
+    kept.push(key);
+    if (kind === "value" && value !== null && variableOf(recipe, key)?.secret === true) {
+      turnedSecret.push({ key, value, secret: true });
+    }
   }
-  const shared = yield* projectKeys(unit.projectId);
-  // Neither a default nor a made-up secret where the project sets the key: its value is used.
-  const existing = new Set([...Arr.map(set, (row) => row.key), ...shared]);
-  const defaults = yield* defaultsOf(plan.toRecipe, [], existing, shared);
-  // A value the new revision declares secret keeps working, now sealed like the rest.
-  const turnedSecret = Arr.filterMap(set, (row) =>
-    row.kind === "value" && row.value !== null && declaredAs(row.key)?.secret === true
-      ? Result.succeed({ key: row.key, value: row.value, secret: true })
-      : Result.failVoid,
-  );
-  const sealed = yield* sealAll(secrets, organisationId, [...defaults, ...turnedSecret]);
-  for (const variable of sealed) yield* writeVariable(unit.id, variable, now);
+  const defaults = yield* UnitSpecs.defaultsOf(recipe, unit.projectId, kept, true);
+  const sealed = yield* UnitSpecs.sealAll(secrets, organisationId, [...defaults, ...turnedSecret]);
+  for (const variable of sealed) yield* writeVariable({ kind: "unit", id: unit.id }, variable);
+  yield* UnitSpecs.refuseMisfit(unit.id, recipe, MOVE_ADVICE);
 });
 
 const writeEditedMounts = Effect.fn("UnitEdits.writeEditedMounts")(function* (
-  plan: EditPlan,
-  mounts: EditedMounts,
-  spec: { readonly user?: ContainerSpec.UnitSpec["user"] | undefined } | null,
+  { located: { unit }, toRecipe, fromRecipe, mounts }: EditPlan,
+  spec: UnitSpecs.AskedSpec | null,
   now: number,
 ) {
-  const unit = plan.located.unit;
+  if (mounts === null) return [];
   if (spec === null) {
     return yield* invalid(`${unit.id} has no process to mount volumes for yet.`);
   }
-  const declared = plan.toRecipe?.volumes ?? [];
+  const declared = (toRecipe ?? fromRecipe)?.volumes ?? [];
   yield* requireRecipeMounts(declared, mounts.wanted);
-  for (const mount of mounts.attach) yield* projectVolume(unit.projectId, mount.volumeId);
+  for (const { volumeId } of mounts.attach) yield* projectVolume(unit.projectId, volumeId);
   const attach = Arr.map(mounts.attach, (mount) => ({
     ...mount,
-    shareGroupGid: declaredShareGroup(declared, mount.target),
+    shareGroupGid: UnitSpecs.declaredShareGroup(declared, mount.target),
   }));
-  return yield* writeMounts({ attach, detach: mounts.detach }, spec.user ?? null, now).pipe(
-    Effect.catchTags({
-      NestedMountInvalid: mountRefusal,
-      VolumeOwnershipConflict: mountRefusal,
-    }),
-  );
+  return yield* writeMounts({ attach, detach: mounts.detach }, spec.user ?? null, now);
 });
 
 const RevisionNumber = Schema.Struct({ number: Schema.Int });
 
 const revisionNumber = (id: Ids.RecipeRevisionId | null) =>
-  id === null
-    ? Effect.succeed(null)
-    : ReadSql.use((sql) =>
-        sql`SELECT number FROM recipe_revision WHERE id = ${id}`.pipe(
-          Rows.oneOption(RevisionNumber),
-          Effect.map(Option.match({ onNone: () => null, onSome: (row) => row.number })),
-        ),
-      );
-
-type Detail = Record<string, string | number | boolean>;
-
-/** Each limit that changed, as it was and as it is: a resize is the one edit that spends budget. */
-const limitsDetail = (was: Catalog.UnitLimits, now: Catalog.UnitLimits | undefined): Detail => {
-  if (now === undefined) return {};
-  const detail: Detail = {};
-  for (const key of ["cpuMillis", "memoryMiB", "pidsLimit"] as const) {
-    if (was[key] === now[key]) continue;
-    detail[key] = now[key];
-    detail[`was${key[0]?.toUpperCase() ?? ""}${key.slice(1)}`] = was[key];
-  }
-  return detail;
-};
+  ReadSql.use((sql) =>
+    sql`SELECT number FROM recipe_revision WHERE id = ${id}`.pipe(
+      Rows.oneOption(RevisionNumber),
+      Effect.map((row) => Option.getOrUndefined(row)?.number),
+    ),
+  );
 
 /**
  * What an edit changed, for history: names, limits and revisions as they were and are, and only
  * that the rest changed. Activity is read without `settings.read`: no image, and never a value.
  */
 const changesOf = Effect.fn("UnitEdits.changesOf")(function* (
-  plan: EditPlan,
-  input: Catalog.UnitUpdate,
-  image: string | null,
+  { located: { unit }, before, from, toRecipe, revision, spec, mounts }: EditPlan,
+  { name = unit.name, limits = unit.limits, startsAfter = unit.startsAfter }: Catalog.UnitUpdate,
+  image: string | undefined,
 ) {
-  const { unit } = plan.located;
-  const detail: Detail = limitsDetail(unit.limits, input.limits);
-  if (input.name !== undefined && input.name !== unit.name) {
-    detail["name"] = input.name;
-    detail["wasName"] = unit.name;
-  }
-  if (plan.moved) {
-    const revision = yield* revisionNumber(plan.recipeRevisionId);
-    const was = yield* revisionNumber(plan.from);
-    if (revision !== null) detail["revision"] = revision;
-    if (was !== null) detail["wasRevision"] = was;
-  }
-  if (Option.isSome(plan.spec)) {
+  const moved = toRecipe !== null;
+  const detail: Record<string, string | number | true | undefined> = {
+    ...(name === unit.name ? {} : { name, wasName: unit.name }),
+    ...(limits.cpuMillis === unit.limits.cpuMillis
+      ? {}
+      : { cpuMillis: limits.cpuMillis, wasCpuMillis: unit.limits.cpuMillis }),
+    ...(limits.memoryMiB === unit.limits.memoryMiB
+      ? {}
+      : { memoryMiB: limits.memoryMiB, wasMemoryMiB: unit.limits.memoryMiB }),
+    ...(limits.pidsLimit === unit.limits.pidsLimit
+      ? {}
+      : { pidsLimit: limits.pidsLimit, wasPidsLimit: unit.limits.pidsLimit }),
+    revision: moved ? yield* revisionNumber(revision) : undefined,
+    wasRevision: moved ? yield* revisionNumber(from) : undefined,
     // A move brings its revision's process: the revision says it.
-    if (!plan.moved) detail["process"] = true;
-    if (image !== null && plan.before !== null && image !== plan.before.image) {
-      detail["image"] = true;
-    }
-  }
-  if (input.startsAfter !== undefined && !sameUnits(input.startsAfter, unit.startsAfter)) {
-    detail["startOrder"] = true;
-  }
-  if (plan.mounts !== null) detail["mounts"] = true;
-  return detail;
+    process: spec !== null && !moved ? true : undefined,
+    image: spec !== null && before !== null && image !== before.image ? true : undefined,
+    startOrder: sameUnits(startsAfter, unit.startsAfter) ? undefined : true,
+    mounts: mounts === null ? undefined : true,
+  };
+  return Record.filter(detail, Predicate.isNotUndefined);
 });
 
 export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
@@ -498,71 +380,46 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
   applying: Applying,
 ) {
   const now = yield* Clock.currentTimeMillis;
-  const { located } = plan;
-  const unitId = located.unit.id;
-  const record: RecordUpdate = {
-    name: input.name,
-    revision: input.revision,
-    limits: input.limits,
-    startsAfter: input.startsAfter,
-  };
-  const touched = Option.isSome(plan.spec) || plan.mounts !== null;
-  const changed = yield* updateRecord(applying.sees, located, record, touched);
+  const { located, toRecipe } = plan;
+  const { unit, organisationId } = located;
+  const unitId = unit.id;
+  const { pinned, operationId, actor } = applying;
+  const changed = yield* updateRecord(
+    applying.sees,
+    located,
+    Struct.pick(input, ["name", "revision", "limits", "startsAfter"]),
+    plan.spec !== null || plan.mounts !== null,
+  );
   if (!changed) return [];
-  if (input.limits !== undefined && !sameLimits(input.limits, located.unit.limits)) {
-    yield* BudgetUsage.admitGrowth(unitId, input.limits, located.unit.limits);
+  if (input.limits !== undefined && plan.resized) {
+    yield* BudgetUsage.admitGrowth(unitId, input.limits, unit.limits);
   }
-  if (plan.moved && located.unit.recipeId !== null) {
-    yield* refuseUnallowedRecipe(located.organisationId, located.unit.recipeId);
+  if (toRecipe !== null && unit.recipeId !== null) {
+    yield* refuseUnallowedRecipe(organisationId, unit.recipeId);
   }
-  if (Option.isSome(plan.spec) && located.unit.recipeId === null) {
-    yield* refuseCustomProcess(located.organisationId);
-  }
-  const { written, adopted, spec } = yield* mutateInTx(
+  if (plan.spec !== null && unit.recipeId === null) yield* refuseCustomProcess(organisationId);
+  const spec = pinned?.spec ?? plan.spec ?? plan.before;
+  const written = yield* mutateInTx(
     unitId,
     Effect.gen(function* () {
-      yield* writeMovedFiles(plan, now);
-      if (plan.moved) {
-        for (const variable of applying.values) yield* writeVariable(unitId, variable, now);
-      }
-      yield* writeMovedDefaults(plan, applying.secrets, now);
-      const { pinned } = applying;
+      if (toRecipe !== null) yield* writeMove(plan, toRecipe, applying, now);
       if (pinned !== null) {
-        yield* writeDesired({
-          unitId,
-          recipeRevisionId: plan.recipeRevisionId,
-          imageDigest: pinned.imageDigest,
-          spec: pinned.spec,
-          specId: yield* Ids.make("spc"),
-          now,
-        });
+        yield* writeDesired({ unitId, recipeRevisionId: plan.revision, ...pinned, now });
       }
-      const spec = pinned?.spec ?? Option.getOrNull(plan.spec) ?? plan.before;
-      const written =
-        plan.mounts === null
-          ? { events: [] }
-          : yield* writeEditedMounts(plan, plan.mounts, spec, now);
-      const user = pinned?.spec.user ?? Option.getOrUndefined(plan.spec)?.user;
-      const adopted =
-        user === undefined
-          ? []
-          : yield* settleOwnership(unitId, user, now).pipe(
-              Effect.catchTags({ VolumeOwnershipConflict: mountRefusal }),
-            );
+      const mounted = yield* writeEditedMounts(plan, spec, now);
+      const user = pinned?.spec.user ?? plan.spec?.user;
+      const adopted = user === undefined ? [] : yield* settleOwnership(unitId, user, now);
       yield* refuseSharedPlaces(unitId);
-      return { written, adopted, spec };
+      return [...mounted, ...adopted];
     }),
+  ).pipe(
+    Effect.catchTags({ NestedMountInvalid: mountRefusal, VolumeOwnershipConflict: mountRefusal }),
   );
   const updated = yield* fetchUnit(unitId);
   const settled = input.startsAfter === undefined ? [] : yield* Alerts.settleWaits(now);
-  const filed = yield* appendHistory({
-    unitId,
-    actor: applying.filedAs.actor,
-    verb: "unit.updated",
-    detail: yield* changesOf(plan, input, spec?.image ?? null),
-    at: now,
-    operationId: applying.filedAs.operationId,
-  });
+  const detail = yield* changesOf(plan, input, spec?.image);
+  const entry = { unitId, actor, verb: "unit.updated", detail, at: now, operationId } as const;
+  const filed = yield* appendHistory(entry);
   const events: ReadonlyArray<Events.EventDraft> = [
     resourceChanged({
       scope: Access.unitScope(unitId),
@@ -571,10 +428,21 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
       kind: "unit",
       now,
     }),
-    ...written.events,
-    ...adopted,
+    ...written,
     ...settled,
     filed,
   ];
   return events;
 });
+
+/** Redacts the secret files an edit let go of. One the host refuses now is the watcher's to do. */
+export const redactDropped = (
+  files: ManagedFiles["Service"],
+  unitId: Ids.UnitId,
+  operationId: Ids.OperationId | null,
+) => {
+  const stayed = (error: unknown) => Effect.logWarning("a dropped managed file stayed", error);
+  return files
+    .redactDropped(unitId, operationId)
+    .pipe(Effect.catchTags({ HostFsError: stayed, SymlinkRefused: stayed }));
+};

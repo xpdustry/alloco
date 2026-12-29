@@ -1,11 +1,10 @@
 import { type Catalog, Ids, Printable } from "@alloco/contract";
 import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { isPresent } from "@alloco/runtime/engine/VolumePresence.ts";
-import type { Unmeasured } from "@alloco/runtime/host/DirectoryWalks.ts";
-import type { HostShape } from "@alloco/runtime/host/HostResults.ts";
+import type { HostShape } from "@alloco/runtime/host/Host.ts";
+import type { HostFsError, QuotaError, QuotaUnavailable } from "@alloco/runtime/host/HostErrors.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
-import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -25,12 +24,12 @@ const RecordedRow = Schema.Struct({
   id: Ids.VolumeId,
   name: Schema.String,
   directory: Schema.String,
-  engine_volume: Schema.String,
-  project_id: Ids.ProjectId,
-  organisation_id: Ids.OrgId,
-  cap_bytes: Schema.Int,
+  engineVolume: Schema.String,
+  projectId: Ids.ProjectId,
+  organisationId: Ids.OrgId,
+  bytesCap: Schema.Int,
   /** The project its files count under; `null` for a volume without a hard cap. */
-  hard_quota_project: Schema.NullOr(Schema.Int),
+  quotaProject: Schema.NullOr(Schema.Int),
 });
 type Recorded = typeof RecordedRow.Type;
 
@@ -42,10 +41,11 @@ const CHECK_TIMEOUT = Duration.minutes(3);
 const recordedVolumes = ReadSql.use((sql) =>
   sql`
     SELECT v.id, v.name, a.directory,
-      json_extract(a.preparation_json, '$.engineVolume') AS engine_volume,
-      v.project_id, p.organisation_id, v.cap_bytes,
+      json_extract(a.preparation_json, '$.engineVolume') AS "engineVolume",
+      v.project_id AS "projectId", p.organisation_id AS "organisationId",
+      v.cap_bytes AS "bytesCap",
       CASE json_extract(a.preparation_json, '$.quota') WHEN 'hard' THEN a.quota_project_id END
-        AS hard_quota_project
+        AS "quotaProject"
     FROM volume v JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
       JOIN project p ON p.id = v.project_id
     WHERE v.deleted_at IS NULL
@@ -58,7 +58,7 @@ const recordedVolumes = ReadSql.use((sql) =>
 const INSPECTION_TIMEOUT = Duration.seconds(30);
 
 const knows = (engine: EngineShape, row: Recorded) =>
-  isPresent(engine, row.engine_volume, row.id).pipe(Effect.timeout(INSPECTION_TIMEOUT));
+  isPresent(engine, row.engineVolume, row.id).pipe(Effect.timeout(INSPECTION_TIMEOUT));
 
 export const findLost = Effect.fn("LostVolumes.findLost")(function* (
   engine: EngineShape,
@@ -152,13 +152,18 @@ const survey = Effect.fnUntraced(function* (host: QuotaHost, directory: string, 
   return { files, outside, unmeasured };
 });
 
-type Escape = Data.TaggedEnum<{
-  Unmeasured: { readonly reason: Unmeasured["reason"] };
-  Outside: Outside;
-  Unapplied: {};
-  Uncounted: { readonly files: number; readonly counted: number };
-}>;
-const Escape = Data.taggedEnum<Escape>();
+/** How the volume's files escape its hard cap. */
+interface Escape {
+  readonly reason: string;
+  /** The host command that puts its files back under the limit. */
+  readonly repair?: string;
+  /** Alloco tries again on its own. */
+  readonly unapplied?: boolean;
+  /** Counted beside a server that may have deleted files meanwhile. */
+  readonly uncounted?: boolean;
+}
+
+const LIMIT_NAMES = { depth: "folder depth", entries: "file count", time: "time" } as const;
 
 /**
  * Finds how the volume's files escape its hard cap, once `limit` has given the kernel its limits
@@ -170,39 +175,32 @@ const findEscape = Effect.fn("LostVolumes.findEscape")(function* <E>(
   directory: string,
   projectId: number,
   limit: Effect.Effect<boolean, E>,
-) {
-  const contained = Option.none<Escape>();
+): Effect.fn.Return<Escape | null, E | HostFsError | QuotaError | QuotaUnavailable> {
   yield* host.getVolumeProject(directory);
   const { files, outside, unmeasured } = yield* survey(host, directory, projectId);
-  if (outside !== undefined && (files > 1 || unmeasured !== undefined))
-    return Option.some<Escape>(Escape.Outside(outside));
-  if (!(yield* limit)) return Option.some<Escape>(Escape.Unapplied());
-  if (unmeasured !== undefined)
-    return Option.some<Escape>(Escape.Unmeasured({ reason: unmeasured.reason }));
+  const repair = repairOf(projectId, directory);
+  if (outside !== undefined && (files > 1 || unmeasured !== undefined)) {
+    const at = Printable.escape(outside.directory);
+    const reason = outside.isMember
+      ? `New files in ${at} would not be in quota project ${projectId}.`
+      : `${at} is not in quota project ${projectId}.`;
+    return { reason, repair };
+  }
+  if (!(yield* limit)) {
+    const reason = "Alloco could not set its limit yet. It tries again on its own.";
+    return { reason, unapplied: true };
+  }
+  if (unmeasured !== undefined) {
+    const advice = unmeasured.reason === "time" ? "" : " Remove files the volume does not need.";
+    return {
+      reason: `Alloco reached its ${LIMIT_NAMES[unmeasured.reason]} limit before it had checked every file against the disk limit.${advice}`,
+    };
+  }
   const { inodesUsed } = yield* host.getVolumeQuotaUsage(directory, projectId);
-  return inodesUsed >= files
-    ? contained
-    : Option.some<Escape>(Escape.Uncounted({ files, counted: inodesUsed }));
+  if (inodesUsed >= files) return null;
+  const reason = `Only ${inodesUsed} of its ${files} files count toward the limit.`;
+  return { reason, repair, uncounted: true };
 });
-
-const SILENT = `Alloco could not check it within ${Duration.format(CHECK_TIMEOUT)}. It will try again automatically.`;
-
-const LIMIT_NAMES = { depth: "folder depth", entries: "file count", time: "time" } as const;
-
-const explain = (escape: Escape, projectId: number) =>
-  Escape.$match(escape, {
-    Unmeasured: ({ reason }) =>
-      `Alloco reached its ${LIMIT_NAMES[reason]} limit before it had checked every file against the disk limit.${
-        reason === "time" ? "" : " Remove files the volume does not need."
-      }`,
-    Outside: ({ directory: outside, isMember }) =>
-      isMember
-        ? `New files in ${Printable.escape(outside)} would not be in quota project ${projectId}.`
-        : `${Printable.escape(outside)} is not in quota project ${projectId}.`,
-    Unapplied: () => "Alloco could not set its limit yet. It tries again on its own.",
-    Uncounted: ({ files, counted }) =>
-      `Only ${counted} of its ${files} files count toward the limit.`,
-  });
 
 /**
  * Records the volumes the engine does not know. A database restored on a new host has their files
@@ -227,7 +225,7 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
       Effect.annotateLogs({ volumeId: row.id, directory: row.directory, reason }),
     );
   const adoptOne = Effect.fnUntraced(function* (row: Recorded) {
-    const { directory, cap_bytes: bytesCap, hard_quota_project: projectId } = row;
+    const { directory, bytesCap, quotaProject: projectId } = row;
     const found = yield* lookAt(host, directory);
     if (found === "missing") return;
     if (found === "empty") return yield* refused(row, "Its directory is empty.");
@@ -245,14 +243,10 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
     }
     yield* engine
       .createVolume({
-        name: row.engine_volume,
+        name: row.engineVolume,
         kind: "volume",
         device: directory,
-        labels: volumeLabels({
-          id: row.id,
-          projectId: row.project_id,
-          organisationId: row.organisation_id,
-        }),
+        labels: volumeLabels(row),
       })
       .pipe(
         Effect.timeout(INSPECTION_TIMEOUT),
@@ -286,12 +280,7 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
   return unanswered;
 });
 
-export interface Escaped extends Recorded {
-  readonly reason: string;
-  /** The host command that puts its files back under the limit. */
-  readonly repair?: string;
-  readonly unapplied?: boolean;
-}
+export type Escaped = Recorded & Escape;
 
 /**
  * Finds the volumes the engine still knows whose files escape their hard caps. Restoring a
@@ -304,68 +293,52 @@ export const findEscaped = Effect.fn("LostVolumes.findEscaped")(function* (
   readDb: ReadDb["Service"],
   reapply: (volume: Ids.VolumeId) => Effect.Effect<boolean, QuotaFailure>,
 ) {
-  const checkOne = Effect.fnUntraced(function* (row: Recorded) {
-    const project = row.hard_quota_project;
-    if (project === null) return Option.none<Escaped>();
-    const present = yield* Effect.result(isPresent(engine, row.engine_volume, row.id));
+  const checkOne = Effect.fnUntraced(function* ({
+    id,
+    directory,
+    engineVolume,
+    quotaProject,
+  }: Recorded) {
+    if (quotaProject === null) return null;
+    const present = yield* Effect.result(isPresent(engine, engineVolume, id));
     if (Result.isFailure(present)) {
       const error = present.failure;
       if (error._tag === "EngineOffline") return yield* error;
       const reason = `Alloco could not read its record: ${error.message} It will try again automatically.`;
-      return Option.some<Escaped>({ ...row, reason, unapplied: true });
+      return { reason, unapplied: true };
     }
-    if (!present.success) return Option.none<Escaped>();
-    const { directory } = row;
-    const look = findEscape(host, directory, project, reapply(row.id));
-    const found = yield* look.pipe(
-      // A running server can delete files between the walk and the kernel's count.
+    if (!present.success) return null;
+    const look = findEscape(host, directory, quotaProject, reapply(id));
+    return yield* look.pipe(
       Effect.filterOrElse(
-        (first) => !Option.exists(first, Escape.$is("Uncounted")),
+        (first) => first?.uncounted !== true,
         () => look,
       ),
-      Effect.map(
-        Option.map((escape) => ({
-          reason: explain(escape, project),
-          unapplied: Escape.$is("Unapplied")(escape),
-          ...(Escape.$is("Outside")(escape) || Escape.$is("Uncounted")(escape)
-            ? { repair: repairOf(project, directory) }
-            : {}),
-        })),
-      ),
       Effect.catchTags({
-        QuotaUnavailable: () => Effect.succeedNone,
-        QuotaError: (error) =>
-          Effect.succeedSome({
-            reason: `${error.operation} failed with ${error.errno}.`,
-            unapplied: false,
-          }),
-        HostFsError: (error) => Effect.succeedSome({ reason: error.message, unapplied: false }),
+        QuotaUnavailable: () => Effect.succeed(null),
+        QuotaError: ({ operation, errno }) =>
+          Effect.succeed({ reason: `${operation} failed with ${errno}.` }),
+        HostFsError: ({ message }) => Effect.succeed({ reason: message }),
       }),
     );
-    if (Option.isNone(found)) return Option.none<Escaped>();
-    yield* Effect.logWarning("volume.cap.escaped").pipe(
-      Effect.annotateLogs({ volumeId: row.id, directory, reason: found.value.reason }),
-    );
-    return Option.some<Escaped>({
-      ...row,
-      reason: found.value.reason,
-      ...(found.value.unapplied ? { unapplied: true } : {}),
-      ...("repair" in found.value ? { repair: found.value.repair } : {}),
-    });
   });
-  const recorded = yield* readDb.read(recordedVolumes);
-  const found = yield* Effect.forEach(
-    recorded,
-    (row) =>
-      checkOne(row).pipe(
-        Effect.timeoutOrElse({
-          duration: CHECK_TIMEOUT,
-          orElse: () => Effect.succeedSome<Escaped>({ ...row, reason: SILENT, unapplied: true }),
-        }),
-      ),
-    { concurrency: 1 },
-  );
-  return Arr.getSomes(found);
+  const silent = {
+    reason: `Alloco could not check it within ${Duration.format(CHECK_TIMEOUT)}. It will try again automatically.`,
+    unapplied: true,
+  };
+  const found: Array<Escaped> = [];
+  for (const row of yield* readDb.read(recordedVolumes)) {
+    const escape = yield* checkOne(row).pipe(
+      Effect.timeoutOrElse({ duration: CHECK_TIMEOUT, orElse: () => Effect.succeed(silent) }),
+    );
+    if (escape === null) continue;
+    const { id: volumeId, directory } = row;
+    yield* Effect.logWarning("volume.cap.escaped").pipe(
+      Effect.annotateLogs({ volumeId, directory, reason: escape.reason }),
+    );
+    found.push({ ...row, ...escape });
+  }
+  return found;
 });
 
 /** Leaves out the volumes deleted, or moved to another directory, since they were checked. */

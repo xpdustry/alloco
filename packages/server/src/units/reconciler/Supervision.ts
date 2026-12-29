@@ -1,18 +1,10 @@
 /**
- * Pure in-memory supervision state for a unit between reconciler passes (crashes, backoff timers,
- * and drift episodes).
- *
- * Losing this state on process restart resets backoff and halt counts but never loses a run:
- * The engine and SQLite hold all authoritative state. Timestamps are monotonic ms.
+ * What the reconciler remembers of a unit between passes. Losing it restarts backoff and crash
+ * counts but never loses a run: the engine and SQLite hold those. Times are monotonic milliseconds.
  */
-import { Restart, fresh, type RestartState } from "./Restart.ts";
-import { free, StartSlot, type Slot } from "./StartSlot.ts";
+import type { Ids } from "@alloco/contract";
 
-const POLICY = {
-  /** Window within which repeated drift stops escalate backoff as one episode. */
-  driftEpisodeMs: 10 * 60_000,
-  driftMaxMs: 60_000,
-} as const;
+import { fresh, Restart, type RestartState } from "./Restart.ts";
 
 interface RunSeen {
   readonly containerId: string;
@@ -23,91 +15,53 @@ interface RunSeen {
 export interface Memory {
   readonly restart: RestartState;
   readonly runSeen: RunSeen | null;
-  readonly drift: { readonly count: number; readonly lastAt: number } | null;
+  /** Since when it waits for a dependency that is not starting. */
   readonly waitingSince: number | null;
-  /** Actor who requested bypassing dependency wait once; cleared after use. */
-  readonly startAnyway: string | null;
-  /**
-   * A person, a token or an operation asked for the next start: it takes no start slot. Used up
-   * by that start, or by a pass that finds the unit running already.
-   */
-  readonly manual: boolean;
-  /**
-   * The unit ran when its start began to wait, so it counts against its organisation's budget
-   * already: the start is not admitted again, and a budget lowered meanwhile does not evict it.
-   */
-  readonly admitted: boolean;
-  readonly slot: Slot;
-  /** The readiness wait ran out, and History was told. */
+  /** A person asked for the next start to skip its dependencies. */
+  readonly startAnyway: boolean;
+  /** Who asked for the next start, which then takes no start slot. */
+  readonly manual: string | null;
+  /** The run ID that person was told their start gets. */
+  readonly promised: Ids.RunId | null;
+  /** When the readiness wait of the start or run under way ends. */
+  readonly readyBy: number | null;
   readonly readyLate: boolean;
-  /** When the run's readiness was last probed. */
   readonly probedAt: number | null;
   /** The last console line a `console` readiness check read. */
   readonly probeSeq: number | null;
-  /** The run has lasted `healthyRunMs`, and the alerts a healthy run ends were resolved. */
+  /** The run has lasted long enough to end its crash-loop alert. */
   readonly healthy: boolean;
 }
 
-export const EMPTY: Memory = {
-  restart: fresh,
-  runSeen: null,
-  drift: null,
-  waitingSince: null,
-  startAnyway: null,
-  manual: false,
-  admitted: false,
-  slot: free(),
+const NO_RUN = {
+  readyBy: null,
   readyLate: false,
   probedAt: null,
   probeSeq: null,
   healthy: false,
+} as const;
+
+export const EMPTY: Memory = {
+  restart: fresh,
+  runSeen: null,
+  waitingSince: null,
+  startAnyway: false,
+  manual: null,
+  promised: null,
+  ...NO_RUN,
 };
 
 /** Drops what belongs to a start or a run, for a unit that has neither. */
-export const idle = (memory: Memory): Memory =>
-  memory.slot._tag === "none" &&
-  memory.slot.readyBy === null &&
-  !memory.readyLate &&
-  memory.probedAt === null &&
-  memory.probeSeq === null &&
-  !memory.healthy
-    ? memory
-    : {
-        ...memory,
-        slot: free(),
-        readyLate: false,
-        probedAt: null,
-        probeSeq: null,
-        healthy: false,
-      };
+export const idle = (memory: Memory): Memory => ({ ...memory, ...NO_RUN });
 
-/** The unit has one of the node's start slots at `now`: never past its readiness deadline. */
-export const holdsSlot = (memory: Memory, now: number) =>
-  memory.slot._tag === "held" && memory.slot.readyBy > now;
-
-/** The node grants a queued start one of its slots: the start's readiness wait runs from here. */
-export const granted = (memory: Memory, now: number): Memory => ({
-  ...memory,
-  slot: StartSlot.transition(memory.slot, { _tag: "Grant", at: now }),
-});
-
-/**
- * A start gets its turn at `now`. One that holds a slot keeps it, and the deadline its grant set;
- * any other may take `withinMs` from here to become ready.
- */
-export const slotted = (memory: Memory, now: number, withinMs: number): Memory => ({
+/** A start gets its turn at `now` and may take `withinMs` to become ready. */
+export const starting = (memory: Memory, now: number, withinMs: number): Memory => ({
   ...idle(memory),
   restart: Restart.transition(memory.restart, { _tag: "ClearDeadline" }),
-  slot: StartSlot.transition(memory.slot, { _tag: "Start", at: now, withinMs }),
+  waitingSince: null,
+  startAnyway: false,
+  readyBy: now + withinMs,
 });
-
-/** An unready run was paused for `pausedMs`: it gets that time back. */
-export const extended = (memory: Memory, pausedMs: number): Memory => ({
-  ...memory,
-  slot: StartSlot.transition(memory.slot, { _tag: "Resumed", pausedMs }),
-});
-
-export const judged = (memory: Memory): Memory => ({ ...idle(memory), runSeen: null });
 
 const isRun = (seen: RunSeen | null, containerId: string, startedAt: bigint) =>
   seen !== null && seen.containerId === containerId && seen.startedAt === startedAt;
@@ -117,53 +71,45 @@ export const seen = (memory: Memory, containerId: string, startedAt: bigint, now
     ? memory
     : { ...memory, runSeen: { containerId, startedAt, at: now } };
 
-const running = (memory: Memory, restart: RestartState): Memory => ({
+const settled = (memory: Memory, restart: RestartState): Memory => ({
   ...memory,
   restart,
   waitingSince: null,
-  drift: null,
-  startAnyway: null,
-  manual: false,
-  admitted: false,
+  startAnyway: false,
+  manual: null,
+  promised: null,
 });
 
-export const ran = (memory: Memory): Memory =>
-  running(memory, Restart.transition(memory.restart, { _tag: "Ran" }));
+export const ran = (memory: Memory) =>
+  settled(memory, Restart.transition(memory.restart, { _tag: "Ran" }));
 
-/**
- * Somebody asked for the unit's start. It takes no start slot, so one the node's own start of the
- * unit waited for or held goes back to the queue.
- */
-export const admitted = (memory: Memory): Memory => ({
-  ...running(memory, Restart.transition(memory.restart, { _tag: "Admit" })),
-  manual: true,
-  slot: free(memory.slot.readyBy),
+/** Somebody asked for the unit's start: crashes counted so far no longer matter. */
+export const admitted = (memory: Memory, actor: string, promised: Ids.RunId): Memory => ({
+  ...settled(memory, Restart.transition(memory.restart, { _tag: "Admit" })),
+  manual: actor,
+  promised,
 });
 
-export interface Crash {
-  readonly memory: Memory;
-  readonly halts: boolean;
-}
-
-/**
- * Records a counted crash and computes exponential backoff. Resets streak and window if the run
- * lasted at least `healthyRunMs`.
- */
+/** Counts a crash. One after a long run starts the count over. */
 export const crashed = (
   memory: Memory,
   run: { readonly containerId: string; readonly startedAt: bigint; readonly lastedMs: number },
   now: number,
-): Crash => {
+): Memory => {
   const lasted =
     memory.runSeen !== null && isRun(memory.runSeen, run.containerId, run.startedAt)
       ? now - memory.runSeen.at
       : run.lastedMs;
-  const restart = Restart.transition(memory.restart, { _tag: "Crash", at: now, lasted });
-  return { memory: { ...memory, restart }, halts: restart._tag === "halt" };
+  return {
+    ...idle(memory),
+    runSeen: null,
+    restart: Restart.transition(memory.restart, { _tag: "Crash", at: now, lasted }),
+  };
 };
 
 export const quietlyEnded = (memory: Memory, unknown: boolean): Memory => ({
-  ...memory,
+  ...idle(memory),
+  runSeen: null,
   restart: Restart.transition(memory.restart, { _tag: unknown ? "LostRun" : "ClearDeadline" }),
 });
 
@@ -171,24 +117,6 @@ export const startFailed = (memory: Memory, now: number): Memory => ({
   ...idle(memory),
   restart: Restart.transition(memory.restart, { _tag: "FailedStart", at: now }),
   waitingSince: null,
-  manual: false,
-  admitted: false,
+  manual: null,
+  promised: null,
 });
-
-/**
- * Rate-limits stops of externally started containers so an external restart loop cannot spin the
- * reconciler. Returns a future `stopAt` without mutating memory while throttled.
- */
-export const drifting = (memory: Memory, now: number) => {
-  const previous = memory.drift;
-  const episode = previous !== null && now - previous.lastAt < POLICY.driftEpisodeMs;
-  const count = episode ? previous.count + 1 : 1;
-  const delayMs = count <= 1 ? 0 : Math.min(1000 * 2 ** (count - 2), POLICY.driftMaxMs);
-  const stopAt = episode ? previous.lastAt + delayMs : now;
-  return {
-    /** True on the first stop of an episode so History logs one entry per episode. */
-    first: !episode,
-    stopAt,
-    memory: stopAt > now ? memory : { ...memory, drift: { count, lastAt: now } },
-  };
-};

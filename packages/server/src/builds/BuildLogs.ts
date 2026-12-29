@@ -1,104 +1,63 @@
-/**
- * In-memory ring buffers of numbered build output lines per process. Each process has its own
- * `epoch`; finished builds read from the operation journal use `JOURNAL_EPOCH`.
- */
+/** The output of the latest builds, in memory. Older ones have the end of theirs in the journal. */
 import type { Ids } from "@alloco/contract";
 import { randomHex } from "@alloco/core/crypto/Crypto.ts";
 import type { MaskedText } from "@alloco/runtime/engine/Masking.ts";
-import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-
-export interface Line {
-  readonly seq: number;
-  readonly text: string;
-}
-
-export interface Page {
-  readonly entries: ReadonlyArray<Line>;
-  readonly next: number;
-  readonly hasMore: boolean;
-}
 
 const MAX_BUILDS = 8;
-const MAX_LINES = 20_000;
-const MAX_BYTES = 2 * 1024 * 1024;
-const MAX_LINE_CHARS = 16_384;
+const MAX_CHARS = 2 * 1024 * 1024;
+/** What a line costs beside its text, so that empty ones count too. */
+const LINE_COST = 64;
 const PAGE = 1000;
 
-const bytesOf = (line: Line) => Buffer.byteLength(line.text, "utf8");
-
-/** A build's newest lines, appended and trimmed in place so each line is measured twice at most. */
 interface Kept {
-  readonly lines: Array<Line>;
-  bytes: number;
-  nextSeq: number;
+  /** How many lines from the first on are gone. */
+  dropped: number;
+  size: number;
+  readonly lines: Array<string>;
 }
 
-/** Epoch identifier for finished build logs read from the operation journal. */
-export const JOURNAL_EPOCH = "journal";
-
-/** Lines are numbered without gaps, so the first one asked for is found by its number. */
-export const pageOf = (lines: ReadonlyArray<Line>, after: number): Page => {
-  const start = Math.max(0, after + 1 - (lines[0]?.seq ?? 1));
-  const entries = lines.slice(start, start + PAGE);
-  return {
-    entries,
-    next: Option.getOrElse(Arr.last(entries), () => ({ seq: after })).seq,
-    hasMore: lines.length > start + entries.length,
-  };
+/** Up to a page of the lines after number `after`; the first line is number 1. */
+export const pageOf = (
+  { lines, dropped }: Pick<Kept, "dropped"> & { readonly lines: ReadonlyArray<string> },
+  after: number,
+) => {
+  const from = Math.max(after, dropped);
+  const entries = lines
+    .slice(from - dropped, from - dropped + PAGE)
+    .map((text, index) => ({ seq: from + index + 1, text }));
+  const next = entries.at(-1)?.seq ?? after;
+  return { entries, next, hasMore: dropped + lines.length > next };
 };
 
-const make = Effect.gen(function* () {
-  // Insertion order is recency: a build appended to moves to the end.
-  const rings = new Map<Ids.BuildId, Kept>();
-  const epoch = yield* Effect.sync(() => `live-${randomHex(8)}`);
-
-  const append = (build: Ids.BuildId, lines: ReadonlyArray<MaskedText>) =>
-    lines.length === 0
-      ? Effect.void
-      : Effect.sync(() => {
-          const kept = rings.get(build) ?? { lines: [], bytes: 0, nextSeq: 1 };
-          rings.delete(build);
-          rings.set(build, kept);
-          for (const text of lines) {
-            const line = {
-              seq: kept.nextSeq,
-              text:
-                text.length > MAX_LINE_CHARS
-                  ? `${text.slice(0, MAX_LINE_CHARS)} [truncated]`
-                  : text,
-            };
-            kept.lines.push(line);
-            kept.bytes += bytesOf(line);
-            kept.nextSeq += 1;
-          }
-          let dropped = 0;
-          while (kept.lines.length - dropped > MAX_LINES || kept.bytes > MAX_BYTES) {
-            const oldest = kept.lines[dropped];
-            if (oldest === undefined) break;
-            kept.bytes -= bytesOf(oldest);
-            dropped += 1;
-          }
-          kept.lines.splice(0, dropped);
-          for (const old of rings.keys()) {
-            if (rings.size <= MAX_BUILDS) break;
-            rings.delete(old);
-          }
-        });
-
-  const read = (build: Ids.BuildId, after: number) =>
-    Effect.sync(() =>
-      Option.map(Option.fromNullishOr(rings.get(build)), (kept) => pageOf(kept.lines, after)),
-    );
-
-  return { epoch, append, read };
+const make = Effect.sync(() => {
+  // In the order builds were last written to.
+  const builds = new Map<Ids.BuildId, Kept>();
+  return {
+    /** Line numbers count from the start of this process: a client that has another epoch starts over. */
+    epoch: `live-${randomHex(8)}`,
+    append: (build: Ids.BuildId, lines: ReadonlyArray<MaskedText>) =>
+      Effect.sync(() => {
+        const kept = builds.get(build) ?? { dropped: 0, size: 0, lines: [] };
+        builds.delete(build);
+        builds.set(build, kept);
+        kept.lines.push(...lines);
+        for (const line of lines) kept.size += line.length + LINE_COST;
+        let old = 0;
+        for (; kept.size > MAX_CHARS; old += 1) {
+          kept.size -= (kept.lines[old]?.length ?? 0) + LINE_COST;
+        }
+        kept.lines.splice(0, old);
+        kept.dropped += old;
+        const [oldest] = builds.keys();
+        if (builds.size > MAX_BUILDS && oldest !== undefined) builds.delete(oldest);
+      }),
+    read: (build: Ids.BuildId) => Effect.sync(() => builds.get(build)),
+  };
 });
 
-export class BuildLogs extends Context.Service<BuildLogs, Effect.Success<typeof make>>()(
-  "alloco/builds/BuildLogs",
-) {}
+export class BuildLogs extends Context.Service<BuildLogs>()("alloco/builds/BuildLogs", { make }) {}
 
 export const layer = Layer.effect(BuildLogs, make);
