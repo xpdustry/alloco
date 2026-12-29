@@ -2,14 +2,12 @@ import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
 import { Prompt } from "effect/cli";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Terminal from "effect/Terminal";
 
 import { usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
-import * as Input from "./FileInput.ts";
 
 /** Asks on stderr for one line, or fails with `instead` when no one is at a terminal to answer. */
 export const promptPassword = Effect.fn("PasswordPrompt.promptPassword")(function* (
@@ -58,11 +56,3 @@ export const newPassword = Effect.gen(function* () {
 });
 
 export const ownPassword = promptPassword("Your account password", WITHOUT_TERMINAL);
-
-export const givenOr = <E, R>(
-  source: Input.SecretSource,
-  ask: Effect.Effect<Redacted.Redacted<string>, E, R>,
-) =>
-  Effect.flatMap(Input.secret("password", source), (given) =>
-    Option.isSome(given) ? Effect.succeed(given.value) : ask,
-  );

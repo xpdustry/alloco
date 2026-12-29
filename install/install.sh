@@ -9,7 +9,7 @@ clean_path() { [[ $1 == /* && $1/ != *//* && $1/ != */./* && $1/ != */../* && $1
 
 # The release workflow replaces this line with the URL of its own tag.
 release=https://github.com/xpdustry/alloco/releases/latest/download
-mode='' image='' manifest='' root=/srv/alloco log_dir=
+mode='' image='' manifest='' root=/srv/alloco
 socket=${ALLOCO_CONTAINERD_SOCKET:-/run/containerd/containerd.sock}
 dry_run=0 args=() own=() download='' stage=''
 while [[ $# -gt 0 ]]; do
@@ -24,11 +24,11 @@ while [[ $# -gt 0 ]]; do
     --server | --cli)
       [[ -z $mode ]] || die "choose either --server or --cli"
       mode=$1 ;;
-    --image=* | --manifest=* | --root=* | --log-dir=* | --socket=*)
+    --image=* | --manifest=* | --root=* | --socket=*)
       set -- "${1%%=*}" "${1#*=}" "${@:2}" && continue ;;
-    --image | --manifest | --root | --log-dir | --socket)
+    --image | --manifest | --root | --socket)
       [[ $# -ge 2 && -n $2 ]] || die "$1 takes a value"
-      name=${1#--} && printf -v "${name//-/_}" '%s' "$2"
+      printf -v "${1#--}" '%s' "$2"
       [[ $1 == --manifest || $1 == --socket || $1 == --root ]] || args+=("$1" "$2")
       shift ;;
     # alloco install would read a boolean word after it as its value: the shim takes none.
@@ -78,13 +78,10 @@ command -v ctr >/dev/null || die "install containerd 2, which comes with ctr"
 socket=$(readlink -f -- "$socket" || printf %s "$socket")
 export CONTAINERD_ADDRESS=$socket CONTAINERD_NAMESPACE=alloco
 ctr version >/dev/null 2>&1 || die "containerd does not answer at $socket. Start it, or pass --socket."
-for flag in root log-dir socket; do
-  name=${flag//-/_} && dir=${!name}
-  [[ $flag == log-dir && -z $dir ]] || clean_path "$dir" ||
-    die "--$flag must be an absolute path of letters, digits and _ @ + . / - without ., .., empty segments or a trailing slash: $dir"
+for flag in root socket; do
+  clean_path "${!flag}" ||
+    die "--$flag must be an absolute path of letters, digits and _ @ + . / - without ., .., empty segments or a trailing slash: ${!flag}"
 done
-[[ -z $log_dir || ($log_dir/ != "$root"/* && $root/ != "$log_dir"/*) ]] || die "--log-dir must be outside --root: $log_dir"
-
 
 # Root runs $root/bin/alloco, so nobody else may replace it.
 if [[ -d $root && (! -O $root || -n $(find "$root" -maxdepth 0 -perm /022)) ]]; then

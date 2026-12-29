@@ -1,40 +1,28 @@
 import * as NodeTty from "node:tty";
 
-import { Printable, Terminal } from "@alloco/contract";
+import { Access, Bytes, Printable, Terminal } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 
-import * as Settings from "./CliSettings.ts";
-import * as Seconds from "./DurationFlags.ts";
-
-export const Compact = Context.Reference<boolean>("alloco/cli/Compact", {
-  defaultValue: () => false,
-});
-
-/** Whether stdout is a terminal: what is piped elsewhere gets a file's text as it is. */
 export const Interactive = Context.Reference<boolean>("alloco/cli/Interactive", {
   defaultValue: () => NodeTty.isatty(1),
 });
 
-/** Whether stdin is a terminal: a person typing, not an MCP client or a pipe. */
 export const InteractiveIn = Context.Reference<boolean>("alloco/cli/InteractiveIn", {
   defaultValue: () => NodeTty.isatty(0),
 });
 
-/** Whether stderr is a terminal, which stdout being one says nothing about. */
 export const InteractiveErr = Context.Reference<boolean>("alloco/cli/InteractiveErr", {
   defaultValue: () => NodeTty.isatty(2),
 });
 
-/**
- * A program's own output (a console, a log, a file's text), shown with its colours, tabs and line
- * breaks: everything else that steers a terminal is dropped, as the node and the panel drop it.
- */
-export interface Program {
+/** A program's own output, shown with its colours, tabs and line breaks. */
+interface Program {
   readonly program: string;
 }
 
@@ -42,201 +30,133 @@ export const program = (text: string): Program => ({ program: text });
 
 export type Line = string | Program;
 
-/** The only escapes `Terminal.keepStyles` keeps are SGR, rewritten to this 7-bit form. */
-const SGR = "\u001b[";
-/** SGR parameters that reset every style. */
-const RESETS = /^0*m/u;
-
 /**
- * Resets a program's styles where its text ends, so none it left open colours or hides what the
- * CLI or the shell prints next.
+ * A line as a terminal can show it without obeying it: whoever runs a server or publishes a DNS
+ * record chose much of what is printed here. A program's styles end where its text does.
  */
-const closed = (styled: string) => {
-  const last = styled.lastIndexOf(SGR);
-  return last === -1 || RESETS.test(styled.slice(last + SGR.length)) ? styled : `${styled}${SGR}0m`;
+const shown = (line: Line) => {
+  if (Predicate.isString(line)) return Printable.escape(line);
+  const styled = Terminal.keepStyles(line.program);
+  return styled.includes("\u001b[") ? `${styled}\u001b[0m` : styled;
 };
-
-/**
- * A line as a terminal can show it without obeying it. Names, causes, alert and error details, DNS
- * records and build errors are written by whoever runs a server or publishes a record, not by
- * whoever reads them here, so no human-readable line is printed as it came; `--json` output is the
- * wire's own and left to its reader.
- */
-const shown = (line: Line) =>
-  typeof line === "string" ? Printable.escape(line) : closed(Terminal.keepStyles(line.program));
 
 export const out = (line: Line) => Console.log(shown(line));
 
 export const err = (line: Line) => Console.error(shown(line));
 
+export const outAll = (lines: ReadonlyArray<Line>) =>
+  Effect.forEach(lines, out, { concurrency: 1, discard: true });
+
 const encodePretty = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
-const encodeCompact = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeLine = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export const json = (value: unknown) =>
-  Effect.flatMap(Compact, (compact) =>
-    Effect.flatMap(Effect.orDie((compact ? encodeCompact : encodePretty)(value)), Console.log),
+  Effect.flatMap(Effect.orDie(encodePretty(value)), Console.log);
+
+/** `value` on one line, for output read one document at a time. */
+export const jsonLine = (value: unknown) =>
+  Effect.flatMap(Effect.orDie(encodeLine(value)), Console.log);
+
+/** The value at a dotted `path`, or `undefined`. */
+export const at = (value: unknown, path: string): unknown =>
+  Arr.reduce(path.split("."), value, (inner, key) =>
+    Predicate.hasProperty(inner, key) ? inner[key] : undefined,
   );
 
-export const answer = <S extends Schema.Codec<unknown, unknown>>(
-  schema: S,
-  human: (value: S["Type"], now: DateTime.Utc) => ReadonlyArray<Line>,
-) => {
-  const encode = Schema.encodeEffect(Schema.toCodecJson(schema));
-  return Effect.fn("Render.answer")(function* (value: S["Type"]) {
-    if (yield* Settings.Json) {
-      const wire = yield* Effect.orDie(encode(value));
-      return yield* json(wire);
-    }
-    const now = yield* DateTime.now;
-    for (const line of human(value, now)) yield* out(line);
-  });
+const roleName = (roleId: unknown) => {
+  const builtIn = Arr.findFirst(Access.BUILT_IN_ROLES, (role) => role.id === roleId);
+  return builtIn._tag === "Some" ? Str.toLowerCase(builtIn.value.name) : String(roleId);
 };
 
-export const tableAnswer = <S extends Schema.Codec<unknown, unknown>, Row>(
-  schema: S,
-  headers: ReadonlyArray<string>,
-  rows: (value: S["Type"], now: DateTime.Utc) => ReadonlyArray<Row>,
-  row: (item: Row, now: DateTime.Utc) => ReadonlyArray<string>,
-  options?: {
-    readonly empty?: string;
-    readonly footer?: (value: S["Type"], now: DateTime.Utc) => ReadonlyArray<Line>;
-  },
-) =>
-  answer(schema, (value, now) => [
-    ...table(
-      headers,
-      Arr.map(rows(value, now), (item) => row(item, now)),
-      options?.empty,
-    ),
-    ...(options?.footer === undefined ? [] : options.footer(value, now)),
-  ]);
+const isEmpty = (value: unknown) =>
+  value === null || value === undefined || value === "" || Arr.isArrayEmpty(Arr.ensure(value));
 
-export const fieldsAnswer = <S extends Schema.Codec<unknown, unknown>>(
-  schema: S,
-  pairs: (value: S["Type"], now: DateTime.Utc) => ReadonlyArray<readonly [string, string]>,
-) => answer(schema, (value, now) => fields(pairs(value, now)));
-
-interface PresenterSpec<
-  Item extends Schema.Codec<unknown, unknown>,
-  List extends Schema.Codec<unknown, unknown>,
-> {
-  readonly item: Item;
-  readonly list: List;
-  readonly items: (list: List["Type"]) => ReadonlyArray<Item["Type"]>;
-  readonly headers: ReadonlyArray<string>;
-  readonly row: (item: Item["Type"], now: DateTime.Utc) => ReadonlyArray<string>;
-  readonly fields?: (
-    item: Item["Type"],
-    now: DateTime.Utc,
-  ) => ReadonlyArray<readonly [string, string]>;
-  readonly empty?: string;
-  readonly footer?: (list: List["Type"], now: DateTime.Utc) => ReadonlyArray<Line>;
-}
-
-type RenderValue<S extends Schema.Codec<unknown, unknown>> = (
-  value: S["Type"],
-) => Effect.Effect<void>;
-
-/** Unified presenter for a resource that renders as both a single item/snapshot and a list. */
-export function presenter<
-  Item extends Schema.Codec<unknown, unknown>,
-  List extends Schema.Codec<unknown, unknown>,
-  Snapshot extends Schema.Codec<unknown, unknown>,
->(
-  spec: PresenterSpec<Item, List> & {
-    readonly snapshot: {
-      readonly schema: Snapshot;
-      readonly get: (snapshot: Snapshot["Type"]) => Item["Type"];
-    };
-  },
-): {
-  readonly one: RenderValue<Item>;
-  readonly list: RenderValue<List>;
-  readonly snapshot: RenderValue<Snapshot>;
-};
-export function presenter<
-  Item extends Schema.Codec<unknown, unknown>,
-  List extends Schema.Codec<unknown, unknown>,
->(
-  spec: PresenterSpec<Item, List> & { readonly snapshot?: undefined },
-): {
-  readonly one: RenderValue<Item>;
-  readonly list: RenderValue<List>;
-};
-export function presenter<
-  Item extends Schema.Codec<unknown, unknown>,
-  List extends Schema.Codec<unknown, unknown>,
-  Snapshot extends Schema.Codec<unknown, unknown> = Item,
->(
-  spec: PresenterSpec<Item, List> & {
-    readonly snapshot?:
-      | {
-          readonly schema: Snapshot;
-          readonly get: (snapshot: Snapshot["Type"]) => Item["Type"];
-        }
-      | undefined;
-  },
-) {
-  const showItemLines = (item: Item["Type"], now: DateTime.Utc): ReadonlyArray<Line> =>
-    spec.fields !== undefined
-      ? fields(spec.fields(item, now))
-      : table(spec.headers, [spec.row(item, now)], spec.empty);
-  const showOne = answer(spec.item, showItemLines);
-  const showList = tableAnswer(spec.list, spec.headers, spec.items, spec.row, {
-    ...(spec.empty === undefined ? {} : { empty: spec.empty }),
-    ...(spec.footer === undefined ? {} : { footer: spec.footer }),
-  });
-  const snapSpec = spec.snapshot;
-  if (snapSpec === undefined) {
-    return { one: showOne, list: showList };
+/** `value` in one cell, in the unit its `key` names. */
+const cell = (key: string, value: unknown): string => {
+  if (isEmpty(value)) return "-";
+  if (Predicate.isBoolean(value)) return value ? "yes" : "no";
+  if (Predicate.isNumber(value)) {
+    if (/(?:^b|B)ytes(?:Total|Max)?$|^size$/u.test(key)) return Bytes.format(value);
+    if (/Mi[Bb]$/u.test(key)) return Bytes.format(value * Bytes.MiB);
+    return key.endsWith("Millis") ? `${value}m` : String(value);
   }
-  return {
-    one: showOne,
-    list: showList,
-    snapshot: answer(snapSpec.schema, (snap, now) => showItemLines(snapSpec.get(snap), now)),
-  };
-}
+  if (Array.isArray(value))
+    return Arr.join(
+      Arr.map(value, (one) => cell(key, one)),
+      ", ",
+    );
+  if (Predicate.isObject(value)) {
+    const given = Arr.filter(Object.entries(value), ([, inner]) => !isEmpty(inner));
+    return Arr.join(
+      Arr.map(given, ([name, inner]) => `${name}=${cell(name, inner)}`),
+      " ",
+    );
+  }
+  return key === "roleId" ? roleName(value) : String(value);
+};
 
-export const done = Effect.fn("Render.done")(function* (line: string, wire: object = {}) {
-  if (yield* Settings.Json) return yield* json({ ok: true, ...wire });
-  yield* out(line);
-});
+export const isRow = (value: unknown): value is object =>
+  Predicate.isObject(value) && !Array.isArray(value);
 
-/** Cells are escaped before they are measured, so a spelled-out character keeps its column. */
-export const table = (
-  headers: ReadonlyArray<string>,
-  cells: ReadonlyArray<ReadonlyArray<string>>,
-  empty = "(none)",
-): ReadonlyArray<string> => {
-  if (cells.length === 0) return [empty];
-  const rows = Arr.map(cells, Arr.map(Printable.escape));
-  const widths = Arr.map(headers, (header, column) =>
-    Math.max(header.length, ...Arr.map(rows, (row) => (row[column] ?? "").length)),
+/** `columns` are dotted paths, each headed by its last word, or `HEADING=path`. */
+const table = (rows: ReadonlyArray<unknown>, columns: string): ReadonlyArray<string> => {
+  if (rows.length === 0) return ["(none)"];
+  const paths = Arr.map(columns.split(" "), (column) => {
+    const [heading = "", path = heading] = column.split("=");
+    return { heading: Str.toUpperCase(heading.split(".").at(-1) ?? ""), path };
+  });
+  const cells = [
+    Arr.map(paths, ({ heading }) => heading),
+    ...Arr.map(rows, (row) =>
+      Arr.map(paths, ({ path }) =>
+        Printable.escape(cell(path.split(".").at(-1) ?? "", at(row, path))),
+      ),
+    ),
+  ];
+  const widths = Arr.map(paths, (_, column) =>
+    Math.max(...Arr.map(cells, (row) => row[column]?.length ?? 0)),
   );
-  const line = (cells: ReadonlyArray<string>) =>
+  return Arr.map(cells, (row) =>
     Arr.join(
-      Arr.map(cells, (cell, column) => cell.padEnd(widths[column] ?? 0)),
+      Arr.map(row, (text, column) => text.padEnd(widths[column] ?? 0)),
       "  ",
-    ).trimEnd();
-  return [line(headers), ...Arr.map(rows, line)];
-};
-
-export const fields = (pairs: ReadonlyArray<readonly [string, string]>): ReadonlyArray<string> => {
-  const width = Math.max(0, ...Arr.map(pairs, ([key]) => key.length));
-  return Arr.map(pairs, ([key, value]) => `${`${key}:`.padEnd(width + 1)} ${value}`);
-};
-
-export const when = (at: DateTime.DateTime | null) => (at === null ? "-" : DateTime.formatIso(at));
-
-export const orDash = (value: string | number | null | undefined) =>
-  value === null || value === undefined || value === "" ? "-" : String(value);
-
-/** How long before `now` something was, in its largest whole unit: `12s`, `5m`, `3h`, `2d`. */
-export const age = (at: DateTime.DateTime, now: DateTime.DateTime) => {
-  const seconds = Math.max(
-    0,
-    Math.floor((DateTime.toEpochMillis(now) - DateTime.toEpochMillis(at)) / 1000),
+    ).trimEnd(),
   );
-  const [unit, size] = Seconds.UNITS.find(([, size]) => seconds >= size) ?? Seconds.UNITS[3];
-  return `${Math.floor(seconds / size)}${unit}`;
+};
+
+type Entries = ReadonlyArray<readonly [string, unknown]>;
+
+/** Each field that is set on a line of its own; a list or a long text starts below its name. */
+const fields = (entries: Entries, prefix = ""): ReadonlyArray<string> =>
+  Arr.flatMap(entries, ([key, inner]) => {
+    const name = `${prefix}${key}`;
+    if (isEmpty(inner)) return [];
+    if (Array.isArray(inner) && inner.some(isRow)) {
+      return [`${name}:`, ...Arr.map(inner, (one) => `  ${cell(key, one)}`)];
+    }
+    if (isRow(inner)) return fields(Object.entries(inner), `${name}.`);
+    const text = cell(key, inner);
+    return text.includes("\n")
+      ? [`${name}:`, ...Arr.map(text.trimEnd().split("\n"), (line) => `  ${line}`)]
+      : [`${name}: ${text}`];
+  });
+
+const PAGING: ReadonlySet<string> = new Set(["cursor", "nextBefore", "nextCursor", "next"]);
+
+/** An answer of the node as a person reads it: a list as a table of `columns`, all else as fields. */
+export const human = (answer: unknown, columns?: string): ReadonlyArray<string> => {
+  if (Array.isArray(answer)) return Arr.flatMap(answer, (one) => human(one));
+  if (!isRow(answer)) return [String(answer)];
+  const entries: Entries = Arr.filter(Object.entries(answer), ([key]) => !PAGING.has(key));
+  const older = at(answer, "nextBefore") ?? at(answer, "nextCursor");
+  const next = at(answer, "next");
+  const more = [
+    ...(Predicate.isString(older) ? [`(older: --before ${older})`] : []),
+    ...(Predicate.isString(next) ? [`(older: --cursor ${next})`] : []),
+  ];
+  const values = Arr.map(entries, ([, value]) => value);
+  const list = values.find(Array.isArray);
+  if (columns !== undefined && list !== undefined) return [...table(list, columns), ...more];
+  const [only] = values;
+  return values.length === 1 && isRow(only) ? human(only) : [...fields(entries), ...more];
 };

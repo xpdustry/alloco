@@ -1,269 +1,300 @@
-import { Errors, TokenExtension } from "@alloco/contract";
-import * as BunServices from "@effect/platform-bun/BunServices";
+/** How a command ends: refused by the node, waiting for what it started, or broken off. */
 import { assert, describe, it } from "@effect/vitest";
-import * as ConfigProvider from "effect/ConfigProvider";
-import * as Console from "effect/Console";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as FileSystem from "effect/FileSystem";
-import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
-import * as Option from "effect/Option";
+import * as Fiber from "effect/Fiber";
 
 import * as Calls from "./ApiCalls.ts";
 import { EXIT } from "./CliErrors.ts";
-import * as Settings from "./CliSettings.ts";
-import * as Credentials from "./CredentialStore.ts";
-import { parsed } from "./TestApi.ts";
-import { capturing, exitCode } from "./TestOutput.ts";
+import {
+  alloco,
+  type Answer,
+  BUILD,
+  buildJson,
+  CURSOR,
+  node,
+  OPERATION,
+  operationAt,
+  parsed,
+  PROJECT,
+  UNIT,
+} from "./TestApi.ts";
+import { watched } from "./TestOutput.ts";
 
-/** What a refused call printed, and the code it ended with. */
-const refused = Effect.fn("refused")(function* (
-  error: object,
-  json = false,
-  hints: Calls.Hints = {},
-) {
-  const printed = capturing();
-  const exit = yield* Calls.call(Effect.fail(error), hints).pipe(
-    Effect.provideService(Console.Console, printed.console),
-    Effect.provideService(Settings.Json, json),
-    Effect.exit,
-  );
-  assert.isTrue(Exit.isFailure(exit));
-  const code = exitCode(exit);
-  return { code, out: printed.out, err: printed.err };
+const problem = (status: number, title: string, extra: object = {}): Answer => ({
+  status,
+  json: { type: "about:blank", title, status, ...extra },
 });
 
-const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
-const request = HttpClientRequest.get("http://127.0.0.1:4180/v1/me");
-const statusError = (status: number, body: string) =>
-  new HttpClientError.HttpClientError({
-    reason: new HttpClientError.StatusCodeError({
-      request,
-      response: HttpClientResponse.fromWeb(
-        request,
-        new Response(body, { status, headers: { "content-type": "application/problem+json" } }),
-      ),
-    }),
+const listing = (answer: Answer, json = false) =>
+  alloco(
+    ["project", "get", PROJECT, ...(json ? ["--json"] : [])],
+    node(() => answer),
+  );
+
+const ACCEPTED: Answer = { status: 202, json: { operationId: OPERATION } };
+
+/** A node that accepts a deletion, then shows its operation as each of `reads` in turn. */
+const deleting = (reads: ReadonlyArray<Answer>, accepted = ACCEPTED) => {
+  let read = 0;
+  return node(({ method }) => {
+    if (method === "DELETE") return accepted;
+    read += 1;
+    return reads[Math.min(read, reads.length) - 1];
   });
+};
 
-describe("cli/Calls", () => {
-  it.effect("prints a problem's fields on stderr and ends with its status's code", () =>
+const remove = (fake: ReturnType<typeof node>, ...flags: ReadonlyArray<string>) =>
+  alloco(["unit", "delete", UNIT, ...flags], fake).pipe(
+    Effect.provideService(Calls.PollInterval, "1 millis"),
+    Effect.provideService(Calls.PollPatience, "500 millis"),
+  );
+
+const RUNNING = operationAt(OPERATION, "running");
+
+describe("a refusal", () => {
+  it.effect.each([
+    [400, EXIT.invalid],
+    [401, EXIT.denied],
+    [403, EXIT.denied],
+    [404, EXIT.notFound],
+    [409, EXIT.conflict],
+    [422, EXIT.invalid],
+    [500, EXIT.failed],
+  ] as const)("of status %i exits %i with its problem", ([status, code]) =>
     Effect.gen(function* () {
-      const forbidden = yield* refused(
-        Errors.Forbidden.make({
-          missing: [
-            { kind: "permission", permission: "power.control", scope: `unit:${UNIT}` },
-            { kind: "permission", permission: "node.settings", scope: "node" },
-            { kind: "membership", scope: "node" },
-            { kind: "person" },
-          ],
+      const refused = problem(status, "Refused", { detail: "Because.", code: "why" });
+      const ran = yield* listing(refused);
+      assert.strictEqual(ran.code, code);
+      assert.deepStrictEqual(ran.err.slice(0, 3), [
+        `error: Refused (${status})`,
+        "  detail: Because.",
+        "  code: why",
+      ]);
+      const json = yield* listing(refused, true);
+      assert.strictEqual(json.code, code);
+      const printed = yield* parsed(json.out[0]);
+      assert.deepStrictEqual(printed, { error: refused.json });
+    }),
+  );
+
+  it.effect("names the missing right and the link to add it, whole on its own line", () =>
+    Effect.gen(function* () {
+      const ran = yield* listing(
+        problem(403, "Permission denied", {
+          missing: [{ kind: "permission", permission: "node.read", scope: "node" }],
+          extendUrl: "/account/tokens/tok_k7m4t9?add=node.read",
         }),
       );
-      assert.strictEqual(forbidden.code, EXIT.denied);
-      assert.deepStrictEqual(forbidden.out, []);
-      assert.deepStrictEqual(forbidden.err, [
-        "error: Permission denied (403)",
-        `  missing: “Start, stop, restart and resolve alerts” (power.control) on server ${UNIT}`,
-        "  missing: “Manage node settings, alerts, updates and backups” (node.settings) on the node",
-        "  missing: membership in the node",
-        "  missing: a person signed in, not a token",
-        "  hint: Ask the token's owner to sign in and do this. Tokens cannot perform this action.",
-      ]);
-      const busy = yield* refused(Errors.Busy.make({ locks: ["unit:unt_x", "vol:vol_y"] }));
-      assert.strictEqual(busy.code, EXIT.conflict);
-      assert.include(busy.err, "  held by: unit:unt_x, vol:vol_y");
-    }),
-  );
-
-  it.effect("adds the caller's hint for a status, on both outputs", () =>
-    Effect.gen(function* () {
-      const hints = { 403: "read the redacted status instead" };
-      const forbidden = yield* refused(Errors.Forbidden.make({ missing: [] }), false, hints);
-      assert.deepStrictEqual(forbidden.err, [
-        "error: Permission denied (403)",
-        "  hint: read the redacted status instead",
-      ]);
-      const json = yield* refused(Errors.Forbidden.make({ missing: [] }), true, hints);
-      assert.include(json.out[0] ?? "", '"hint": "read the redacted status instead"');
-      const other = yield* refused(Errors.Busy.make({ locks: [] }), false, hints);
-      assert.notInclude(other.err.join("\n"), "hint");
-    }),
-  );
-
-  it.effect("says who can lift a refusal that carries no link, before the command's own hint", () =>
-    Effect.gen(function* () {
-      const own = "read the redacted status instead";
-      const problem = Errors.Forbidden.make({
-        missing: [{ kind: "permission", permission: "power.control", scope: `unit:${UNIT}` }],
-      });
-      const byToken =
-        "No approval link can add these here. If the token's owner holds them, the owner can add them to the token on their Account page. If not, ask someone who holds “Invite, change and remove members” there to give them to the owner first.";
-      const human = yield* refused(problem, false, { 403: own });
-      assert.deepStrictEqual(human.err.slice(2), [`  hint: ${byToken}`, `  hint: ${own}`]);
-      const json = yield* parsed((yield* refused(problem, true, { 403: own })).out[0]);
-      assert.nestedPropertyVal(json, "error.hint", `${byToken}\n${own}`);
-      const person = yield* refused(problem).pipe(
-        Effect.provideService(Settings.Resolved, { caller: "person" }),
-      );
-      assert.deepStrictEqual(person.err.slice(2), [
-        "  hint: Ask someone who holds “Invite, change and remove members” there to give them to you.",
-      ]);
-      const wide = yield* refused(
-        Errors.Forbidden.make({
-          missing: Array.from({ length: TokenExtension.MAX_ADDITIONS + 1 }, (_, index) => ({
-            kind: "permission" as const,
-            permission: "power.control" as const,
-            scope: `unit:unt_${String(index).padStart(26, "0")}` as const,
-          })),
-        }),
-      );
-      assert.match(
-        wide.err.at(-1) ?? "",
-        /^ {2}hint: That is more than one approval link carries/u,
-      );
-    }),
-  );
-
-  it.effect("ends a token's refusal with the link its owner opens to add what is missing", () =>
-    Effect.gen(function* () {
-      const extendUrl = `http://127.0.0.1:4180/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power.control%3A${UNIT}`;
-      const problem = Errors.Forbidden.make({
-        missing: [{ kind: "permission", permission: "power.control", scope: `unit:${UNIT}` }],
-        extendUrl,
-      });
-      const human = yield* refused(problem);
-      assert.strictEqual(human.code, EXIT.denied);
-      assert.deepStrictEqual(human.err, [
-        "error: Permission denied (403)",
-        `  missing: “Start, stop, restart and resolve alerts” (power.control) on server ${UNIT}`,
+      assert.include(ran.err[1], "(node.read)");
+      assert.deepStrictEqual(ran.err.slice(2), [
         "  the token's owner can add it at:",
-        extendUrl,
+        "http://127.0.0.1:4180/account/tokens/tok_k7m4t9?add=node.read",
       ]);
-      const json = yield* refused(problem, true);
-      assert.strictEqual(json.code, EXIT.denied);
-      const printed = yield* parsed(json.out[0]);
-      assert.nestedPropertyVal(printed, "error.extendUrl", extendUrl);
     }),
   );
 
-  it.effect("resolves a relative link against the node called, in text only", () =>
+  it.effect("says what a request got wrong and where", () =>
     Effect.gen(function* () {
-      yield* Credentials.resolve.pipe(
-        Effect.provideService(Settings.Server, Option.some("http://127.0.0.1:4180")),
-        Effect.provide(
-          ConfigProvider.layer(ConfigProvider.fromEnvRecord({ HOME: "/nonexistent" })),
-        ),
+      const ran = yield* listing(
+        problem(400, "Invalid", { errors: [{ path: ["name"], message: "Too long" }] }),
       );
-      const link = `/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power.control%3A${UNIT}`;
-      const problem = Errors.Forbidden.make({
-        missing: [{ kind: "permission", permission: "power.control", scope: `unit:${UNIT}` }],
-        extendUrl: link,
+      assert.match(ran.err.join("\n"), /name.*Too long/su);
+    }),
+  );
+
+  it.effect("exits 1 for a node that is gone or answers nonsense, 8 for a lost change", () =>
+    Effect.gen(function* () {
+      const gone = yield* listing({ status: 0 });
+      assert.strictEqual(gone.code, EXIT.failed);
+      assert.include(gone.err[0], "cannot reach node");
+      const nonsense = yield* listing({
+        status: 200,
+        chunks: [new TextEncoder().encode("<html>")],
       });
-      const human = yield* refused(problem);
-      assert.strictEqual(human.err.at(-1), `http://127.0.0.1:4180${link}`);
-      const json = yield* refused(problem, true);
-      const printed = yield* parsed(json.out[0]);
-      assert.nestedPropertyVal(printed, "error.extendUrl", link);
-    }).pipe(Effect.provideService(Settings.Resolved, {}), Effect.provide(BunServices.layer)),
-  );
-
-  it.effect("prints the problem as JSON on stdout under --json", () =>
-    Effect.gen(function* () {
-      const conflict = yield* refused(
-        Errors.Conflict.make({ code: "name_taken", detail: "a project is called that" }),
-        true,
-      );
-      assert.strictEqual(conflict.code, EXIT.conflict);
-      assert.deepStrictEqual(conflict.err, []);
-      assert.include(conflict.out[0] ?? "", '"code": "name_taken"');
-      assert.include(conflict.out[0] ?? "", '"status": 409');
-    }),
-  );
-
-  it.effect("reads a status the endpoint never declared from its problem body", () =>
-    Effect.gen(function* () {
-      const misdirected = yield* refused(
-        statusError(
-          421,
-          '{"type":"https://alloco.dev/problems/misdirected-request","title":"Unknown Host header","status":421}',
-        ),
-      );
-      assert.strictEqual(misdirected.code, EXIT.invalid);
-      assert.deepStrictEqual(misdirected.err, ["error: Unknown Host header (421)"]);
-      const bare = yield* refused(statusError(502, "bad gateway"));
-      assert.strictEqual(bare.code, EXIT.failed);
-      assert.match(bare.err[0] ?? "", /^error: node returned HTTP 502 for GET /u);
-    }),
-  );
-
-  it.effect("says what a request got wrong, and where, each on its own line", () =>
-    Effect.gen(function* () {
-      const bad = yield* refused(
-        statusError(
-          400,
-          '{"title":"Bad Request","status":400,"detail":"Request validation failed","errors":[{"path":["ports",0,"protocol"],"message":"Expected \\"tcp\\" or \\"udp\\""}]}',
-        ),
-      );
-      assert.strictEqual(bad.code, EXIT.invalid);
-      assert.deepStrictEqual(bad.err, [
-        "error: Bad Request (400)",
-        "  detail: Request validation failed",
-        '  Expected "tcp" or "udp" at ["ports"][0]["protocol"]',
-      ]);
-    }),
-  );
-
-  it.effect("says on a 401 which node a dropped login is for", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-calls-" });
-      const config = ConfigProvider.layer(
-        ConfigProvider.fromEnvRecord({ HOME: home, ALLOCO_URL: "http://localhost:4180" }),
-      );
-      yield* Credentials.write({
-        server: "http://127.0.0.1:4180",
-        credential: { kind: "session", secret: "s3cret" },
-      }).pipe(Effect.provide(config));
-      yield* Credentials.resolve.pipe(
-        Effect.provideService(Settings.Server, Option.none()),
-        Effect.provide(config),
-      );
-      const unknown = yield* refused(
-        statusError(401, '{"title":"Sign in or use a valid token","status":401}'),
-      );
-      assert.deepStrictEqual(unknown.err, [
-        "error: Sign in or use a valid token (401)",
-        "  note: your login is for http://127.0.0.1:4180; this command targets http://localhost:4180; sign in with: alloco auth login --server http://localhost:4180 --username NAME",
-      ]);
-      assert.notInclude(unknown.err.join("\n"), "s3cret");
-    }).pipe(
-      Effect.provideService(Settings.Resolved, {}),
-      Effect.scoped,
-      Effect.provide(BunServices.layer),
-    ),
-  );
-
-  it.effect("ends 1 when the node cannot be reached or answers nonsense", () =>
-    Effect.gen(function* () {
-      const unreachable = yield* refused(
-        new HttpClientError.HttpClientError({
-          reason: new HttpClientError.TransportError({ request }),
-        }),
-      );
-      assert.strictEqual(unreachable.code, EXIT.failed);
-      assert.match(unreachable.err[0] ?? "", /^error: cannot reach node: /u);
-      const lost = yield* refused(
-        new HttpClientError.HttpClientError({
-          reason: new HttpClientError.TransportError({
-            request: HttpClientRequest.post("http://127.0.0.1:4180/v1/projects/p/builds"),
-          }),
-        }),
-      );
+      assert.strictEqual(nonsense.code, EXIT.failed);
+      const lost = yield* remove(node(() => ({ status: 0 })));
       assert.strictEqual(lost.code, EXIT.waitTimedOut);
-      assert.match(lost.err[0] ?? "", /the change may have been made/u);
-      const odd = yield* refused({ message: "Expected a string" });
-      assert.strictEqual(odd.code, EXIT.failed);
-      assert.match(odd.err[0] ?? "", /unreadable response from node: Expected a string$/u);
+      assert.include(lost.err[0], "the change may have been made");
+    }),
+  );
+});
+
+describe("a command that starts an operation", () => {
+  it.live("submits once, reads through node restarts until it is done, and prints both", () =>
+    Effect.gen(function* () {
+      const fake = deleting([
+        RUNNING,
+        { status: 0 },
+        { status: 503 },
+        operationAt(OPERATION, "done"),
+      ]);
+      const ran = yield* remove(fake, "--json");
+      assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
+      assert.lengthOf(
+        ran.sent.filter(({ method }) => method === "DELETE"),
+        1,
+      );
+      const printed = yield* parsed(ran.out[0]);
+      assert.deepNestedInclude(printed, { operationId: OPERATION, "operation.state": "done" });
+    }),
+  );
+
+  it.live("returns at once with --no-wait", () =>
+    Effect.gen(function* () {
+      const ran = yield* remove(deleting([]), "--no-wait", "--json");
+      assert.lengthOf(ran.sent, 1);
+      const printed = yield* parsed(ran.out[0]);
+      assert.deepStrictEqual(printed, { operationId: OPERATION, operation: null });
+    }),
+  );
+
+  it.live("exits 7 when it failed, or as the problem it recorded, naming the server", () =>
+    Effect.gen(function* () {
+      const failed = yield* remove(
+        deleting([operationAt(OPERATION, "failed", { error: "disk full" })]),
+        "--json",
+      );
+      assert.strictEqual(failed.code, EXIT.operationFailed);
+      const printed = yield* parsed(failed.out[0]);
+      assert.deepStrictEqual(printed, {
+        error: { title: "operation failed", detail: "disk full", operationId: OPERATION },
+      });
+      const conflict = {
+        type: "https://alloco.dev/problems/conflict",
+        status: 409,
+        title: "Request conflicts with the current state",
+        detail: "In use.",
+        code: "already_exists",
+      };
+      const refused = yield* remove(
+        deleting([operationAt(OPERATION, "failed", { problem: conflict })]),
+      );
+      assert.strictEqual(refused.code, EXIT.conflict, refused.err.join("\n"));
+    }),
+  );
+
+  it.live("says how to recover one that needs attention", () =>
+    Effect.gen(function* () {
+      const machine = {
+        phase: "attention",
+        next: "recover",
+        recovery: ["retry", "abandon"],
+        history: [],
+        truncated: false,
+      };
+      const ran = yield* remove(deleting([operationAt(OPERATION, "needs_attention", { machine })]));
+      assert.strictEqual(ran.code, EXIT.operationFailed);
+      assert.include(ran.err, `  next: alloco operation recover ${OPERATION} retry`);
+    }),
+  );
+
+  it.live("says the outcome is unknown, never that it failed, when its wait breaks off", () =>
+    Effect.gen(function* () {
+      const waits = [
+        [deleting([RUNNING]), ["--timeout", "1s"], "--timeout passed"],
+        [deleting([RUNNING, { status: 0 }]), [], "cannot reach node"],
+        [deleting([RUNNING, problem(403, "Denied")]), [], "Denied (403)"],
+      ] as const;
+      for (const [fake, flags, reason] of waits) {
+        const ran = yield* remove(fake, ...flags, "--json");
+        assert.strictEqual(ran.code, EXIT.waitTimedOut, reason);
+        const printed = yield* parsed(ran.out[0]);
+        assert.deepNestedInclude(printed, {
+          "error.title": "accepted, end unknown",
+          "error.operationId": OPERATION,
+        });
+        assert.include(ran.out[0], reason);
+      }
+    }),
+  );
+
+  it.live("names what goes on when interrupted, and cancels nothing", () =>
+    Effect.gen(function* () {
+      const polled = yield* Deferred.make<void>();
+      const fake = node(({ method }) => {
+        if (method === "DELETE") return ACCEPTED;
+        Deferred.doneUnsafe(polled, Exit.void);
+        return RUNNING;
+      });
+      const printed = watched();
+      const running = yield* Effect.forkChild(alloco(["unit", "delete", UNIT], fake, { printed }));
+      yield* Deferred.await(polled);
+      yield* Fiber.interrupt(running);
+      assert.include(printed.err.join("\n"), `alloco operation wait ${OPERATION}`);
+      assert.isTrue(fake.sent.every(({ method }) => method !== "POST"));
+    }),
+  );
+
+  it.live("takes a cancelled operation for a success when it asked for that", () =>
+    Effect.gen(function* () {
+      const fake = node(({ method }) => {
+        if (method === "GET") return operationAt(OPERATION, "cancelled");
+        return { status: 200, json: buildJson() };
+      });
+      const cancelled = yield* alloco(["build", "cancel", BUILD], fake);
+      assert.strictEqual(cancelled.code, EXIT.ok, cancelled.err.join("\n"));
+      const ended = node(() => ({
+        status: 200,
+        json: buildJson({ finishedAt: "2026-11-23T10:00:00.000Z" }),
+      }));
+      yield* alloco(["build", "cancel", BUILD], ended);
+      assert.lengthOf(ended.sent, 1, "one that ended before has nothing to wait for");
+    }),
+  );
+});
+
+describe("operation wait", () => {
+  it.live("exits as the operation did", () =>
+    Effect.gen(function* () {
+      const wait = (state: string) =>
+        alloco(
+          ["operation", "wait", OPERATION],
+          node(() => operationAt(OPERATION, state)),
+        );
+      const done = yield* wait("done");
+      const failed = yield* wait("failed");
+      assert.deepStrictEqual([done.code, failed.code], [EXIT.ok, EXIT.operationFailed]);
+    }),
+  );
+});
+
+const LINES = [
+  { seq: 1, text: "one" },
+  { seq: 2, text: "two" },
+];
+
+describe("build log --follow", () => {
+  const following = (state: string, ...flags: ReadonlyArray<string>) => {
+    const pages = [
+      { entries: LINES.slice(0, 1), next: 1, done: false },
+      { entries: LINES.slice(1), next: 2, done: true },
+    ];
+    let page = 0;
+    const fake = node(({ path }) => {
+      if (!path.includes("/log")) {
+        return { status: 200, json: { cursor: CURSOR, build: buildJson({ state }) } };
+      }
+      const json = { ...pages[page], epoch: "e", reset: false };
+      page += 1;
+      return { status: 200, json };
+    });
+    return alloco(["build", "log", BUILD, "--follow", ...flags], fake).pipe(
+      Effect.provideService(Calls.PollInterval, "1 millis"),
+    );
+  };
+
+  it.live("prints each line once and exits 1 unless the build succeeded", () =>
+    Effect.gen(function* () {
+      const ran = yield* following("succeeded");
+      assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
+      assert.deepStrictEqual(ran.out, ["one", "two", `== ${BUILD} succeeded`]);
+      assert.match(ran.sent[1]?.path ?? "", /after=1&epoch=e/u);
+      const failed = yield* following("failed", "--json");
+      assert.strictEqual(failed.code, EXIT.failed);
+      assert.lengthOf(failed.out, 2, "one JSON document a page, on one line each");
+      assert.isTrue(failed.out.every((line) => !line.includes("\n")));
     }),
   );
 });
