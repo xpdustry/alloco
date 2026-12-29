@@ -2,7 +2,6 @@ import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
-import { SHIPPED_SKILLS } from "@alloco/mcp/SkillFiles.ts";
 import { parseVersion } from "@alloco/server/system/ReleaseVersion.ts";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
@@ -29,16 +28,6 @@ const jsonOf = (value: unknown) => {
   return encoded.value;
 };
 
-const inlineSkills: Bun.BunPlugin = {
-  name: "inline-skills",
-  setup(build) {
-    build.onLoad({ filter: /[\\/]mcp[\\/]src[\\/]SkillFiles\.ts$/u }, () => ({
-      contents: `export const SHIPPED_SKILLS = ${jsonOf(SHIPPED_SKILLS)};`,
-      loader: "js",
-    }));
-  },
-};
-
 /** Published binaries run on x64 CPUs without AVX2, as the node image always has. */
 const TARGETS = {
   x64: "bun-linux-x64-baseline",
@@ -51,7 +40,6 @@ export const compile = (version: string, outfile: string, arch?: Arch) =>
   Bun.build({
     target: "bun",
     entrypoints: [ENTRY],
-    plugins: [inlineSkills],
     define: { ALLOCO_VERSION: jsonOf(version) },
     compile: {
       outfile,

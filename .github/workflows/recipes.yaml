@@ -51,4 +51,4 @@ jobs:
         run: sudo packages/labs/src/containerd/provision.sh
 
       - name: Shipped recipes
-        run: bun .github/scripts/run-selected.mjs recipes ${{ matrix.shard }}
+        run: sudo env "PATH=$PATH" bun run test:recipes --shard=${{ matrix.shard }}

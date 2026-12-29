@@ -7,7 +7,6 @@
     "vitest.containerd.config.ts",
     "vitest.recipes.config.ts",
     // Vitest setup: what tests mint IDs with.
-    "packages/contract/src/TestIdsSetup.ts",
     "marketing/screenshots.ts",
   ],
   // Workspace packages export every file under src/, which makes each one an entry point.

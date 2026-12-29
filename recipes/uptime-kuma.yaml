@@ -5,7 +5,7 @@ name: Uptime Kuma
 icon: uptime-kuma
 description: Track whether your websites and services are online with Uptime Kuma 2. It sends alerts when something goes down and hosts status pages.
 notes: |
-  Create the admin account through alloco unit forward before adding a domain, because the first visitor to open the page gets to create it.
+  Open the page and create the admin account as soon as you add a domain, because the first visitor gets to create it. If someone else was faster, delete the server and its volume, then create it again.
   Ping monitors do not work, so use HTTP or TCP monitors instead.
 kind: app
 runtime:

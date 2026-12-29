@@ -11,10 +11,13 @@ import {
   checkpoint,
   labShards,
   incremental,
+  NODE_CODE,
+  PANEL_NODE,
   plan,
   planMerge,
   planPush,
   pullRequest,
+  RULES,
   sincePrevious,
 } from "./plan-ci.mjs";
 
@@ -22,27 +25,63 @@ await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected
   NodeAssert.equal(plan(["README.md"]).check_mode, "format");
   const panel = "packages/panel/src/App.ts";
   NodeAssert.equal(plan([panel]).cli, false);
-  const mixed = plan([panel, "packages/cli/src/AccessCommands.ts"]);
+  const mixed = plan([panel, "packages/cli/src/TokenCommands.ts"]);
   NodeAssert.equal(mixed.check_mode, "full");
   NodeAssert.ok(mixed.smoke && mixed.image_alloco && mixed.cli);
-  NodeAssert.equal(mixed.root, false);
+  // The CLI has tests that only run as root.
+  NodeAssert.ok(mixed.root);
+  NodeAssert.equal(plan([panel]).root, false);
   const cliLabs = ["InstallDrill", "Updater"].map(
     (name) => `packages/labs/src/containerd/${name}.containerd.test.ts`,
   );
   NodeAssert.deepEqual(mixed.labs, cliLabs);
-  NodeAssert.deepEqual(plan(["packages/server/src/recipes/cli/Offline.ts"]).labs, cliLabs);
+  NodeAssert.deepEqual(plan(["packages/cli/src/EndpointCommand.ts"]).labs, cliLabs);
+  // Commands are made from the contract's endpoints.
+  NodeAssert.deepEqual(plan(["packages/contract/src/api/CatalogGroup.ts"]), plan([]));
   NodeAssert.equal(plan(["docker/gateway.Dockerfile"]).labs[0], "*");
   const action = plan(["action.yml", "action/deploy.sh"]);
   NodeAssert.equal(action.check_mode, "full");
   NodeAssert.deepEqual(action.tests, []);
   NodeAssert.ok(!action.cli && !action.smoke && !action.image_alloco);
-  const skill = plan([".agents/skills/deploy-from-github-actions/SKILL.md"]);
-  NodeAssert.equal(skill.check_mode, "full");
-  NodeAssert.deepEqual(skill.tests, [
-    "packages/labs/src/node/McpHttp.test.ts",
-    "packages/mcp/src/SkillResources.test.ts",
-  ]);
-  NodeAssert.ok(skill.cli && skill.image_alloco && !skill.smoke);
+  const licences = plan(["packages/panel/THIRD_PARTY.md"]);
+  NodeAssert.ok(licences.image_alloco && !licences.smoke);
+});
+
+const tracked = NodeChildProcess.execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
+  .split("\0")
+  .filter((file) => file && NodeFS.existsSync(file));
+
+await NodeTest.test("every rule names files that exist, and selects tests that exist", () => {
+  for (const [path] of RULES) {
+    const first = tracked.filter((file) => RULES.find(([rule]) => rule.test(file))?.[0] === path);
+    NodeAssert.ok(first.length, `No file is left for the rule ${String(path)}`);
+  }
+  for (const path of PANEL_NODE)
+    NodeAssert.ok(
+      tracked.some((file) => path.test(file)),
+      `No file matches ${String(path)}`,
+    );
+  for (const dir of NODE_CODE)
+    NodeAssert.ok(
+      tracked.some((file) => file.startsWith(dir)),
+      `Nothing is in ${dir}`,
+    );
+  const filters = new Set(
+    tracked.flatMap((file) => {
+      const { tests, labs } = plan([file]);
+      return [...tests, ...labs];
+    }),
+  );
+  filters.delete("*");
+  for (const filter of filters)
+    NodeAssert.ok(
+      tracked.some((file) =>
+        filter.endsWith("/")
+          ? file.startsWith(filter) && file.endsWith(".test.ts")
+          : file === filter,
+      ),
+      `${filter} is selected, but does not exist`,
+    );
 });
 
 await NodeTest.test("unknown, shared, empty and unreadable diffs run the full suite", () => {
@@ -118,8 +157,8 @@ await NodeTest.test("a rename into the panel still tests the removed shared file
 });
 
 await NodeTest.test("changed test files run directly, including deep and root rows", () => {
-  const ordinary = "packages/cli/src/CliErrors.test.ts";
-  const deep = "packages/server/src/store/IdCounter.crash.test.ts";
+  const ordinary = "packages/cli/src/CliRender.test.ts";
+  const deep = "packages/server/src/store/Durability.crash.test.ts";
   const panel = [
     "packages/panel/src/account/ActiveSessionsSection.scene.test.ts",
     "packages/panel/src/files/OpenFile.story.test.ts",
@@ -163,7 +202,7 @@ await NodeTest.test(
 
 await NodeTest.test("a partial failure only reuses complete passing suites", () => {
   const all = plan([]);
-  const fix = plan(["packages/cli/src/CliErrors.test.ts"]);
+  const fix = plan(["packages/cli/src/CliRender.test.ts"]);
   const passed = new Set([
     "Browser (1/4)",
     "Browser (2/4)",
@@ -448,8 +487,7 @@ await NodeTest.test(
     try {
       const groups = [["packages/panel/src"]];
       // Vitest only collects the server project on Linux.
-      if (NodeOS.platform() === "linux")
-        groups.push(["packages/cli/src", "packages/server/src/recipes/cli"]);
+      if (NodeOS.platform() === "linux") groups.push(["packages/cli/src"]);
       for (const dirs of groups) {
         const files = NodeChildProcess.execFileSync("git", ["ls-files", "-z", ...dirs], {
           encoding: "utf8",

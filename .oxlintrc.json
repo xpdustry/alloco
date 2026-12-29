@@ -242,7 +242,6 @@
         "packages/labs/src/containerd/VolumeTrees.ts",
         "packages/runtime/src/host/Native.ts",
         "packages/worker/src/FileModeBits.ts",
-        "packages/worker/src/TestFuzz.ts",
         "packages/worker/src/TestTrees.ts"
       ],
       "rules": {
@@ -569,7 +568,6 @@
       "files": ["packages/contract/src/**/*.ts"],
       "excludeFiles": [
         "packages/contract/src/**/*.test.ts",
-        "packages/contract/src/TestIdsSetup.ts",
         "packages/contract/src/exportRecipeSchema.ts"
       ],
       "rules": {

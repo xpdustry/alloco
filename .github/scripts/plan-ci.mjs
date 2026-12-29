@@ -28,12 +28,26 @@ export function plan(files, exists = NodeFS.existsSync) {
   return files.length ? withoutBrowser(affected(files, exists), files) : full;
 }
 
-const NODE_CODE = /^(?:packages\/(?:cli|core|labs|mcp|runtime|server|worker)|scripts)\//u;
+export const NODE_CODE = [
+  "packages/cli/",
+  "packages/core/",
+  "packages/labs/",
+  "packages/mcp/",
+  "packages/runtime/",
+  "packages/server/",
+  "packages/worker/",
+  "scripts/",
+];
+const nodeCode = (file) => NODE_CODE.some((dir) => file.startsWith(dir));
 
+/** The parts of the node's code that the panel's browser suite sees. */
+export const PANEL_NODE = [
+  /^packages\/server\/src\/api\//u,
+  /^packages\/labs\/src\/ServeFake\.ts$/u,
+  /^packages\/\w+\/src\/(?:[\w-]+\/)*Fake\w*\.ts$/u,
+];
 const browserInput = (file) =>
-  file.startsWith("packages/server/src/api/") ||
-  (!NODE_CODE.test(file) && !file.endsWith(".md")) ||
-  /^packages\/\w+\/src\/(?:[\w-]+\/)*(?:ServeFake|Fake\w*)\.ts$/u.test(file);
+  (!nodeCode(file) && !file.endsWith(".md")) || PANEL_NODE.some((path) => path.test(file));
 
 // A pull request that changes only server code past the API leaves the panel to master,
 // which runs everything.
@@ -41,56 +55,70 @@ function withoutBrowser(jobs, files) {
   return jobs.smoke && !files.some(browserInput) ? { ...jobs, smoke: false } : jobs;
 }
 
-function selection(file, exists) {
-  // Inlined into the `alloco` binary (`scripts/Build.ts`), which the node image ships too.
-  if (file.startsWith(".agents/skills/")) {
-    return {
-      tests: ["packages/mcp/src/SkillResources.test.ts", "packages/labs/src/node/McpHttp.test.ts"],
-      cli: true,
-      image_alloco: true,
-    };
-  }
-  if (file.endsWith(".md")) return {};
+// Root rows are mixed into ordinary node tests. Keep the exact inventory check.
+const testItself = (file) => ({ tests: [file], root: nodeCode(file) });
+
+// The first match decides, and a file that matches nothing runs everything.
+// plan-ci.test.mjs fails when a rule matches no file, or selects a test that is gone.
+export const RULES = [
+  // The node image ships the licences of what the panel bundles.
+  [/^packages\/panel\/THIRD_PARTY\.md$/u, () => ({ image_alloco: true })],
+  [/\.md$/u, () => ({})],
   // The GitHub Action has a workflow of its own (action.yaml); here it only needs static checks.
-  if (file === "action.yml" || file.startsWith("action/")) return {};
-  if (/^packages\/labs\/src\/containerd\/[\w-]+\.containerd\.test\.ts$/u.test(file)) {
-    return exists(file) ? { labs: [file] } : full;
-  }
-  if (file === labDir + "BuildGit.ts")
-    return { labs: ["BuildDisks", "Builds", "Deploys"].map(lab) };
-  if (file === labDir + "VolumeTrees.ts")
-    return { labs: ["RestoreTree", "Snapshots", "VolumeTransfer"].map(lab) };
-  if (/\.(containerd|recipes)\.test\.ts$/u.test(file)) return full;
-  if (/^(packages\/\w+\/src|oxlint)\/[\w./-]+\.test\.ts$/u.test(file)) {
-    // Root rows are mixed into ordinary server tests. Keep the exact inventory check.
-    return exists(file) ? { tests: [file], root: NODE_CODE.test(file) } : full;
-  }
-  if (file.startsWith("packages/panel/e2e/") || file === "packages/panel/playwright.config.ts")
-    return { smoke: true };
-  if (file.startsWith("packages/panel/src/") || file.startsWith("packages/panel/public/"))
-    return { tests: ["packages/panel/src/"], smoke: true, image_alloco: true };
-  // InstallDrill and Updater invoke the unified CLI in the checkout image, including
-  // command registration.
-  if (/^packages\/(cli\/src|server\/src\/recipes\/cli)\//u.test(file))
-    return {
+  [/^action\.yml$/u, () => ({})],
+  [/^action\//u, () => ({})],
+  [
+    /^packages\/labs\/src\/containerd\/[\w-]+\.containerd\.test\.ts$/u,
+    (file) => ({ labs: [file] }),
+  ],
+  [
+    /^packages\/labs\/src\/containerd\/BuildGit\.ts$/u,
+    () => ({ labs: ["BuildDisks", "Builds"].map(lab) }),
+  ],
+  [
+    /^packages\/labs\/src\/containerd\/VolumeTrees\.ts$/u,
+    () => ({ labs: ["Snapshots", "VolumeTransfer"].map(lab) }),
+  ],
+  [/\.recipes\.test\.ts$/u, () => full],
+  [/^packages\/\w+\/src\/[\w./-]+\.test\.ts$/u, testItself],
+  [/^oxlint\/[\w./-]+\.test\.ts$/u, testItself],
+  [/^packages\/panel\/e2e\//u, () => ({ smoke: true })],
+  [/^packages\/panel\/playwright\.config\.ts$/u, () => ({ smoke: true })],
+  [/^packages\/panel\/src\//u, panelSource],
+  [/^packages\/panel\/public\//u, panelSource],
+  // InstallDrill and Updater run the unified CLI in the checkout image, including
+  // command registration. Commands made from the contract's endpoints change with
+  // packages/contract, which runs everything.
+  [
+    /^packages\/cli\/src\//u,
+    () => ({
       tests: [
         "packages/cli/src/",
-        "packages/server/src/recipes/cli/",
-        "Cli.test.ts",
-        "CliArgv.test.ts",
-        "packages/labs/src/node/Parity.test.ts",
+        "packages/labs/src/node/BootProcess.test.ts",
+        "packages/labs/src/node/Cli.test.ts",
+        "packages/labs/src/node/InstallCli.test.ts",
         "packages/labs/src/node/SecretFlags.test.ts",
+        "packages/labs/src/node/CliArgv.test.ts",
+        "packages/labs/src/node/SystemCli.test.ts",
       ],
+      // It has tests that only run as root.
+      root: true,
       cli: true,
       labs: [lab("InstallDrill"), lab("Updater")],
       image_alloco: true,
-    };
-  if (file === "docker/gateway.Dockerfile")
-    return {
-      image_gateway: true,
-      labs: ["*"],
-    };
-  return full;
+    }),
+  ],
+  [/^docker\/gateway\.Dockerfile$/u, () => ({ image_gateway: true, labs: ["*"] })],
+];
+
+function panelSource() {
+  return { tests: ["packages/panel/src/"], smoke: true, image_alloco: true };
+}
+
+function selection(file, exists) {
+  if (file.endsWith(".test.ts") && !exists(file)) return full;
+  const rule = RULES.find(([path]) => path.test(file));
+  return rule ? rule[1](file) : full;
 }
 
 function affected(files, exists) {
@@ -98,9 +126,7 @@ function affected(files, exists) {
   if (jobs.includes(full)) return full;
   const labs = jobs.flatMap((job) => job.labs ?? []);
   return {
-    check_mode: files.every((file) => file.endsWith(".md") && !file.startsWith(".agents/skills/"))
-      ? "format"
-      : "full",
+    check_mode: files.every((file) => file.endsWith(".md")) ? "format" : "full",
     tests: unique(jobs.flatMap((job) => job.tests ?? [])),
     deep: false,
     root: jobs.some((job) => job.root),
@@ -163,7 +189,6 @@ export function checkpoint(cwd) {
 const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
 const unitShards = shards(3);
 export const labShards = shards(6);
-export const recipeShards = shards(3);
 // The touch project (a WebKit iPhone) runs apart so only it installs WebKit.
 const browserShards = [...shards(4), "touch"];
 

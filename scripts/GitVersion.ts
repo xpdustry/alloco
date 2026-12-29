@@ -4,8 +4,6 @@ import * as NodeChildProcess from "node:child_process";
 
 import { parseVersion } from "@alloco/server/system/ReleaseVersion.ts";
 
-const DESCRIBE_LINE = /^(v.+)-(\d+)-g[0-9a-f]+$/u;
-
 const releaseTag = (tag: string) => {
   const version = tag.slice(1);
   const parsed = parseVersion(version);
@@ -15,89 +13,34 @@ const releaseTag = (tag: string) => {
   return { ...parsed, version };
 };
 
-export interface NearestTag {
-  readonly tag: string;
-  readonly distance: number;
-}
-
-export interface VersionInput {
-  /** Unix timestamp in seconds (typically `git show --no-patch --format=%ct HEAD`). */
-  readonly committedAtSeconds: number;
-  /** Nearest reachable `v*` tag and commit distance from HEAD, or `null` if untagged. */
-  readonly nearestTag: NearestTag | null;
-  /** Explicit tag (`vYYYY.M.BUILD`) from a tag push or manual workflow input. */
-  readonly explicitTag?: string | undefined;
-  /** When `false` (non-release CI builds), appends `-dev` unless HEAD is directly tagged. */
+/** HEAD's version: `tag` when given, HEAD's own tag, or the next build of its commit's UTC month. */
+export const readGitVersion = (options: {
+  readonly cwd?: string;
   readonly release: boolean;
-}
-
-/** Parses `git describe --tags --match 'v[0-9]*' --long` output. */
-export const parseGitDescribe = (output: string): NearestTag | undefined => {
-  const match = DESCRIBE_LINE.exec(output.trim());
-  if (match === null) return undefined;
-  return { tag: match[1] ?? "", distance: Number(match[2]) };
-};
-
-/** Keep a tagged commit exact. Advance the build even if the commit clock went backwards. */
-export const computeReleaseVersion = (input: VersionInput): string => {
-  if (input.explicitTag !== undefined && input.explicitTag !== "")
-    return releaseTag(input.explicitTag).version;
-
+  readonly tag?: string | undefined;
+}): string => {
+  if (options.tag !== undefined && options.tag !== "") return releaseTag(options.tag).version;
+  const git = (...args: ReadonlyArray<string>) =>
+    NodeChildProcess.spawnSync("git", args, { cwd: options.cwd, encoding: "utf8" });
+  const shown = git("show", "--no-patch", "--format=%ct", "HEAD");
+  if (shown.status !== 0) {
+    if (options.release) throw new Error("Cannot calculate a release without a Git commit.");
+    return "0.0.0-dev";
+  }
   // oxlint-disable-next-line effecttsgo/global-date -- PrintVersion runs before bun install.
-  const date = new Date(input.committedAtSeconds * 1000);
+  const date = new Date(Number(shown.stdout) * 1000);
   const year = date.getUTCFullYear();
   const month = date.getUTCMonth() + 1;
   let next = `${year}.${month}.0`;
-  if (input.nearestTag !== null) {
-    const last = releaseTag(input.nearestTag.tag);
-    if (input.nearestTag.distance === 0) return last.version;
+  const described = git("describe", "--tags", "--match", "v[0-9]*", "--long");
+  const [, tag, distance] = /^(v.+)-(\d+)-g[0-9a-f]+$/u.exec(described.stdout.trim()) ?? [];
+  if (tag !== undefined) {
+    const last = releaseTag(tag);
+    if (distance === "0") return last.version;
+    // The build advances even if the commit clock went backwards.
     if (year * 12 + month <= last.year * 12 + last.month) {
       next = `${last.year}.${last.month}.${last.build + 1}`;
     }
   }
-  if (parseVersion(next) === undefined)
-    throw new Error(`Cannot generate a release version: ${next}`);
-  return input.release ? next : `${next}-dev`;
-};
-
-const runGit = (args: ReadonlyArray<string>, cwd?: string) =>
-  NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
-
-/** Reads HEAD's commit timestamp and nearest `v*` tag from git and computes the version. */
-export const readGitVersion = (options: {
-  readonly cwd?: string | undefined;
-  readonly release: boolean;
-  readonly explicitTag?: string | undefined;
-  readonly timestampSeconds?: number | undefined;
-}): string => {
-  if (options.explicitTag !== undefined && options.explicitTag !== "") {
-    return computeReleaseVersion({
-      committedAtSeconds: options.timestampSeconds ?? 0,
-      nearestTag: null,
-      explicitTag: options.explicitTag,
-      release: options.release,
-    });
-  }
-
-  let committedAtSeconds = options.timestampSeconds;
-  if (committedAtSeconds === undefined) {
-    const shown = runGit(["show", "--no-patch", "--format=%ct", "HEAD"], options.cwd);
-    if (shown.status !== 0) {
-      if (options.release) throw new Error("Cannot calculate a release without a Git commit.");
-      return "0.0.0-dev";
-    }
-    committedAtSeconds = Number(shown.stdout.trim());
-    if (!Number.isFinite(committedAtSeconds)) {
-      throw new Error(`Could not parse git HEAD timestamp: "${shown.stdout.trim()}"`);
-    }
-  }
-
-  const described = runGit(["describe", "--tags", "--match", "v[0-9]*", "--long"], options.cwd);
-  const nearestTag = described.status === 0 ? (parseGitDescribe(described.stdout) ?? null) : null;
-
-  return computeReleaseVersion({
-    committedAtSeconds,
-    nearestTag,
-    release: options.release,
-  });
+  return options.release ? next : `${next}-dev`;
 };

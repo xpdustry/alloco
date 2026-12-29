@@ -202,7 +202,7 @@ tester.run("wire-schema-identifier", wireSchemaIdentifier, {
 
 tester.run("no-direct-caddy-load", noDirectCaddyLoad, {
   valid: [
-    { code: `caddy.load(config);`, filename: "packages/server/src/domains/CaddyLoads.ts" },
+    { code: `caddy.load(config);`, filename: "packages/server/src/domains/CaddySync.ts" },
     { code: `caddy.load(config);`, filename: "packages/server/src/domains/Caddy.test.ts" },
     `caddy.get("/config/");`,
     `module.load(path);`,

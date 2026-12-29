@@ -6,14 +6,14 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeTest from "node:test";
 
-import { incremental, matrices, outputs, plan, recipeShards } from "./plan-ci.mjs";
+import { incremental, matrices, outputs, plan } from "./plan-ci.mjs";
 import {
   canShareEngine,
   LAB_SUFFIX,
   labRuns,
   packLabs,
-  packRecipes,
-  RECIPE_SUFFIX,
+  SHARED_LABS,
+  WEIGHTS,
 } from "./run-selected.mjs";
 
 const { parse } = NodeModule.createRequire(
@@ -221,7 +221,7 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
     lab_shards: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   });
   const selected = matrices(
-    plan(["packages/cli/src/CliErrors.test.ts", "packages/labs/src/containerd/VolumeTrees.ts"]),
+    plan(["packages/cli/src/CliRender.test.ts", "packages/labs/src/containerd/VolumeTrees.ts"]),
   );
   NodeAssert.deepEqual(selected.unit_shards, ["selected"]);
   NodeAssert.deepEqual(selected.lab_shards, ["selected"]);
@@ -255,7 +255,6 @@ await NodeTest.test("the names GitHub reports unlock reuse only with every shard
 await NodeTest.test("invalid shard names and filters fail before starting a test runner", () => {
   for (const [args, filters] of [
     [["labs", "3/2"], ["should-not-run"]],
-    [["recipes", "4/3"], ["should-not-run"]],
     [["unit"], ["--passWithNoTests"]],
     [["unit"], []],
     [["unknown"], ["test.ts"]],
@@ -292,6 +291,25 @@ await NodeTest.test("hosted shards cover every lab once", () => {
   NodeAssert.ok(gateway.if.includes(`matrix.shard == '${drill + 1}/${shards.length}'`));
 });
 
+await NodeTest.test("every weight and shared lab names a lab that exists", () => {
+  for (const name of [...Object.keys(WEIGHTS), ...SHARED_LABS])
+    NodeAssert.ok(
+      NodeFS.existsSync(`packages/labs/src/containerd/${name}${LAB_SUFFIX}`),
+      `There is no lab ${name}`,
+    );
+});
+
+await NodeTest.test("every path that starts a workflow names files that exist", () => {
+  for (const file of NodeFS.globSync(".github/workflows/*.yaml")) {
+    const { push, pull_request } = workflow(NodePath.basename(file, ".yaml")).on;
+    for (const path of [push, pull_request].flatMap((event) => event?.paths ?? []))
+      NodeAssert.ok(
+        NodeFS.globSync(path).length,
+        `${file} waits for ${path}, which does not exist`,
+      );
+  }
+});
+
 await NodeTest.test("a lab that changes containerd for the whole host never shares it", () => {
   const labs = NodeFS.globSync(`packages/labs/src/containerd/*${LAB_SUFFIX}`);
   const disruptive = labs.filter((file) =>
@@ -303,13 +321,13 @@ await NodeTest.test("a lab that changes containerd for the whole host never shar
 
 await NodeTest.test("selected labs run in parallel first, then the ones that need the host", () => {
   const dir = "packages/labs/src/containerd/";
-  const [gateway, wake, unlisted] = ["Gateway", "Wake", "Unlisted"].map(
+  const [gateway, engine, unlisted] = ["Gateway", "Engine", "Unlisted"].map(
     (name) => dir + name + LAB_SUFFIX,
   );
   const parallel = ["--fileParallelism", "--maxWorkers=4", gateway];
-  NodeAssert.deepEqual(labRuns([wake, gateway, unlisted]), [
+  NodeAssert.deepEqual(labRuns([engine, gateway, unlisted]), [
     parallel,
-    ["--no-file-parallelism", wake, unlisted],
+    ["--no-file-parallelism", engine, unlisted],
   ]);
   NodeAssert.deepEqual(labRuns([gateway]), [parallel]);
   const restart = dir + "Gateway.restart" + LAB_SUFFIX;
@@ -331,8 +349,8 @@ await NodeTest.test("each job that provisions containerd restores its downloads 
   }
 });
 
-await NodeTest.test("labs and recipes refuse a persistent runner before invoking sudo", () => {
-  for (const args of [["labs"], ["labs", "1/6"], ["recipes", "1/3"]]) {
+await NodeTest.test("labs refuse a persistent runner before invoking sudo", () => {
+  for (const args of [["labs"], ["labs", "1/6"]]) {
     const attempt = NodeChildProcess.spawnSync(
       NodeProcess.execPath,
       [".github/scripts/run-selected.mjs", ...args],
@@ -340,7 +358,7 @@ await NodeTest.test("labs and recipes refuse a persistent runner before invoking
         env: {
           ...NodeProcess.env,
           RUNNER_ENVIRONMENT: "self-hosted",
-          FILTERS: '["Wake.containerd.test.ts"]',
+          FILTERS: '["Engine.containerd.test.ts"]',
         },
         encoding: "utf8",
       },
@@ -368,16 +386,15 @@ await NodeTest.test("stable browser and lab gates require the entire matrix to s
   }
 });
 
-await NodeTest.test("recipe shards cover every recipe test file and every shipped recipe", () => {
+await NodeTest.test("recipe shards all have work, and cover every shipped recipe", () => {
   const { recipes } = workflow("recipes").jobs;
-  NodeAssert.deepEqual(recipes.strategy.matrix.shard, recipeShards);
-  const shards = packRecipes();
-  NodeAssert.equal(shards.length, recipeShards.length);
-  const files = Array.from(NodeFS.globSync(`packages/labs/src/containerd/*${RECIPE_SUFFIX}`));
+  const { shard } = recipes.strategy.matrix;
   NodeAssert.deepEqual(
-    shards.flat().toSorted((a, b) => a.localeCompare(b)),
-    files.toSorted((a, b) => a.localeCompare(b)),
+    shard,
+    shard.map((_, index) => `${index + 1}/${shard.length}`),
   );
+  const files = Array.from(NodeFS.globSync("packages/labs/src/containerd/*.recipes.test.ts"));
+  NodeAssert.ok(files.length >= shard.length);
 
   // A recipe shipped without a live check would pass this gate unseen, and so would a skipped one.
   const sources = files.map((file) => NodeFS.readFileSync(file, "utf8")).join("\n");
