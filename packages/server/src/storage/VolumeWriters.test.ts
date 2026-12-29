@@ -1,346 +1,150 @@
 /**
- * Every writer alloco has into a volume, on a shared volume: what it creates must be the share
- * group's, with group write, so another server of the group (its own uid) can rewrite it.
+ * Every writer alloco has into a shared volume leaves its files to the share group, with group
+ * write, so another server of the group can rewrite them under its own user.
  */
-import { FileMode, type Ids } from "@alloco/contract";
+import { FileMode } from "@alloco/contract";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
-import { Host } from "@alloco/runtime/host/Host.ts";
 import { hostGid, hostUid } from "@alloco/runtime/host/Ownership.ts";
 import { assert, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 
-import type { Principal } from "#access/PrincipalLoader.ts";
-import * as TestAccess from "#access/TestAccess.ts";
-import { OperationRunner } from "#ops/OperationRunner.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
-import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { reserveOf } from "./DiskRoom.ts";
 import { KeyPatches } from "./KeyPatches.ts";
 import { ManagedFiles } from "./ManagedFiles.ts";
 import * as TestFiles from "./TestFiles.ts";
-import * as UnitFiles from "./UnitFiles.ts";
-import * as VolumeMounts from "./VolumeMounts.ts";
-import * as VolumeRows from "./VolumeRows.ts";
 import { VolumeWrites } from "./VolumeWrites.ts";
 
-const { MiB, VOLUMES } = TestFiles;
+const { entryAt, gives, INPUTS, setUsage, textAt } = TestFiles;
 const SHARE = 2000;
-/** The second server of the group: its own uid and group, the share group added. */
-const OTHER = { uid: 2001, groups: [2001, SHARE] };
-const BUILTINS = {
-  organisation: "acme",
-  project: "games",
-  server: "lobby",
-  domain: null,
-  ports: [],
-};
+const OTHER = 2001;
 const encoder = new TextEncoder();
 
-interface Scene {
-  readonly admin: Principal;
-  readonly volume: VolumeRows.VolumeRecord;
-  readonly paper: Ids.UnitId;
-  readonly lobby: Ids.UnitId;
-  readonly directory: string;
-}
+const onShared = <A, E, R>(test: (scene: TestFiles.Scene) => Effect.Effect<A, E, R>) =>
+  TestFiles.onNode(test, { shareGroupGid: SHARE });
 
-/** A prepared 64 MiB volume of share group 2000: paper runs as its owner, lobby as uid 2001. */
-const onShared = <A, E, R>(test: (scene: Scene) => Effect.Effect<A, E, R>) =>
-  TestFiles.onNode(
-    Effect.fnUntraced(function* ({ admin, project, unit: paper, volume, directory }) {
-      const lobby = yield* TestAccess.unit(project, "lobby");
-      const commits = yield* CommitCoordinator;
-      yield* commits.commit(
-        Effect.map(
-          VolumeMounts.attachMount({
-            unitId: lobby,
-            volumeId: volume.id,
-            target: "/data",
-            readOnly: false,
-            user: { uid: OTHER.uid, gid: OTHER.uid },
-            shareGroupGid: SHARE,
-          }),
-          (result) => ({ result }),
-        ),
-      );
-      const shared = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(volume.id));
-      return yield* test({ admin, volume: shared, paper, lobby, directory });
+/** A path of the volume, written by each of alloco's writers to it. */
+const writers = Effect.fn("writers")(function* ({ admin, unit }: TestFiles.Scene) {
+  const files = yield* TestFiles.settling;
+  const managed = yield* ManagedFiles;
+  const patches = yield* KeyPatches;
+  return {
+    save: (path: string) => files.writeFile(admin, unit, `/data/${path}`, encoder.encode("abcd")),
+    folder: (path: string) => files.mkdir(admin, unit, `/data/${path}`),
+    upload: Effect.fn("upload")(function* (path: string) {
+      const upload = yield* files.createUpload(admin, unit, `/data/${path}`, 4);
+      yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abcd"));
+      yield* files.completeUpload(admin, upload.id);
     }),
-    { shareGroupGid: SHARE },
-  );
+    managed: Effect.fn("managed")(function* (path: string) {
+      yield* managed.create(admin, unit, { target: `/data/${path}`, content: "abcd" });
+      yield* managed.writeIntoVolumes(unit, INPUTS);
+    }),
+    patch: Effect.fn("patch")(function* (path: string) {
+      const entries = [{ key: "motd", value: "hi" }];
+      yield* patches.set(admin, unit, { target: `/data/${path}`, format: "properties", entries });
+      return yield* patches.apply(unit, INPUTS);
+    }),
+  };
+});
 
-/** Whether `OTHER` may rewrite an entry as the kernel decides: by owner, else by group, else other. */
-const rewritable = (entry: {
-  readonly uid?: number | undefined;
-  readonly gid?: number | undefined;
-  readonly mode: number;
-}) => {
-  if (entry.uid === OTHER.uid) return (entry.mode & 0o200) !== 0;
-  if (entry.gid !== undefined && OTHER.groups.includes(entry.gid))
-    return (entry.mode & 0o020) !== 0;
-  return (entry.mode & 0o002) !== 0;
-};
-
-const WorkerJob = Schema.Struct({ shared: Schema.optional(Schema.Boolean) });
-const decodeJob = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkerJob));
-
-/** Each writer, run as an admin of paper's project, and the path it creates. */
-const HOST_WRITERS: ReadonlyArray<{
-  readonly writer: string;
-  readonly path: string;
-  readonly write: (
-    scene: Scene,
-  ) => Effect.Effect<
-    void,
-    never,
-    UnitFiles.UnitFiles | ManagedFiles | Effect.Services<typeof KeyPatches> | OperationRunner
-  >;
-}> = [
-  {
-    writer: "a UnitFiles save",
-    path: "saved.txt",
-    write: Effect.fn("save")(function* ({ admin, paper }) {
-      const files = yield* UnitFiles.UnitFiles;
-      yield* Effect.orDie(files.writeFile(admin, paper, "/data/saved.txt", encoder.encode("a")));
-    }),
-  },
-  {
-    writer: "a UnitFiles folder",
-    path: "made",
-    write: Effect.fn("mkdir")(function* ({ admin, paper }) {
-      const files = yield* UnitFiles.UnitFiles;
-      yield* Effect.orDie(files.mkdir(admin, paper, "/data/made"));
-    }),
-  },
-  {
-    writer: "an upload",
-    path: "uploaded.bin",
-    write: Effect.fn("upload")(function* ({ admin, paper }) {
-      yield* Effect.orDie(
-        Effect.gen(function* () {
-          const files = yield* UnitFiles.UnitFiles;
-          const upload = yield* files.createUpload(admin, paper, "/data/uploaded.bin", 4);
-          yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abcd"));
-          const landing = yield* files.completeUpload(admin, upload.id);
-          yield* Effect.flatMap(OperationRunner, (runner) => runner.awaitOperation(landing));
-        }),
-      );
-    }),
-  },
-  {
-    writer: "a managed file, and the folder it lands in",
-    path: "config/app.conf",
-    write: Effect.fn("managed")(function* ({ admin, paper }) {
-      yield* Effect.orDie(
-        Effect.gen(function* () {
-          const managed = yield* ManagedFiles;
-          yield* managed.create(admin, paper, { target: "/data/config/app.conf", content: "a" });
-          yield* managed.writeIntoVolumes(paper, { builtins: BUILTINS });
-        }),
-      );
-    }),
-  },
-  {
-    writer: "a key patch's new file",
-    path: "server.properties",
-    write: Effect.fn("patch")(function* ({ admin, paper }) {
-      yield* Effect.orDie(
-        Effect.gen(function* () {
-          const patches = yield* KeyPatches;
-          yield* patches.set(admin, paper, {
-            target: "/data/server.properties",
-            format: "properties",
-            entries: [{ key: "motd", value: "hi" }],
-          });
-          yield* patches.apply(paper, { builtins: BUILTINS });
-        }),
-      );
-    }),
-  },
-];
-
-layer(TestStore.platform, { buildPerTest: true })("shared volume writers", (it) => {
-  it.effect.each(HOST_WRITERS)(
-    "$writer leaves what another server of the share group can rewrite",
-    ({ writer, path, write }) =>
-      onShared((scene) =>
-        Effect.gen(function* () {
-          yield* write(scene);
-          const host = yield* FakeHostControl;
-          const segments = path.split("/");
-          for (let depth = 1; depth <= segments.length; depth++) {
-            const at = `${scene.directory}/${segments.slice(0, depth).join("/")}`;
-            const entry = yield* host.entry(at);
-            assert.isTrue(
-              entry !== undefined && entry.type !== "symlink",
-              `${writer} made nothing at ${at}`,
-            );
-            if (entry === undefined || entry.type === "symlink") return;
-            assert.strictEqual(entry.gid, hostGid(SHARE), `${at} is not the share group's`);
-            assert.isTrue(rewritable(entry), `uid ${OTHER.uid} cannot rewrite ${at}`);
-          }
-        }),
-      ),
-  );
-
-  it.effect("a write over an existing file keeps its owner and mode, the group's write added", () =>
-    onShared(({ admin, paper, directory }) =>
+layer(TestStore.platform, { buildPerTest: true })("Writers of a shared volume", (it) => {
+  it.effect("leave what they create to its share group", () =>
+    onShared((scene) =>
       Effect.gen(function* () {
-        const host = yield* FakeHostControl;
-        const files = yield* UnitFiles.UnitFiles;
-        const patches = yield* KeyPatches;
-        const theirs = { uid: hostUid(OTHER.uid), gid: hostGid(OTHER.uid) };
-        yield* host.addFile(`${directory}/start.sh`, encoder.encode("#!/bin/sh"), {
-          ...theirs,
-          mode: FileMode.fromStat(0o755),
+        const write = yield* writers(scene);
+        yield* write.save("saved");
+        yield* write.folder("folder");
+        yield* write.upload("uploaded");
+        yield* write.managed("made/managed");
+        yield* write.patch("patched");
+        yield* TestFiles.setSecret(scene.admin, scene.unit, "PASS", "hunter2");
+        const managed = yield* ManagedFiles;
+        yield* managed.create(scene.admin, scene.unit, {
+          target: "/data/secret",
+          content: "{{PASS}}",
         });
-        yield* host.addFile(`${directory}/up.sh`, encoder.encode("#!/bin/sh"), {
-          ...theirs,
-          mode: FileMode.fromStat(0o700),
-        });
-        yield* host.addFile(`${directory}/server.properties`, encoder.encode("motd=a\n"), {
-          ...theirs,
-          mode: FileMode.fromStat(0o640),
-        });
-        yield* files.writeFile(admin, paper, "/data/start.sh", encoder.encode("#!/bin/sh\nrun"));
-        const upload = yield* files.createUpload(admin, paper, "/data/up.sh", 4);
-        yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abcd"));
-        yield* files.completeUpload(admin, upload.id);
-        yield* patches.set(admin, paper, {
-          target: "/data/server.properties",
-          format: "properties",
-          entries: [{ key: "motd", value: "b" }],
-        });
-        yield* patches.apply(paper, { builtins: BUILTINS });
+        yield* managed.writeIntoVolumes(scene.unit, INPUTS);
         for (const [path, mode] of [
-          ["start.sh", 0o775],
-          ["up.sh", 0o720],
-          ["server.properties", 0o660],
+          ["saved", 0o664],
+          ["folder", 0o2775],
+          ["uploaded", 0o664],
+          ["made", 0o2775],
+          ["made/managed", 0o664],
+          ["patched", 0o664],
+          ["secret", 0o440],
         ] as const) {
-          const entry = yield* host.entry(`${directory}/${path}`);
-          assert.deepInclude(
+          const entry = yield* entryAt(`${scene.directory}/${path}`);
+          assert.deepInclude<object | undefined>(entry, { gid: hostGid(SHARE), mode }, path);
+        }
+      }),
+    ),
+  );
+
+  it.effect("keep the owner and mode of a file they write over, and add the group's write", () =>
+    onShared((scene) =>
+      Effect.gen(function* () {
+        const write = yield* writers(scene);
+        const host = yield* FakeHostControl;
+        const theirs = { uid: hostUid(OTHER), gid: hostGid(OTHER) };
+        for (const [writer, before, after] of [
+          ["save", 0o755, 0o775],
+          ["upload", 0o700, 0o720],
+          ["patch", 0o640, 0o660],
+        ] as const) {
+          const path = `${scene.directory}/${writer}`;
+          const mode = FileMode.fromStat(before);
+          yield* host.addFile(path, encoder.encode("motd=a\n"), { ...theirs, mode });
+          yield* write[writer](writer);
+          const entry = yield* entryAt(path);
+          assert.deepInclude<object | undefined>(
             entry,
-            { uid: theirs.uid, gid: hostGid(SHARE), mode: FileMode.fromStat(mode) },
-            path,
+            { uid: theirs.uid, gid: hostGid(SHARE), mode: after },
+            writer,
           );
         }
       }),
     ),
   );
 
-  it.effect("an extract and a hand-over write as the share group", () =>
-    onShared(({ admin, paper }) =>
+  it.effect("extract an archive as the share group", () =>
+    onShared((scene) =>
       Effect.gen(function* () {
-        const files = yield* UnitFiles.UnitFiles;
-        yield* files.writeFile(admin, paper, "/data/world.zip", encoder.encode("zip"));
-        const extracting = yield* files.extractArchive(
-          admin,
-          paper,
-          "/data/world.zip",
-          "/data",
-          true,
-        );
-        yield* Effect.flatMap(OperationRunner, (runner) => runner.awaitOperation(extracting));
-        const control = yield* FakeEngineControl;
-        const created = yield* control.created;
-        const extract = Arr.findLast(
-          created,
-          ({ resolved }) => resolved.process.cmd?.[0] === "extract",
-        );
-        assert.isTrue(extract._tag === "Some", "no extract ran");
-        if (extract._tag === "None") return;
-        const job = yield* Effect.orDie(decodeJob(extract.value.resolved.process.cmd?.[1] ?? ""));
-        assert.strictEqual(job.shared, true);
-        assert.include(extract.value.resolved.groups, SHARE);
-        const handOver = Arr.findLast(
-          created,
-          ({ resolved }) => resolved.process.cmd?.[0] === "chown",
-        );
-        assert.strictEqual(
-          handOver._tag === "Some" ? Arr.join(handOver.value.resolved.process.cmd ?? [], " ") : "",
-          `chown -R -h 1000:${SHARE} /v`,
-        );
+        const files = yield* TestFiles.settling;
+        const write = yield* writers(scene);
+        yield* write.save("world.zip");
+        yield* files.extractArchive(scene.admin, scene.unit, "/data/world.zip", "/data", true);
+        const created = yield* (yield* FakeEngineControl).created;
+        const extract = created.at(-1);
+        assert.include(extract?.resolved.groups ?? [], SHARE);
+        assert.include(extract?.resolved.process.cmd?.[1] ?? "", '"shared":true');
       }),
     ),
   );
 
-  it.effect("a key patch waits for a UnitFiles save and stays within the volume's room", () =>
-    onShared(({ admin, paper, volume, directory }) =>
+  it.effect("take turns, a key patch after a save, and each within the volume's room", () =>
+    onShared((scene) =>
       Effect.gen(function* () {
-        const patches = yield* KeyPatches;
+        const { directory, volume } = scene;
+        const write = yield* writers(scene);
         const writes = yield* VolumeWrites;
-        const host = yield* FakeHostControl;
-        yield* patches.set(admin, paper, {
-          target: "/data/server.properties",
-          format: "properties",
-          entries: [{ key: "motd", value: "hi" }],
-        });
-        // A UnitFiles save holds the volume's serial write: the patch neither reads nor writes meanwhile.
-        const saving = yield* Deferred.make<void>();
         const saved = yield* Deferred.make<void>();
-        const save = yield* Effect.forkChild(
-          writes.serialize(
-            volume.id,
-            Deferred.succeed(saving, undefined).pipe(Effect.andThen(Deferred.await(saved))),
-          ),
-        );
-        yield* Deferred.await(saving);
-        const patching = yield* Effect.forkChild(patches.apply(paper, { builtins: BUILTINS }));
+        const save = yield* Effect.forkChild(writes.serialize(volume.id, Deferred.await(saved)));
         yield* Effect.yieldNow;
-        const during = yield* host.entry(`${directory}/server.properties`);
-        assert.isUndefined(during, "the patch wrote while a save held the volume");
+        const patching = yield* Effect.forkChild(write.patch("a"));
+        yield* Effect.repeat(Effect.yieldNow, { times: 50 });
+        yield* gives(textAt(`${directory}/a`), undefined);
         yield* Deferred.succeed(saved, undefined);
         yield* Fiber.join(save);
-        const applied = yield* Fiber.join(patching);
-        assert.deepStrictEqual(applied.warnings, []);
-        const after = yield* host.entry(`${directory}/server.properties`);
-        assert.isDefined(after);
-
-        // A full volume gets no new file: the patch warns instead.
-        yield* host.removeEntry(`${directory}/server.properties`);
-        yield* host.setUsage(directory, { bytesUsed: volume.capBytes, inodesUsed: 5 });
-        yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
-        const full = yield* patches.apply(paper, { builtins: BUILTINS });
-        assert.lengthOf(full.warnings, 1);
-        const refused = yield* host.entry(`${directory}/server.properties`);
-        assert.isUndefined(refused, "the patch wrote past the volume's cap");
-      }),
-    ),
-  );
-
-  it.effect("an upload is refused when the node's disk has no room for its parts", () =>
-    onShared(({ admin, paper }) =>
-      Effect.gen(function* () {
-        const host = yield* FakeHostControl;
-        const files = yield* UnitFiles.UnitFiles;
-        yield* host.setStorage(
-          VOLUMES,
-          Option.some({
-            availableBytes: 12 * MiB + reserveOf(200 * 1024 * MiB),
-            totalBytes: 200 * 1024 * MiB,
-            blockBytes: 4096,
-            availableFiles: 1_000_000,
-            totalFiles: 1_000_000,
-          }),
-        );
-        yield* files.createUpload(admin, paper, "/data/first.bin", 8 * MiB);
-        // The first upload's parts are owed to the disk until they arrive.
-        const refused = yield* Effect.flip(
-          files.createUpload(admin, paper, "/data/second.bin", 8 * MiB),
-        );
-        assert.include(refused, { _tag: "Conflict", code: "node_disk_full" });
-        assert.strictEqual(
-          refused.message,
-          "Not enough disk space for this upload: it needs 8 MiB, and only 4 MiB is usable (8 GiB free, 8 GiB reserved for the host, 8 MiB held by other operations). Free up space on the node and try again.",
-        );
+        yield* Fiber.join(patching);
+        yield* gives(textAt(`${directory}/a`), "motd=hi\n");
+        yield* setUsage(directory, { bytesUsed: volume.capBytes, inodesUsed: 5 });
+        const { warnings } = yield* write.patch("b");
+        assert.lengthOf(warnings, 1);
+        yield* gives(textAt(`${directory}/b`), undefined);
       }),
     ),
   );

@@ -4,8 +4,8 @@
  */
 
 export const MAX_ROUTES = 32;
-export const MAX_PATH_LENGTH = 128;
-export const MAX_REDIRECT_LENGTH = 2048;
+const MAX_PATH_LENGTH = 128;
+const MAX_REDIRECT_LENGTH = 2048;
 export const REDIRECT_STATUSES = [301, 302, 307, 308] as const;
 export type RedirectStatus = (typeof REDIRECT_STATUSES)[number];
 

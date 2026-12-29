@@ -1,27 +1,23 @@
-// @effect-diagnostics experimentalApiUsage:off
-import * as Arr from "effect/Array";
-import { ProtobufDescriptor, ProtobufMessage } from "effect/protobuf";
-import * as Record from "effect/Record";
+/** The proto3 wire format, for messages declared as schemas whose fields know their number. */
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
 
-const OPTIONAL = 1;
-const REPEATED = 3;
-const INT64 = 3;
-const INT32 = 5;
-const BOOL = 8;
-const STRING = 9;
-const MESSAGE = 11;
-const BYTES = 12;
-const UINT32 = 13;
-const JS_NUMBER = 2;
+const VARINT = 0;
+const FIXED64 = 1;
+const BLOCK = 2;
+const FIXED32 = 5;
 
 interface Wire {
-  readonly field: ProtobufDescriptor.FieldDescriptorProto;
-  readonly message?: Declared;
-  /** Set for a `map<string, …>`: the wire form of its values. */
-  readonly mapValue?: Wire;
+  readonly number: number;
+  readonly kind: "string" | "bytes" | "bool" | "int" | Wired;
+  readonly many?: "list" | "map";
+}
+
+/** What reads and writes a message without its type. */
+interface Wired {
+  readonly write: (message: object) => Uint8Array;
+  readonly read: (bytes: Uint8Array) => object;
 }
 
 declare module "effect/Schema" {
@@ -32,12 +28,6 @@ declare module "effect/Schema" {
   }
 }
 
-interface Declared {
-  readonly name: string;
-  readonly proto: ProtobufDescriptor.DescriptorProto;
-  readonly uses: ReadonlyArray<Declared>;
-}
-
 /** What may be left out of a message to encode: every field, at any depth. */
 export type Init<A> = A extends Uint8Array | string | number | boolean
   ? A
@@ -46,176 +36,194 @@ export type Init<A> = A extends Uint8Array | string | number | boolean
     : { readonly [K in keyof A]?: Init<A[K]> | undefined };
 
 export interface Codec<A> {
-  readonly typeName: string;
-  readonly encode: (
-    message: Init<A>,
-  ) => Result.Result<Uint8Array<ArrayBuffer>, ProtobufMessage.ProtobufMessageError>;
-  readonly decode: (bytes: Uint8Array) => Result.Result<A, ProtobufMessage.ProtobufMessageError>;
+  readonly encode: (message: Init<A>) => Uint8Array;
+  readonly decode: (bytes: Uint8Array) => Result.Result<A, Error>;
 }
 
 export interface Message<Fields extends Schema.Struct.Fields> extends Codec<
   Schema.Struct<Fields>["Type"]
 > {
   readonly schema: Schema.Struct<Fields>;
-  readonly declared: Declared;
+  readonly wired: Wired;
 }
 
-type FieldType = ProtobufDescriptor.FieldDescriptorProto_Type;
+const wire = (protobuf: Wire) => ({ protobuf });
 
-const singular = (number: number, type: FieldType): Wire => ({
-  field: { number, label: OPTIONAL, type },
-});
-
-const annotation = (protobuf: Wire) => ({ protobuf });
-
-export const string = (number: number) =>
-  Schema.String.annotate(annotation(singular(number, STRING)));
+export const string = (number: number) => Schema.String.annotate(wire({ number, kind: "string" }));
 export const bytes = (number: number) =>
-  Schema.Uint8Array.annotate(annotation(singular(number, BYTES)));
-export const bool = (number: number) => Schema.Boolean.annotate(annotation(singular(number, BOOL)));
-export const uint32 = (number: number) => Schema.Int.annotate(annotation(singular(number, UINT32)));
-/** Also reads an enum, which has the same wire form. */
-export const int32 = (number: number) => Schema.Int.annotate(annotation(singular(number, INT32)));
-export const int64 = (number: number) =>
-  Schema.Int.annotate(
-    annotation({ field: { ...singular(number, INT64).field, options: { jstype: JS_NUMBER } } }),
-  );
-
+  Schema.Uint8Array.annotate(wire({ number, kind: "bytes" }));
+export const bool = (number: number) => Schema.Boolean.annotate(wire({ number, kind: "bool" }));
+/** Any integer or enum. */
+export const int = (number: number) => Schema.Int.annotate(wire({ number, kind: "int" }));
 export const strings = (number: number) =>
-  Schema.Array(Schema.String).annotate(
-    annotation({ field: { number, label: REPEATED, type: STRING } }),
-  );
-
+  Schema.Array(Schema.String).annotate(wire({ number, kind: "string", many: "list" }));
 export const stringMap = (number: number) =>
   Schema.Record(Schema.String, Schema.String).annotate(
-    annotation({ field: { number, label: REPEATED }, mapValue: singular(2, STRING) }),
+    wire({ number, kind: "string", many: "map" }),
+  );
+export const embedded = <F extends Schema.Struct.Fields>(number: number, inner: Message<F>) =>
+  Schema.optionalKey(inner.schema.annotate(wire({ number, kind: inner.wired })));
+export const list = <F extends Schema.Struct.Fields>(number: number, inner: Message<F>) =>
+  Schema.Array(inner.schema).annotate(wire({ number, kind: inner.wired, many: "list" }));
+export const messageMap = <F extends Schema.Struct.Fields>(number: number, inner: Message<F>) =>
+  Schema.Record(Schema.String, inner.schema).annotate(
+    wire({ number, kind: inner.wired, many: "map" }),
   );
 
-const nested = (number: number, message: Declared): Wire => ({
-  ...singular(number, MESSAGE),
-  message,
-});
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
-export const embedded = <Fields extends Schema.Struct.Fields>(
-  number: number,
-  { schema, declared }: Message<Fields>,
-) => Schema.optionalKey(schema.annotate(annotation(nested(number, declared))));
-
-export const list = <Fields extends Schema.Struct.Fields>(
-  number: number,
-  { schema, declared }: Message<Fields>,
-) =>
-  Schema.Array(schema).annotate(
-    annotation({ field: { number, label: REPEATED, type: MESSAGE }, message: declared }),
-  );
-
-export const messageMap = <Fields extends Schema.Struct.Fields>(
-  number: number,
-  { schema, declared }: Message<Fields>,
-) =>
-  Schema.Record(Schema.String, schema).annotate(
-    annotation({ field: { number, label: REPEATED }, mapValue: nested(2, declared) }),
-  );
-
-const reference = (message: Declared | undefined) =>
-  message === undefined ? {} : { type_name: `.${message.name}` };
-
-const entryName = (field: string) => `${Str.replaceAll("_", "")(field)}Entry`;
-
-const wireOf = (typeName: string, name: string, schema: Schema.Constraint): Wire => {
-  const wire = Schema.resolveAnnotations(schema)?.["protobuf"];
-  if (wire === undefined) throw new Error(`${typeName}.${name} has no protobuf field number`);
-  return wire;
+const varint = (value: number) => {
+  const written: Array<number> = [];
+  let rest = BigInt.asUintN(64, BigInt(value));
+  for (; rest > 0x7fn; rest >>= 7n) written.push(Number(rest & 0x7fn) | 0x80);
+  return Uint8Array.of(...written, Number(rest));
 };
 
-const declare = (typeName: string, fields: Schema.Struct.Fields): Declared => {
-  const name = Str.replaceAll(".", "_")(typeName);
-  const wires = Arr.map(
-    Record.toEntries(fields),
-    ([key, schema]) => [key, wireOf(typeName, key, schema)] as const,
-  );
-  return {
-    name,
-    uses: Arr.flatMap(wires, ([, wire]) => {
-      const used = wire.mapValue?.message ?? wire.message;
-      return used === undefined ? [] : [used];
-    }),
-    proto: {
-      name,
-      field: Arr.map(wires, ([key, wire]) => ({
-        ...wire.field,
-        name: key,
-        ...reference(wire.message),
-        ...(wire.mapValue === undefined
-          ? {}
-          : { type: MESSAGE, type_name: `.${name}.${entryName(key)}` }),
-      })),
-      nested_type: Arr.flatMap(wires, ([key, { mapValue }]) =>
-        mapValue === undefined
-          ? []
-          : [
-              {
-                name: entryName(key),
-                options: { map_entry: true },
-                field: [
-                  { name: "key", number: 1, label: OPTIONAL, type: STRING },
-                  { ...mapValue.field, name: "value", ...reference(mapValue.message) },
-                ],
-              },
-            ],
-      ),
-    },
-  };
+const block = (number: number, content: Uint8Array) =>
+  Buffer.concat([varint(number * 8 + BLOCK), varint(content.length), content]);
+
+const writeOne = (number: number, kind: Wire["kind"], value: unknown): Uint8Array => {
+  if (typeof value === "string") return block(number, encoder.encode(value));
+  if (value instanceof Uint8Array) return block(number, value);
+  if (typeof kind === "object" && Predicate.isObject(value))
+    return block(number, kind.write(value));
+  return Buffer.concat([varint(number * 8 + VARINT), varint(Number(value))]);
 };
 
-const reachable = (message: Declared, found = new Map<string, Declared>()) => {
-  if (!found.has(message.name)) {
-    found.set(message.name, message);
-    for (const used of message.uses) reachable(used, found);
+const writeField = ({ number, kind, many }: Wire, value: unknown): ReadonlyArray<Uint8Array> => {
+  if (value === undefined) return [];
+  if (many === "list" && Array.isArray(value)) {
+    return value.map((each) => writeOne(number, kind, each));
   }
-  return found;
+  if (many === "map" && Predicate.isObject(value)) {
+    return Object.entries(value).map(([key, each]) =>
+      block(number, Buffer.concat([writeOne(1, "string", key), writeOne(2, kind, each)])),
+    );
+  }
+  return [writeOne(number, kind, value)];
 };
 
-const resolve = (message: Declared): ProtobufDescriptor.MessageDescriptor => {
-  const registry = Result.getOrThrow(
-    ProtobufDescriptor.make([
-      {
-        name: `${message.name}.proto`,
-        syntax: "proto3",
-        message_type: Arr.map(Arr.fromIterable(reachable(message).values()), ({ proto }) => proto),
-      },
-    ]),
-  );
-  const descriptor = registry.getMessage(message.name);
-  if (descriptor === undefined) throw new Error(`${message.name} did not resolve`);
-  return descriptor;
+/** Each field in `input`: a varint as a number, anything else as its bytes. */
+const fieldsIn = function* (input: Uint8Array) {
+  let at = 0;
+  const take = (length: number) => {
+    if (at + length > input.length) throw new Error("The message ends too early.");
+    at += length;
+    return input.subarray(at - length, at);
+  };
+  const number = () => {
+    let value = 0n;
+    for (let shift = 0n; ; shift += 7n) {
+      const [byte = 0] = take(1);
+      value |= BigInt(byte & 0x7f) << shift;
+      if (byte < 0x80) return Number(BigInt.asIntN(64, value));
+    }
+  };
+  while (at < input.length) {
+    const tag = number();
+    const type = tag % 8;
+    const field = Math.floor(tag / 8);
+    if (type === VARINT) yield [field, number()] as const;
+    else if (type === BLOCK) yield [field, take(number())] as const;
+    else if (type === FIXED64 || type === FIXED32) take(type === FIXED64 ? 8 : 4);
+    else throw new Error(`The message has a field of unknown type ${type}.`);
+  }
+};
+
+const EMPTY = { string: "", bytes: new Uint8Array(), bool: false, int: 0 } as const;
+const emptyOf = (kind: Wire["kind"]) => (typeof kind === "object" ? undefined : EMPTY[kind]);
+
+const readOne = (kind: Wire["kind"], value: number | Uint8Array) => {
+  if (typeof value === "number") return kind === "bool" ? value !== 0 : value;
+  if (typeof kind === "object") return kind.read(value);
+  return kind === "string" ? decoder.decode(value) : value.slice();
+};
+
+const readEntry = (kind: Wire["kind"], entry: Uint8Array): readonly [string, unknown] => {
+  const parts = new Map<number, number | Uint8Array>(fieldsIn(entry));
+  const [key, value] = [parts.get(1), parts.get(2)];
+  return [
+    key instanceof Uint8Array ? decoder.decode(key) : "",
+    value === undefined && typeof kind === "object"
+      ? kind.read(EMPTY.bytes)
+      : value === undefined
+        ? emptyOf(kind)
+        : readOne(kind, value),
+  ];
+};
+
+const readField = (
+  { number, kind, many }: Wire,
+  found: ReadonlyArray<readonly [number, number | Uint8Array]>,
+) => {
+  const own = found.flatMap(([field, value]) => (field === number ? [value] : []));
+  if (many === "list") return own.map((value) => readOne(kind, value));
+  if (many === "map") {
+    return Object.fromEntries(
+      own.flatMap((entry) => (typeof entry === "number" ? [] : [readEntry(kind, entry)])),
+    );
+  }
+  const last = own.at(-1);
+  return last === undefined ? emptyOf(kind) : readOne(kind, last);
 };
 
 export const message = <const Fields extends Schema.Struct.Fields>(
-  typeName: string,
   fields: Fields,
 ): Message<Fields> => {
   const schema = Schema.Struct(fields);
-  const declared = declare(typeName, fields);
-  const descriptor = resolve(declared);
-  const encode = ProtobufMessage.encode(descriptor);
-  const decode = ProtobufMessage.decode(descriptor, { readUnknownFields: false });
+  const wires = Object.entries(fields).map(([name, field]) => {
+    const own = Schema.resolveAnnotations(field)?.["protobuf"];
+    if (own === undefined) throw new Error(`${name} has no protobuf field number`);
+    return [name, own] as const;
+  });
+  const wired: Wired = {
+    write: (given) => {
+      const values = new Map<string, unknown>(Object.entries(given));
+      return Buffer.concat(wires.flatMap(([name, own]) => writeField(own, values.get(name))));
+    },
+    read: (input) => {
+      const found = [...fieldsIn(input)];
+      return Object.fromEntries(
+        wires.flatMap(([name, own]) => {
+          const value = readField(own, found);
+          return value === undefined ? [] : [[name, value]];
+        }),
+      );
+    },
+  };
   const isMessage = Schema.is(schema);
   return {
-    typeName,
     schema,
-    declared,
-    encode,
+    wired,
+    encode: wired.write,
     decode: (input) =>
-      Result.flatMap(decode(input), (value) =>
-        isMessage(value)
-          ? Result.succeed(value)
-          : Result.fail(
-              new ProtobufMessage.ProtobufMessageError({
-                message: `${typeName} does not match its schema`,
-                path: [],
-              }),
-            ),
+      Result.flatMap(
+        Result.try({
+          try: () => wired.read(input),
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        }),
+        (value) =>
+          isMessage(value)
+            ? Result.succeed(value)
+            : Result.fail(new Error("The message does not match its schema.")),
       ),
   };
+};
+
+const anyFields = { type_url: string(1), value: bytes(2) };
+export const Any = message(anyFields);
+export type Any = typeof Any.schema.Type;
+
+/** A message that travels as an `Any`, under the name containerd knows its type by. */
+export const packable = <const Fields extends Schema.Struct.Fields>(
+  type_url: string,
+  fields: Fields,
+) => {
+  const codec = message(fields);
+  const pack = (value: Init<Schema.Struct<Fields>["Type"]>): Any => ({
+    type_url,
+    value: codec.encode(value),
+  });
+  return { ...codec, pack };
 };

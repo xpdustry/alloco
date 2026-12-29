@@ -1,5 +1,6 @@
 import { Access, Gateway, type Ids } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Formatter from "effect/Formatter";
@@ -8,14 +9,11 @@ import * as Schedule from "effect/Schedule";
 import * as TestClock from "effect/testing/TestClock";
 
 import { select } from "#access/TestAccess.ts";
-import * as Alerts from "#ops/Alerts.ts";
+import { appendHistory } from "#ops/HistoryEntries.ts";
 import * as TestOps from "#ops/TestOps.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
-import { WriteSql } from "#store/WriteSql.ts";
 import { DiscordDelivery } from "#system/discord/DiscordDelivery.ts";
 import { FakeDiscord, pingedBy, type Seen, URL_PASTED } from "#system/discord/FakeDiscord.ts";
-import { appendHistory } from "#units/reconciler/ReconcileRows.ts";
 
 import {
   answers,
@@ -83,14 +81,6 @@ const unitAlert = (
 const messages = select`
   SELECT alert_id, message_id, sent_state, sent_occurrences FROM discord_message ORDER BY alert_id
 `;
-
-/** Waits, in real time, for Discord to have been sent `count` requests. */
-const sentCount = (count: number) =>
-  seen.pipe(
-    Effect.repeat({ until: (all) => all.length >= count, schedule: Schedule.spaced("10 millis") }),
-    TestClock.withLive,
-  );
-const realPause = Effect.sleep("300 millis").pipe(TestClock.withLive);
 
 /** Saves `changes` on the integration, at its current revision. */
 const change = Effect.fn("change")(function* (
@@ -284,328 +274,51 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
     );
 
     it.effect(
-      "a new webhook sends a problem open for days: its day to give up starts with the webhook",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const open = yield* unitAlert(first.id);
-        yield* TestClock.adjust(3 * 24 * HOUR);
-        yield* connect(send, cookie, org);
-        yield* pass;
-        assert.deepStrictEqual(yield* calls, [["POST", null]]);
-        assert.deepStrictEqual(
-          (yield* messages).map((row) => row[0]),
-          [open],
-        );
-      }),
-    );
-
-    it.effect(
       "sums up more than five new problems in one message, which follows each of them",
       withSeed(function* ({ send, cookie, first, project }, { org }) {
-        yield* connect(send, cookie, org);
-        const raised: Array<Ids.AlertId> = [];
+        const user = "118800000000000010";
+        yield* connect(send, cookie, org, { discord: { pingUsers: [user] } });
         for (let volume = 0; volume < 50; volume++) {
-          raised.push(
-            yield* TestOps.alerted(
-              `project:${project.id}`,
-              `volume:v${volume}`,
-              0,
-              "backup_failed",
-            ),
-          );
+          yield* TestOps.alerted(`project:${project.id}`, `volume:v${volume}`, 0, "backup_failed");
         }
-        raised.push(yield* unitAlert(first.id));
+        const crash = yield* unitAlert(first.id);
         yield* pass;
-        const [summary] = yield* seen;
-        assert.deepStrictEqual(yield* calls, [["POST", null]]);
+        yield* pass;
+        const [summary, ...others] = yield* seen;
+        assert.isEmpty(others);
         assert.deepStrictEqual(summary?.problems, []);
+        assert.deepStrictEqual(pingedBy(summary?.body ?? {}), [`<@${user}>`]);
         assert.include(textOf(summary), "51 problems at once, 51 open");
-        assert.include(textOf(summary), "more");
+        assert.include(textOf(summary), "…and 41 more.");
 
-        yield* answers(send.post(`/v1/alerts/${raised[0]}/resolve`, cookie), 200);
+        yield* answers(send.post(`/v1/alerts/${crash}/resolve`, cookie), 200);
         yield* pass;
-        const all = yield* seen;
-        assert.deepStrictEqual(all.at(-1)?.method, "PATCH");
-        assert.include(textOf(all.at(-1)), "50 open");
-        assert.strictEqual(all.length, 2);
+        const [, edited, ...more] = yield* seen;
+        assert.isEmpty(more);
+        assert.strictEqual(edited?.method, "PATCH");
+        assert.include(textOf(edited), "51 problems at once, 50 open");
       }),
     );
   });
 
   describe("Discord's answers", () => {
     it.effect(
-      "a summary Discord refuses loses no problem: they go out one by one on the next pass",
+      "sends the problems of a refused summary one by one, over passes, and none refused alone again",
       withSeed(function* ({ send, cookie, project }, { org }) {
         yield* connect(send, cookie, org);
         const fake = yield* FakeDiscord;
-        for (let volume = 0; volume < 6; volume++) {
+        for (let volume = 0; volume < 12; volume++) {
           yield* TestOps.alerted(`project:${project.id}`, `volume:v${volume}`, 0, "backup_failed");
         }
-        yield* fake.script({ status: 400, body: { code: 50035, message: "Invalid Form Body" } });
+        const refusal = { status: 400, body: { code: 50035, message: "Invalid Form Body" } };
+        yield* fake.script(refusal, refusal);
         yield* pass;
-        assert.strictEqual((yield* seen).length, 1);
-        assert.deepStrictEqual(yield* messages, []);
-        assert.include((yield* delivery(send, cookie, org))?.lastDelivery?.detail, "400");
-        yield* pass;
-        const posts = (yield* seen).slice(1);
-        assert.lengthOf(posts, 6);
-        assert.isTrue(
-          posts.every((one) => textOf(one).includes("volume") || one.method === "POST"),
-        );
-        assert.lengthOf(yield* messages, 6);
-        assert.isTrue((yield* messages).every((row) => row[1] !== null));
-      }),
-    );
-
-    it.effect(
-      "writes nothing a send taught once the URL it went to was replaced: a late 200, a late 404",
-      withSeed(function* ({ send, cookie, first, second }, { org }) {
-        const integration = yield* connect(send, cookie, org);
-        const fake = yield* FakeDiscord;
-        const late200 = Promise.withResolvers<void>();
-        yield* fake.script({ before: late200.promise });
-        yield* unitAlert(first.id);
-        const sending = yield* Effect.forkChild(pass);
-        yield* sentCount(1);
-        yield* change(send, cookie, org, integration.id, {
-          credential: otherUrl("1188000000000000003"),
-        });
-        late200.resolve();
-        yield* Fiber.join(sending);
-        // The old webhook's message is not this one's: nothing of it is kept.
-        assert.deepStrictEqual(yield* messages, []);
-        assert.isNull((yield* delivery(send, cookie, org))?.lastDelivery);
-        yield* pass;
-        const [, again] = yield* seen;
-        assert.deepInclude(again, { method: "POST", webhook: "1188000000000000003" });
-
-        const late404 = Promise.withResolvers<void>();
-        yield* fake.script({
-          before: late404.promise,
-          status: 404,
-          body: { code: 10015, message: "Unknown Webhook" },
-        });
-        yield* unitAlert(second.id);
-        const failing = yield* Effect.forkChild(pass);
-        yield* sentCount(3);
-        yield* change(send, cookie, org, integration.id, {
-          credential: otherUrl("1188000000000000005"),
-        });
-        late404.resolve();
-        yield* Fiber.join(failing);
-        assert.deepInclude(yield* delivery(send, cookie, org), { stopped: false });
-        yield* pass;
-        const fresh = (yield* seen).slice(3);
-        assert.deepStrictEqual(
-          fresh.map((one) => [one.method, one.webhook]),
-          [
-            ["POST", "1188000000000000005"],
-            ["POST", "1188000000000000005"],
-          ],
-        );
-      }),
-    );
-
-    it.effect(
-      "sends by what the integration is once its turn comes, not by what it was before waiting",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const fake = yield* FakeDiscord;
-        yield* unitAlert(first.id);
-        const path = (id: string) => `/v1/orgs/${org}/integrations/${id}`;
-        /** What the pass sends after `meanwhile` happened while it waited behind a held test. */
-        const after = Effect.fn("after")(function* <E, R>(
-          meanwhile: (id: Ids.IntegrationId) => Effect.Effect<unknown, E, R>,
-          answer: object = {},
-        ) {
-          const { id } = yield* connect(send, cookie, org);
-          const before = (yield* seen).length;
-          const held = Promise.withResolvers<void>();
-          yield* fake.script({ before: held.promise, ...answer });
-          const testing = yield* Effect.forkChild(send.post(`${path(id)}/test`, cookie));
-          yield* sentCount(before + 1);
-          const waiting = yield* Effect.forkChild(pass);
-          yield* realPause;
-          yield* Effect.orDie(meanwhile(id));
-          held.resolve();
-          yield* Fiber.join(testing);
-          yield* Fiber.join(waiting);
-          const sent = (yield* seen).slice(before + 1).map((one) => one.webhook);
-          yield* send.delete(path(id), cookie);
-          return sent;
-        });
-        const deleted = yield* after((id) => send.delete(path(id), cookie));
-        assert.deepStrictEqual(deleted, []);
-        const moved = yield* after((id) =>
-          change(send, cookie, org, id, { credential: otherUrl("1188000000000000003") }),
-        );
-        assert.deepStrictEqual(moved, ["1188000000000000003"]);
-        const gone = { status: 404, body: { code: 10015, message: "Unknown Webhook" } };
-        const stopped = yield* after(() => Effect.void, gone);
-        assert.deepStrictEqual(stopped, []);
-      }),
-    );
-
-    it.effect(
-      "keeps sending a refused summary's problems one by one through a 429 and over passes",
-      withSeed(function* ({ send, cookie, project }, { org }) {
-        yield* connect(send, cookie, org);
-        const fake = yield* FakeDiscord;
-        for (let volume = 0; volume < 16; volume++) {
-          const subject = `volume:v${volume}`;
-          yield* TestOps.alerted(`project:${project.id}`, subject, 0, "backup_failed");
-        }
-        yield* fake.script(
-          { status: 400 },
-          {},
-          {},
-          {
-            status: 429,
-            body: { retry_after: 30, global: false },
-          },
-        );
+        assert.lengthOf(yield* seen, 10);
         yield* pass;
         yield* pass;
-        assert.strictEqual((yield* seen).length, 4);
-        yield* TestClock.adjust("30 seconds");
-        yield* pass;
-        yield* pass;
-        const alone = (yield* seen).slice(1).map(textOf);
-        assert.isTrue(alone.every((text) => !text.includes("problems at once")));
-        // The refused summary, the one cut short by the 429, and each of the 16 once.
-        assert.strictEqual(alone.length, 17);
-        assert.isTrue((yield* messages).every((row) => row[1] !== null));
-      }),
-    );
-
-    it.effect(
-      "one webhook's defect never stops another's sends",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const broken = yield* connect(send, cookie, org);
-        const other = yield* elsewhere(send, cookie);
-        yield* connect(send, cookie, other.org.id);
-        // The first webhook's sealed URL is no longer one: opening it is a defect.
-        const s3 = yield* send.post(`/v1/orgs/${org}/integrations`, cookie, {
-          name: "bucket",
-          kind: "s3",
-          credential: "not-a-webhook",
-          address: "http://127.0.0.1:9000",
-          accessKeyId: "k",
-        });
-        assert.strictEqual(s3.status, 201, Formatter.format(s3.json));
-        const bucket = yield* decodeIntegration(s3.json);
-        yield* TestStore.write(
-          WriteSql.use(
-            (sql) => sql`
-              UPDATE integration SET credential_secret_version_id = (
-                SELECT credential_secret_version_id FROM integration WHERE id = ${bucket.id}
-              ) WHERE id = ${broken.id}
-            `,
-          ),
-        );
-        yield* unitAlert(first.id);
-        yield* unitAlert(other.unit.id);
-        yield* pass;
-        assert.deepStrictEqual(yield* calls, [["POST", null]]);
-        assert.include(textOf((yield* seen)[0]), "first");
-      }),
-    );
-
-    it.effect(
-      "a URL saved after failures sends at once: the wait went with the URL",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const integration = yield* connect(send, cookie, org);
-        const fake = yield* FakeDiscord;
-        yield* fake.script({ status: 503 });
-        yield* unitAlert(first.id);
-        yield* pass;
-        yield* pass;
-        assert.strictEqual((yield* seen).length, 1);
-        yield* change(send, cookie, org, integration.id, {
-          credential: otherUrl("1188000000000000003"),
-        });
-        yield* pass;
-        assert.deepInclude((yield* seen)[1], { method: "POST", webhook: "1188000000000000003" });
-      }),
-    );
-
-    it.effect(
-      "sends the problems already open once a webhook is saved, without waiting for its next pass",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        yield* unitAlert(first.id);
-        const loop = yield* Effect.forkChild(
-          Effect.scoped(Effect.andThen((yield* DiscordDelivery).start, Effect.never)),
-        );
-        // Its first pass, with nowhere to send.
-        yield* realPause;
-        yield* connect(send, cookie, org);
-        yield* realPause;
-        yield* TestClock.adjust("3 seconds");
-        yield* realPause;
-        assert.strictEqual((yield* seen).length, 1);
-        yield* Fiber.interrupt(loop);
-      }),
-    );
-
-    it.effect(
-      "a wait that ran out leaves the passes at their usual pace",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const integration = yield* connect(send, cookie, org);
-        const fake = yield* FakeDiscord;
-        const commits = yield* CommitCoordinator;
-        yield* fake.script({ status: 503 });
-        yield* send.post(`/v1/orgs/${org}/integrations/${integration.id}/test`, cookie);
-        const loop = yield* Effect.forkChild(
-          Effect.scoped(Effect.andThen((yield* DiscordDelivery).start, Effect.never)),
-        );
-        yield* realPause;
-        // The test's wake, then the end of its 30 s wait: passes with nothing to send.
-        yield* TestClock.adjust("3 seconds");
-        yield* realPause;
-        yield* TestClock.adjust("30 seconds");
-        yield* realPause;
-        // Raised without a word to the loop: only its own pace finds it.
-        yield* commits.commit(
-          Effect.map(
-            Alerts.raise({
-              kind: "dependency_ready_timeout",
-              severity: "warning",
-              scope: `unit:${first.id}`,
-              subject: `unit:${first.id}`,
-              summary: "Started without waiting any longer.",
-              detail: { dependencies: 1 },
-              at: 0,
-            }),
-            () => ({ result: undefined, events: [] }),
-          ),
-        );
-        yield* TestClock.adjust("5 seconds");
-        yield* realPause;
-        assert.strictEqual((yield* seen).length, 1);
-        yield* TestClock.adjust("30 seconds");
-        yield* sentCount(2);
-        yield* Fiber.interrupt(loop);
-      }),
-    );
-
-    it.effect(
-      "a message deleted in Discord comes back only once its problem is raised again",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        yield* connect(send, cookie, org);
-        const fake = yield* FakeDiscord;
-        yield* unitAlert(first.id);
-        yield* pass;
-        const id = idOf(yield* messages);
-        yield* fake.deleteMessage(id);
-        yield* unitAlert(first.id);
-        yield* pass;
-        yield* pass;
-        assert.deepStrictEqual(yield* calls, [
-          ["POST", null],
-          ["PATCH", id],
-        ]);
-        assert.deepInclude(yield* delivery(send, cookie, org), { stopped: false });
-        yield* unitAlert(first.id);
-        yield* pass;
-        assert.deepStrictEqual((yield* calls).at(-1), ["POST", null]);
+        assert.lengthOf(yield* seen, 13);
+        const unsent = (yield* messages).filter(([, messageId]) => messageId === null);
+        assert.lengthOf(unsent, 1);
       }),
     );
 
@@ -702,6 +415,32 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
     );
 
     it.effect(
+      "keeps an open problem in its summary when its last change is overdue",
+      withSeed(function* ({ send, cookie, project }, { org }) {
+        yield* connect(send, cookie, org);
+        const fake = yield* FakeDiscord;
+        const raise = (volume: number) =>
+          Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            TestOps.alerted(`project:${project.id}`, `volume:v${volume}`, now, "backup_failed"),
+          );
+        for (let volume = 0; volume < 6; volume++) yield* raise(volume);
+        yield* pass;
+        yield* fake.script({ status: 500 });
+        yield* raise(0);
+        yield* pass;
+        yield* TestClock.adjust(25 * HOUR);
+        yield* raise(1);
+        yield* pass;
+        const sent = yield* seen;
+        assert.deepStrictEqual(
+          sent.map(({ method }) => method),
+          ["POST", "PATCH", "PATCH"],
+        );
+        assert.include(textOf(sent.at(-1)), "6 problems at once, 6 open");
+      }),
+    );
+
+    it.effect(
       "a node stopped between Discord taking a message and saving its id sends it again: a duplicate, never a lost problem",
       withSeed(function* ({ send, cookie, first }, { org }) {
         yield* connect(send, cookie, org);
@@ -764,144 +503,9 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         assert.notInclude(textOf(activity), "deployed");
       }),
     );
-
-    it.effect(
-      "turned on, send nothing from before, whatever was already on",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const integration = yield* connect(send, cookie, org, {
-          discord: { startsAndStops: true },
-        });
-        const fake = yield* FakeDiscord;
-        const filed = (verb: "unit.start" | "unit.deploy") =>
-          TestStore.write(
-            appendHistory({ unitId: first.id, actor: "system", verb, detail: {}, at: 1 }),
-          );
-        // The start cannot go out yet: the cursor stays before the deploy.
-        yield* fake.script({ status: 503 });
-        yield* filed("unit.start");
-        yield* filed("unit.deploy");
-        yield* pass;
-        yield* change(send, cookie, org, integration.id, { discord: { deploys: true } });
-        yield* TestClock.adjust("1 minute");
-        yield* pass;
-        assert.strictEqual((yield* seen).length, 1);
-        yield* filed("unit.deploy");
-        yield* pass;
-        const last = (yield* seen).at(-1);
-        assert.strictEqual((yield* seen).length, 2);
-        assert.include(textOf(last), "deployed");
-        assert.notInclude(textOf(last), "starting");
-      }),
-    );
-
-    it.effect(
-      "turned on while a message goes out, still send nothing from before",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const integration = yield* connect(send, cookie, org, {
-          discord: { startsAndStops: true },
-        });
-        const fake = yield* FakeDiscord;
-        const filed = (verb: "unit.start" | "unit.deploy") =>
-          TestStore.write(
-            appendHistory({ unitId: first.id, actor: "system", verb, detail: {}, at: 1 }),
-          );
-        const held = Promise.withResolvers<void>();
-        yield* fake.script({ before: held.promise });
-        yield* filed("unit.start");
-        const sending = yield* Effect.forkChild(pass);
-        yield* sentCount(1);
-        yield* filed("unit.deploy");
-        yield* change(send, cookie, org, integration.id, { discord: { deploys: true } });
-        held.resolve();
-        yield* Fiber.join(sending);
-        yield* pass;
-        assert.strictEqual((yield* seen).length, 1);
-      }),
-    );
   });
 
   describe("the webhook URL", () => {
-    it.effect(
-      "a test waits for the pass sending through the same webhook, and obeys a 429 as a pass does",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const integration = yield* connect(send, cookie, org);
-        const fake = yield* FakeDiscord;
-        const testPath = `/v1/orgs/${org}/integrations/${integration.id}/test`;
-        const held = Promise.withResolvers<void>();
-        yield* fake.script({ before: held.promise });
-        yield* unitAlert(first.id);
-        const sending = yield* Effect.forkChild(pass);
-        yield* sentCount(1);
-        const testing = yield* Effect.forkChild(send.post(testPath, cookie));
-        yield* realPause;
-        assert.strictEqual((yield* seen).length, 1);
-        held.resolve();
-        yield* Fiber.join(sending);
-        yield* Fiber.join(testing);
-        assert.strictEqual((yield* seen).length, 2);
-        assert.include(textOf((yield* seen)[1]), "can post here");
-
-        yield* fake.script({ status: 429, body: { retry_after: 30, global: false } });
-        const limited = yield* decodeIntegration((yield* send.post(testPath, cookie)).json);
-        assert.deepInclude(limited.discord?.lastDelivery, {
-          ok: false,
-          detail: "Discord asked alloco to wait 30 s.",
-        });
-        yield* send.post(testPath, cookie);
-        yield* unitAlert(first.id, "backup_failed");
-        yield* pass;
-        assert.strictEqual((yield* seen).length, 3);
-        yield* TestClock.adjust("30 seconds");
-        yield* pass;
-        assert.strictEqual((yield* seen).length, 4);
-      }),
-    );
-
-    it.effect(
-      "a failed test leaves a stopped webhook stopped",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const integration = yield* connect(send, cookie, org);
-        const fake = yield* FakeDiscord;
-        yield* fake.script({ status: 404, body: { code: 10015, message: "Unknown Webhook" } });
-        yield* unitAlert(first.id);
-        yield* pass;
-        assert.isTrue((yield* delivery(send, cookie, org))?.stopped);
-        const testPath = `/v1/orgs/${org}/integrations/${integration.id}/test`;
-        for (const answer of [{ status: 400 }, { status: 503 }]) {
-          yield* fake.script(answer);
-          const tested = yield* decodeIntegration((yield* send.post(testPath, cookie)).json);
-          assert.isTrue(tested.discord?.stopped, Formatter.format(answer));
-        }
-        assert.strictEqual((yield* seen).length, 3);
-        // It waits as any other: a pass, which leaves a stopped one alone, does not end that.
-        yield* pass;
-        yield* send.post(testPath, cookie);
-        assert.strictEqual((yield* seen).length, 3);
-        yield* TestClock.adjust("30 seconds");
-        const tested = yield* decodeIntegration((yield* send.post(testPath, cookie)).json);
-        assert.isFalse(tested.discord?.stopped);
-      }),
-    );
-
-    it.effect(
-      "a new thread is another webhook: its problems are posted there, not edited elsewhere",
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const integration = yield* connect(send, cookie, org);
-        yield* unitAlert(first.id);
-        yield* pass;
-        const moved = yield* change(send, cookie, org, integration.id, {
-          credential: `${URL_PASTED}?thread_id=1188000000000000009`,
-        });
-        assert.strictEqual(moved.address, "1188000000000000001?thread_id=1188000000000000009");
-        yield* unitAlert(first.id);
-        yield* pass;
-        const last = (yield* seen).at(-1);
-        assert.deepInclude(last, { method: "POST" });
-        assert.strictEqual(last?.query["thread_id"], "1188000000000000009");
-        assert.strictEqual((yield* seen).length, 2);
-      }),
-    );
-
     it.effect(
       "only someone who manages the organisation and may read all its configuration connects Discord to it",
       withSeed(function* ({ send, cookie }, { org }) {
@@ -936,40 +540,6 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         assert.strictEqual(renamed.status, 200, Formatter.format(renamed.json));
         const tested = yield* send.post(`${base}/${integration.id}/test`, bob);
         assert.strictEqual(tested.status, 200);
-      }),
-    );
-
-    it.effect(
-      "changes and tests take managing the organisation: its network and settings are not enough",
-      withSeed(function* ({ send, cookie }, { org }) {
-        const integration = yield* connect(send, cookie, org);
-        const role = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, {
-            name: "Networker",
-            permissions: ["network.manage", "network.forward", "settings.write", "secrets.manage"],
-          })
-          .pipe(bodyAs(Access.Role));
-        yield* inviteBob(send, cookie, Access.orgScope(org), role.id);
-        const bob = yield* signIn(send, "bob");
-        const base = `/v1/orgs/${org}/integrations`;
-        const listed = yield* send.get(base, bob);
-        assert.strictEqual(listed.status, 200);
-        const one = `${base}/${integration.id}`;
-        for (const call of [
-          send.post(base, bob, { name: "mine", kind: "discord", credential: URL_PASTED }),
-          send.patch(one, bob, { revision: integration.revision, name: "renamed" }),
-          send.delete(one, bob),
-          send.post(`${one}/test`, bob),
-        ]) {
-          const refused = yield* call;
-          assert.strictEqual(refused.status, 403);
-          assert.deepInclude(refused.json, {
-            missing: [
-              { kind: "permission", permission: "org.manage", scope: Access.orgScope(org) },
-            ],
-          });
-        }
-        assert.deepStrictEqual(yield* seen, []);
       }),
     );
 

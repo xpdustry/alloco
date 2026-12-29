@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 
+import { codeOf } from "./Native.ts";
+
 export class LockHeld extends Schema.TaggedError<LockHeld>()("LockHeld", { path: Schema.String }) {
   override get message() {
     return `${this.path} is locked by another alloco process; stop it before starting this one.`;
@@ -27,11 +29,16 @@ export class HostFsError extends Schema.TaggedError<HostFsError>()("HostFsError"
   }
 }
 
-export const describe = (cause: unknown) =>
-  cause instanceof Error ? cause.message : String(cause);
+const isHostFsError = Schema.is(HostFsError);
 
 export const fsError = (operation: string, target: string) => (cause: unknown) =>
-  HostFsError.make({ operation, path: target, detail: describe(cause) });
+  isHostFsError(cause)
+    ? cause
+    : HostFsError.make({
+        operation,
+        path: target,
+        detail: codeOf(cause) ?? (cause instanceof Error ? cause.message : String(cause)),
+      });
 
 export class FileUnreadable extends Schema.TaggedError<FileUnreadable>()("FileUnreadable", {
   path: Schema.String,
@@ -50,6 +57,8 @@ export class SymlinkRefused extends Schema.TaggedError<SymlinkRefused>()("Symlin
     return `${this.path} is a symlink: alloco refuses to follow it.`;
   }
 }
+
+export const isSymlinkRefused = Schema.is(SymlinkRefused);
 
 export class FileExists extends Schema.TaggedError<FileExists>()("FileExists", {
   path: Schema.String,

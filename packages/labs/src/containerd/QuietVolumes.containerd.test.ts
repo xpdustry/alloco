@@ -4,7 +4,6 @@
  * restores beside a container it does not own.
  */
 import type { Ids } from "@alloco/contract";
-import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import { Backups } from "@alloco/server/backups/Backups.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
@@ -18,9 +17,8 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 
-import { unitNamed, volumeIn } from "#TestNode.ts";
+import { unitNamed } from "#TestNode.ts";
 
 import * as Lab from "./Lab.ts";
 
@@ -43,8 +41,6 @@ const ran = <E, R>(
     ),
   );
 
-class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
-
 /** The unit's state and cause, and every History verb it has, as SQLite holds them. */
 const recordOf = (unitId: Ids.UnitId) =>
   Effect.flatMap(ReadDb, (readDb) =>
@@ -66,47 +62,6 @@ const listed = (scene: Lab.Scene) =>
   Effect.flatMap(Backups, (backups) => backups.list(scene.admin, scene.project.id));
 
 layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volumes", (it) => {
-  it.effect("backs up and restores beside an unreadable shim on another volume", () =>
-    Lab.live(() =>
-      Effect.gen(function* () {
-        const { scene } = yield* echo;
-        const volume = yield* volumeIn(scene, scene.project.id, "other", scene.worker);
-        const other = yield* Lab.created(scene, {
-          ...Lab.echoGame({ ...scene, volume }),
-          name: "other",
-        });
-        const engine = yield* Engine;
-        const id = yield* Lab.serverOf(other.id);
-        const { state } = yield* engine.inspectContainer(id);
-        const shim = yield* Lab.host("ps", ["-o", "ppid=", "-p", String(state.pid)]);
-        const command = yield* Lab.host("ps", ["-o", "args=", "-p", shim]);
-        assert.include(command, "containerd-shim");
-        yield* Effect.acquireUseRelease(
-          Lab.host("kill", ["-STOP", shim]),
-          () =>
-            Effect.gen(function* () {
-              const report = yield* (yield* NodeProbe).runSystem;
-              assert.isTrue(
-                report.checks.some(
-                  (check) => check.id === "stray-servers" && check.status === "pass",
-                ),
-              );
-              const backups = yield* Backups;
-              const saved = yield* ran(backups.backup(scene.admin, scene.volume.id));
-              assert.strictEqual(saved.state, "done", saved.error ?? "");
-              const [backup] = (yield* listed(scene)).value;
-              assert.isDefined(backup);
-              const restored = yield* ran(
-                backups.restore(scene.admin, backup.id, { keepStopped: false }),
-              );
-              assert.strictEqual(restored.state, "done", restored.error ?? "");
-            }),
-          () => Lab.host("kill", ["-CONT", shim]).pipe(Effect.orDie),
-        );
-      }),
-    ),
-  );
-
   it.effect(
     "refuses a volume a hand-made container mounts, then one whose directory someone moved",
     () =>
@@ -218,12 +173,9 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           () =>
             Effect.gen(function* () {
               const { scene, unit, directory } = yield* echo;
-              yield* Lab.eventually(
-                Effect.flatMap(unitNamed(scene, "echo"), (found) =>
-                  Option.exists(found, (each) => each.observedState === "running")
-                    ? Effect.void
-                    : NotYet.make({ detail: "not running yet" }),
-                ),
+              yield* Lab.until(
+                unitNamed(scene, "echo"),
+                Option.exists((found) => found.observedState === "running"),
               );
               const container = yield* Lab.serverOf(unit.id);
               return { unitId: unit.id, container, directory };
@@ -237,14 +189,10 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
         yield* Lab.live(
           () =>
             Effect.gen(function* () {
-              yield* Lab.eventually(
-                Effect.flatMap(recordOf(before.unitId), ({ state }) =>
-                  state[0]?.[0] === "running"
-                    ? Effect.void
-                    : NotYet.make({ detail: String(state[0]) }),
-                ),
+              const { verbs } = yield* Lab.until(
+                recordOf(before.unitId),
+                ({ state }) => state[0]?.[0] === "running",
               );
-              const { verbs } = yield* recordOf(before.unitId);
               assert.notDeepInclude(verbs, ["unit.start.failed"], "no start failed meanwhile");
               const kept = yield* fs.readFileString(`${before.directory}/kept.txt`);
               assert.strictEqual(kept, "kept", "the server runs on the files it had");

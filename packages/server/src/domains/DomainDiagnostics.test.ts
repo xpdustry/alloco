@@ -21,12 +21,6 @@ const answer = (records: AddressAnswer["records"]): AddressAnswer => ({
 });
 
 const HERE = answer([{ type: "A", value: NODE, target: "node" }]);
-const LOCKED = {
-  hostname: "play.example.com",
-  originLock: true,
-  provisionDns: false,
-  proxied: false,
-};
 const OK: Gateway.DomainCheck = Diagnostics.addressCheck(HERE, [NODE], []);
 
 describe("domains/DomainDiagnostics", () => {
@@ -87,7 +81,7 @@ describe("domains/DomainDiagnostics", () => {
       active: false,
       address: check,
       proofs: [],
-      proof: "txt",
+      method: "txt",
       foreign: null,
       held: null,
     });
@@ -112,7 +106,7 @@ describe("domains/DomainDiagnostics", () => {
       active: false,
       address: failed,
       proofs: [zone],
-      proof: null,
+      method: null,
       foreign: null,
       held: null,
     });
@@ -122,40 +116,12 @@ describe("domains/DomainDiagnostics", () => {
     );
   });
 
-  it("says whether an origin lock warning is the provider's state or read from DNS", () => {
-    assert.deepStrictEqual(
-      Diagnostics.originLockWarnings({ ...LOCKED, originLock: false }, HERE),
-      [],
-    );
-    const inferred = Diagnostics.originLockWarnings(LOCKED, HERE);
-    assert.deepStrictEqual(
-      inferred.map(({ code, source }) => ({ code, source })),
-      [{ code: "origin_lock_unproxied", source: "dns" }],
-    );
-    // alloco keeps the record itself, DNS-only: no lookup is needed to know visitors bypass the edge.
-    const kept = Diagnostics.originLockWarnings(
-      { ...LOCKED, provisionDns: true },
-      answer([{ type: "A", value: "173.245.48.10", target: "cloudflare" }]),
-    );
-    assert.deepStrictEqual(
-      kept.map(({ code, source }) => ({ code, source })),
-      [{ code: "origin_lock_unproxied", source: "provider" }],
-    );
-    assert.deepStrictEqual(
-      Diagnostics.originLockWarnings(
-        { ...LOCKED, provisionDns: true, proxied: true },
-        answer([{ type: "A", value: "173.245.48.10", target: "cloudflare" }]),
-      ),
-      [],
-    );
-  });
-
   it("says why a claim in order still waits", () => {
     const waiting = {
       active: false,
       address: OK,
       proofs: [],
-      proof: "txt",
+      method: "txt",
       foreign: null,
     } as const;
     assert.include(

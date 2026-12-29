@@ -1,10 +1,4 @@
-/**
- * Saves over the console, and the graceful container stop that begins with one.
- *
- * For game servers whose recipe defines console save/stop commands, sends those first and waits
- * up to `graceSeconds` for a clean exit; then falls back to `SIGTERM` (with `graceSeconds`) and
- * `SIGKILL`. Console save failures are logged and never block signaling.
- */
+/** Has a server save over its console, and stops it that way before any signal. */
 import type { Ids } from "@alloco/contract";
 import type { Lifecycle } from "@alloco/contract/recipe-format";
 import { Logger } from "@alloco/core/observability/Logger.ts";
@@ -18,7 +12,7 @@ import * as Schema from "effect/Schema";
 
 import { StepFailed } from "#ops/OperationErrors.ts";
 import { recipeOfSpec } from "#recipes/RecipeRevisions.ts";
-import * as RecipeRunner from "#recipes/RecipeRunner.ts";
+import * as RecipeSave from "#recipes/RecipeSave.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -37,45 +31,24 @@ const CONSOLE_WAIT_MS = 10_000;
 
 const ReadyRun = Schema.Struct({ generation: Schema.Int, first_seq: Schema.NullOr(Schema.Int) });
 
-interface StopPlan {
-  readonly name: string;
-  readonly graceSeconds: number;
-  readonly lifecycle: Option.Option<Lifecycle>;
-  /** Its recipe no longer parses, so nobody knows how it saves. */
-  readonly unreadable: boolean;
-}
-
-const DEFAULT_PLAN: StopPlan = {
-  name: "The server",
-  graceSeconds: ContainerSpec.DEFAULT_STOP_GRACE_SECONDS,
-  lifecycle: Option.none(),
-  unreadable: true,
-};
-
 export const make = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const engine = yield* Engine;
   const broker = yield* ConsoleBroker;
   const logger = yield* Logger;
 
+  /** How the server saves and stops over its console, as the recipe it runs says. */
   const planOf = Effect.fn("GracefulStop.planOf")(
     function* (unitId: Ids.UnitId) {
-      const inputs = yield* ContainerSpec.readInputs(unitId, "applied");
-      const read = yield* recipeOfSpec(inputs.specId).pipe(
+      const { specId, spec, unit } = yield* ContainerSpec.readInputs(unitId, "applied");
+      const recipe = yield* recipeOfSpec(specId).pipe(
+        Effect.map((found) => Option.getOrNull(found)),
         Effect.catchTags({ RecipeInvalid: () => Effect.succeed("unreadable" as const) }),
       );
-      const recipe = read === "unreadable" ? Option.none() : read;
-      const lifecycle = Option.filter(
-        Option.map(recipe, (value) => value.lifecycle),
-        (value) => value.save !== undefined || value.stop.length > 0,
-      );
-      const plan: StopPlan = {
-        name: inputs.unit.name,
-        graceSeconds: ContainerSpec.stopGraceOf(inputs.spec),
-        lifecycle: inputs.spec.console === true ? lifecycle : Option.none(),
-        unreadable: read === "unreadable",
-      };
-      return plan;
+      const isReadable = recipe !== "unreadable";
+      const lifecycle = isReadable && spec.console === true ? recipe?.lifecycle : undefined;
+      const graceSeconds = ContainerSpec.stopGraceOf(spec);
+      return { name: unit.name, graceSeconds, lifecycle, isReadable };
     },
     (body) => readDb.read(body),
   );
@@ -88,7 +61,7 @@ export const make = Effect.gen(function* () {
   ) {
     const attached = yield* broker.active(unitId);
     if (Option.isNone(attached) || attached.value.containerId !== containerId) return false;
-    const asked = yield* RecipeRunner.saveAndStop(broker, unitId, lifecycle, attached.value).pipe(
+    const asked = yield* RecipeSave.saveAndStop(broker, unitId, lifecycle, attached.value).pipe(
       Effect.as(true),
       Effect.catch((error) =>
         Effect.as(
@@ -105,17 +78,25 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /**
+   * Stops the container: over its console where its recipe says how, else with its stop signal. The
+   * engine kills it once its grace is over.
+   */
   const stop = Effect.fn("GracefulStop.stop")(function* (
     unitId: Ids.UnitId,
     containerId: ContainerId,
   ) {
-    const plan = yield* planOf(unitId).pipe(Effect.orElseSucceed(() => DEFAULT_PLAN));
-    if (Option.isSome(plan.lifecycle)) {
-      const exited = yield* askToStop(unitId, containerId, plan.lifecycle.value, plan.graceSeconds);
-      if (exited) return;
-    }
+    const { graceSeconds, lifecycle } = yield* planOf(unitId).pipe(
+      Effect.orElseSucceed(() => ({
+        graceSeconds: ContainerSpec.DEFAULT_STOP_GRACE_SECONDS,
+        lifecycle: undefined,
+      })),
+    );
+    const asks =
+      lifecycle !== undefined && (lifecycle.save !== undefined || lifecycle.stop.length > 0);
+    if (asks && (yield* askToStop(unitId, containerId, lifecycle, graceSeconds))) return;
     yield* engine
-      .stopContainer(containerId, { timeoutSeconds: plan.graceSeconds })
+      .stopContainer(containerId, { timeoutSeconds: graceSeconds })
       .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
   });
 
@@ -130,53 +111,37 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const onDisk = (why: string) => Option.some(`${why} This copy holds what was on disk.`);
+
   /** Has a server save for a backup, and says why if it may not have. */
   const saveForBackup = Effect.fn("GracefulStop.saveForBackup")(function* (
     unitId: Ids.UnitId,
     { container, state }: { readonly container: ContainerId | null; readonly state: RuntimeState },
   ) {
-    const { name, lifecycle, unreadable } = yield* planOf(unitId).pipe(
+    const { name, lifecycle, isReadable } = yield* planOf(unitId).pipe(
       Effect.mapError((error) =>
         StepFailed.make({ reason: `Could not read how the server saves: ${error.message}` }),
       ),
     );
-    if (unreadable) {
-      return Option.some(
-        `The recipe of ${name} can no longer be read, so it was not asked to save. This copy holds what was on disk.`,
-      );
+    if (!isReadable) {
+      return onDisk(`The recipe of ${name} can no longer be read, so it was not asked to save.`);
     }
-    const save = Option.getOrUndefined(lifecycle)?.save;
+    const save = lifecycle?.save;
     if (save === undefined) return Option.none<string>();
     if (container === null || state !== "running") {
-      return Option.some(
-        `${name} was ${state} before it confirmed that it saved. This copy holds what was on disk.`,
-      );
+      return onDisk(`${name} was ${state} before it confirmed that it saved.`);
     }
-    const ready = yield* readyRun(unitId, container);
-    if (Option.isNone(ready)) {
-      return Option.some(
-        `${name} was still starting, so it was not asked to save. This copy holds what was on disk.`,
-      );
+    const run = yield* Effect.map(readyRun(unitId, container), Option.getOrNull);
+    if (run === null) {
+      return onDisk(`${name} was still starting, so it was not asked to save.`);
     }
     yield* broker.awaitAttached(unitId, CONSOLE_WAIT_MS);
-    const attached = yield* broker.active(unitId);
-    if (
-      Option.isNone(attached) ||
-      attached.value.containerId !== container ||
-      attached.value.generation !== ready.value.generation
-    ) {
-      return Option.some(
-        `The console of ${name} was not connected, so it was not asked to save. This copy holds what was on disk.`,
-      );
+    const active = yield* Effect.map(broker.active(unitId), Option.getOrNull);
+    if (active?.containerId !== container || active.generation !== run.generation) {
+      return onDisk(`The console of ${name} was not connected, so it was not asked to save.`);
     }
-    const timeoutMs = Math.min(save.timeoutMs, BACKUP_SAVE_MS);
-    return yield* RecipeRunner.save(
-      broker,
-      unitId,
-      { ...save, timeoutMs },
-      attached.value,
-      ready.value.first_seq ?? undefined,
-    ).pipe(
+    const bounded = { ...save, timeoutMs: Math.min(save.timeoutMs, BACKUP_SAVE_MS) };
+    return yield* RecipeSave.save(broker, unitId, bounded, active, run.first_seq ?? undefined).pipe(
       Effect.as(Option.none<string>()),
       Effect.catch(({ reason }) =>
         Effect.as(

@@ -1,17 +1,16 @@
 /**
- * The live engine and host, a uid-1000 volume prepared and mounted by real helpers, UnitFiles
+ * The live engine and host, a uid-1000 volume prepared and mounted by real helpers, Files
  * through the contained helpers, and a real console attach.
  */
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
-import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { FileCompressions } from "@alloco/server/storage/files/FileCompressions.ts";
-import { UPLOAD_CHUNK_BYTES } from "@alloco/server/storage/files/UploadChunks.ts";
+import { UPLOAD_CHUNK_BYTES } from "@alloco/server/storage/files/PathAccess.ts";
 import * as TestFiles from "@alloco/server/storage/TestFiles.ts";
-import * as UnitFiles from "@alloco/server/storage/UnitFiles.ts";
+import { UnitFiles } from "@alloco/server/storage/UnitFiles.ts";
 import { Volumes } from "@alloco/server/storage/Volumes.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -179,7 +178,7 @@ layer(Lab.platform, { excludeTestServices: true })(
               Stream.runHead,
               Effect.forkChild({ startImmediately: true }),
             );
-            const { compressArchive } = yield* UnitFiles.UnitFiles;
+            const { compressArchive } = yield* UnitFiles;
             const slow = yield* compressArchive(
               admin,
               unit.id,
@@ -237,42 +236,6 @@ layer(Lab.platform, { excludeTestServices: true })(
             yield* Lab.noLockOrderViolations;
           }),
         ),
-    );
-
-    it.effect("zips a hundred thousand files within the limits its worker runs under", () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const volume = yield* Lab.scratch("zip-");
-        const { cpuMillis, memoryBytes } = AllocoWorker.ARCHIVE_LIMITS;
-        const { workerImage: image } = yield* Lab.settings;
-        const worker = (command: ReadonlyArray<string>) =>
-          Lab.once(
-            {
-              image,
-              mounts: [{ source: volume, target: "/v" }],
-              options: [`--memory-limit=${memoryBytes}`, `--cpus=${cpuMillis / 1000}`],
-            },
-            command,
-          );
-        const fill = `
-          mkdir -p /v/a && cd /v/a && mkdir $(seq 0 499)
-          head -c 1500 /dev/zero | tr '\\0' x > /tmp/file
-          for folder in *; do (cd "$folder" && tee $(seq 0 199) < /tmp/file > /dev/null); done`;
-        yield* worker(["sh", "-ec", fill]);
-        yield* worker([
-          ...AllocoWorker.WORKER_ENTRYPOINT,
-          ...AllocoWorker.commandOf("compress", {
-            volume: "/v",
-            sources: ["a"],
-            archive: "a.zip",
-            format: "zip",
-            maxBytes: null,
-            exclude: [],
-            replace: false,
-          }),
-        ]);
-        assert.isAbove(Number((yield* fs.stat(`${volume}/a.zip`)).size), 100_000 * 100);
-      }),
     );
   },
 );

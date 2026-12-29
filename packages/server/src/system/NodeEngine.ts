@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
 
-import { NodeStopped } from "./NodeStopped.ts";
+import { NodeStopped } from "./Recovery.ts";
 
 /** Files servers mount, rendered again at each start. */
 export const managedDirOf = (stateDir: string) => `${stateDir}/managed`;

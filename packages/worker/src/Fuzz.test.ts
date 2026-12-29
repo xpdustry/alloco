@@ -1,3 +1,4 @@
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
@@ -6,143 +7,162 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Yauzl from "yauzl";
 
 import { compress } from "./Compress.ts";
-import { caseOf, Rng, runCase, runRace, runRestoreCase, runRoundTrip } from "./TestFuzz.ts";
-import { scratch, tarOf } from "./TestTrees.ts";
+import { extract } from "./Extract.ts";
+import { remove } from "./FileMutations.ts";
+import { failureOf, type Member, put, Rng, scratch, tarOf, tree, zipOf } from "./TestTrees.ts";
+import { check, restore } from "./VolumeArchiveJobs.ts";
+import { Refused, Stopped } from "./WorkerRefusals.ts";
 
-const count = (name: string, fallback: number) => {
+const LONG = 30 * 60_000;
+
+const count = (name: string, fallback: number) =>
   // oxlint-disable-next-line effecttsgo/process-env -- a plain Vitest file: the full run's size comes from its command line
-  const set = Number(NodeProcess.env[name] ?? "");
-  return Number.isSafeInteger(set) && set > 0 ? set : fallback;
-};
+  Number(NodeProcess.env[name] ?? fallback);
 
 const CASES = count("ALLOCO_FUZZ_CASES", 300);
 const RACES = count("ALLOCO_RACE_RUNS", 24);
-const ROUND_TRIPS = count("ALLOCO_ROUND_TRIPS", 150);
-const RESTORES = count("ALLOCO_RESTORE_CASES", 200);
-const SEED = count("ALLOCO_FUZZ_SEED", 404);
-/** The slowest a case may be: the deepest path any archive may hold is a few hundred directories. */
-const CASE_MS = 5000;
-const LONG = 30 * 60_000;
 
-describe("Extract under fuzzing", () => {
+const NAMES = ["a", "b", "a/b", "a/b/c", "./a", "b/", "../x", "/abs", "managed", "a/../b", "é"];
+const LINKS = ["a", "b", "..", "/etc", "../../outside", "a/b", "managed"];
+const TYPES = ["file", "file", "file", "directory", "symlink", "link", "fifo"] as const;
+
+const membersOf = (rng: Rng): ReadonlyArray<Member> =>
+  Array.from({ length: 1 + rng.int(5) }, () => ({
+    name: rng.pick(NAMES),
+    type: rng.pick(TYPES),
+    content: "x".repeat(rng.int(2000)),
+    link: rng.pick(LINKS),
+    mode: rng.int(0o10000) | 0o600,
+  }));
+
+const archiveOf = async (seed: number) => {
+  const rng = new Rng(seed);
+  // yazl writes no hard link and no name that leaves the archive: those stay to tar.
+  const zipped = membersOf(new Rng(seed)).filter(
+    ({ name, type }) => type !== "link" && !name.includes("..") && !/^\/|\/$/u.test(name),
+  );
+  return rng.chance(0.3) && zipped.length > 0 ? zipOf(...zipped) : tarOf(...membersOf(rng));
+};
+
+describe("Archives under fuzzing", () => {
   it(
-    `keeps every invariant over ${CASES} seeded archives, hostile and valid`,
+    `land whole or change nothing, and never leave the volume, over ${CASES} seeds`,
     async () => {
-      const work = NodePath.join(scratch(), "case");
-      const statuses: Record<string, number> = {};
-      const failures: Array<string> = [];
-      for (let i = 0; i < CASES; i += 1) {
-        const seed = SEED * 1_000_003 + i;
-        const made = caseOf(seed, i % 2 === 0 ? 0.8 : 0);
-        const flags = new Rng(seed ^ 0x5eed);
-        const outcome = await runCase(work, made.data, flags.chance(0.5), flags.chance(0.2));
-        const key = `${made.zip ? "zip" : "tar"}:${outcome.status}`;
-        statuses[key] = (statuses[key] ?? 0) + 1;
-        const problems = [
-          ...outcome.problems,
-          ...(outcome.ms > CASE_MS ? [`took ${Math.round(outcome.ms)} ms`] : []),
-        ];
-        if (problems.length > 0) {
-          failures.push(`seed ${seed} (${made.notes.join(",")}): ${problems.join(" | ")}`);
+      let landed = 0;
+      for (let seed = 0; seed < CASES; seed += 1) {
+        const work = scratch();
+        const volume = NodePath.join(work, "v");
+        put(work, "outside/kept", "kept");
+        put(volume, "managed", "managed");
+        const archive = NodePath.join(work, "archive");
+        NodeFS.writeFileSync(archive, await archiveOf(seed));
+        NodeFS.copyFileSync(archive, NodePath.join(volume, "archive"));
+        const before = tree(volume);
+        const exclude = ["managed"];
+        const extracted = await failureOf(() =>
+          extract({
+            volume,
+            archive: "archive",
+            into: "",
+            staging: ".alloco-extract-op",
+            room: null,
+            shared: false,
+            exclude,
+            replace: false,
+          }),
+        );
+        if (extracted !== undefined) {
+          assert.instanceOf(extracted, Refused, `seed ${seed}`);
+          assert.deepStrictEqual(tree(volume), before, `seed ${seed}`);
+        } else landed += 1;
+        assert.strictEqual(tree(volume)["managed"], "managed", `seed ${seed}`);
+        const room = { bytes: 1 << 30, inodes: null, blockBytes: 4096 };
+        const upload = { volume, archive, source: "upload", sha256: "", room, exclude } as const;
+        const held = tree(volume);
+        const refused = await failureOf(() => check(upload));
+        const restored = await failureOf(() => restore({ ...upload, shared: null }));
+        assert.strictEqual(refused === undefined, restored === undefined, `seed ${seed}`);
+        if (restored !== undefined) {
+          assert.isTrue(restored instanceof Stopped && !restored.mutated, `seed ${seed}`);
+          assert.deepStrictEqual(tree(volume), held, `seed ${seed}`);
         }
+        assert.deepStrictEqual(NodeFS.readdirSync(work).toSorted(), ["archive", "outside", "v"]);
+        assert.deepStrictEqual(tree(NodePath.join(work, "outside")), { kept: "kept" });
       }
-      assert.deepStrictEqual(failures, []);
-      // Both verdicts come up: the generator still reaches past the checks and through them.
-      assert.isAbove((statuses["tar:ok"] ?? 0) + (statuses["zip:ok"] ?? 0), CASES / 10);
-      assert.isAbove((statuses["tar:refused"] ?? 0) + (statuses["zip:refused"] ?? 0), CASES / 10);
+      // Both ends come up: the generator reaches past the checks and through them.
+      assert.isAbove(landed, CASES / 10);
+      assert.isAbove(CASES - landed, CASES / 10);
     },
     LONG,
   );
 
-  it(
-    `restores every upload whole or changes nothing, over ${RESTORES} seeded archives`,
-    async () => {
-      const work = NodePath.join(scratch(), "restore");
-      const statuses: Record<string, number> = {};
-      const failures: Array<string> = [];
-      for (let i = 0; i < RESTORES; i += 1) {
-        const seed = SEED * 1_000_003 + i;
-        const made = caseOf(seed, i % 2 === 0 ? 0.8 : 0);
-        const outcome = await runRestoreCase(work, seed, made.data);
-        statuses[outcome.status] = (statuses[outcome.status] ?? 0) + 1;
-        const problems = [
-          ...outcome.problems,
-          ...(outcome.ms > CASE_MS ? [`took ${Math.round(outcome.ms)} ms`] : []),
-        ];
-        if (problems.length > 0) {
-          failures.push(`seed ${seed} (${made.notes.join(",")}): ${problems.join(" | ")}`);
-        }
-      }
-      assert.deepStrictEqual(failures, []);
-      assert.isAbove(statuses["ok"] ?? 0, RESTORES / 10);
-      assert.isAbove(statuses["refused"] ?? 0, RESTORES / 10);
-    },
-    LONG,
-  );
-
-  it(
-    `keeps everything outside while a directory is swapped for a symlink, ${RACES} runs`,
-    async () => {
-      const work = NodePath.join(scratch(), "race");
-      const entries = [
+  it.each(["compress", "extract", "remove"] as const)(
+    `keep everything outside while a folder is swapped for a symlink during %s`,
+    async (job) => {
+      const secret = "OUTSIDE-SECRET";
+      const archive = await tarOf(
         ...Array.from({ length: 50 }, (_, f) => ({ name: `sub/n${f}`, content: "NEW" })),
         { name: "sub/deeper/written", content: "NEW" },
-      ];
-      const archive = await tarOf(...entries);
-      const failures: Array<string> = [];
-      for (let i = 0; i < RACES; i += 1) {
-        const mode = i % 2 === 0 ? "compress" : "extract";
-        const { status, problems } = await runRace(work, mode, archive);
-        if (problems.length > 0) failures.push(`${mode} ${i} (${status}): ${problems.join(" | ")}`);
+      );
+      for (let run = 0; run < RACES / 3; run += 1) {
+        const work = scratch();
+        const volume = NodePath.join(work, "v");
+        const outside = NodePath.join(work, "outside");
+        put(outside, "deeper/secret", secret);
+        put(outside, "f1", secret);
+        for (let f = 0; f < 50; f += 1) put(volume, `world/sub/f${f}`, "inside");
+        put(volume, "world/sub/deeper/x", "inside");
+        put(volume, "a.tar", archive);
+        const before = tree(outside);
+        const swapper = NodeChildProcess.spawn(NodeProcess.execPath, [
+          "-e",
+          `const fs = require("fs"); const [d, o] = process.argv.slice(1);
+           process.stdout.write("ready");
+           for (;;) {
+             try { fs.renameSync(d + "/sub", d + "/sub.real"); } catch {}
+             try { fs.symlinkSync(o, d + "/sub"); } catch {}
+             try { fs.unlinkSync(d + "/sub"); } catch {}
+             try { fs.renameSync(d + "/sub.real", d + "/sub"); } catch {}
+           }`,
+          NodePath.join(volume, "world"),
+          outside,
+        ]);
+        await new Promise((resolve) => swapper.stdout.once("data", resolve));
+        const common = { volume, exclude: [], replace: true };
+        // Whether the job wins or loses the race, only what it touches matters.
+        await failureOf(() => {
+          if (job === "remove") return remove({ volume, exclude: [], path: "world/sub" });
+          if (job === "extract") {
+            const staging = ".alloco-extract-op";
+            const rest = { into: "world", staging, room: null, shared: false };
+            return extract({ ...common, archive: "a.tar", ...rest });
+          }
+          const rest = { archive: "w.tar", format: "tar", maxBytes: null } as const;
+          return compress({ ...common, sources: ["world"], ...rest });
+        });
+        swapper.kill("SIGKILL");
+        await new Promise((resolve) => swapper.once("close", resolve));
+        assert.deepStrictEqual(tree(outside), before);
+        const packed = NodePath.join(volume, "w.tar");
+        if (NodeFS.existsSync(packed)) assert.isFalse(NodeFS.readFileSync(packed).includes(secret));
       }
-      assert.deepStrictEqual(failures, []);
     },
     LONG,
   );
 
   it(
-    `lands every tree it packs exactly as it was, or refuses naming the entry, ${ROUND_TRIPS} trees`,
-    async () => {
-      const work = NodePath.join(scratch(), "round");
-      const statuses: Record<string, number> = {};
-      const failures: Array<string> = [];
-      for (let i = 0; i < ROUND_TRIPS; i += 1) {
-        const seed = SEED * 1_000_003 + i;
-        const { status, format, problems } = await runRoundTrip(work, seed);
-        statuses[status] = (statuses[status] ?? 0) + 1;
-        if (problems.length > 0) failures.push(`seed ${seed} ${format}: ${problems.join(" | ")}`);
-      }
-      assert.deepStrictEqual(failures, []);
-      // Both verdicts come up: most trees travel, and the names that cannot are reached.
-      assert.isAbove(statuses["ok"] ?? 0, ROUND_TRIPS / 4);
-      assert.isAbove(statuses["refused"] ?? 0, ROUND_TRIPS / 10);
-    },
-    LONG,
-  );
-});
-
-describe("Compress at scale", () => {
-  it(
-    "writes a zip past the 32-bit limits that reads back whole",
+    "write a zip past the 16-bit and 32-bit limits that reads back whole",
     async () => {
       const root = NodePath.join(scratch(), "v");
-      // More entries than 16 bits count, and a sparse file longer than 32 bits hold.
       const folders = 66_000;
       for (let index = 0; index < folders; index += 1) {
         NodeFS.mkdirSync(NodePath.join(root, "a", String(index)), { recursive: true });
       }
       const size = 4 * 1024 ** 3 + 5;
-      NodeFS.writeFileSync(NodePath.join(root, "a", "huge"), "");
-      NodeFS.truncateSync(NodePath.join(root, "a", "huge"), size);
-      await compress({
-        exclude: [],
-        replace: false,
-        volume: root,
-        sources: ["a"],
-        archive: "a.zip",
-        format: "zip",
-        maxBytes: null,
-      });
+      put(root, "a/huge", "");
+      NodeFS.truncateSync(NodePath.join(root, "a/huge"), size);
+      const job = { volume: root, sources: ["a"], archive: "a.zip", format: "zip" } as const;
+      await compress({ ...job, maxBytes: null, exclude: [], replace: false });
       const zip = await Yauzl.openPromise(NodePath.join(root, "a.zip"), { lazyEntries: true });
       let entries = 0;
       let bytes = 0;

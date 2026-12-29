@@ -2,8 +2,6 @@ import * as NodeFSP from "node:fs/promises";
 
 import { Access } from "@alloco/contract";
 import { sha256Hex } from "@alloco/core/crypto/Crypto.ts";
-import * as EventBus from "@alloco/core/events/EventBus.ts";
-import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -12,35 +10,33 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { unitLock, volumeLock } from "#ops/Locks.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import { FailpointsControl } from "#store/FailpointsControl.ts";
-import { ReadDb } from "#store/ReadDb.ts";
 import { Conflict } from "#store/StoreErrors.ts";
 import * as TestStore from "#store/TestStore.ts";
-import { WriteSql } from "#store/WriteSql.ts";
 import { expectValue } from "#units/TestLifecycle.ts";
 
-import { restoreSteps } from "./BackupPlans.ts";
 import { Backups, layer as backupsLayer } from "./Backups.ts";
 import {
-  excludedBy,
+  addVolume,
+  ends,
+  refuses,
   keyOf,
   managedEula,
   MiB,
   onNode,
-  ran,
+  restore,
   type Scene,
   server,
+  setFree,
+  settle,
   statesOf,
   WORKER,
+  workersOf,
   write,
 } from "./TestBackups.ts";
 
@@ -65,15 +61,6 @@ const uploading = (
     });
   });
 
-const decodeJob = Schema.decodeUnknownEffect(
-  Schema.Struct({ archive: Schema.String, source: Schema.String, sha256: Schema.String }),
-);
-
-const restoredFrom = (scene: Scene) =>
-  Effect.flatMap(Ref.get(scene.script.restoreJobs), (jobs) =>
-    Effect.forEach(jobs, (job) => Effect.orDie(decodeJob(job)), { concurrency: 1 }),
-  );
-
 const uploads = TestAccess.select`
   SELECT state, format, size_bytes, uploaded_by IS NOT NULL, expires_at IS NOT NULL
   FROM backup WHERE kind = 'uploaded' ORDER BY seq`;
@@ -87,30 +74,6 @@ const storedOf = (scene: Scene) =>
   );
 
 layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
-  it.effect("plans restore locks for writers and read-only mounters", () =>
-    onNode(function* (scene, _, runner) {
-      const writer = yield* server(scene, "paper", "game");
-      const reader = yield* server(scene, "website", "app", { readOnly: true });
-      const backup = yield* uploading(scene);
-      const db = yield* ReadDb;
-      const { locks, scope, steps } = yield* db.read(restoreSteps(backup.id, false, WORKER));
-      assert.deepStrictEqual(
-        [...locks],
-        [volumeLock(scene.volume.id), unitLock(writer), unitLock(reader)],
-      );
-      const targets = { volume: scene.volume.id };
-      const partial = {
-        kind: "volume.restore",
-        steps,
-        scope,
-        locks: [volumeLock(scene.volume.id)],
-      };
-      // @ts-expect-error -- only the restore plan can supply the complete lock set.
-      const unlocked = runner.submit(scene.admin, "volume.restore", targets, partial);
-      assert.isTrue(Effect.isEffect(unlocked));
-    }),
-  );
-
   it.effect("stores an upload, then restores it like a backup, after a safety backup", () =>
     onNode(function* (scene, backups) {
       const writer = yield* server(scene, "paper", "game");
@@ -132,46 +95,42 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
       );
       yield* expectValue(storedOf(scene), [key.slice(key.indexOf("/") + 1)]);
 
-      const live = yield* (yield* EventBus.EventBus).subscribe({});
-      const operation = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
-      assert.strictEqual(operation.state, "done", operation.error ?? "");
-      // Its Expires line on the volume's backups goes: whoever lists them hears of it.
-      const told = Arr.flatMap(yield* Queue.clear(live), (signal) =>
-        signal._tag === "event" &&
-        signal.event.type === "backup.changed" &&
-        signal.event.resourceId === record.id
-          ? [signal.event.data]
-          : [],
-      );
-      assert.deepStrictEqual(told, [{ state: "done", sizeBytes: ARCHIVE.byteLength }]);
+      // A restore that fails keeps the upload for another.
+      const expiry = TestAccess.select`SELECT expires_at FROM backup WHERE id = ${record.id}`;
+      const before = yield* expiry;
+      yield* Ref.set(scene.script.copyExit, 1);
+      yield* ends(restore(scene, record.id), "failed");
+      yield* expectValue(expiry, before);
+      yield* Ref.set(scene.script.copyExit, 0);
+      yield* Ref.set(scene.script.checkJobs, []);
+
+      yield* ends(restore(scene, record.id, { keepStopped: false }), "done");
       const checks = yield* Ref.get(scene.script.checkJobs);
       assert.lengthOf(checks, 1);
       assert.deepInclude(checks[0], { source: "upload", archive: "/in/restore.archive" });
       // The check runs as the volume's owner and sees nothing but the archive.
-      const control = yield* FakeEngineControl;
-      const created = yield* control.created;
-      const checkers = created.filter(({ resolved }) => resolved.process.cmd?.[0] === "check");
+      const [checker] = yield* workersOf("check");
+      assert.deepInclude(checker?.user, { uid: 1000, gid: 1000 });
       assert.deepStrictEqual(
-        checkers.map(({ resolved }) => ({
-          user: resolved.user,
-          mounts: resolved.mounts.map((mount) => [mount.target, mount.readOnly]),
-          caps: resolved.capabilities ?? [],
-        })),
-        [{ user: { uid: 1000, gid: 1000 }, mounts: [["/in", true]], caps: [] }],
+        Arr.map(checker?.mounts ?? [], ({ target, readOnly }) => [target, readOnly]),
+        [["/in", true]],
       );
-      yield* expectValue(restoredFrom(scene), [
-        { archive: "/in/restore.archive", source: "upload", sha256: sha256Hex(ARCHIVE) },
-      ]);
-      // The worker leaves what alloco manages out of what it lands.
-      yield* expectValue(excludedBy("restore"), [["eula.txt"]]);
+      const [job] = yield* Ref.get(scene.script.restoreJobs);
+      assert.deepInclude(job, {
+        source: "upload",
+        sha256: sha256Hex(ARCHIVE),
+        // The worker leaves what alloco manages out of what it lands.
+        exclude: ["eula.txt"],
+      });
       yield* expectValue(statesOf([writer]), ["running"]);
       const now = yield* Clock.currentTimeMillis;
       const expired =
         yield* TestAccess.select`SELECT expires_at <= ${now} FROM backup WHERE id = ${record.id}`;
       assert.deepStrictEqual(expired, [[1]], "a restored upload expires");
-      const history =
-        yield* TestAccess.select`SELECT verb FROM history_entry WHERE verb LIKE 'volume.%'`;
-      assert.deepStrictEqual(history, [["volume.import"]]);
+      yield* expectValue(
+        TestAccess.select`SELECT DISTINCT verb FROM history_entry WHERE verb LIKE 'volume.%'`,
+        [["volume.import"]],
+      );
       yield* backups.settle;
       yield* expectValue(uploads, []);
     }),
@@ -186,10 +145,14 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
       // A body longer than it said is cut where it says.
       const lied = yield* Effect.flip(uploading(scene, { declaredBytes: 4 }));
       assert.strictEqual(lied._tag, "UploadTooLarge");
-      const short = yield* Effect.flip(uploading(scene, { declaredBytes: 64 }));
-      assert.deepInclude(short, { _tag: "Conflict", code: "upload_rejected" });
-      const unsized = yield* Effect.flip(uploading(scene, { declaredBytes: undefined }));
-      assert.deepInclude(unsized, { _tag: "Invalid", code: "length_required" });
+      yield* refuses(uploading(scene, { declaredBytes: 64 }), {
+        _tag: "Conflict",
+        code: "upload_rejected",
+      });
+      yield* refuses(uploading(scene, { declaredBytes: undefined }), {
+        _tag: "Invalid",
+        code: "length_required",
+      });
       yield* expectValue(uploads, []);
       yield* expectValue(storedOf(scene), []);
     }),
@@ -203,8 +166,7 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
       }).pipe(Effect.forkChild);
       yield* Effect.yieldNow;
       yield* expectValue(uploads, [["running", null, ARCHIVE.byteLength, 1, 1]]);
-      const second = yield* Effect.flip(uploading(scene));
-      assert.deepInclude(second, { _tag: "Conflict", code: "upload_in_progress" });
+      yield* refuses(uploading(scene), { _tag: "Conflict", code: "upload_in_progress" });
       yield* Deferred.succeed(gate, undefined);
       yield* Fiber.join(slow);
 
@@ -215,6 +177,38 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
       yield* expectValue(uploads, [["done", "tar", ARCHIVE.byteLength, 1, 1]]);
       const stored = yield* storedOf(scene);
       assert.lengthOf(stored, 1);
+    }),
+  );
+
+  it.effect("holds on the node's disk what has yet to arrive, until the upload ends", () =>
+    onNode(function* (scene, backups) {
+      const other = yield* addVolume(scene, "nether");
+      const halfSent = yield* Deferred.make<void>();
+      const size = ARCHIVE.byteLength;
+      yield* setFree(scene.backupsDir, size * 2);
+      const sending = yield* uploading(scene, {
+        declaredBytes: size * 2,
+        body: Stream.concat(
+          bodyOf(ARCHIVE),
+          Stream.concat(
+            Stream.fromEffectDrain(Deferred.succeed(halfSent, undefined)),
+            Stream.never,
+          ),
+        ),
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(halfSent);
+      const second = backups.upload(scene.admin, other, {
+        declaredBytes: size,
+        body: bodyOf(ARCHIVE),
+      });
+      yield* setFree(scene.backupsDir, size * 2 - 1);
+      yield* refuses(second, { _tag: "Conflict", code: "node_disk_full" });
+      // The half that arrived is no longer free, so it is not held as well.
+      yield* setFree(scene.backupsDir, size * 2);
+      yield* second;
+      yield* setFree(scene.backupsDir, size);
+      yield* Fiber.interrupt(sending);
+      yield* second;
     }),
   );
 
@@ -239,45 +233,34 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
     }),
   );
 
-  it.effect("keeps a whole archive even when its sender hangs up as it is recorded", () =>
+  it.effect("keeps a whole archive whose sender hangs up as it is recorded", () =>
     onNode(function* (scene) {
-      const commits = yield* CommitCoordinator;
+      const failpoints = yield* FailpointsControl;
       const held = yield* Deferred.make<void>();
       const gate = yield* Deferred.make<void>();
-      const hold = commits
-        .commit(
-          Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(gate)).pipe(
-            Effect.as({ result: undefined }),
-          ),
-        )
-        .pipe(Effect.orDie, Effect.forkChild);
-      // The last of the body takes the commit lock, so the sender waits on it to record.
-      const holding = yield* Deferred.make<Fiber.Fiber<void>>();
+      const sent = yield* Deferred.make<void>();
       const sending = yield* uploading(scene, {
-        body: Stream.concat(
-          bodyOf(ARCHIVE),
-          Stream.fromEffectDrain(
-            Effect.andThen(
-              Effect.flatMap(hold, (fiber) => Deferred.succeed(holding, fiber)),
-              Deferred.await(held),
-            ),
-          ),
-        ),
+        body: Stream.concat(bodyOf(ARCHIVE), Stream.fromEffectDrain(Deferred.await(sent))),
       }).pipe(Effect.forkChild);
-      // Whole: stored under its own name, no longer a temporary file.
-      yield* storedOf(scene).pipe(
+      yield* uploads.pipe(
         Effect.tap(() => Effect.yieldNow),
-        Effect.repeat({
-          until: (names) => names.some((name) => name.endsWith(".upload")),
-        }),
+        Effect.repeat({ until: (rows) => rows.length === 1 }),
       );
+      yield* settle;
+      // The next commit records it as done, then holds before its sender hears so.
+      yield* failpoints.holdOn(
+        "afterCommit",
+        sending.id,
+        Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(gate)),
+      );
+      yield* Deferred.succeed(sent, undefined);
+      yield* Deferred.await(held);
       const hangingUp = yield* Effect.forkChild(Fiber.interrupt(sending));
       yield* Effect.yieldNow;
       yield* Deferred.succeed(gate, undefined);
-      const holder = yield* Deferred.await(holding);
-      yield* Fiber.join(holder);
       yield* Fiber.join(hangingUp);
       yield* expectValue(uploads, [["done", "tar", ARCHIVE.byteLength, 1, 1]]);
+      yield* expectValue(Effect.map(storedOf(scene), Arr.length), 1);
     }),
   );
 
@@ -326,17 +309,11 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
       assert.deepStrictEqual(kept, [[second.id]], `${first.id} is replaced`);
 
       const now = yield* Clock.currentTimeMillis;
-      yield* write(
-        WriteSql.use(
-          (sql) => sql`
-              UPDATE backup SET state = 'running', sha256 = NULL, format = NULL,
-                finished_at = NULL, expires_at = ${now + 1}
-              WHERE id = ${second.id}
-            `,
-        ),
-      );
-      // @ts-expect-error -- a running backup service cannot sweep active uploads.
-      assert.isUndefined(backups.dropUnfinishedUploads);
+      yield* write`
+        UPDATE backup SET state = 'running', sha256 = NULL, format = NULL, finished_at = NULL,
+          expires_at = ${now + 1}
+        WHERE id = ${second.id}
+      `;
       yield* Layer.build(
         backupsLayer({
           workerImage: WORKER,

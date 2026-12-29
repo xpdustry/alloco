@@ -1,93 +1,35 @@
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
-import * as Config from "effect/Config";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as EffectLogger from "effect/Logger";
 import type * as LogLevel from "effect/LogLevel";
-import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import * as References from "effect/References";
-import * as Result from "effect/Result";
-import * as Str from "effect/String";
 
 import * as LiveLevel from "./LiveLevel.ts";
 
 type FieldValue = string | number | boolean | null | Redacted.Redacted<unknown>;
 type Fields = Readonly<Record<string, FieldValue>>;
 
-export type Level = "trace" | "debug" | "info" | "warn" | "error";
+const LOGS = {
+  trace: Effect.logTrace,
+  debug: Effect.logDebug,
+  info: Effect.logInfo,
+  warn: Effect.logWarning,
+  error: Effect.logError,
+};
+
+export type Level = keyof typeof LOGS;
+
+export const logAt = (level: Level, event: string): Effect.Effect<void> => LOGS[level](event);
 
 interface Shape {
   readonly emit: (event: string, fields: Fields, level?: Level) => Effect.Effect<void>;
 }
 
 export class Logger extends Context.Service<Logger, Shape>()("alloco/observability/Logger") {}
-
-const MINIMUM_LEVELS = {
-  trace: "Trace",
-  debug: "Debug",
-  info: "Info",
-  warn: "Warn",
-  warning: "Warn",
-  error: "Error",
-  fatal: "Fatal",
-  none: "None",
-} as const satisfies Readonly<Record<string, LogLevel.LogLevel>>;
-
-const isMinimumLevel = (text: string): text is keyof typeof MINIMUM_LEVELS =>
-  Object.hasOwn(MINIMUM_LEVELS, text);
-
-export const parseMinimumLevel = (text: string): Result.Result<LogLevel.LogLevel, string> => {
-  const normalized = Str.toLowerCase(Str.trim(text));
-  return isMinimumLevel(normalized)
-    ? Result.succeed(MINIMUM_LEVELS[normalized])
-    : Result.fail("expected one of trace, debug, info, warn, error, fatal, none");
-};
-
-export const minimumLevelConfig = (name: string) =>
-  Config.option(Config.String(name)).pipe(
-    Config.mapEffect((found) =>
-      Option.match(found, {
-        onNone: () => Effect.succeed<LogLevel.LogLevel>("Info"),
-        onSome: (text) =>
-          parseMinimumLevel(text).pipe(
-            Result.match({
-              onFailure: (reason) =>
-                Effect.fail(
-                  new Config.ConfigError(
-                    new ConfigProvider.SourceError({ message: `${name}: ${reason}` }),
-                  ),
-                ),
-              onSuccess: Effect.succeed,
-            }),
-          ),
-      }),
-    ),
-  );
-
-export const logAt = (level: Level, event: string): Effect.Effect<void> => {
-  switch (level) {
-    case "trace":
-      return Effect.logTrace(event);
-    case "debug":
-      return Effect.logDebug(event);
-    case "info":
-      return Effect.logInfo(event);
-    case "warn":
-      return Effect.logWarning(event);
-    case "error":
-      return Effect.logError(event);
-  }
-};
-
-const make = Effect.succeed(
-  Logger.of({
-    emit: (event, fields, level = "info") => logAt(level, event).pipe(Effect.annotateLogs(fields)),
-  }),
-);
 
 const isError = (value: unknown): value is Error => value instanceof Error;
 
@@ -109,47 +51,35 @@ const line = EffectLogger.make((options) => {
 
 export const json = EffectLogger.withConsoleLog(line);
 
-const service = Layer.effect(Logger, make);
+const service = Layer.succeed(Logger, {
+  emit: (event, fields, level = "info") => logAt(level, event).pipe(Effect.annotateLogs(fields)),
+});
 
 export const layer = Layer.merge(service, EffectLogger.layer([json]));
 
-/** For a command whose stdout holds its result alone. */
-export const stderrLayer = Layer.merge(
-  service,
-  EffectLogger.layer([EffectLogger.withConsoleError(line)]),
-);
-
-/** Writes every log line to both stdout and `keep` (used by `@alloco/runtime/host/LogFile.ts` so `alloco recover logs` works without a container). */
-export const keepingLayer = (keep: (line: string, at: number) => void) => {
-  const kept = EffectLogger.make((options) => keep(line.log(options), options.date.getTime()));
-  return Layer.merge(service, EffectLogger.layer([json, kept]));
-};
-
 /**
- * `keepingLayer`, at the minimum level `LiveLevel` changes while the node runs. `stdout` also needs
- * lines to be as severe as `stdoutLevel`: what a container prints is stored a second time.
+ * Prints every line and gives it to `keep`, for `alloco recover logs`, at the level `LiveLevel`
+ * says. A printed line must also be as severe as `stdoutLevel`: a container's output is stored too.
  */
 export const liveKeepingLayer = (
   keep: (line: string, at: number) => void,
   { stdoutLevel = "Trace" }: { readonly stdoutLevel?: LogLevel.LogLevel } = {},
 ) =>
   Layer.unwrap(
-    LiveLevel.LiveLevel.use((level) => {
+    LiveLevel.LiveLevel.useSync(({ get }) => {
       const kept = EffectLogger.make((options) => keep(line.log(options), options.date.getTime()));
-      return Effect.succeed(
-        Layer.mergeAll(
-          service,
-          EffectLogger.layer([
-            LiveLevel.gated(
-              LiveLevel.gated(json, () => stdoutLevel),
-              level.get,
-            ),
-            LiveLevel.gated(kept, level.get),
-          ]),
-          Layer.succeed(References.MinimumLogLevel, "Trace"),
-        ),
+      return Layer.mergeAll(
+        service,
+        EffectLogger.layer([
+          LiveLevel.gated(
+            LiveLevel.gated(json, () => stdoutLevel),
+            get,
+          ),
+          LiveLevel.gated(kept, get),
+        ]),
+        Layer.succeed(References.MinimumLogLevel, "Trace"),
       );
     }),
   ).pipe(Layer.provideMerge(LiveLevel.layer));
 
-export const silent = Layer.succeed(Logger, Logger.of({ emit: () => Effect.void }));
+export const silent = Layer.succeed(Logger, { emit: () => Effect.void });

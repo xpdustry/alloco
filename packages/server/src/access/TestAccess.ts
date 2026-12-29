@@ -1,5 +1,6 @@
 import { Access, type Events, Ids } from "@alloco/contract";
 import * as EventBus from "@alloco/core/events/EventBus.ts";
+import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -15,12 +16,14 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AccessLayer from "./AccessLayer.ts";
 import { Authenticator } from "./Authenticator.ts";
+import type { Authorizer } from "./Authorizer.ts";
 import type * as Credentials from "./Credentials.ts";
 import { Memberships } from "./Memberships.ts";
 import { Organisations } from "./Organisations.ts";
 import { People } from "./People.ts";
 import type { Principal } from "./PrincipalLoader.ts";
-import * as Tokens from "./Tokens.ts";
+import { Roles } from "./Roles.ts";
+import { Tokens } from "./Tokens.ts";
 
 /** Minimum Argon2id cost (8 KiB, 1 pass) to keep test runs fast. */
 export const CHEAP_PASSWORD_HASH: Credentials.PasswordHash = {
@@ -39,6 +42,16 @@ export const BUDGET = {
   diskMiB: 102_400,
 } satisfies Access.Budget;
 
+export const held = (id: Ids.RoleId): ReadonlyArray<Access.Permission> =>
+  Access.BUILT_IN_ROLES.find((role) => role.id === id)?.permissions ?? [];
+
+const MANAGER: ReadonlyArray<Access.Permission> = [
+  ...held(Access.OPERATOR_ROLE_ID),
+  "members.manage",
+  "roles.manage",
+  "shares.manage",
+];
+
 export const setBudget = Effect.fn("TestAccess.setBudget")(function* (
   admin: Principal,
   org: Ids.OrgId,
@@ -49,7 +62,7 @@ export const setBudget = Effect.fn("TestAccess.setBudget")(function* (
   return yield* organisations.setBudget(admin, org, { ...budget, revision: read.revision });
 });
 
-const zone = (
+export const zone = (
   directory: string,
   onEvents: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>,
 ) =>
@@ -107,11 +120,44 @@ export const since = (before: ReadonlyArray<string>, after: ReadonlyArray<string
     Arr.join(Arr.drop(Str.split(event, ":"), 1), ":"),
   );
 
+/** Fails the test unless `call` answers `expected`. */
+export const answers = <A, E, R>(call: Effect.Effect<A, E, R>, expected: unknown, why?: string) =>
+  Effect.map(call, (actual) => assert.deepStrictEqual<unknown>(actual, expected, why));
+
+/** Fails the test unless each of `calls` is refused with `expected`. */
+export const refuses = Effect.fn("TestAccess.refuses")(function* (
+  expected: string,
+  ...calls: ReadonlyArray<Effect.Effect<unknown, { readonly _tag: string }, Authorizer>>
+) {
+  for (const [index, call] of calls.entries()) {
+    const outcome = yield* Effect.match(call, {
+      onFailure: (error) => error._tag,
+      onSuccess: () => "allowed",
+    });
+    assert.strictEqual(outcome, expected, `call ${index + 1}`);
+  }
+});
+
+/** The code of the conflict `call` meets. */
+export const conflict = <A, E extends { readonly _tag: string }, R>(call: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.flip(call), (error) => ("code" in error ? error.code : error._tag));
+
 /** Keep history notifications in order without depending on random entry IDs. */
-export const accessChanges = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) =>
+const accessChanges = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) =>
   since(before, after).map((event) =>
     event.startsWith("history.appended:aud_") ? "history.appended" : event,
   );
+
+/** The result of `call` and the access changes it publishes. */
+export const publishes = Effect.fn("TestAccess.publishes")(function* <A, E, R>(
+  { published }: World,
+  call: Effect.Effect<A, E, R>,
+) {
+  const before = yield* published;
+  const result = yield* call;
+  const after = yield* published;
+  return [result, accessChanges(before, after)] as const;
+});
 
 export const select = (strings: TemplateStringsArray, ...args: ReadonlyArray<unknown>) =>
   ReadDb.use((readDb) => readDb.read(ReadSql.use((sql) => sql(strings, ...args).values)));
@@ -188,6 +234,45 @@ export const join = Effect.fn("TestAccess.join")(function* (
   return { principal: session.principal, person: membership.person, membership };
 });
 
+/**
+ * xpdustry with two projects and three servers, and beta beside it. Lena owns the games project,
+ * Mia manages xpdustry's access and holds little else to hand out, Rook owns beta.
+ */
+export const community = Effect.fn("TestAccess.community")(function* ({ admin, org }: World) {
+  const organisations = yield* Organisations;
+  const roles = yield* Roles;
+  const games = yield* project(org, "games");
+  const web = yield* project(org, "web");
+  const paper = yield* unit(games, "paper");
+  const lobby = yield* unit(games, "lobby");
+  const site = yield* unit(web, "site");
+  const beta = yield* organisations.create(admin, { name: "beta", budget: BUDGET });
+  const manager = yield* roles.create(admin, org, { name: "Manager", permissions: MANAGER });
+  const lena = yield* join(admin, "lena", Access.projectScope(games), Access.OWNER_ROLE_ID);
+  const mia = yield* join(admin, "mia", Access.orgScope(org), manager.id);
+  const rook = yield* join(admin, "rook", Access.orgScope(beta.id), Access.OWNER_ROLE_ID);
+  return {
+    beta: beta.id,
+    paper,
+    lobby,
+    site,
+    onOrg: Access.orgScope(org),
+    onBeta: Access.orgScope(beta.id),
+    onGames: Access.projectScope(games),
+    onWeb: Access.projectScope(web),
+    onPaper: Access.unitScope(paper),
+    onLobby: Access.unitScope(lobby),
+    onSite: Access.unitScope(site),
+    lena: lena.principal,
+    lenaId: lena.person.id,
+    lenaMembership: lena.membership.id,
+    mia: mia.principal,
+    miaId: mia.person.id,
+    rook: rook.principal,
+    rookId: rook.person.id,
+  };
+});
+
 /** A person who holds `role` on the node alone, created and granted by `admin`, signed in. */
 export const staff = Effect.fn("TestAccess.staff")(function* (
   admin: Principal,
@@ -211,7 +296,8 @@ export const agent = Effect.fn("TestAccess.agent")(function* (
   owner: Principal,
   grants: ReadonlyArray<Access.TokenGrant>,
 ) {
-  const { token } = yield* Tokens.mint(owner, { expiresAt: null, name: "agent", grants });
+  const tokens = yield* Tokens;
+  const { token } = yield* tokens.mint(owner, { expiresAt: null, name: "agent", grants });
   const principal: Principal = { kind: "token", id: token.id };
   return principal;
 });

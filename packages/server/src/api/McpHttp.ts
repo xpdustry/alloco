@@ -3,7 +3,6 @@
  * every request and bind each session to its opening token. Forward the caller's token to
  * `/v1` so tool calls go through the usual permission checks.
  */
-import { Api } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as McpProtocol from "effect/ai/McpProtocol";
 import * as ByteSize from "effect/ByteSize";
@@ -19,7 +18,6 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
-import { HttpApiClient } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -205,11 +203,14 @@ export const guard = HttpRouter.middleware(
 ).layer;
 
 export const client = (port: number) =>
-  HttpApiClient.make(Api, {
-    baseUrl: `http://127.0.0.1:${port}`,
-    transformClient: HttpClient.mapRequestEffect((outgoing) =>
+  Effect.map(
+    HttpClient.HttpClient,
+    HttpClient.mapRequestEffect((outgoing) =>
       Effect.map(Effect.serviceOption(HttpServerRequest.HttpServerRequest), (incoming) => {
-        const named = HttpClientRequest.setHeader(outgoing, "user-agent", "alloco-mcp");
+        const named = outgoing.pipe(
+          HttpClientRequest.prependUrl(`http://127.0.0.1:${port}`),
+          HttpClientRequest.setHeader("user-agent", "alloco-mcp"),
+        );
         const bearer = Option.flatMapNullishOr(incoming, (request) =>
           bearerOf(request.headers["authorization"]),
         );
@@ -219,7 +220,7 @@ export const client = (port: number) =>
         });
       }),
     ),
-  });
+  );
 
 /**
  * The node as the MCP client reached it, for links: its panel over HTTPS, a configured origin with

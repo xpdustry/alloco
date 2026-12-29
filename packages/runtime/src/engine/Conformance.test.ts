@@ -37,11 +37,7 @@ const subject = Effect.gen(function* () {
         host: REGISTRY,
         requests: Effect.map(control.registryAuths, (asked) => asked.length),
       }),
-      imageWith: Effect.fnUntraced(function* (config) {
-        const ref = `${REGISTRY}/fixture:latest`;
-        yield* control.addImage(ref, { volumes: config.volumes ?? [] });
-        return ref;
-      }),
+      imageWith: () => Effect.die(NO_HOST),
       foreignContainer: (name, labels) => control.plantForeignContainer(name, labels),
       hostDir: Effect.die(NO_HOST),
     },

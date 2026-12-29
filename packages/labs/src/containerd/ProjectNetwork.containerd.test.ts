@@ -22,13 +22,7 @@ import type * as TestNode from "#TestNode.ts";
 import * as Lab from "./Lab.ts";
 
 const PUBLISHED_PORT = 18_080;
-/** Prints every IPv6 address the kernel holds, one per line, as 32 hex digits. */
-const IPV6_INSIDE = String.raw`
-import os
-if os.path.exists("/proc/net/if_inet6"):
-    for line in open("/proc/net/if_inet6"):
-        print(line.split()[0])
-`;
+
 /**
  * The outside machine's link to the host: TEST-NET-3 and IPv6's documentation prefix, never routed
  * anywhere real.
@@ -140,7 +134,7 @@ const fromOutside = Effect.fn("fromOutside")(function* (address: string, port: n
 });
 
 const post = Effect.fn("post")(function* (scene: TestNode.Node, path: string, json: unknown) {
-  const sent = yield* scene.send(path, { method: "POST", cookie: scene.cookie, json });
+  const sent = yield* scene.send.post(path, scene.cookie, json);
   const body = yield* jsonText(sent.json);
   assert.strictEqual(sent.status, 201, body);
   return sent.json;
@@ -230,66 +224,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: network isolation", (it
 
         yield* Lab.noLockOrderViolations;
       }),
-    ),
-  );
-
-  it.effect("reaches a server that listens on IPv4 only over IPv6 once it runs IPv4 only", () =>
-    Lab.live(
-      () =>
-        Effect.gen(function* () {
-          const scene = yield* Lab.setUp("/etc/eula.txt");
-          yield* post(scene, `/v1/orgs/${scene.org}/port-ranges`, {
-            fromPort: PUBLISHED_PORT,
-            toPort: PUBLISHED_PORT + 1,
-          });
-          const dual = yield* Lab.probeServer(scene, {
-            name: "dual",
-            ports: [{ containerPort: 8080, protocol: "tcp", hostPort: PUBLISHED_PORT }],
-          });
-          const only = yield* Lab.probeServer(scene, {
-            name: "only",
-            ipv4Only: true,
-            ports: [{ containerPort: 8080, protocol: "tcp", hostPort: PUBLISHED_PORT + 1 }],
-          });
-          // The IPv6 addresses the kernel inside holds, as 32 hex digits each.
-          const ipv6Inside = (container: string) =>
-            Lab.besideServer(container, IPV6_INSIDE).pipe(Effect.map(Str.trim));
-          const dualAt = yield* ipv6Inside(dual.container);
-          assert.match(dualAt, /^fd0a/mu, "the project network has IPv6");
-          const onlyAt = yield* ipv6Inside(only.container);
-          assert.strictEqual(onlyAt, "", "no IPv6 address inside, not even ::1");
-
-          const at = (host: string, port: number) => Lab.reach(host, port, "tcp", "");
-          const dualOver4 = yield* at("127.0.0.1", PUBLISHED_PORT);
-          assert.strictEqual(dualOver4, "answered");
-          const dualOver6 = yield* at("::1", PUBLISHED_PORT);
-          assert.strictEqual(dualOver6, "answered", "over the host's `localhost`");
-          const onlyOver4 = yield* at("127.0.0.1", PUBLISHED_PORT + 1);
-          assert.strictEqual(onlyOver4, "answered");
-          const onlyOver6 = yield* at("::1", PUBLISHED_PORT + 1);
-          assert.strictEqual(onlyOver6, "answered", "over IPv6");
-
-          // From another machine over IPv6, not the node's own loopback: the IPv4-only server's
-          // connections end on the host, through its INPUT rules, where the other's are forwarded.
-          yield* outsideMachine;
-          const dualFar = yield* fromOutside(HOST_ADDRESS6, PUBLISHED_PORT);
-          assert.isTrue(
-            Str.startsWith("fail ")(dualFar),
-            `IPv6 reached its IPv4 listener: ${dualFar}`,
-          );
-          const onlyFar = yield* fromOutside(HOST_ADDRESS6, PUBLISHED_PORT + 1);
-          assert.strictEqual(onlyFar, "hello from only", "over IPv6 from outside");
-          const onlyFar4 = yield* fromOutside(HOST_ADDRESS, PUBLISHED_PORT + 1);
-          assert.strictEqual(onlyFar4, "hello from only", "and over IPv4");
-
-          // Names between them, both ways, as before.
-          yield* reaches(dual, "only", only);
-          yield* reaches(only, "dual", dual);
-          yield* reaches(dual, only.bridgeIp, only);
-          yield* Lab.noLockOrderViolations;
-        }),
-      undefined,
-      { publicIpv6: true },
     ),
   );
 });

@@ -1,7 +1,7 @@
 /**
  * Seeded property sweep over the operation runner: random step outcomes, destructive flags,
  * cleanup failures, commit-boundary crashes, retries, abandons and reboots, asserting that
- * locks are never stranded, `done` always matches world state, and every operation reaches an end.
+ * locks are never stranded, `done` means every step ran, and every operation reaches an end.
  */
 import type { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
@@ -45,11 +45,7 @@ const generator = (seed: number) => {
   };
 };
 
-/**
- * How one attempt at a step ends: `undone` ran, but what it did was undone before the runner
- * looked, as a server that crashed right after its start.
- */
-const OUTCOMES = ["ok", "ok", "ok", "fail", "refuse", "die", "undone"] as const;
+const OUTCOMES = ["ok", "ok", "ok", "fail", "refuse", "die"] as const;
 type Outcome = (typeof OUTCOMES)[number];
 
 /** What one seed does: its step outcomes, cleanups and crashes all drawn from it, in order. */
@@ -57,8 +53,8 @@ interface Run {
   readonly seed: number;
   readonly pick: <A>(choices: ReadonlyArray<A>) => A;
   readonly chance: (p: number) => boolean;
-  /** Each step's effect on the world, present while it holds: a server it started. */
-  readonly world: Set<number>;
+  /** The steps that ran to their end. */
+  readonly completed: Set<number>;
   /** The steps that change data in place: once one started, a failure waits on a person. */
   readonly destructive: Set<number>;
   /** Which of the two ways a failure goes this seed reached, so the seeds together cover both. */
@@ -74,7 +70,7 @@ const runOf = (seed: number): Run => {
     seed,
     pick: (choices) => Option.getOrThrow(Arr.get(choices, Math.floor(next() * choices.length))),
     chance: (p) => next() < p,
-    world: new Set(),
+    completed: new Set(),
     destructive: new Set(),
     reached: new Set(),
     calm: false,
@@ -82,25 +78,22 @@ const runOf = (seed: number): Run => {
   };
 };
 
-/** A step that changes the world, declares it, and ends as the seed says. */
+/** A step that ends as the seed says. */
 const scriptedStep = (run: Run, idx: number): StepDefinitions.StepHandler => ({
   destructive: run.destructive.has(idx),
   run: Effect.fn("scripted")(function* () {
     const outcome: Outcome = run.calm ? "ok" : run.pick(OUTCOMES);
     run.trace.push(`step ${idx}: ${outcome}`);
     if (outcome === "refuse") return yield* StepRefused.make({ reason: `step ${idx} refuses` });
-    run.world.add(idx);
     if (outcome === "fail") return yield* StepFailed.make({ reason: `step ${idx} fails` });
     if (outcome === "die") return yield* Effect.die(`step ${idx} dies`);
-    if (outcome === "undone") run.world.delete(idx);
+    run.completed.add(idx);
   }),
   cleanup: () => {
     const fails = !run.calm && run.chance(0.25);
     run.trace.push(`cleanup: ${fails ? "fails" : "ok"}`);
     return fails ? StepFailed.make({ reason: "cleanup fails" }) : Effect.void;
   },
-  postcondition: () =>
-    run.world.has(idx) ? Effect.void : StepFailed.make({ reason: `step ${idx}'s effect is gone` }),
 });
 
 /** Every lock belongs to an operation that has not ended. */
@@ -146,7 +139,7 @@ const checkInvariants = Effect.fn("checkInvariants")(function* (
 });
 
 /** What a person does next, or a restart; each may die at one of the commits it makes. */
-const ACTIONS = ["retry", "retry", "abandon", "reboot", "undo-then-retry"] as const;
+const ACTIONS = ["retry", "retry", "abandon", "reboot"] as const;
 
 /** One seed's node: its scripted steps, and boots that may die at a commit. */
 const roundOf = (node0: Node, seed: number) => {
@@ -220,17 +213,11 @@ const randomTurn = Effect.fn("propertyRound.randomTurn")(function* (
   const { run, node0, steps } = round;
   const record = yield* node0.boot(steps)(checkInvariants(run, node0, id));
   if (record.state === "done") {
-    for (const step of record.steps) assert.isTrue(run.world.has(step.idx), round.where());
+    for (const step of record.steps) assert.isTrue(run.completed.has(step.idx), round.where());
   }
   if (record.finishedAt !== null) return true;
   const action = record.state === "running" ? "reboot" : run.pick(ACTIONS);
   run.trace.push(action);
-  const effects = Arr.fromIterable(run.world);
-  // Something else undid what done steps had done: one of them, or sometimes all of them at once.
-  if (action === "undo-then-retry" && effects.length > 0) {
-    if (run.chance(0.5)) run.world.clear();
-    else run.world.delete(run.pick(effects));
-  }
   const decision = action === "abandon" ? "abandon" : "retry";
   yield* round.boot(
     round.crashPoint(),
@@ -301,7 +288,7 @@ const PROPERTY_SEEDS = 40;
 
 layer(TestStore.platform, { buildPerTest: true })("ops runner properties", (it) => {
   it.effect(
-    "never strands a hold, never claims done on what no longer holds, and always reaches an end",
+    "never strands a lock, never ends done before every step ran, and always reaches an end",
     () =>
       Effect.gen(function* () {
         const reached = yield* Effect.forEach(

@@ -16,7 +16,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
-import type { StorageUses } from "./HostChecks.ts";
+import type { StorageUses } from "./HealthChecks.ts";
 import { NodeSelf } from "./NodeContainer.ts";
 
 const LARGEST = 3;

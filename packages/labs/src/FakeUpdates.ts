@@ -3,17 +3,16 @@ import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
-import type * as Manifest from "@alloco/server/system/Manifest.ts";
+import * as Launch from "@alloco/server/system/Launch.ts";
 import * as NodeSettings from "@alloco/server/system/NodeSettings.ts";
+import type * as Releases from "@alloco/server/system/Releases.ts";
 import { UPDATER_LABEL, UPDATER_NAME } from "@alloco/server/system/SelfUpdate.ts";
 import * as TestSystem from "@alloco/server/system/TestSystem.ts";
 import * as TestUpdateRecord from "@alloco/server/system/TestUpdateRecord.ts";
-import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 const NODE_NAME = "alloco";
@@ -25,7 +24,7 @@ const RELEASE_DIGEST = `sha256:${"3".repeat(64)}`;
 /** A restart onto a gateway with less memory than this rolls back, as Caddy would not start. */
 const FAILING_BELOW_MIB = 256;
 
-const RELEASE: Manifest.Manifest = {
+const RELEASE: Releases.Manifest = {
   version: TestSystem.RELEASE.version,
   images: {
     alloco: `ghcr.io/xpdustry/alloco@${RELEASE_DIGEST}`,
@@ -35,7 +34,7 @@ const RELEASE: Manifest.Manifest = {
 };
 
 /** `launch.json` as `install.sh` writes it, for the fake node's data directory. */
-const LAUNCH: UpdateRecord.LaunchSettings = {
+const LAUNCH: Launch.Settings = {
   name: NODE_NAME,
   env: {
     ALLOCO_DATA_DIR: "/srv/alloco/data",
@@ -47,8 +46,6 @@ const LAUNCH: UpdateRecord.LaunchSettings = {
   ],
   logDir: "/var/log/alloco",
 };
-
-const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
 
 /** The release feed: every request answers `RELEASE`. */
 export const releases = TestSystem.releaseFeed(RELEASE);
@@ -69,7 +66,7 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
       const hostControl = yield* FakeHost.FakeHostControl;
       const scope = yield* Scope.Scope;
       const settings = yield* NodeSettings.NodeSettings;
-      const launch = yield* Effect.orDie(encodeLaunch(LAUNCH));
+      const launch = yield* Effect.orDie(Launch.encode(LAUNCH));
       yield* hostControl.addDirectory(dataDir);
       yield* hostControl.addFile(`${dataDir}/launch.json`, new TextEncoder().encode(launch));
       control.seed({
@@ -94,7 +91,7 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
       control.onStart((container) => {
         const updateId = container.labels[UPDATER_LABEL];
         if (container.name !== UPDATER_NAME || updateId === undefined) return Effect.void;
-        const restart = container.cmd?.includes("--restart") === true;
+        const restart = container.cmd?.includes("restart") === true;
         return Effect.gen(function* () {
           const at = yield* Clock.currentTimeMillis;
           const kind = restart ? "restart" : "update";

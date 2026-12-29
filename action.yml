@@ -10,7 +10,11 @@ inputs:
     description: The node's URL, such as https://alloco.example.com. Exported as ALLOCO_URL for later steps.
     required: true
   token:
-    description: An agent token (secret). Needed to deploy; later steps that run alloco set ALLOCO_TOKEN themselves.
+    description: >-
+      An agent token (secret), needed to deploy. It needs power.update on the server. `image` also needs
+      settings.write on the server and servers.custom on its project. `build` needs power.control and
+      settings.write on the server, and settings.read and servers.custom on its project.
+      Later steps that run alloco set ALLOCO_TOKEN themselves.
     required: false
     default: ""
   version:

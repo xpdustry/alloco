@@ -263,7 +263,7 @@ jobs:
           push: true
           cache-from: type=gha,scope=gateway
 
-      # The manifest install.sh and `alloco update run --manifest` read, every image by digest.
+      # The manifest install.sh and `alloco update node --manifest` read, every image by digest.
       - name: Write manifest.json
         env:
           ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}

@@ -1,19 +1,20 @@
-import { Access, type Ids } from "@alloco/contract";
+import { Access, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
 import { Authorizer, layer as authorizer } from "#access/Authorizer.ts";
 import { Organisations } from "#access/Organisations.ts";
-import * as Roles from "#access/Roles.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import { Roles } from "#access/Roles.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AlertQueries from "./AlertQueries.ts";
+import * as Alerts from "./Alerts.ts";
 import * as TestOps from "./TestOps.ts";
 
 /**
@@ -31,33 +32,13 @@ const racing = Effect.gen(function* () {
         commits.commit(body),
       ),
   });
-  const auth = yield* Authorizer.pipe(
-    Effect.provide(
-      Layer.fresh(authorizer).pipe(Layer.provide(Layer.succeed(CommitCoordinator, coordinator))),
-    ),
+  // The world's own authorizer commits on the world's coordinator.
+  const racer = yield* Effect.provide(
+    Authorizer,
+    Layer.fresh(authorizer).pipe(Layer.provide(Layer.succeed(CommitCoordinator, coordinator))),
   );
-  const queries = {
-    notifications: (
-      principal: Parameters<typeof AlertQueries.notifications>[0],
-      orgId: Parameters<typeof AlertQueries.notifications>[1],
-    ) => AlertQueries.notifications(principal, orgId).pipe(Effect.provideService(Authorizer, auth)),
-    list: (
-      principal: Parameters<typeof AlertQueries.list>[0],
-      filter: Parameters<typeof AlertQueries.list>[1],
-    ) => AlertQueries.list(principal, filter).pipe(Effect.provideService(Authorizer, auth)),
-    acknowledge: (
-      principal: Parameters<typeof AlertQueries.acknowledge>[0],
-      id: Parameters<typeof AlertQueries.acknowledge>[1],
-    ) => AlertQueries.acknowledge(principal, id).pipe(Effect.provideService(Authorizer, auth)),
-    resolve: (
-      principal: Parameters<typeof AlertQueries.resolve>[0],
-      id: Parameters<typeof AlertQueries.resolve>[1],
-    ) => AlertQueries.resolve(principal, id).pipe(Effect.provideService(Authorizer, auth)),
-  };
-  return { queries, before: (between: Effect.Effect<void>) => Ref.set(next, between) };
+  return { racer, before: (between: Effect.Effect<void>) => Ref.set(next, between) };
 });
-
-const standing = Effect.succeed(AlertQueries);
 
 const leave = (commits: CommitCoordinator["Service"], membership: Ids.MembershipId) =>
   commits
@@ -68,54 +49,54 @@ const leave = (commits: CommitCoordinator["Service"], membership: Ids.Membership
     )
     .pipe(Effect.orDie);
 
-const VERBS = ["acknowledge", "resolve"] as const;
+const { acknowledge, resolve } = AlertQueries;
+const VERBS = Object.entries({ acknowledge, resolve });
 
-const marksOf = (alert: Ids.AlertId) =>
-  Effect.map(
-    TestAccess.select`
-      SELECT acknowledged_at IS NOT NULL, acknowledged_by, resolved_at IS NOT NULL
-      FROM alert WHERE id = ${alert}
-    `,
-    ([row]) => row,
-  );
+const marked = Effect.fnUntraced(function* (alert: Ids.AlertId, marks: ReadonlyArray<unknown>) {
+  const [row] = yield* TestAccess.select`
+    SELECT acknowledged_at IS NOT NULL, acknowledged_by, resolved_at IS NOT NULL
+    FROM alert WHERE id = ${alert}
+  `;
+  assert.deepStrictEqual(row, marks);
+});
 
 const UNTOUCHED = [0, null, 0];
 
-/** Asserts what `effect` answers, so a test line reads as the read and what it finds. */
-const answers = <A, E, R>(effect: Effect.Effect<A, E, R>, expected: unknown, message?: string) =>
-  Effect.map(effect, (actual) => assert.deepStrictEqual<unknown>(actual, expected, message));
+const paperOf = Effect.fnUntraced(function* (org: Ids.OrgId) {
+  const games = yield* TestAccess.project(org, "games");
+  const paper = yield* TestAccess.unit(games, "paper");
+  return { paper, scope: Access.unitScope(paper), inGames: Access.projectScope(games) };
+});
 
 layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
-  it.effect("refuses to change an alert to whoever reads it without power.control there", () =>
+  it.effect("lets whoever reads an alert change it only with power.control, by token too", () =>
     TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
-        const queries = yield* standing;
-        const games = yield* TestAccess.project(org, "games");
-        const paper = yield* TestAccess.unit(games, "paper");
-        const scope = Access.unitScope(paper);
+        const { scope } = yield* paperOf(org);
         const viewer = yield* TestAccess.join(admin, "vera", scope, Access.VIEWER_ROLE_ID);
         const operator = yield* TestAccess.join(admin, "omar", scope, Access.OPERATOR_ROLE_ID);
-        for (const [index, verb] of VERBS.entries()) {
-          const alert = yield* TestOps.alerted(scope, scope, index, "crash_loop_halted");
-          const { value: read } = yield* queries.list(viewer.principal, { limit: 10 });
-          assert.include(
-            Arr.map(read.items, (item) => item.id),
-            alert,
-            "the viewer reads it",
-          );
-          const refused = yield* Effect.flip(queries[verb](viewer.principal, alert));
-          assert.deepStrictEqual(
-            [refused._tag, "missing" in refused ? refused.missing : null, yield* marksOf(alert)],
-            ["Forbidden", [{ kind: "permission", permission: "power.control", scope }], UNTOUCHED],
-            verb,
-          );
-          const changed = yield* queries[verb](operator.principal, alert);
-          assert.strictEqual(
-            verb === "acknowledge" ? changed.acknowledgedBy : changed.resolvedAt !== null,
-            verb === "acknowledge" ? `person:${operator.person.id}` : true,
-          );
-          yield* queries.resolve(admin, alert);
+        const viewing = yield* TestAccess.agent(operator.principal, [
+          { scope, roleId: Access.VIEWER_ROLE_ID },
+        ]);
+        const alert = yield* TestOps.alerted(scope, scope, 0, "crash_loop_halted");
+        const { value: read } = yield* AlertQueries.list(viewer.principal, { limit: 10 });
+        assert.deepStrictEqual(
+          read.items.map(({ id }) => id),
+          [alert],
+        );
+        for (const [, verb] of VERBS) {
+          const refused = yield* Effect.flip(verb(viewer.principal, alert));
+          assert.deepInclude(refused, {
+            _tag: "Forbidden",
+            missing: [{ kind: "permission", permission: "power.control", scope }],
+          });
+          const byToken = yield* TestAccess.refusal(verb(viewing, alert));
+          assert.strictEqual(byToken, "Forbidden");
         }
+        yield* marked(alert, UNTOUCHED);
+        yield* AlertQueries.acknowledge(operator.principal, alert);
+        yield* AlertQueries.resolve(operator.principal, alert);
+        yield* marked(alert, [1, `person:${operator.person.id}`, 1]);
       }),
     ),
   );
@@ -123,73 +104,39 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
   it.effect("hides an alert from whoever may not read it, whatever they hold", () =>
     TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
-        const queries = yield* standing;
-        const games = yield* TestAccess.project(org, "games");
-        const inGames = Access.projectScope(games);
-        // Power and no settings: it operates the project, and reads none of its alerts.
-        const blind = yield* Roles.create(admin, org, {
+        const { inGames } = yield* paperOf(org);
+        // It operates the project, and reads none of its alerts.
+        const { id: roleId } = yield* (yield* Roles).create(admin, org, {
           name: "Switch",
           permissions: ["power.control", "power.update"],
         });
-        const switcher = yield* TestAccess.join(admin, "sam", inGames, blind.id);
-        const agent = yield* TestAccess.agent(switcher.principal, [
-          { scope: inGames, roleId: blind.id },
-        ]);
+        const { principal: switcher } = yield* TestAccess.join(admin, "sam", inGames, roleId);
+        const agent = yield* TestAccess.agent(switcher, [{ scope: inGames, roleId }]);
         const other = yield* (yield* Organisations).create(admin, {
           name: "elsewhere",
           budget: TestAccess.BUDGET,
         });
-        const stranger = yield* TestAccess.join(
+        const elsewhere = Access.orgScope(other.id);
+        const { principal: stranger } = yield* TestAccess.join(
           admin,
           "stan",
-          Access.orgScope(other.id),
+          elsewhere,
           Access.OWNER_ROLE_ID,
         );
         const backup = yield* TestOps.alerted(inGames, "volume:vol_world", 0, "backup_failed");
         const node = yield* TestOps.alerted("node", "domain:play.example", 1, "certificate_failed");
-        for (const verb of VERBS) {
-          for (const [who, alert] of [
-            [switcher.principal, backup],
-            [agent, backup],
-            [stranger.principal, backup],
-            [switcher.principal, node],
-            [agent, node],
-          ] as const) {
-            const refused = yield* TestAccess.refusal(queries[verb](who, alert));
-            assert.strictEqual(refused, "NotFound", `${verb} by ${who.kind}`);
+        for (const who of [switcher, agent, stranger]) {
+          const { value } = yield* AlertQueries.list(who, { limit: 10 });
+          assert.isEmpty(value.items);
+          for (const [name, verb] of VERBS) {
+            for (const alert of [backup, node]) {
+              const refused = yield* TestAccess.refusal(verb(who, alert));
+              assert.strictEqual(refused, "NotFound", `${name} by ${who.kind}`);
+            }
           }
         }
-        yield* answers(Effect.all([marksOf(backup), marksOf(node)], { concurrency: 1 }), [
-          UNTOUCHED,
-          UNTOUCHED,
-        ]);
-      }),
-    ),
-  );
-
-  it.effect("refuses a token the write its grants lack, whatever its owner holds", () =>
-    TestAccess.world(({ admin, org }) =>
-      Effect.gen(function* () {
-        const queries = yield* standing;
-        const games = yield* TestAccess.project(org, "games");
-        const paper = yield* TestAccess.unit(games, "paper");
-        const scope = Access.unitScope(paper);
-        const lena = yield* TestAccess.join(admin, "lena", scope, Access.OPERATOR_ROLE_ID);
-        const viewing = yield* TestAccess.agent(lena.principal, [
-          { scope, roleId: Access.VIEWER_ROLE_ID },
-        ]);
-        const operating = yield* TestAccess.agent(lena.principal, [
-          { scope, roleId: Access.OPERATOR_ROLE_ID },
-        ]);
-        const halted = yield* TestOps.alerted(scope, scope, 0, "crash_loop_halted");
-
-        for (const verb of VERBS) {
-          const refused = yield* TestAccess.refusal(queries[verb](viewing, halted));
-          assert.strictEqual(refused, "Forbidden", verb);
-        }
-        yield* answers(marksOf(halted), UNTOUCHED, "nothing ran");
-        const seen = yield* queries.acknowledge(operating, halted);
-        assert.strictEqual(seen.acknowledgedBy, `token:${operating.id}`);
+        yield* marked(backup, UNTOUCHED);
+        yield* marked(node, UNTOUCHED);
       }),
     ),
   );
@@ -197,32 +144,20 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
   it.effect("weighs an alert of a deleted server on its project", () =>
     TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
-        const queries = yield* standing;
-        const commits = yield* CommitCoordinator;
-        const games = yield* TestAccess.project(org, "games");
-        const paper = yield* TestAccess.unit(games, "paper");
-        const scope = Access.unitScope(paper);
-        const inGames = Access.projectScope(games);
+        const { paper, scope, inGames } = yield* paperOf(org);
         const operator = yield* TestAccess.join(admin, "omar", inGames, Access.OPERATOR_ROLE_ID);
         const viewer = yield* TestAccess.join(admin, "vera", inGames, Access.VIEWER_ROLE_ID);
         const alert = yield* TestOps.alerted(scope, scope, 0, "crash_loop_halted");
-        yield* commits.commit(
-          WriteSql.use((sql) =>
-            Effect.as(sql`UPDATE unit SET deleted_at = 5 WHERE id = ${paper}`, {
-              result: undefined,
-            }),
-          ),
+        yield* TestStore.write(
+          WriteSql.use((sql) => sql`UPDATE unit SET deleted_at = 5 WHERE id = ${paper}`),
         );
-        const refused = yield* Effect.flip(queries.acknowledge(viewer.principal, alert));
-        assert.deepStrictEqual(
-          [refused._tag, "missing" in refused ? refused.missing : null],
-          ["Forbidden", [{ kind: "permission", permission: "power.control", scope: inGames }]],
-        );
-        const seen = yield* queries.acknowledge(operator.principal, alert);
-        assert.deepStrictEqual(
-          [seen.acknowledgedBy, seen.resolvedAt !== null],
-          [`person:${operator.person.id}`, true],
-        );
+        const refused = yield* Effect.flip(AlertQueries.acknowledge(viewer.principal, alert));
+        assert.deepInclude(refused, {
+          _tag: "Forbidden",
+          missing: [{ kind: "permission", permission: "power.control", scope: inGames }],
+        });
+        const seen = yield* AlertQueries.acknowledge(operator.principal, alert);
+        assert.strictEqual(seen.acknowledgedBy, `person:${operator.person.id}`);
       }),
     ),
   );
@@ -232,63 +167,112 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
     () =>
       TestAccess.world(({ admin, org }) =>
         Effect.gen(function* () {
-          const queries = yield* standing;
+          const node = (permission: "node.read" | "node.settings"): Access.TokenGrant => ({
+            scope: Access.NODE_SCOPE,
+            permission,
+          });
           const owner = yield* TestAccess.agent(admin, [
             { scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID },
           ]);
-          const reader = yield* TestAccess.agent(admin, [
-            { scope: Access.NODE_SCOPE, permission: "node.read" },
-          ]);
-          const operator = yield* TestAccess.staff(admin, "otto", Access.NODE_OPERATOR_ROLE_ID);
-          const writer = yield* TestAccess.agent(
-            admin,
-            Arr.map(["node.read", "node.settings"] as const, (permission): Access.TokenGrant => ({
-              scope: Access.NODE_SCOPE,
-              permission,
-            })),
-          );
-          const certificate = yield* TestOps.alerted(
-            "node",
-            "domain:play.example",
-            0,
-            "certificate_failed",
-          );
-
-          const refused = [
-            yield* TestAccess.refusal(queries.acknowledge(owner, certificate)),
-            yield* TestAccess.refusal(queries.acknowledge(reader, certificate)),
-            yield* TestAccess.refusal(queries.acknowledge(operator.principal, certificate)),
-          ];
-          assert.deepStrictEqual(refused, ["NotFound", "Forbidden", "Forbidden"]);
-          yield* answers(marksOf(certificate), UNTOUCHED);
-          yield* queries.acknowledge(writer, certificate);
-          yield* queries.resolve(writer, certificate);
-          yield* answers(marksOf(certificate), [1, `token:${writer.id}`, 1]);
+          const reader = yield* TestAccess.agent(admin, [node("node.read")]);
+          const writer = yield* TestAccess.agent(admin, [node("node.read"), node("node.settings")]);
+          const alert = yield* TestOps.alerted("node", "domain:a.example", 0, "certificate_failed");
+          const byOwner = yield* TestAccess.refusal(AlertQueries.acknowledge(owner, alert));
+          const byReader = yield* TestAccess.refusal(AlertQueries.acknowledge(reader, alert));
+          assert.deepStrictEqual([byOwner, byReader], ["NotFound", "Forbidden"]);
+          yield* AlertQueries.acknowledge(writer, alert);
+          yield* marked(alert, [1, `token:${writer.id}`, 0]);
         }),
       ),
+  );
+
+  it.effect("names the late servers its reader may see, and counts the others", () =>
+    TestAccess.world(({ admin, org }) =>
+      Effect.gen(function* () {
+        const { inGames, paper: web, scope } = yield* paperOf(org);
+        const games = Ids.ProjectId.make(inGames.slice("project:".length));
+        const cache = yield* TestAccess.unit(games, "cache");
+        const other = yield* (yield* Organisations).create(admin, {
+          name: "elsewhere",
+          budget: TestAccess.BUDGET,
+        });
+        const safes = yield* TestAccess.project(other.id, "safes");
+        const vault = yield* TestAccess.unit(safes, "vault");
+        const share = yield* Ids.make("shr");
+        yield* TestStore.write(
+          WriteSql.use(
+            (sql) => sql`
+              INSERT INTO share (id, source_organisation_id, scope, receiving_organisation_id, created_at)
+              VALUES (${share}, ${other.id}, ${Access.unitScope(vault)}, ${org}, 0)
+            `,
+          ),
+        );
+        const { commit } = yield* CommitCoordinator;
+        yield* commit(
+          Effect.map(
+            Alerts.raise({
+              kind: "dependency_ready_timeout",
+              severity: "warning",
+              scope,
+              subject: scope,
+              summary: Alerts.waitedOutSummary("web", 2),
+              detail: { unit: "web", dependencies: 2 },
+              related: [vault, cache],
+              at: 0,
+            }),
+            (event) => ({ result: undefined, events: [event] }),
+          ),
+        );
+        const summaryFor = (who: Principal) =>
+          Effect.map(AlertQueries.list(who, { limit: 10 }), ({ value }) => value.items[0]?.summary);
+        const owner = (name: string, on: Access.Scope) =>
+          Effect.map(
+            TestAccess.join(admin, name, on, Access.OWNER_ROLE_ID),
+            ({ principal }) => principal,
+          );
+        const lena = yield* owner("lena", Access.orgScope(org));
+        const carol = yield* owner("carol", Access.unitScope(web));
+        const all = "web started without cache and vault: they were not ready in time.";
+        yield* TestAccess.answers(summaryFor(admin), all);
+        yield* TestAccess.answers(summaryFor(lena), all, "she reads what is shared with hers");
+        yield* TestAccess.answers(
+          summaryFor(carol),
+          "web started without vault and 1 other unit: they were not ready in time.",
+        );
+        yield* TestStore.write(WriteSql.use((sql) => sql`UPDATE share SET revoked_at = 1`));
+        yield* TestAccess.answers(
+          summaryFor(lena),
+          "web started without cache and 1 other unit: they were not ready in time.",
+        );
+        yield* TestAccess.answers(
+          summaryFor(carol),
+          "web started without 2 units it starts after: they were not ready in time.",
+        );
+        yield* TestAccess.answers(
+          TestAccess.select`SELECT summary FROM alert`,
+          [["web started without 2 units it starts after: they were not ready in time."]],
+          "what is stored, and sent to Discord, names nobody else's",
+        );
+      }),
+    ),
   );
 
   it.effect("changes no alert for a caller whose access ends before the change commits", () =>
     TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
-        const games = yield* TestAccess.project(org, "games");
-        const paper = yield* TestAccess.unit(games, "paper");
-        const scope = Access.unitScope(paper);
-        const { queries, before } = yield* racing;
+        const { scope } = yield* paperOf(org);
+        const { racer, before } = yield* racing;
         const commits = yield* CommitCoordinator;
-        const writers = [
-          ["acknowledge", "bob"],
-          ["resolve", "carol"],
-        ] as const;
-        for (const [index, [verb, name]] of writers.entries()) {
+        const alert = yield* TestOps.alerted(scope, scope, 0, "crash_loop_halted");
+        for (const [name, verb] of VERBS) {
           const writer = yield* TestAccess.join(admin, name, scope, Access.OPERATOR_ROLE_ID);
-          const alert = yield* TestOps.alerted(scope, `unit:${paper}`, index, "crash_loop_halted");
           yield* before(leave(commits, writer.membership.id));
-          const refused = yield* TestAccess.refusal(queries[verb](writer.principal, alert));
-          assert.strictEqual(refused, "NotFound", `${verb} committed after access ended`);
-          yield* answers(marksOf(alert), UNTOUCHED);
-          yield* queries.resolve(admin, alert);
+          const refused = yield* TestAccess.refusal(
+            verb(writer.principal, alert).pipe(Effect.provideService(Authorizer, racer)),
+          );
+          assert.strictEqual(refused, "NotFound", `${name} committed after access ended`);
         }
+        yield* marked(alert, UNTOUCHED);
       }),
     ),
   );

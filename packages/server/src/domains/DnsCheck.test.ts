@@ -13,7 +13,6 @@ interface Server {
   readonly ns?: Names<string>;
   readonly cname?: Names<string>;
   readonly fails?: string;
-  readonly cnameFailure?: string;
 }
 
 const failure = (code: string) => Promise.reject(Object.assign(new Error("lookup"), { code }));
@@ -33,8 +32,6 @@ const network =
           const server = servers[address];
           asked.push(`${address} ${type} ${name}`);
           if (server === undefined) continue;
-          if (type === "CNAME" && server.cnameFailure !== undefined)
-            return failure(server.cnameFailure);
           if (server.fails !== undefined) {
             code = server.fails;
             continue;
@@ -57,7 +54,6 @@ const RECURSIVE = ["1.1.1.1", "8.8.8.8"];
 /** Addresses of real nameservers: a check asks none that is not globally routable. */
 const NS1 = "198.41.0.4";
 const NS2 = "199.9.14.201";
-const NS3 = "192.33.4.12";
 /** What every recursive resolver knows of `example.com`: where its nameserver is, and nothing else. */
 const DELEGATION: Server = {
   ns: { "example.com": ["ns1.example.com."] },
@@ -70,11 +66,15 @@ const AUTHORITATIVE = {
   reason: null,
 } as const;
 
-const session = (
+const lookups = (
   servers: Readonly<Record<string, Server>>,
   options: { readonly nodeAddresses?: ReadonlyArray<string>; readonly asked?: Array<string> } = {},
 ) =>
-  DnsCheck.DnsCheck.use((dns) => dns.session(RECURSIVE)).pipe(
+  DnsCheck.DnsCheck.useSync((dns) => ({
+    txt: (name: string) => dns.txt(name, RECURSIVE),
+    addresses: (name: string, cloudflare: ReadonlyArray<string>) =>
+      dns.addresses(name, RECURSIVE, cloudflare),
+  })).pipe(
     Effect.provide(
       DnsCheck.layer({
         nodeAddresses: options.nodeAddresses ?? [],
@@ -87,22 +87,10 @@ const NAME = "_alloco-verify.play.example.com";
 const VALUE = "alloco-verify=0123456789abcdef0123456789abcdef";
 
 describe("domains/DnsCheck", () => {
-  it.effect("tries another server when a CNAME lookup failed after an empty answer", () =>
-    Effect.gen(function* () {
-      const dns = yield* session({
-        "1.1.1.1": { ...DELEGATION, txt: { [NAME]: [[VALUE]] } },
-        [NS1]: { cnameFailure: "ETIMEOUT" },
-      });
-      const answer = yield* dns.txt(NAME);
-      assert.deepStrictEqual(answer.values, [VALUE]);
-      assert.include(answer.resolver?.reason, "ETIMEOUT");
-    }),
-  );
-
   it.effect("asks the zone's own nameservers, past a resolver still saying no such record", () =>
     Effect.gen(function* () {
       const asked: Array<string> = [];
-      const dns = yield* session(
+      const dns = yield* lookups(
         {
           // Both recursive resolvers answered before the record existed, and cached that.
           "1.1.1.1": DELEGATION,
@@ -119,13 +107,6 @@ describe("domains/DnsCheck", () => {
         values: [VALUE],
       });
       assert.notInclude(asked, `1.1.1.1 TXT ${NAME}`, "no recursive resolver is asked the record");
-      const again = yield* dns.txt("_alloco-verify.example.com");
-      assert.deepStrictEqual(again.values, []);
-      assert.strictEqual(
-        asked.filter((question) => question === "1.1.1.1 NS example.com").length,
-        1,
-        "one session finds a zone's nameservers once",
-      );
     }),
   );
 
@@ -135,7 +116,7 @@ describe("domains/DnsCheck", () => {
         ns: { ...DELEGATION.ns, "team.example.com": ["ns.team.example.com"] },
         a: { ...DELEGATION.a, "ns.team.example.com": [NS2] },
       };
-      const dns = yield* session({
+      const dns = yield* lookups({
         "1.1.1.1": delegated,
         [NS1]: { a: { "app.team.example.com": ["198.51.100.1"] } },
         [NS2]: { a: { "app.team.example.com": ["203.0.113.7"] } },
@@ -157,7 +138,7 @@ describe("domains/DnsCheck", () => {
 
   it.effect("falls back to the recursive resolvers in order, and says which one answered", () =>
     Effect.gen(function* () {
-      const lame = yield* session({
+      const lame = yield* lookups({
         "1.1.1.1": { ...DELEGATION, txt: { [NAME]: [["stale"]] } },
         [NS1]: { fails: "ESERVFAIL" },
       });
@@ -176,11 +157,11 @@ describe("domains/DnsCheck", () => {
       });
 
       // No resolver knows the zone's nameservers, and the first is down.
-      const unknown = yield* session({
+      const lost = yield* lookups({
         "1.1.1.1": { fails: "ETIMEOUT" },
         "8.8.8.8": { txt: { [NAME]: [[VALUE]] } },
       });
-      const second = yield* unknown.txt(NAME);
+      const second = yield* lost.txt(NAME);
       assert.deepStrictEqual(second.resolver, {
         kind: "recursive",
         server: "8.8.8.8",
@@ -194,12 +175,12 @@ describe("domains/DnsCheck", () => {
 
   it.effect("reports why, and no records, when nobody answers", () =>
     Effect.gen(function* () {
-      const dns = yield* session({
+      const dns = yield* lookups({
         "1.1.1.1": DELEGATION,
         [NS1]: { fails: "EREFUSED" },
         "8.8.8.8": { fails: "ETIMEOUT" },
       });
-      const down = yield* session({
+      const down = yield* lookups({
         "1.1.1.1": { fails: "ESERVFAIL" },
         "8.8.8.8": { fails: "ETIMEOUT" },
       });
@@ -229,7 +210,7 @@ describe("domains/DnsCheck", () => {
 
   it.effect("names every address and whose it is, however either side spells it", () =>
     Effect.gen(function* () {
-      const dns = yield* session(
+      const dns = yield* lookups(
         {
           "1.1.1.1": DELEGATION,
           [NS1]: {
@@ -259,54 +240,17 @@ describe("domains/DnsCheck", () => {
     }),
   );
 
-  it.effect("follows a CNAME into the zone it points to", () =>
-    Effect.gen(function* () {
-      const dns = yield* session({
-        "1.1.1.1": {
-          ns: { ...DELEGATION.ns, "alloco.host": ["ns.alloco.host"] },
-          a: { ...DELEGATION.a, "ns.alloco.host": [NS3] },
-        },
-        [NS1]: { cname: { "play.example.com": ["Node.Alloco.Host."] } },
-        [NS3]: { a: { "node.alloco.host": ["203.0.113.7"] } },
-      });
-      const answer = yield* dns.addresses("play.example.com", []);
-      assert.deepStrictEqual(answer, {
-        name: "play.example.com",
-        resolver: {
-          kind: "authoritative",
-          server: NS3,
-          name: "ns.alloco.host",
-          zone: "alloco.host",
-          reason: null,
-        },
-        error: null,
-        records: [{ type: "A", value: "203.0.113.7", target: "elsewhere" }],
-      });
-    }),
-  );
-
   it.effect("asks no nameserver a delegation places inside the node or its networks", () =>
     Effect.gen(function* () {
       const inside = [
         ["a", "127.0.0.53"],
-        ["a", "10.0.0.2"],
-        ["a", "172.17.0.1"],
-        ["a", "192.168.1.1"],
-        ["a", "100.64.0.1"],
         ["a", "169.254.169.254"],
-        ["a", "0.0.0.0"],
-        ["a", "224.0.0.251"],
         ["aaaa", "::1"],
-        ["aaaa", "fd00::53"],
-        ["aaaa", "fe80::1"],
         ["aaaa", "::ffff:127.0.0.1"],
-        ["aaaa", "::127.0.0.1"],
-        ["aaaa", "64:ff9b::a00:2"],
-        ["aaaa", "2002:7f00:35::1"],
       ] as const;
       for (const [type, address] of inside) {
         const asked: Array<string> = [];
-        const dns = yield* session(
+        const dns = yield* lookups(
           {
             // Whoever holds the zone says where its nameserver is.
             "1.1.1.1": {
@@ -343,7 +287,7 @@ describe("domains/DnsCheck", () => {
   it.effect("asks the public nameservers of a zone that also names private ones", () =>
     Effect.gen(function* () {
       const asked: Array<string> = [];
-      const dns = yield* session(
+      const dns = yield* lookups(
         {
           "1.1.1.1": {
             ns: { "example.com": ["ns1.example.com.", "ns0.example.com."] },
@@ -361,46 +305,44 @@ describe("domains/DnsCheck", () => {
     }),
   );
 
-  it.effect("follows a CNAME to no nameserver inside the node's networks either", () =>
+  it.effect("follows an alias through the recursive resolvers", () =>
     Effect.gen(function* () {
-      const asked: Array<string> = [];
-      const dns = yield* session(
-        {
-          "1.1.1.1": {
-            ns: { ...DELEGATION.ns, "internal.example": ["ns.internal.example"] },
-            a: {
-              ...DELEGATION.a,
-              "ns.internal.example": ["192.168.0.53"],
-              "host.internal.example": ["198.51.100.1"],
-            },
-          },
-          [NS1]: { cname: { "play.example.com": ["host.internal.example."] } },
-          "192.168.0.53": { a: { "host.internal.example": ["203.0.113.7"] } },
-        },
-        { asked },
-      );
+      const dns = yield* lookups({
+        "1.1.1.1": { ...DELEGATION, a: { ...DELEGATION.a, "play.example.com": ["203.0.113.7"] } },
+        [NS1]: { cname: { "play.example.com": ["node.alloco.host."] } },
+      });
       const answer = yield* dns.addresses("play.example.com", []);
-      assert.isFalse(asked.some((question) => question.startsWith("192.168.")));
-      assert.strictEqual(answer.resolver?.kind, "recursive");
+      assert.strictEqual(answer.resolver?.server, "1.1.1.1");
+      assert.strictEqual(
+        answer.resolver?.reason,
+        "the nameservers of play.example.com's zone have no such record",
+      );
       assert.deepStrictEqual(
-        answer.records.map((record) => record.value),
-        ["198.51.100.1"],
+        answer.records.map(({ value }) => value),
+        ["203.0.113.7"],
       );
     }),
   );
 
-  it.effect("joins each TXT record's strings", () =>
+  it.effect("lets nobody an alias points to answer for the name", () =>
     Effect.gen(function* () {
-      const dns = yield* session({
-        "1.1.1.1": DELEGATION,
-        [NS1]: {
-          txt: {
-            [NAME]: [["v=spf1 -all"], ["alloco-verify=0123456789abcdef", "0123456789abcdef"]],
+      const asked: Array<string> = [];
+      const dns = yield* lookups(
+        {
+          // A resolver follows the alias, and answers with the nameservers of its target.
+          "1.1.1.1": {
+            ns: { ...DELEGATION.ns, "play.example.com": ["ns.host.example"] },
+            a: { ...DELEGATION.a, "ns.host.example": [NS2] },
+            cname: { "play.example.com": ["host.example"] },
           },
+          [NS2]: { txt: { [NAME]: [[VALUE]] } },
+          [NS1]: {},
         },
-      });
+        { asked },
+      );
       const answer = yield* dns.txt(NAME);
-      assert.deepStrictEqual(answer.values, ["v=spf1 -all", VALUE]);
+      assert.deepStrictEqual(answer.values, []);
+      assert.isFalse(asked.some((question) => question.startsWith(NS2)));
     }),
   );
 });

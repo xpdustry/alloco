@@ -1,7 +1,7 @@
 import * as Context from "effect/Context";
 import { HttpApiMiddleware, HttpApiSecurity } from "effect/http-api";
 
-import { Unauthenticated } from "../Errors.ts";
+import { SharedRefusals } from "../Errors.ts";
 import type * as Ids from "../Ids.ts";
 
 export const SESSION_COOKIE = "alloco_session";
@@ -15,6 +15,7 @@ export class CurrentPrincipal extends Context.Service<CurrentPrincipal, Principa
 ) {}
 
 /**
+ * Every endpoint behind it can answer the `SharedRefusals`, so none lists them.
  * Authenticates a `Bearer` agent token or session cookie. Middleware runs per request by design.
  *
  * @effect-expect-leaking HttpServerRequest | ParsedSearchParams | RouteContext
@@ -23,7 +24,7 @@ export class Authentication extends HttpApiMiddleware.Service<
   Authentication,
   { provides: CurrentPrincipal }
 >()("alloco/contract/Authentication", {
-  error: Unauthenticated,
+  error: SharedRefusals,
   security: {
     bearer: HttpApiSecurity.bearer,
     cookie: HttpApiSecurity.apiKey({ in: "cookie", key: SESSION_COOKIE }),

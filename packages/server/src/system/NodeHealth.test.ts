@@ -29,9 +29,8 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
   it.effect(
     "keeps the latest check results for the node admin alone",
     catalogTest(function* ({ admin, org }) {
-      const health = NodeHealth;
       // The live database's own check is always there, read as it stands.
-      const empty = yield* health.read(admin);
+      const empty = yield* NodeHealth.read(admin);
       const live = Arr.findFirst(empty.value.checks, ({ id }) => id === "store-integrity").pipe(
         Option.getOrUndefined,
       );
@@ -64,14 +63,14 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
           (sql) => sql`UPDATE installation SET health_checks_json = ${json} WHERE singleton = 1`,
         ),
       );
-      const stored = yield* health.read(admin);
+      const stored = yield* NodeHealth.read(admin);
       assert.deepStrictEqual(stored.value, { checks: [...always, ...report.checks, live] });
       const bob = yield* join(admin, "bob", Access.orgScope(org), Access.OWNER_ROLE_ID);
-      yield* refused(health.read(bob.principal), "Forbidden");
+      yield* refused(NodeHealth.read(bob.principal), "Forbidden");
       const reader = yield* TestAccess.agent(admin, [
         { scope: Access.NODE_SCOPE, permission: "node.read" },
       ]);
-      const read = yield* health.read(reader);
+      const read = yield* NodeHealth.read(reader);
       assert.deepStrictEqual(read.value, stored.value);
     }),
   );
@@ -79,7 +78,6 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
   it.effect(
     "tells its status to whoever holds a role on the node, and no one else",
     catalogTest(function* ({ admin, org }) {
-      const health = NodeHealth;
       const users = yield* People;
       const authenticator = yield* Authenticator;
       const bob = yield* join(admin, "bob", Access.orgScope(org), Access.VIEWER_ROLE_ID);
@@ -90,10 +88,10 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
       const loner = yield* authenticator.login("loner", TestAccess.PASSWORD);
 
       for (const caller of [admin, bob.principal, bobs]) {
-        const summary = yield* health.summary(caller);
+        const summary = yield* NodeHealth.summary(caller);
         assert.isFalse(summary.value.degraded);
       }
-      yield* refused(health.summary(loner.principal), "Forbidden");
+      yield* refused(NodeHealth.summary(loner.principal), "Forbidden");
     }),
   );
 });

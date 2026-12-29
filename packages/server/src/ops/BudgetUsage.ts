@@ -1,276 +1,196 @@
 /**
- * Organisation CPU and memory usage, computed directly from the catalog in SQLite.
+ * What an organisation's servers use of its CPU and memory budget, summed from the catalog.
  *
- * A unit counts once when it is active (`starting`, `running`, `stopping`, `waiting`) or when an
- * operation holds its `unit:` lock while the unit is wanted running or the operation is scoped to
- * that unit. Stopped sibling writers locked only for a shared volume backup, restore, or another
- * unit's operation do not count. Standalone workers (builds, archive jobs) are checked against
- * free room before starting and are not held in this sum.
- *
- * Each counted unit uses the larger of its saved `limits_json` and its container's
- * `applied_limits_json`, so an unapplied shrink never undercounts. Admission reads this sum inside
- * `CommitCoordinator`'s serialized write transaction so concurrent starts cannot oversubscribe.
+ * A unit counts while it is active, or while an operation holds it and it is wanted running or the
+ * operation is about it. A server stopped only for another's volume does not count. It counts for
+ * the larger of its saved limits and the ones its container has. Builds and archive jobs only have
+ * to fit in what is left. Admission runs in the one write transaction, so two starts cannot both
+ * take the last of it.
  */
 import { Access, Bytes, Catalog, type Events, Ids, type Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { ceilMiB, freeUnder, joinBytes, leftUnder, SplitSum } from "#store/ByteTotals.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
 
 import { BudgetExceeded } from "./OperationErrors.ts";
 
-const ACTIVE: ReadonlySet<Events.UnitState> = new Set([
-  "starting",
-  "running",
-  "stopping",
-  "waiting",
-]);
-/** Unit states that hold organisation budget even without an active operation lock. */
-const ACTIVE_STATES = `(${Arr.join(
-  Arr.map(Array.from(ACTIVE), (state) => `'${state}'`),
-  ", ",
-)})`;
+/** The states in which a unit counts without an operation that holds it. */
+const ACTIVE = ["starting", "running", "stopping", "waiting"] as const;
+const ACTIVE_STATES = `('${Arr.join(ACTIVE, "', '")}')`;
+
+const isActive = Schema.is(Schema.Literals(ACTIVE));
 
 /** Whether a unit in `state` counts against its organisation's budget. */
-export const holdsBudget = (state: Events.UnitState) => ACTIVE.has(state);
+export const holdsBudget = (state: Events.UnitState) => isActive(state);
 
 const heldUnits = (sql: Query, org: Ids.OrgId | undefined) => sql`
-  SELECT u.id, p.organisation_id,
+  SELECT u.id AS unitId, p.organisation_id AS organisationId,
     max(
       json_extract(u.limits_json, '$.cpuMillis'),
       coalesce(json_extract(u.applied_limits_json, '$.cpuMillis'), 0)
-    ) AS cpu,
+    ) AS cpuMillis,
     max(
       json_extract(u.limits_json, '$.memoryMiB'),
       coalesce(json_extract(u.applied_limits_json, '$.memoryMiB'), 0)
-    ) AS memory_mib,
+    ) AS memoryMiB,
     coalesce(u.observed_state IN ${sql.literal(ACTIVE_STATES)}, 0) AS active,
-    l.operation_id, coalesce(u.observed_at, u.updated_at) AS since
+    l.operation_id AS operationId, coalesce(u.observed_at, u.updated_at) AS since
   FROM unit u
   JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
   LEFT JOIN operation_lock l ON l.resource_key = 'unit:' || u.id
   LEFT JOIN operation op ON op.id = l.operation_id
-  WHERE u.deleted_at IS NULL
-    AND (
-      u.observed_state IN ${sql.literal(ACTIVE_STATES)}
-      OR (
-        l.operation_id IS NOT NULL
-        AND (u.wanted_state = 'running' OR op.scope = 'unit:' || u.id)
-      )
-    )
-    ${org === undefined ? sql`` : sql`AND p.organisation_id = ${org}`}
+  WHERE u.deleted_at IS NULL AND (
+    active OR (l.operation_id IS NOT NULL AND (u.wanted_state = 'running' OR op.scope = 'unit:' || u.id))
+  ) ${org === undefined ? sql`` : sql`AND p.organisation_id = ${org}`}
 `;
 
-const BudgetRow = Schema.Struct({
-  budget_cpu_millis: Schema.NullOr(Schema.Int),
-  budget_memory_bytes: Schema.NullOr(Schema.Int),
-  budget_disk_bytes: Schema.NullOr(Schema.Int),
-  cpu: Schema.Int,
-  memory_mib: Schema.Int,
-  disk_mib: SplitSum,
-  disk_rest: SplitSum,
+const HeldRow = Schema.Struct({
+  unitId: Ids.UnitId,
+  organisationId: Ids.OrgId,
+  cpuMillis: Schema.Int,
+  memoryMiB: Schema.Int,
+  active: Schema.BooleanFromBit,
+  operationId: Schema.NullOr(Ids.OperationId),
+  since: Schema.DateTimeUtcFromMillis,
 });
+
+export const holds = (org?: Ids.OrgId) =>
+  ReadSql.use((sql) => sql`${heldUnits(sql, org)} ORDER BY u.id`).pipe(Rows.all(HeldRow));
 
 export interface Needs {
   readonly cpuMillis: number;
   readonly memoryBytes: number;
 }
 
-const MIB = BigInt(Bytes.MiB);
+const StandingRow = Schema.Struct({
+  cpuBudget: Schema.NullOr(Schema.Int),
+  memoryBudget: Schema.NullOr(Schema.Int),
+  diskBudget: Schema.NullOr(Schema.Int),
+  cpu: Schema.Int,
+  memoryMiB: Schema.Int,
+  disk: Schema.Finite,
+});
 
+/** An organisation's budget, and what its units but `except` and all its volumes take of it. */
 const readStanding = (org: Ids.OrgId, except: Ids.UnitId | null) =>
   ReadSql.use(
     (sql) => sql`
-      WITH h AS (${heldUnits(sql, org)}), r AS (
-        SELECT coalesce(sum(cpu), 0) AS cpu, coalesce(sum(memory_mib), 0) AS memory_mib
-        FROM h WHERE id IS NOT ${except}
-      ), v AS (
-        SELECT coalesce(sum(v.cap_bytes >> 20), 0) AS disk_mib,
-          coalesce(sum(v.cap_bytes & 1048575), 0) AS disk_rest
+      SELECT o.budget_cpu_millis AS cpuBudget, o.budget_memory_bytes AS memoryBudget,
+        o.budget_disk_bytes AS diskBudget, r.*, v.*
+      FROM organisation o, (
+        SELECT coalesce(sum(cpuMillis), 0) AS cpu, coalesce(sum(memoryMiB), 0) AS memoryMiB
+        FROM (${heldUnits(sql, org)}) WHERE unitId IS NOT ${except}
+      ) r, (
+        SELECT total(v.cap_bytes) AS disk
         FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
         WHERE p.organisation_id = ${org} AND v.deleted_at IS NULL
-      )
-      SELECT o.budget_cpu_millis, o.budget_memory_bytes, o.budget_disk_bytes,
-        r.cpu, r.memory_mib, v.disk_mib, v.disk_rest
-      FROM organisation o, r, v WHERE o.id = ${org} AND o.deleted_at IS NULL
+      ) v WHERE o.id = ${org} AND o.deleted_at IS NULL
     `,
-  ).pipe(
-    Rows.oneOption(BudgetRow),
-    Effect.map(
-      Option.map((row) => ({
-        budget: {
-          cpuMillis: row.budget_cpu_millis,
-          memoryBytes: row.budget_memory_bytes,
-          diskBytes: row.budget_disk_bytes,
-        },
-        cpu: BigInt(row.cpu),
-        memory: BigInt(row.memory_mib) * MIB,
-        disk: joinBytes(row.disk_mib, row.disk_rest),
-      })),
-    ),
-  );
+  ).pipe(Rows.oneOption(StandingRow));
 
-const refuseOver = (
-  resource: "cpu" | "memory",
-  requested: number,
-  held: bigint,
-  budget: number | null,
-) => {
-  if (budget === null) return Effect.void;
-  const available = freeUnder(budget, held);
-  return requested > available
-    ? Effect.fail(BudgetExceeded.make({ resource, requested, available, budget }))
-    : Effect.void;
-};
-
-/**
- * Fails with `BudgetExceeded` unless `org`'s budget fits `needs` alongside other counted units
- * (excluding `options.except`). When `options.from` is set, skips checks for resources that do not
- * grow so an over-budget organisation can still shrink or keep limits.
- */
-const refuse = Effect.fn("BudgetUsage.refuse")(function* (
+/** Refuses what does not fit beside the other units. What is no more than `from` always fits. */
+const admit = Effect.fn("BudgetUsage.admit")(function* (
   org: Ids.OrgId,
   needs: Needs,
-  options: { readonly except: Ids.UnitId | null; readonly from?: Needs | undefined },
+  except: Ids.UnitId | null,
+  from: Needs = { cpuMillis: -1, memoryBytes: -1 },
 ) {
-  const standing = yield* readStanding(org, options.except);
-  if (Option.isNone(standing)) return yield* Effect.die(`organisation ${org} does not exist`);
-  const { budget, cpu, memory } = standing.value;
-  const { from } = options;
-  if (from === undefined || needs.cpuMillis > from.cpuMillis) {
-    yield* refuseOver("cpu", needs.cpuMillis, cpu, budget.cpuMillis);
-  }
-  if (from === undefined || needs.memoryBytes > from.memoryBytes) {
-    yield* refuseOver("memory", needs.memoryBytes, memory, budget.memoryBytes);
+  const found = yield* readStanding(org, except);
+  if (Option.isNone(found)) return yield* Effect.die(`organisation ${org} does not exist`);
+  const { cpuBudget, memoryBudget, cpu, memoryMiB } = found.value;
+  const memory = memoryMiB * Bytes.MiB;
+  for (const [resource, requested, before, budget, held] of [
+    ["cpu", needs.cpuMillis, from.cpuMillis, cpuBudget, cpu],
+    ["memory", needs.memoryBytes, from.memoryBytes, memoryBudget, memory],
+  ] as const) {
+    if (budget === null || requested <= before) continue;
+    const available = Math.max(0, budget - held);
+    if (requested > available) {
+      return yield* BudgetExceeded.make({ resource, requested, available, budget });
+    }
   }
 });
 
-const needsOf = (limits: Catalog.UnitLimits): Needs => ({
-  cpuMillis: limits.cpuMillis,
-  memoryBytes: limits.memoryMiB * Bytes.MiB,
+const needsOf = ({ cpuMillis, memoryMiB }: Catalog.UnitLimits): Needs => ({
+  cpuMillis,
+  memoryBytes: memoryMiB * Bytes.MiB,
 });
 
-const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
+const UnitRow = Schema.Struct({ org: Ids.OrgId, state: Schema.NullOr(Schema.String) });
 
-/** Admits `unitId` at `limits` inside the caller's transaction; when `from` is set, checks only growing resources. */
+const unitOf = (unitId: Ids.UnitId) =>
+  ReadSql.use(
+    (sql) => sql`
+      SELECT p.organisation_id AS org, u.observed_state AS state
+      FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${unitId}
+    `,
+  ).pipe(Rows.one(UnitRow));
+
+/** Admits a unit at `limits`, in the caller's transaction. */
 export const admitUnit = Effect.fn("BudgetUsage.admitUnit")(function* (
   unitId: Ids.UnitId,
   limits: Catalog.UnitLimits,
-  from?: Catalog.UnitLimits,
 ) {
-  const sql = yield* ReadSql;
-  const found = yield* sql`
-    SELECT p.organisation_id FROM unit u JOIN project p ON p.id = u.project_id
-    WHERE u.id = ${unitId}
-  `.pipe(Rows.oneOption(OrgRow));
-  if (Option.isNone(found)) return yield* Effect.die(`unit ${unitId} does not exist`);
-  yield* refuse(found.value.organisation_id, needsOf(limits), {
-    except: unitId,
-    from: from === undefined ? undefined : needsOf(from),
-  });
+  const { org } = yield* unitOf(unitId);
+  yield* admit(org, needsOf(limits), unitId);
 });
 
-const ActiveRow = Schema.Struct({ active: Schema.Int });
-
-/** Admits growing limits for `unitId` if it is currently active; inactive units are admitted on next start. */
+/** Admits what an active unit's limits grow by. One that is not active is admitted as it starts. */
 export const admitGrowth = Effect.fn("BudgetUsage.admitGrowth")(function* (
   unitId: Ids.UnitId,
   limits: Catalog.UnitLimits,
   from: Catalog.UnitLimits,
 ) {
-  const sql = yield* ReadSql;
-  const found = yield* sql`
-    SELECT coalesce(observed_state IN ${sql.literal(ACTIVE_STATES)}, 0) AS active
-    FROM unit WHERE id = ${unitId}
-  `.pipe(Rows.oneOption(ActiveRow));
-  if (Option.exists(found, (row) => row.active === 1)) yield* admitUnit(unitId, limits, from);
+  const { org, state } = yield* unitOf(unitId);
+  if (isActive(state)) yield* admit(org, needsOf(limits), unitId, needsOf(from));
 });
 
-/** Admits standalone worker `needs` against `org`'s remaining budget. */
-export const admitWork = (org: Ids.OrgId, needs: Needs) => refuse(org, needs, { except: null });
+/** Admits a build or a job, which must fit in what is left. */
+export const admitWork = (org: Ids.OrgId, needs: Needs) => admit(org, needs, null);
 
-const HeldRow = Schema.Struct({
-  id: Ids.UnitId,
-  organisation_id: Ids.OrgId,
-  cpu: Schema.Int,
-  memory_mib: Schema.Int,
-  active: Schema.Int,
-  operation_id: Schema.NullOr(Ids.OperationId),
-  since: Schema.Int,
-});
-
-interface Hold {
-  readonly unitId: Ids.UnitId;
-  readonly organisationId: Ids.OrgId;
-  readonly cpuMillis: number;
-  readonly memoryMiB: number;
-  readonly active: boolean;
-  readonly operationId: Ids.OperationId | null;
-  readonly since: number;
-}
-
-export const holds = (org?: Ids.OrgId) =>
-  ReadSql.use((sql) => sql`${heldUnits(sql, org)} ORDER BY u.id`).pipe(
-    Rows.all(HeldRow),
-    Effect.map(
-      Arr.map((row): Hold => ({
-        unitId: row.id,
-        organisationId: row.organisation_id,
-        cpuMillis: row.cpu,
-        memoryMiB: row.memory_mib,
-        active: row.active === 1,
-        operationId: row.operation_id,
-        since: row.since,
-      })),
-    ),
-  );
-
-const budgetHoldOf = (hold: Hold): Runtime.BudgetHold => ({
-  unitId: hold.unitId,
-  cpuMillis: hold.cpuMillis,
-  memoryMiB: hold.memoryMiB,
-  ownerOperationId: hold.operationId,
-  users: hold.active ? [{ kind: "runtime" }] : [],
-  updatedAt: DateTime.makeUnsafe(hold.since),
-});
-
-const leftOf = (budget: number | null, held: bigint) =>
-  budget === null ? null : leftUnder(budget, held);
+const leftOf = (budget: number | null, held: number) =>
+  budget === null ? null : Math.max(Number.MIN_SAFE_INTEGER, budget - held);
 
 export const read = (principal: Principal, org: Ids.OrgId) =>
   Authorizer.use((authorizer) =>
     authorizer.read(
       principal,
-      Effect.fn("BudgetUsage.read")(function* (viewer) {
+      Effect.fnUntraced(function* (viewer) {
         yield* viewer.require("config.read", { scope: Access.orgScope(org) });
-        const standing = yield* readStanding(org, null).pipe(
-          Effect.flatMap(Effect.fromOption),
-          Effect.mapError(() => NotFound.make({ resource: org })),
-        );
+        const found = yield* readStanding(org, null);
+        if (Option.isNone(found)) return yield* NotFound.make({ resource: org });
+        const { cpuBudget, memoryBudget, diskBudget, cpu, memoryMiB, disk } = found.value;
         const held = yield* holds(org);
-        return {
+        const usage: Runtime.OrganisationUsage = {
           organisationId: org,
-          budget: Access.budgetFromBytes(standing.budget),
-          held: {
-            cpuMillis: Number(standing.cpu),
-            memoryMiB: ceilMiB(standing.memory),
-            diskMiB: ceilMiB(standing.disk),
-          },
+          budget: Access.budgetFromBytes({
+            cpuMillis: cpuBudget,
+            memoryBytes: memoryBudget,
+            diskBytes: diskBudget,
+          }),
+          held: { cpuMillis: cpu, memoryMiB, diskMiB: Math.ceil(disk / Bytes.MiB) },
           free: {
-            cpuMillis: leftOf(standing.budget.cpuMillis, standing.cpu),
-            memoryBytes: leftOf(standing.budget.memoryBytes, standing.memory),
-            diskBytes: leftOf(standing.budget.diskBytes, standing.disk),
+            cpuMillis: leftOf(cpuBudget, cpu),
+            memoryBytes: leftOf(memoryBudget, memoryMiB * Bytes.MiB),
+            diskBytes: leftOf(diskBudget, disk),
           },
-          holds: Arr.map(held, budgetHoldOf),
+          holds: Arr.map(held, (hold) => ({
+            unitId: hold.unitId,
+            cpuMillis: hold.cpuMillis,
+            memoryMiB: hold.memoryMiB,
+            ownerOperationId: hold.operationId,
+            users: hold.active ? [{ kind: "runtime" }] : [],
+            updatedAt: hold.since,
+          })),
         };
+        return usage;
       }),
     ),
   );

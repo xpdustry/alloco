@@ -118,15 +118,15 @@ describe("token drafts", () => {
 
   it("keeps an explicit grant the role also gives while something else changes", () => {
     const custom = { scope: ORG, roleId: UNKNOWN };
-    const forward = { scope: ORG, permission: "network.forward" } as const;
-    const [draft] = draftsOfGrants([custom, forward]);
+    const ports = { scope: ORG, permission: "network.manage" } as const;
+    const [draft] = draftsOfGrants([custom, ports]);
     if (draft === undefined) throw new Error("no draft");
-    const role = () => new Set(["network.forward", "console.read"] as const);
+    const role = () => new Set(["network.manage", "console.read"] as const);
     const shown = shownOf(draft, role);
     const next = withPermissions(shown, new Set([...shown.permissions, "power.control"]));
     expect(grantsOfDrafts([next])).toEqual([
       custom,
-      forward,
+      ports,
       { scope: ORG, permission: "power.control" },
     ]);
   });

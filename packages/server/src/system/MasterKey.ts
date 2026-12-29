@@ -53,7 +53,7 @@ export const ensureBackupAlert = CommitCoordinator.use(({ commit }) =>
   ),
 );
 
-const make = Effect.gen(function* () {
+export const MasterKey = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const authenticator = yield* Authenticator;
   const throttle = yield* LoginThrottle;
@@ -75,13 +75,13 @@ const make = Effect.gen(function* () {
       .read(principal, (viewer) => Effect.andThen(viewer.require("system.read", {}), read))
       .pipe(Effect.map(({ value }) => value));
 
-  /** For a signed-in node admin who enters their password again; wrong ones are throttled per `address`. */
+  /** For a node admin who enters their password again; wrong ones are throttled per `address`. */
   const reveal = Effect.fn("MasterKey.reveal")(function* (
     principal: Principal,
     password: Redacted.Redacted<string>,
     address: string,
   ) {
-    const { actor } = yield* authorizer.vouch(principal, "masterKey.manage", {});
+    const { actor } = yield* authorizer.authorize(principal, "masterKey.manage", {});
     if (actor.kind !== "person") return yield* Effect.die("masterKey.manage admitted a token");
     yield* throttle.guard(
       `confirm:${address}`,
@@ -148,5 +148,3 @@ const make = Effect.gen(function* () {
 
   return { status, reveal, confirm };
 });
-
-export const MasterKey = make;

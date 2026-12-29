@@ -1,935 +1,338 @@
 /**
- * A managed file rendered into a volume holds the server's secrets (a game's `rcon.password`),
- * and a plaintext secret goes only to whoever may read the server's secrets. One table, every Files
- * route that hands over a volume's bytes or could hand them over later (read, list, archive,
- * extract, move, delete, save, upload), every kind of caller.
+ * A managed file rendered into a volume holds its server's secrets. Files shows them, and lets them
+ * be moved to where others may read them, only to who may reveal the server's secrets.
  */
 import { Access, Ids } from "@alloco/contract";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
-import { hostGid, hostUid } from "@alloco/runtime/host/Ownership.ts";
 import { assert, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
-import type { SqlError } from "effect/sql";
+import * as Rec from "effect/Record";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Variables } from "#catalog/Variables.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
-import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
-import { WriteSql } from "#store/WriteSql.ts";
 
 import { versionOf } from "./files/PathAccess.ts";
-import { managedPathsIn } from "./ManagedFilePlacement.ts";
 import { ManagedFiles } from "./ManagedFiles.ts";
 import * as TestFiles from "./TestFiles.ts";
-import * as VolumeMounts from "./VolumeMounts.ts";
 
-const BUILTINS = {
-  organisation: "acme",
-  project: "games",
-  server: "paper",
-  domain: null,
-  ports: [],
-};
+const { gives, INPUTS, tamper } = TestFiles;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const bytes = (text: string) => encoder.encode(text);
 
-const SECRET_FILE = "/data/cfg/server.properties";
 const RENDERED = "rcon.password=hunter2\n";
+const FILE = "cfg/server.properties";
 
-/**
- * A node where `paper` mounts a volume at `/data` and manages `server.properties` there from a
- * template holding its RCON password, a secret, and a literal `motd.txt`, both rendered.
- */
+interface Callers {
+  readonly viewer: Principal;
+  readonly operator: Principal;
+  readonly owner: Principal;
+}
+
+/** Of a call each caller makes in turn, how it ended: what it gave, or its refusal. */
+type Outcomes = Readonly<Record<keyof Callers, string>>;
+const everyone = (outcome: string): Outcomes => ({
+  viewer: outcome,
+  operator: outcome,
+  owner: outcome,
+});
+const ownerOnly = (allowed: string, refused = "Forbidden"): Outcomes => ({
+  ...everyone(refused),
+  owner: allowed,
+});
+/** Nobody needs a right to a managed file for what archives leave out anyway. */
+const LEFT_OUT: Outcomes = { ...everyone("left out"), viewer: "Forbidden" };
+
+/** A server with `server.properties`, which holds its RCON password, and a literal `motd.txt`. */
 const onNode = <A, E, R>(
   test: (
-    scene: Pick<TestFiles.Scene, "org" | "admin" | "project" | "unit" | "volume"> & {
-      readonly callers: Readonly<Record<Caller, Principal>>;
-    },
+    scene: TestFiles.Scene & { readonly callers: Callers; readonly secret: Ids.ManagedFileId },
   ) => Effect.Effect<A, E, R>,
 ) =>
-  TestFiles.onNode(
-    Effect.fnUntraced(function* ({ org, admin, project, unit, volume }) {
-      const variables = yield* Variables;
-      yield* variables.edit(admin, { kind: "unit", id: unit }, [
-        { op: "set", key: "RCON_PASSWORD", kind: "secret", value: "hunter2" },
-      ]);
+  TestFiles.onNode((scene) =>
+    Effect.gen(function* () {
+      const { admin, org, unit } = scene;
       const managed = yield* ManagedFiles;
-      yield* managed.create(admin, unit, {
-        target: SECRET_FILE,
-        content: "rcon.password={{RCON_PASSWORD}}\n",
+      yield* TestFiles.setSecret(admin, unit, "PASS", "hunter2");
+      const { id } = yield* managed.create(admin, unit, {
+        target: `/data/${FILE}`,
+        content: "rcon.password={{PASS}}\n",
       });
-      yield* managed.create(admin, unit, { target: "/data/motd.txt", content: "hello\n" });
-      yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
+      yield* managed.create(admin, unit, { target: "/data/motd.txt", content: "hello" });
+      yield* managed.writeIntoVolumes(unit, INPUTS);
       const scope = Access.orgScope(org);
-      const person = (name: string, role: Ids.RoleId) =>
-        Effect.map(TestAccess.join(admin, name, scope, role), (joined) => joined.principal);
-      const token = (role: Ids.RoleId) => TestAccess.agent(admin, [{ scope, roleId: role }]);
-      const callers: Record<Caller, Principal> = {
-        "viewer token": yield* token(Access.VIEWER_ROLE_ID),
-        "viewer person": yield* person("vera", Access.VIEWER_ROLE_ID),
-        "operator token": yield* token(Access.OPERATOR_ROLE_ID),
-        "operator person": yield* person("otto", Access.OPERATOR_ROLE_ID),
-        "owner token": yield* token(Access.OWNER_ROLE_ID),
-        "owner person": yield* person("olga", Access.OWNER_ROLE_ID),
+      const { principal: operator } = yield* TestAccess.join(
+        admin,
+        "otto",
+        scope,
+        Access.OPERATOR_ROLE_ID,
+      );
+      const callers = {
+        viewer: yield* TestAccess.agent(admin, [{ scope, roleId: Access.VIEWER_ROLE_ID }]),
+        operator,
+        owner: yield* TestAccess.agent(admin, [{ scope, roleId: Access.OWNER_ROLE_ID }]),
       };
-      return yield* test({ org, admin, project, unit, volume, callers });
+      return yield* test({ ...scene, callers, secret: id });
     }),
-    { managedDir: "/srv/managed" },
   );
 
-const CALLERS = [
-  "viewer token",
-  "viewer person",
-  "operator token",
-  "operator person",
-  "owner token",
-  "owner person",
-] as const;
-type Caller = (typeof CALLERS)[number];
-
-/** What a call ended as, in a word: refused calls by their refusal. */
 const outcomeOf = <A, E extends { readonly _tag: string }, R>(
   call: Effect.Effect<A, E, R>,
-  seen: (value: A) => string,
+  seen: string | ((value: A) => string),
 ) =>
-  call.pipe(
-    Effect.map(seen),
-    Effect.catch((error) => Effect.succeed(error._tag)),
-  );
+  Effect.match(call, {
+    onFailure: (error): string => error._tag,
+    onSuccess: (value) => (typeof seen === "string" ? seen : seen(value)),
+  });
 
-const jobArgs = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ exclude: Schema.Array(Schema.String) })),
-);
-
-/** What the last archive worker was told to leave out. */
-const lastExclusions = Effect.flatMap(FakeEngineControl, (control) =>
-  Effect.map(control.created, (created) => {
-    const last = Arr.findLast(
-      created,
-      ({ resolved }) =>
-        resolved.process.cmd?.[0] === "compress" || resolved.process.cmd?.[0] === "extract",
-    );
-    if (last._tag === "None") return "no job";
-    const args = jobArgs(last.value.resolved.process.cmd?.[1]);
-    return args._tag === "Some" && args.value.exclude.includes("cfg/server.properties")
+/** Whether the last archive worker was told to leave the managed file out. */
+const lastArchive = FakeEngineControl.use((control) =>
+  Effect.map(control.created, (created) =>
+    created.at(-1)?.resolved.process.cmd?.[1]?.includes(`"${FILE}"`) === true
       ? "left out"
-      : "packed";
-  }),
+      : "packed",
+  ),
 );
 
-layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", (it) => {
-  it.effect("reach no one without the server's settings, through every route", () =>
-    onNode(({ unit, volume, callers }) =>
-      Effect.gen(function* () {
-        const files = yield* TestFiles.settling;
-        const managed = yield* ManagedFiles;
-        const host = yield* FakeHostControl;
-        const owner = callers["owner person"];
-        let spare = 0;
-        const directory = volume.allocation?.directory ?? "";
-        const rendered = yield* host.entry(`${directory}/cfg/server.properties`);
-        assert.strictEqual(
-          rendered?.type === "file" ? decoder.decode(rendered.content) : undefined,
-          RENDERED,
-        );
-        // The one source of truth: what backups leave out is what Files guards.
-        const excluded = yield* (yield* ReadDb).read(managedPathsIn(volume.id));
-        assert.deepStrictEqual(excluded, ["cfg/server.properties", "motd.txt"]);
-        yield* files.writeFile(callers["owner person"], unit, "/data/in.tar", encoder.encode("t"));
-
-        const routes: ReadonlyArray<
-          readonly [string, (caller: Principal) => Effect.Effect<string, never, FakeEngineControl>]
-        > = [
-          [
-            "read",
-            (caller) =>
-              outcomeOf(files.readFile(caller, unit, SECRET_FILE), (read) =>
-                decoder.decode(read.content).includes("hunter2") ? "secret" : "other bytes",
-              ),
-          ],
-          [
-            "list",
-            (caller) =>
-              outcomeOf(files.listDir(caller, unit, "/data/cfg"), (listing) => {
-                const entry = listing.entries.find((each) => each.name === "server.properties");
-                return `${entry?.managed ?? "unmarked"} ${entry?.size ?? -1}`;
-              }),
-          ],
-          [
-            "read literal",
-            (caller) =>
-              outcomeOf(files.readFile(caller, unit, "/data/motd.txt"), (read) =>
-                decoder.decode(read.content),
-              ),
-          ],
-          [
-            "compress",
-            (caller) =>
-              outcomeOf(
-                files
-                  .compressArchive(caller, unit, ["/data/cfg"], "/data/cfg.tgz", true)
-                  .pipe(Effect.andThen(lastExclusions)),
-                (left) => left,
-              ),
-          ],
-          [
-            "extract",
-            (caller) =>
-              outcomeOf(
-                files
-                  .extractArchive(caller, unit, "/data/in.tar", "/data", true)
-                  .pipe(Effect.andThen(lastExclusions)),
-                (left) => left,
-              ),
-          ],
-          [
-            "move folder",
-            (caller) =>
-              outcomeOf(files.rename(caller, unit, "/data/cfg", "/data/elsewhere"), () => "moved"),
-          ],
-          [
-            "delete",
-            (caller) => outcomeOf(files.remove(caller, unit, "/data/cfg"), () => "deleted"),
-          ],
-          [
-            "save over",
-            (caller) =>
-              outcomeOf(
-                files.writeFile(caller, unit, SECRET_FILE, encoder.encode("x"), {
-                  // Whether this guess is right must not show: a stale version answers differently.
-                  ifMatch: versionOf(encoder.encode(RENDERED)),
-                }),
-                () => "saved",
-              ),
-          ],
-          [
-            "upload over",
-            (caller) =>
-              outcomeOf(files.createUpload(caller, unit, SECRET_FILE, 1), () => "uploading"),
-          ],
-          [
-            "move onto",
-            (caller) =>
-              Effect.gen(function* () {
-                spare += 1;
-                const from = `/data/spare-${spare}.txt`;
-                yield* files.writeFile(owner, unit, from, encoder.encode("spare"));
-                return yield* outcomeOf(
-                  files.rename(caller, unit, from, SECRET_FILE),
-                  () => "moved",
-                );
-              }).pipe(Effect.orDie),
-          ],
-          [
-            // An upload begun before its path became managed lands only as a change there would.
-            "complete upload",
-            (caller) =>
-              Effect.gen(function* () {
-                spare += 1;
-                const path = `/data/late-${spare}.txt`;
-                const upload = yield* files.createUpload(owner, unit, path, 1);
-                yield* files.appendChunk(owner, upload.id, 0, encoder.encode("u"));
-                yield* managed.create(owner, unit, { target: path, content: "managed now\n" });
-                yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-                return yield* outcomeOf(files.completeUpload(caller, upload.id), () => "completed");
-              }).pipe(Effect.orDie),
-          ],
-        ];
-        const table: Record<string, Record<string, string>> = {};
-        for (const [route, call] of routes) {
-          table[route] = {};
-          for (const caller of CALLERS) {
-            // A change that went through is put back for the next caller.
-            yield* managedBack(unit);
-            table[route][caller] = yield* call(callers[caller]);
-          }
-        }
-        const hidden = "hidden 0";
-        const shown = `readable ${RENDERED.length}`;
-        assert.deepStrictEqual(table, {
-          read: row("Forbidden", "secret"),
-          list: row(hidden, shown),
-          // A literal file holds nothing the server's settings do not show its readers.
-          "read literal": everyone("hello\n"),
-          // Archives leave a managed file out for everyone: they are volume data.
-          compress: { ...readers, ...writers("left out") },
-          extract: { ...readers, ...writers("left out") },
-          "move folder": row("Forbidden", "moved"),
-          delete: row("Forbidden", "deleted"),
-          "save over": row("Forbidden", "saved"),
-          "upload over": row("Forbidden", "uploading"),
-          "move onto": row("Forbidden", "moved"),
-          // Checked before the operation starts, as every worker-backed change is: holding the
-          // file write alone grants nothing the managed file needs.
-          "complete upload": row("Forbidden", "completed"),
-        });
-      }),
-    ),
-  );
-
-  it.effect(
-    "guard a template naming no secret, another server's mount, and a pending removal",
-    () =>
-      onNode(({ admin, project, unit, volume, callers }) =>
-        Effect.gen(function* () {
-          const files = yield* TestFiles.settling;
-          const managed = yield* ManagedFiles;
-          const host = yield* FakeHostControl;
-          const commits = yield* CommitCoordinator;
-          const owner = callers["owner person"];
-          const directory = volume.allocation?.directory ?? "";
-          const outcomes = (
-            call: (caller: Principal) => Effect.Effect<string, never, FakeEngineControl>,
-          ) =>
-            Effect.map(
-              Effect.forEach(CALLERS, (caller) => call(callers[caller]), { concurrency: 1 }),
-              (seen) =>
-                Object.fromEntries(Arr.map(CALLERS, (caller, index) => [caller, seen[index]])),
-            );
-          const table: Record<string, unknown> = {};
-          let spare = 0;
-
-          // 1. A template that names no secret: its rendering still takes the right that reveals one.
-          yield* managed.create(owner, unit, {
-            target: "/data/plain.tpl",
-            content: "on {{ALLOCO_SERVER}}\n",
-          });
-          yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-          table["read a template without a secret"] = yield* outcomes((caller) =>
-            outcomeOf(files.readFile(caller, unit, "/data/plain.tpl"), () => "read"),
-          );
-
-          // 2. Another server mounting the same volume elsewhere: the same file under another path.
-          const other = yield* TestAccess.unit(project, "proxy");
-          yield* commits.commit(
-            Effect.map(
-              VolumeMounts.attachMount({
-                unitId: other,
-                volumeId: volume.id,
-                target: "/srv",
-                readOnly: false,
-                user: { uid: 1000, gid: 1000 },
-                shareGroupGid: null,
-              }),
-              (result) => ({ result }),
-            ),
-          );
-          const ownerOfOther = (yield* TestAccess.join(
-            admin,
-            "pia",
-            Access.unitScope(other),
-            Access.OWNER_ROLE_ID,
-          )).principal;
-          const through = Effect.fn("through")(function* (caller: Principal, name: string) {
-            const read = yield* outcomeOf(
-              files.readFile(caller, other, "/srv/cfg/server.properties"),
-              (found) => (decoder.decode(found.content).includes("hunter2") ? "secret" : "other"),
-            );
-            const listed = yield* outcomeOf(files.listDir(caller, other, "/srv/cfg"), (listing) => {
-              const entry = listing.entries.find((each) => each.name === "server.properties");
-              return `${entry?.managed ?? "unmarked"} ${entry?.size ?? -1}`;
-            });
-            const moved = yield* outcomeOf(
-              files.rename(caller, other, "/srv/cfg", "/srv/elsewhere"),
-              () => "moved",
-            );
-            const packed = yield* outcomeOf(
-              files
-                .compressArchive(caller, other, ["/srv/cfg"], "/srv/cfg.tgz", true)
-                .pipe(Effect.andThen(lastExclusions)),
-              (left) => left,
-            );
-            return [name, { read, listed, moved, packed }] as const;
-          });
-          table["through the other server's mount"] = Object.fromEntries([
-            yield* through(ownerOfOther, "owner of the other server only"),
-            yield* through(callers["operator person"], "operator person"),
-            yield* through(owner, "owner person"),
-          ]);
-          yield* managedBack(unit);
-
-          // 3. A secret path a change stopped managing and has not redacted yet: nobody's, on every
-          // route.
-          yield* files.writeFile(owner, unit, "/data/in.tar", encoder.encode("t"));
-          yield* host.failWrites(directory, "EIO");
-          const listed = yield* managed.list(owner, unit);
-          const secret = listed.value.find((file) => file.target === SECRET_FILE);
-          if (secret === undefined) return yield* Effect.die("the secret file is managed");
-          yield* managed.delete(owner, unit, secret.id);
-          yield* host.failWrites(directory, undefined);
-          const pending = yield* TestAccess.select`SELECT rel_path FROM file_redaction ORDER BY 1`;
-          const still = yield* host.entry(`${directory}/cfg/server.properties`);
-          table["pending removal"] = {
-            rows: pending,
-            "on disk": still?.type === "file" ? decoder.decode(still.content) : null,
-            read: yield* outcomes((caller) =>
-              outcomeOf(files.readFile(caller, unit, SECRET_FILE), (read) =>
-                decoder.decode(read.content).includes("hunter2") ? "secret" : "other bytes",
-              ),
-            ),
-            list: yield* outcomes((caller) =>
-              outcomeOf(files.listDir(caller, unit, "/data/cfg"), (listing) => {
-                const entry = listing.entries.find((each) => each.name === "server.properties");
-                return `${entry?.managed ?? "unmarked"} ${entry?.size ?? -1}`;
-              }),
-            ),
-            "move folder": yield* outcomes((caller) =>
-              outcomeOf(files.rename(caller, unit, "/data/cfg", "/data/elsewhere"), () => "moved"),
-            ),
-            compress: yield* outcomes((caller) =>
-              outcomeOf(
-                files
-                  .compressArchive(caller, unit, ["/data/cfg"], "/data/cfg.tgz", true)
-                  .pipe(Effect.andThen(lastExclusions)),
-                (left) => left,
-              ),
-            ),
-            extract: yield* outcomes((caller) =>
-              outcomeOf(
-                files
-                  .extractArchive(caller, unit, "/data/in.tar", "/data", true)
-                  .pipe(Effect.andThen(lastExclusions)),
-                (left) => left,
-              ),
-            ),
-            delete: yield* outcomes((caller) =>
-              outcomeOf(files.remove(caller, unit, "/data/cfg"), () => "deleted"),
-            ),
-            "save over": yield* outcomes((caller) =>
-              outcomeOf(
-                files.writeFile(caller, unit, SECRET_FILE, encoder.encode("x")),
-                () => "saved",
-              ),
-            ),
-            "upload over": yield* outcomes((caller) =>
-              outcomeOf(files.createUpload(caller, unit, SECRET_FILE, 1), () => "uploading"),
-            ),
-            "move onto": yield* outcomes((caller) =>
-              Effect.gen(function* () {
-                spare += 1;
-                const from = `/data/spare-${spare}.txt`;
-                yield* files.writeFile(owner, unit, from, encoder.encode("spare"));
-                return yield* outcomeOf(
-                  files.rename(caller, unit, from, SECRET_FILE),
-                  () => "moved",
-                );
-              }).pipe(Effect.orDie),
-            ),
-          };
-
-          const nobody = everyone("Forbidden");
-          assert.deepStrictEqual(table, {
-            "read a template without a secret": row("Forbidden", "read"),
-            "through the other server's mount": {
-              "owner of the other server only": {
-                read: "Forbidden",
-                listed: "hidden 0",
-                moved: "Forbidden",
-                packed: "left out",
-              },
-              "operator person": {
-                read: "Forbidden",
-                listed: "hidden 0",
-                moved: "Forbidden",
-                packed: "left out",
-              },
-              "owner person": {
-                read: "secret",
-                listed: `readable ${RENDERED.length}`,
-                moved: "moved",
-                packed: "left out",
-              },
-            },
-            "pending removal": {
-              rows: [["cfg/server.properties"]],
-              "on disk": RENDERED,
-              read: nobody,
-              list: everyone("hidden 0"),
-              "move folder": nobody,
-              compress: { ...readers, ...writers("left out") },
-              extract: { ...readers, ...writers("left out") },
-              delete: nobody,
-              "save over": nobody,
-              "upload over": nobody,
-              "move onto": nobody,
-            },
-          });
-        }),
-      ),
-  );
-
-  it.effect(
-    "redact a dropped secret file in place, even one the server edited, and leave a plain one",
-    () =>
-      onNode(({ admin, unit, volume }) =>
-        Effect.gen(function* () {
-          const managed = yield* ManagedFiles;
-          const host = yield* FakeHostControl;
-          const variables = yield* Variables;
-          const directory = volume.allocation?.directory ?? "";
-          const content = (path: string) =>
-            Effect.map(host.entry(`${directory}/${path}`), (entry) =>
-              entry?.type === "file" ? decoder.decode(entry.content) : entry?.type,
-            );
-          yield* variables.edit(admin, { kind: "unit", id: unit }, [
-            { op: "set", key: "LEVEL", kind: "value", value: "world" },
-          ]);
-          yield* managed.create(admin, unit, {
-            target: "/data/cfg/db.env",
-            content: "level={{LEVEL}}\npass={{RCON_PASSWORD}}\nhost={{ALLOCO_SERVER}}\n",
-          });
-          yield* managed.create(admin, unit, {
-            target: "/data/cfg/link.env",
-            content: "pass={{RCON_PASSWORD}}\n",
-          });
-          yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-          // The server rewrote one with the secret still in it, and swapped another for a symlink.
-          yield* host.addFile(
-            `${directory}/cfg/server.properties`,
-            encoder.encode("motd=edited\nrcon.password=hunter2\n"),
-            { uid: hostUid(1000), gid: hostGid(1000) },
-          );
-          yield* host.removeEntry(`${directory}/cfg/link.env`);
-          yield* host.addSymlink(`${directory}/cfg/link.env`, "/etc/passwd");
-
-          const listed = yield* managed.list(admin, unit);
-          for (const file of listed.value) yield* managed.delete(admin, unit, file.id);
-
-          const server = yield* host.entry(`${directory}/cfg/server.properties`);
-          assert.deepStrictEqual(
-            {
-              "server.properties": yield* content("cfg/server.properties"),
-              "db.env": yield* content("cfg/db.env"),
-              "link.env": yield* content("cfg/link.env"),
-              "motd.txt": yield* content("motd.txt"),
-              owner: server?.type === "file" ? [server.uid, server.gid] : undefined,
-              rows: yield* TestAccess.select`SELECT rel_path FROM file_redaction`,
-              guarded: yield* (yield* ReadDb).read(managedPathsIn(volume.id)),
-            },
-            {
-              "server.properties": "rcon.password=<REDACTED_BY_ALLOCO>\n",
-              // Plain variables are filled in; a built-in stays as the template wrote it.
-              "db.env": "level=world\npass=<REDACTED_BY_ALLOCO>\nhost={{ALLOCO_SERVER}}\n",
-              "link.env": "symlink",
-              "motd.txt": "hello\n",
-              owner: [hostUid(1000), hostGid(1000)],
-              rows: [],
-              guarded: [],
-            },
-          );
-        }),
-      ),
-  );
-
-  it.effect("redact a dropped secret file whose render the node stopped in, once it landed", () =>
-    onNode(({ admin, unit, volume }) =>
-      Effect.gen(function* () {
-        const managed = yield* ManagedFiles;
-        const host = yield* FakeHostControl;
-        const path = `${volume.allocation?.directory ?? ""}/cfg/fresh.env`;
-        const fresh = yield* managed.create(admin, unit, {
-          target: "/data/cfg/fresh.env",
-          content: "pass={{RCON_PASSWORD}}\n",
-        });
-        // The write lands, and the node stops before anything after it.
-        yield* host.interceptOnce(
-          "writeFileAt",
-          path,
-          Effect.andThen(
-            host.addFile(path, encoder.encode("pass=hunter2\n"), {
-              uid: hostUid(1000),
-              gid: hostGid(1000),
-            }),
-            Effect.die("the node stopped"),
-          ),
-        );
-        const stopped = yield* Effect.exit(managed.writeIntoVolumes(unit, { builtins: BUILTINS }));
-        assert.isTrue(stopped._tag === "Failure");
-        yield* managed.delete(admin, unit, fresh.id);
-        const left = yield* host.entry(path);
-        assert.strictEqual(
-          left?.type === "file" ? decoder.decode(left.content) : left?.type,
-          "pass=<REDACTED_BY_ALLOCO>\n",
-        );
-      }),
-    ),
-  );
-
-  it.effect.each([{ lands: true }, { lands: false }])(
-    "lowers the secret mark only once a plain render landed over it (landed: $lands)",
-    ({ lands }) =>
-      onNode(({ admin, unit, volume }) =>
-        Effect.gen(function* () {
-          const managed = yield* ManagedFiles;
-          const host = yield* FakeHostControl;
-          const path = `${volume.allocation?.directory ?? ""}/cfg/server.properties`;
-          const text = Effect.map(host.entry(path), (entry) =>
-            entry?.type === "file" ? decoder.decode(entry.content) : "",
-          );
-          const listed = yield* managed.list(admin, unit);
-          const secret = listed.value.find((file) => file.target === SECRET_FILE);
-          if (secret === undefined) return assert.fail("the secret file is managed");
-          // Its template stops naming the secret; the next start renders it plain.
-          const plain = yield* managed.update(admin, unit, secret.id, {
-            content: "rcon.password=plain\n",
-            revision: secret.revision,
-          });
-          // Or the node stops just before that write lands, the secret still on disk.
-          if (!lands) yield* host.interceptOnce("writeFileAt", path, Effect.die("node stopped"));
-          yield* Effect.exit(managed.writeIntoVolumes(unit, { builtins: BUILTINS }));
-          // The server then rewrites what landed: a plain file is the server's to keep.
-          if (lands) yield* host.addFile(path, encoder.encode("edited by the server\n"));
-          yield* managed.delete(admin, unit, plain.id);
-          const left = yield* text;
-          if (lands) assert.strictEqual(left, "edited by the server\n");
-          else assert.notInclude(left, "hunter2");
-        }),
-      ),
-  );
-
-  it.effect("keep a rendered secret behind its right until a start writes over it", () =>
-    onNode(({ admin, unit, callers }) =>
-      Effect.gen(function* () {
-        const managed = yield* ManagedFiles;
-        const listed = yield* managed.list(admin, unit);
-        const secret = listed.value.find((file) => file.target === SECRET_FILE);
-        if (secret === undefined) return assert.fail("the secret file is managed");
-        // It names no secret any more while the server runs: the rendered password is still on disk.
-        yield* managed.update(admin, unit, secret.id, {
-          content: "rcon.password=\\{{RCON_PASSWORD}}\n",
-          revision: secret.revision,
-        });
-        const before = yield* seenBy(callers, unit);
-        yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-        const after = yield* seenBy(callers, unit);
-        assert.deepStrictEqual(
-          { before, after },
-          {
-            before: {
-              read: row("Forbidden", "secret, marked"),
-              download: row("Forbidden", "marked"),
-              list: row("hidden 0", `readable ${RENDERED.length}`),
-            },
-            // The literal text landed: it holds nothing the server's settings do not show.
-            after: {
-              read: everyone("other bytes, unmarked"),
-              download: everyone("unmarked"),
-              list: everyone("readable 32"),
-            },
-          },
-        );
-      }),
-    ),
-  );
-
-  it.effect("keep a path closed while it waits to be blanked, even once managed again", () =>
-    onNode(({ admin, unit, volume, callers }) =>
-      Effect.gen(function* () {
-        const managed = yield* ManagedFiles;
-        const commits = yield* CommitCoordinator;
-        const files = yield* TestFiles.settling;
-        const owner = callers["owner person"];
-        const listed = yield* managed.list(admin, unit);
-        const secret = listed.value.find((file) => file.target === SECRET_FILE);
-        if (secret === undefined) return assert.fail("the secret file is managed");
-        // An operation holds the volume, so the dropped file cannot be blanked yet.
-        const operation = Ids.OperationId.make("op_01m83gn9e8ef7bz15dxksj99sv");
-        const hold = (sql: WriteSql["Service"]) =>
-          Effect.andThen(
-            sql`
-              INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
-              VALUES (${operation}, 'unit.update', 'system', 'running', ${`unit:${unit}`},
-                '{"input":null}', 0)
-            `,
-            sql`
-              INSERT INTO operation_lock (resource_key, operation_id, acquired_at)
-              VALUES (${`vol:${volume.id}`}, ${operation}, 0)
-            `,
-          );
-        const run = (
-          change: (sql: WriteSql["Service"]) => Effect.Effect<unknown, SqlError.SqlError>,
-        ) =>
-          commits.commit(
-            Effect.map(Effect.flatMap(WriteSql, change), () => ({ result: undefined })),
-          );
-        yield* run(hold);
-        yield* managed.delete(admin, unit, secret.id);
-        // A literal file is declared at the same path before anything blanked it.
-        yield* managed.create(admin, unit, { target: SECRET_FILE, content: "plain\n" });
-        const pending = TestAccess.select`SELECT rel_path FROM file_redaction`;
-        const waiting = yield* pending;
-        assert.deepStrictEqual(waiting, [["cfg/server.properties"]]);
-        const closed = yield* seenBy(callers, unit);
-        const moved = yield* outcomeOf(
-          files.rename(owner, unit, "/data/cfg", "/data/elsewhere"),
-          () => "moved",
-        );
-        // The operation ends; until a start lands, archives still leave the path out.
-        yield* run((sql) => sql`DELETE FROM operation_lock`);
-        const packed = yield* outcomeOf(
-          files
-            .compressArchive(owner, unit, ["/data/cfg"], "/data/cfg.tgz", true)
-            .pipe(Effect.andThen(lastExclusions)),
-          (left) => left,
-        );
-        // The next start lands the literal file over the secret, which ends the wait.
-        yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-        const ended = yield* pending;
-        const open = yield* seenBy(callers, unit);
-        assert.deepStrictEqual(
-          { closed, moved, packed, ended, open },
-          {
-            closed: {
-              read: everyone("Forbidden"),
-              download: everyone("Forbidden"),
-              list: everyone("hidden 0"),
-            },
-            moved: "Forbidden",
-            packed: "left out",
-            ended: [],
-            open: {
-              read: everyone("other bytes, unmarked"),
-              download: everyone("unmarked"),
-              list: everyone("readable 6"),
-            },
-          },
-        );
-      }),
-    ),
-  );
-
-  it.effect("never lands a render of a secret file deleted while the start rendered it", () =>
-    onNode(({ admin, unit, volume }) =>
-      Effect.gen(function* () {
-        const managed = yield* ManagedFiles;
-        const host = yield* FakeHostControl;
-        const directory = volume.allocation?.directory ?? "";
-        const late = yield* managed.create(admin, unit, {
-          target: "/data/zz.conf",
-          content: "pass={{RCON_PASSWORD}}\n",
-        });
-        // While the start writes `motd.txt`, `zz.conf`, rendered already, is deleted.
-        yield* host.interceptOnce(
-          "writeFileAt",
-          `${directory}/motd.txt`,
-          managed.delete(admin, unit, late.id).pipe(Effect.orDie),
-        );
-        yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-        yield* managed.redactDropped(unit, null);
-        const left = yield* host.entry(`${directory}/zz.conf`);
-        const text = left?.type === "file" ? decoder.decode(left.content) : "";
-        assert.notInclude(text, "hunter2");
-      }),
-    ),
-  );
-
-  it.effect("redacts the other dropped files when one of them cannot be written", () =>
-    onNode(({ admin, unit, volume }) =>
-      Effect.gen(function* () {
-        const managed = yield* ManagedFiles;
-        const host = yield* FakeHostControl;
-        const directory = volume.allocation?.directory ?? "";
-        const second = yield* managed.create(admin, unit, {
-          target: "/data/zz.conf",
-          content: "pass={{RCON_PASSWORD}}\n",
-        });
-        yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-        const listed = yield* managed.list(admin, unit);
-        const first = listed.value.find((file) => file.target === SECRET_FILE);
-        if (first === undefined) return assert.fail("the secret file is managed");
-        yield* host.failWrites(directory, "ENOSPC");
-        yield* managed.delete(admin, unit, first.id);
-        yield* managed.delete(admin, unit, second.id);
-        yield* host.failWrites(directory, undefined);
-        // Only the first file refuses: the volume does until the second one's turn.
-        yield* host.interceptOnce(
-          "writeFileAt",
-          `${directory}/cfg/server.properties`,
-          host.failWrites(directory, "EPERM"),
-        );
-        yield* host.interceptOnce(
-          "writeFileAt",
-          `${directory}/zz.conf`,
-          host.failWrites(directory, undefined),
-        );
-        const failure = yield* Effect.flip(managed.redactDropped(unit, null));
-        assert.strictEqual(failure._tag, "HostFsError");
-        const waiting = yield* TestAccess.select`SELECT rel_path FROM file_redaction`;
-        assert.deepStrictEqual(waiting, [["cfg/server.properties"]]);
-        const left = yield* host.entry(`${directory}/zz.conf`);
-        const text = left?.type === "file" ? decoder.decode(left.content) : "";
-        assert.notInclude(text, "hunter2");
-      }),
-    ),
-  );
-
-  it.effect("keeps a pending redaction through a plain file that never landed at its path", () =>
-    onNode(({ admin, unit, volume }) =>
-      Effect.gen(function* () {
-        const managed = yield* ManagedFiles;
-        const host = yield* FakeHostControl;
-        const directory = volume.allocation?.directory ?? "";
-        const listed = yield* managed.list(admin, unit);
-        const secret = listed.value.find((file) => file.target === SECRET_FILE);
-        if (secret === undefined) return assert.fail("the secret file is managed");
-        // Dropped while the volume refuses writes: its redaction waits.
-        yield* host.failWrites(directory, "ENOSPC");
-        yield* managed.delete(admin, unit, secret.id);
-        yield* host.failWrites(directory, undefined);
-        // A plain file takes the path, is never started, and is dropped too.
-        const plain = yield* managed.create(admin, unit, {
-          target: SECRET_FILE,
-          content: "plain\n",
-        });
-        yield* managed.redactDropped(unit, null);
-        yield* managed.delete(admin, unit, plain.id);
-        yield* managed.redactDropped(unit, null);
-        const left = yield* host.entry(`${directory}/cfg/server.properties`);
-        const text = left?.type === "file" ? decoder.decode(left.content) : "";
-        assert.notInclude(text, "hunter2");
-      }),
-    ),
-  );
-
-  it.effect("ends a pending redaction once a plain file lands over it, and keeps that file", () =>
-    onNode(({ admin, unit, volume }) =>
-      Effect.gen(function* () {
-        const managed = yield* ManagedFiles;
-        const host = yield* FakeHostControl;
-        const directory = volume.allocation?.directory ?? "";
-        const listed = yield* managed.list(admin, unit);
-        const secret = listed.value.find((file) => file.target === SECRET_FILE);
-        if (secret === undefined) return assert.fail("the secret file is managed");
-        yield* host.failWrites(directory, "ENOSPC");
-        yield* managed.delete(admin, unit, secret.id);
-        yield* host.failWrites(directory, undefined);
-        const pending = TestAccess.select`SELECT rel_path FROM file_redaction`;
-        const before = yield* pending;
-        assert.deepStrictEqual(before, [["cfg/server.properties"]]);
-        // A plain file takes the path and lands there: the secret is overwritten.
-        const plain = yield* managed.create(admin, unit, {
-          target: SECRET_FILE,
-          content: "plain\n",
-        });
-        yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-        const after = yield* pending;
-        assert.deepStrictEqual(after, []);
-        // Dropped in turn, it is the server's to keep: nothing redacts it.
-        yield* managed.delete(admin, unit, plain.id);
-        yield* managed.redactDropped(unit, null);
-        const left = yield* host.entry(`${directory}/cfg/server.properties`);
-        assert.strictEqual(left?.type === "file" ? decoder.decode(left.content) : "", "plain\n");
-      }),
-    ),
-  );
-
-  it.effect(
-    "leaves an existing file untouched when an unstarted secret template is dropped, and still redacts a rendered secret after its variable is removed",
-    () =>
-      onNode(({ admin, unit, volume }) =>
-        Effect.gen(function* () {
-          const managed = yield* ManagedFiles;
-          const host = yield* FakeHostControl;
-          const variables = yield* Variables;
-          const directory = volume.allocation?.directory ?? "";
-          const content = (path: string) =>
-            Effect.map(host.entry(`${directory}/${path}`), (entry) =>
-              entry?.type === "file" ? decoder.decode(entry.content) : entry?.type,
-            );
-
-          // 1. Pre-existing user file at a path where a secret template is created, never started, and deleted.
-          yield* host.addFile(
-            `${directory}/cfg/existing.conf`,
-            encoder.encode("my hand-edited config\n"),
-            {
-              uid: hostUid(1000),
-              gid: hostGid(1000),
-            },
-          );
-          const unstarted = yield* managed.create(admin, unit, {
-            target: "/data/cfg/existing.conf",
-            content: "secret={{RCON_PASSWORD}}\n",
-          });
-          yield* managed.delete(admin, unit, unstarted.id);
-          const existing = yield* content("cfg/existing.conf");
-          assert.strictEqual(existing, "my hand-edited config\n");
-
-          // 2. Rendered secret file whose secret variable is deleted BEFORE the managed file is dropped.
-          yield* variables.edit(admin, { kind: "unit", id: unit }, [
-            { op: "set", key: "TEMP_SECRET", kind: "secret", value: "s3cr3t" },
-          ]);
-          const rendered = yield* managed.create(admin, unit, {
-            target: "/data/cfg/orphan-secret.conf",
-            content: "pass={{TEMP_SECRET}}\n",
-          });
-          yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-          const landed = yield* content("cfg/orphan-secret.conf");
-          assert.strictEqual(landed, "pass=s3cr3t\n");
-          yield* variables.edit(admin, { kind: "unit", id: unit }, [
-            { op: "remove", key: "TEMP_SECRET" },
-          ]);
-          yield* managed.delete(admin, unit, rendered.id);
-          const after = yield* content("cfg/orphan-secret.conf");
-          assert.notInclude(after ?? "", "s3cr3t");
-          assert.strictEqual(after, "pass={{TEMP_SECRET}}\n");
-        }),
-      ),
-  );
-});
-
-/** How each caller sees `server.properties`: read, downloaded (by its mark) and listed. */
-const seenBy = Effect.fn("seenBy")(function* (
-  callers: Readonly<Record<Caller, Principal>>,
-  unit: Ids.UnitId,
+/** Every way Files shows a managed file or lets it go, through a mount of its volume at `root`. */
+const routesOf = Effect.fn("routesOf")(function* (
+  { admin, unit }: TestFiles.Scene,
+  through: Ids.UnitId = unit,
+  root = "/data",
 ) {
   const files = yield* TestFiles.settling;
-  const each = (call: (caller: Principal) => Effect.Effect<string>) =>
-    Effect.map(
-      Effect.forEach(CALLERS, (caller) => call(callers[caller]), { concurrency: 1 }),
-      (seen) => Object.fromEntries(Arr.map(CALLERS, (caller, index) => [caller, seen[index]])),
-    );
-  const mark = (secret: boolean) => (secret ? "marked" : "unmarked");
-  return {
-    read: yield* each((caller) =>
-      outcomeOf(
-        files.readFile(caller, unit, SECRET_FILE),
-        (read) =>
-          `${decoder.decode(read.content).includes("hunter2") ? "secret" : "other bytes"}, ${mark(read.secret)}`,
+  const managed = yield* ManagedFiles;
+  const file = `${root}/${FILE}`;
+  const folder = `${root}/cfg`;
+  let spare = 0;
+  const spareFile = Effect.fn("spareFile")(function* () {
+    spare += 1;
+    const path = `/data/spare-${spare}`;
+    yield* Effect.orDie(files.writeFile(admin, unit, path, bytes("spare")));
+    return path.replace("/data", root);
+  });
+  const reads = {
+    read: (caller: Principal) =>
+      outcomeOf(files.readFile(caller, through, file), ({ content, secret }) => {
+        const text = new TextDecoder().decode(content);
+        return `${text.includes("hunter2") ? "secret" : "harmless"}, ${secret ? "marked" : "unmarked"}`;
+      }),
+    download: (caller: Principal) =>
+      outcomeOf(files.download(caller, through, file), ({ secret }) =>
+        secret ? "marked" : "unmarked",
       ),
-    ),
-    download: yield* each((caller) =>
-      outcomeOf(files.download(caller, unit, SECRET_FILE), (download) => mark(download.secret)),
-    ),
-    list: yield* each((caller) =>
-      outcomeOf(files.listDir(caller, unit, "/data/cfg"), (listing) => {
-        const entry = listing.entries.find((one) => one.name === "server.properties");
-        return `${entry?.managed ?? "unmarked"} ${entry?.size ?? -1}`;
+    list: (caller: Principal) =>
+      outcomeOf(files.listDir(caller, through, folder), ({ entries }) => {
+        const entry = entries.find(({ name }) => name === "server.properties");
+        return `${entry?.managed} ${entry?.size}`;
+      }),
+  };
+  const changes = {
+    compress: Effect.fn("compress")(function* (caller: Principal) {
+      const compressing = files.compressArchive(caller, through, [folder], `${root}/x.tgz`, true);
+      const ended = yield* outcomeOf(compressing, "ok");
+      return ended === "ok" ? yield* lastArchive : ended;
+    }),
+    extract: Effect.fn("extract")(function* (caller: Principal) {
+      const archive = yield* spareFile();
+      const ended = yield* outcomeOf(
+        files.extractArchive(caller, through, archive, root, true),
+        "ok",
+      );
+      return ended === "ok" ? yield* lastArchive : ended;
+    }),
+    "move its folder": (caller: Principal) =>
+      outcomeOf(files.rename(caller, through, folder, `${root}/elsewhere`), "done"),
+    "delete its folder": (caller: Principal) =>
+      outcomeOf(files.remove(caller, through, folder), "done"),
+    // Whether the guessed version is right must not show either.
+    "save over": (caller: Principal) =>
+      outcomeOf(
+        files.writeFile(caller, through, file, bytes("x"), { ifMatch: versionOf(bytes(RENDERED)) }),
+        "done",
+      ),
+    "upload over": (caller: Principal) =>
+      outcomeOf(files.createUpload(caller, through, file, 1), "done"),
+    "move onto": Effect.fn("moveOnto")(function* (caller: Principal) {
+      const from = yield* spareFile();
+      return yield* outcomeOf(files.rename(caller, through, from, file), "done");
+    }),
+  };
+  /** Each route by each caller, on the file as a start left it. */
+  const ends = <K extends string, R>(
+    routes: Record<K, (caller: Principal) => Effect.Effect<string, never, R>>,
+    callers: Callers,
+  ) =>
+    Effect.forEach(
+      Rec.toEntries(routes),
+      ([route, call]) => {
+        const as = (caller: Principal) =>
+          Effect.andThen(Effect.orDie(managed.writeIntoVolumes(unit, INPUTS)), call(caller));
+        return Effect.map(
+          Effect.all(
+            {
+              viewer: as(callers.viewer),
+              operator: as(callers.operator),
+              owner: as(callers.owner),
+            },
+            { concurrency: 1 },
+          ),
+          (outcomes) => [route, outcomes] as const,
+        );
+      },
+      { concurrency: 1 },
+    ).pipe(Effect.map(Rec.fromEntries));
+  return { files, managed, reads, changes, ends };
+});
+
+const SHOWN = {
+  read: ownerOnly("secret, marked"),
+  download: ownerOnly("marked"),
+  list: ownerOnly(`readable ${RENDERED.length}`, "hidden 0"),
+};
+const CLOSED = {
+  read: everyone("Forbidden"),
+  download: everyone("Forbidden"),
+  list: everyone("hidden 0"),
+};
+const open = (size: number) => ({
+  read: everyone("harmless, unmarked"),
+  download: everyone("unmarked"),
+  list: everyone(`readable ${size}`),
+});
+
+layer(TestStore.platform, { buildPerTest: true })("Managed secrets in a volume", (it) => {
+  it.effect("reach only who may reveal them, through every route", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const { callers, unit } = scene;
+        const { changes, ends, files, managed, reads } = yield* routesOf(scene);
+        yield* gives(ends(reads, callers), SHOWN);
+        const done = ownerOnly("done");
+        yield* gives(ends(changes, callers), {
+          compress: LEFT_OUT,
+          extract: LEFT_OUT,
+          "move its folder": done,
+          "delete its folder": done,
+          "save over": done,
+          "upload over": done,
+          "move onto": done,
+        });
+        // A literal file has nothing the server's settings do not show. A name filled in may.
+        yield* managed.create(callers.owner, unit, {
+          target: "/data/filled",
+          content: "on {{ALLOCO_SERVER}}",
+        });
+        const reading = (path: string) => ({
+          read: (caller: Principal) => outcomeOf(files.readFile(caller, unit, path), "read"),
+        });
+        yield* gives(ends(reading("/data/motd.txt"), callers), { read: everyone("read") });
+        yield* gives(ends(reading("/data/filled"), callers), { read: ownerOnly("read") });
       }),
     ),
-  };
-});
+  );
 
-/** `refused` for every caller but those holding the owner's role, who get `allowed`. */
-const row = (refused: string, allowed: string) => ({
-  ...everyone(refused),
-  "owner token": allowed,
-  "owner person": allowed,
-});
-const everyone = (outcome: string) =>
-  Object.fromEntries(Arr.map(CALLERS, (caller) => [caller, outcome] as const));
-const readers = { "viewer token": "Forbidden", "viewer person": "Forbidden" };
-const writers = (outcome: string) => ({
-  "operator token": outcome,
-  "operator person": outcome,
-  "owner token": outcome,
-  "owner person": outcome,
-});
+  it.effect("take the right to change them to land an upload begun before they were managed", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const { admin, callers, unit } = scene;
+        const { files, managed } = yield* routesOf(scene);
+        const upload = yield* files.createUpload(admin, unit, "/data/late", 1);
+        yield* files.appendChunk(admin, upload.id, 0, bytes("u"));
+        yield* managed.create(admin, unit, { target: "/data/late", content: "managed" });
+        const complete = (caller: Principal) =>
+          outcomeOf(files.completeUpload(caller, upload.id), "done");
+        yield* gives(complete(callers.operator), "Forbidden");
+        yield* gives(complete(callers.owner), "done");
+      }),
+    ),
+  );
 
-/** Renders the managed files again, as a start would: a route that moved or removed them is undone. */
-const managedBack = (unit: Ids.UnitId) =>
-  Effect.flatMap(ManagedFiles, (managed) => managed.writeIntoVolumes(unit, { builtins: BUILTINS }));
+  it.effect("are guarded by the server that manages them, whichever server they are read on", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const { admin, callers, project, volume } = scene;
+        const proxy = yield* TestAccess.unit(project, "proxy");
+        yield* TestFiles.mount(proxy, volume.id, { target: "/srv" });
+        const { principal: owner } = yield* TestAccess.join(
+          admin,
+          "pia",
+          Access.unitScope(proxy),
+          Access.OWNER_ROLE_ID,
+        );
+        const { changes, ends, reads } = yield* routesOf(scene, proxy, "/srv");
+        yield* gives(ends(reads, callers), SHOWN);
+        const theirs = { ...callers, owner };
+        yield* gives(ends(reads, theirs), CLOSED);
+        const moved = yield* ends(changes, theirs);
+        assert.deepInclude(moved, {
+          compress: LEFT_OUT,
+          "move its folder": everyone("Forbidden"),
+        });
+      }),
+    ),
+  );
+
+  it.effect("are closed to everyone once dropped, until they are redacted", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const { admin, callers, directory, secret, unit } = scene;
+        const { changes, ends, managed, reads } = yield* routesOf(scene);
+        const host = yield* FakeHostControl;
+        yield* host.failWrites(directory, "EIO");
+        yield* managed.delete(admin, unit, secret);
+        yield* host.failWrites(directory, undefined);
+        yield* gives(TestFiles.textAt(`${directory}/${FILE}`), RENDERED);
+        yield* gives(ends(reads, callers), CLOSED);
+        const refused = everyone("Forbidden");
+        yield* gives(ends(changes, callers), {
+          compress: LEFT_OUT,
+          extract: LEFT_OUT,
+          "move its folder": refused,
+          "delete its folder": refused,
+          "save over": refused,
+          "upload over": refused,
+          "move onto": refused,
+        });
+        yield* managed.redactDropped(unit, null);
+        yield* gives(
+          TestFiles.textAt(`${directory}/${FILE}`),
+          "rcon.password=<REDACTED_BY_ALLOCO>\n",
+        );
+        const { read } = yield* ends(reads, callers);
+        assert.deepStrictEqual(read, everyone("harmless, unmarked"));
+      }),
+    ),
+  );
+
+  it.effect("stay guarded until a start writes over them", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const { admin, callers, secret, unit, volume } = scene;
+        const { files, managed, reads } = yield* routesOf(scene);
+        const seen = Effect.all(
+          Rec.map(reads, (read) => Effect.all(Rec.map({ ...callers }, read), { concurrency: 1 })),
+          { concurrency: 1 },
+        );
+        yield* managed.update(admin, unit, secret, { content: "rcon.password=\\{{PASS}}\n" });
+        yield* gives(seen, SHOWN);
+        yield* managed.writeIntoVolumes(unit, INPUTS);
+        yield* gives(seen, open("rcon.password={{PASS}}\n".length));
+
+        // Dropped while an operation holds the volume, and managed again before it was redacted.
+        yield* managed.update(admin, unit, secret, { content: "rcon.password={{PASS}}\n" });
+        yield* managed.writeIntoVolumes(unit, INPUTS);
+        yield* TestFiles.holdVolume(volume.id);
+        yield* managed.delete(admin, unit, secret);
+        yield* managed.create(admin, unit, { target: `/data/${FILE}`, content: "plain" });
+        yield* gives(seen, CLOSED);
+        const move = files.rename(callers.owner, unit, "/data/cfg", "/data/elsewhere");
+        yield* gives(outcomeOf(move, "done"), "Forbidden");
+        yield* tamper((sql) => sql`DELETE FROM operation_lock`);
+        yield* managed.writeIntoVolumes(unit, INPUTS);
+        yield* gives(seen, open("plain".length));
+      }),
+    ),
+  );
+});

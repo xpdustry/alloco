@@ -1,8 +1,6 @@
 import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
-import { Ids } from "@alloco/contract";
-import * as Logger from "@alloco/core/observability/Logger.ts";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as Arr from "effect/Array";
@@ -10,7 +8,6 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as References from "effect/References";
 import * as Str from "effect/String";
 
 import * as FakeNode from "./FakeNode.ts";
@@ -41,7 +38,6 @@ const Main = Layer.unwrap(
       Config.withDefault("default" as const),
     );
     const dataDir = yield* FakeNode.tempDataDir;
-    const minimumLevel = yield* Logger.minimumLevelConfig("ALLOCO_LOG_LEVEL");
     return FakeNode.layer({
       port,
       dataDir,
@@ -50,11 +46,8 @@ const Main = Layer.unwrap(
       slow: Option.getOrUndefined(slow),
       autoLogin,
       seed,
-    }).pipe(Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, minimumLevel)));
+    });
   }),
 ).pipe(Layer.provide(BunFileSystem.layer));
-
-// A fake node keeps nothing: a counter of the process's own, not the node's.
-Ids.mintWith(Ids.counted(Ids.inMemory()));
 
 Layer.launch(Main).pipe(BunRuntime.runMain);

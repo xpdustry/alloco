@@ -3,9 +3,7 @@
  * panel, the CLI and refusals show them in. A role is a set of these; nothing is ranked.
  */
 
-import type { IdPrefixes } from "./Ids.ts";
-
-type ScopeKind = IdPrefixes.ScopeKind;
+import type { ScopeKind } from "./IdPrefixes.ts";
 
 export type Reach = ScopeKind | "node";
 
@@ -140,12 +138,6 @@ const CATALOG = [
   { id: "servers.delete", group: "servers", label: "Delete servers" },
   { id: "projects.manage", group: "servers", label: "Create and delete projects", reach: "org" },
   { id: "network.manage", group: "network", label: "Manage ports and domains" },
-  {
-    id: "network.forward",
-    group: "network",
-    label: "Connect to private ports",
-    warns: "Reaches whatever answers there, databases included.",
-  },
   {
     id: "members.read",
     group: "access",
@@ -308,10 +300,6 @@ export const closed = (ids: Iterable<PermissionId>): ReadonlySet<PermissionId> =
   for (const id of ids) add(id);
   return held;
 };
-
-/** `closed`, without what only the node holds: the most a role inside an organisation can be. */
-export const closedInTenant = (ids: Iterable<PermissionId>): ReadonlySet<PermissionId> =>
-  new Set([...closed(ids)].filter((id) => !NODE_ONLY.has(id)));
 
 /** In catalog order, so two equal sets print and store alike. */
 export const sorted = (ids: Iterable<PermissionId>): ReadonlyArray<PermissionId> => {

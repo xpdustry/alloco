@@ -13,12 +13,13 @@ import * as Stream from "effect/Stream";
 
 import { run } from "./CliErrors.ts";
 import * as Commands from "./Commands.ts";
+import * as McpSetup from "./McpSetup.ts";
 import { capturing, exitCode } from "./TestOutput.ts";
 
 const ORIGIN = "http://127.0.0.1:4180";
 export const CURSOR = "boot1:7";
 
-export interface Sent {
+interface Sent {
   readonly method: string;
   readonly path: string;
   /** A JSON body as parsed, raw bytes otherwise (a stream's gathered), `undefined` without one. */
@@ -31,6 +32,8 @@ export interface Answer {
   readonly json?: unknown;
   /** Bytes sent as a stream, one chunk per element. */
   readonly chunks?: ReadonlyArray<Uint8Array>;
+  /** The connection drops after the last of `chunks`. */
+  readonly isCut?: boolean;
   /** How long the node takes to answer. */
   readonly delay?: Duration.Input;
 }
@@ -69,145 +72,7 @@ export const operationAt = (
 export const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
 export const BUILD = "bld_01m83gn9e8ef7bz15dxksj99sv";
 export const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
-export const REPOSITORY = "https://github.com/acme/app";
-export const AT = "2026-11-23T10:00:00.000Z";
-
-export const IDS = {
-  org: "org_01m83gn9e8ef7bz15dxksj99sv",
-  project: PROJECT,
-  unit: "unt_01m83gn9e8ef7bz15dxksj99sv",
-  volume: "vol_01m83gn9e8ef7bz15dxksj99sv",
-  port: "prt_01m83gn9e8ef7bz15dxksj99sv",
-  domain: "dom_01m83gn9e8ef7bz15dxksj99sv",
-  integration: "int_01m83gn9e8ef7bz15dxksj99sv",
-  policy: "bpl_01m83gn9e8ef7bz15dxksj99sv",
-  file: "mfl_01m83gn9e8ef7bz15dxksj99sv",
-  range: "rng_01m83gn9e8ef7bz15dxksj99sv",
-  run: "run_01m83gn9e8ef7bz15dxksj99sv",
-  role: "rol_01m83gn9e8ef7bz15dxksj99sv",
-  person: "per_01m83gn9e8ef7bz15dxksj99sv",
-  membership: "mem_01m83gn9e8ef7bz15dxksj99sv",
-  invite: "inv_01m83gn9e8ef7bz15dxksj99sv",
-  token: "tok_01m83gn9e8ef7bz15dxksj99sv",
-  alert: "alr_01m83gn9e8ef7bz15dxksj99sv",
-  recipe: "rcp_01m83gn9e8ef7bz15dxksj99sv",
-  recipe2: "rcp_01m83gn9e8ef7bz15dxksj99sw",
-  revision: "rcv_01m83gn9e8ef7bz15dxksj99sv",
-} as const;
-
-export const parentRead = (id: string, parentId: string) => ({
-  [`/v1/resources/${id}/parent`]: { id, parentId },
-});
-
-export const writes = (sent: ReadonlyArray<Sent>) => sent.filter((one) => one.method !== "GET");
-
-/** Answers every write with `json` as `status`, and reads from `reads` by path. */
-export const answering = (
-  json: unknown,
-  reads: Readonly<Record<string, unknown>> = {},
-  status = 201,
-) =>
-  node(({ method, path }) =>
-    method === "GET"
-      ? reads[path] === undefined
-        ? undefined
-        : { status: 200, json: reads[path] }
-      : { status, json },
-  );
-
-export const orgJson = (overrides: Readonly<Record<string, unknown>> = {}) => ({
-  id: IDS.org,
-  name: "main",
-  budget: { cpuMillis: null, memoryMiB: null, diskMiB: null },
-  recipePolicy: { recipesOnly: false, allowedRecipeIds: [IDS.recipe] },
-  portRanges: [],
-  revision: 3,
-  createdAt: AT,
-  ...overrides,
-});
-
-export const recipeJson = (overrides: Readonly<Record<string, unknown>> = {}) => ({
-  id: IDS.recipe,
-  slug: "paper",
-  name: "Paper",
-  shareGroups: [],
-  builtIn: false,
-  latestRevision: {
-    id: IDS.revision,
-    recipeId: IDS.recipe,
-    number: 1,
-    hash: "h",
-    createdAt: AT,
-    yaml: "name: Paper\n",
-  },
-  revision: 1,
-  createdAt: AT,
-  ...overrides,
-});
-
-export const integrationJson = (overrides: Readonly<Record<string, unknown>> = {}) => ({
-  id: IDS.integration,
-  organisationId: IDS.org,
-  name: "dns",
-  kind: "cloudflare",
-  address: "example.com",
-  accessKeyId: null,
-  username: null,
-  hasCredential: true,
-  discord: null,
-  revision: 1,
-  createdAt: AT,
-  updatedAt: AT,
-  ...overrides,
-});
-
-export const alertJson = (overrides: Readonly<Record<string, unknown>> = {}) => ({
-  id: IDS.alert,
-  kind: "dependency_ready_timeout",
-  severity: "warning",
-  scope: `unit:${IDS.unit}`,
-  subject: `unit:${IDS.unit}`,
-  summary: "web started without waiting for db: it was not ready after 300 s",
-  detail: { dependency: "db", waitedSeconds: 300 },
-  occurrences: 1,
-  raisedAt: AT,
-  lastRaisedAt: AT,
-  acknowledgedAt: null,
-  acknowledgedBy: null,
-  resolvedAt: null,
-  ...overrides,
-});
-
-export const personJson = (
-  id: string,
-  username: string,
-  roleId: string | null,
-  disabled = false,
-) => ({
-  id,
-  username,
-  nodeMembership: roleId === null ? null : { id: IDS.membership, roleId },
-  disabled,
-  createdAt: AT,
-  activeSessionCount: 1,
-});
-
-export const nodeSettingsJson = (overrides: Readonly<Record<string, unknown>> = {}) => ({
-  logLevel: "info",
-  keepSystemBackups: 7,
-  systemBackupS3: null,
-  nodeName: null,
-  hostName: "host-1",
-  otlpEndpoint: null,
-  hasOtlpHeaders: false,
-  gatewayCpuMillis: 2000,
-  gatewayMemoryMib: 1024,
-  pendingRestart: [],
-  restart: { supported: true, unsupportedReason: null },
-  host: { cpuMillis: 4000, memoryMib: 8192 },
-  revision: 4,
-  ...overrides,
-});
+const REPOSITORY = "https://github.com/acme/app";
 
 /** A build as `/v1` sends it. */
 export const buildJson = (overrides: Readonly<Record<string, unknown>> = {}) => ({
@@ -281,13 +146,17 @@ const bodyOf = (request: Parameters<Parameters<typeof HttpClient.make>[0]>[0]) =
     : Effect.succeed<unknown>(request.body.body);
 };
 
-const streamed = (chunks: ReadonlyArray<Uint8Array>) =>
-  new ReadableStream<Uint8Array>({
-    start: (controller) => {
-      for (const chunk of chunks) controller.enqueue(chunk);
-      controller.close();
+const streamed = (chunks: ReadonlyArray<Uint8Array>, isCut: boolean) => {
+  const left = [...chunks];
+  return new ReadableStream<Uint8Array>({
+    pull: (controller) => {
+      const chunk = left.shift();
+      if (chunk !== undefined) controller.enqueue(chunk);
+      else if (isCut) controller.error(new Error("connection reset"));
+      else controller.close();
     },
   });
+};
 
 /** A node answering each request from `script`, 404 for anything it leaves out; what was sent. */
 export const node = (script: (sent: Sent) => Answer | undefined) => {
@@ -313,7 +182,7 @@ export const node = (script: (sent: Sent) => Answer | undefined) => {
       if (answer.chunks !== undefined) {
         return HttpClientResponse.fromWeb(
           request,
-          new Response(streamed(answer.chunks), {
+          new Response(streamed(answer.chunks, answer.isCut === true), {
             status: answer.status,
             headers: { "content-type": "application/x-tar" },
           }),
@@ -332,9 +201,9 @@ export const node = (script: (sent: Sent) => Answer | undefined) => {
   return { sent, headers, layer: Layer.succeed(HttpClient.HttpClient, client) };
 };
 
-export type Node = ReturnType<typeof node>;
+type Node = ReturnType<typeof node>;
 
-export interface Options {
+interface Options {
   /** What stdin holds. */
   readonly stdin?: string | Stream.Stream<Uint8Array>;
   /** Where the run prints, for one the test interrupts. */
@@ -358,7 +227,7 @@ export const alloco = (argv: ReadonlyArray<string>, fake: Node, options: Options
         bytes.push(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
       }),
     );
-  return run(Commands.root([]), argv).pipe(
+  return run(Commands.root([McpSetup.setup]), argv).pipe(
     Effect.provideService(Console.Console, printed.console),
     Effect.provideService(
       Stdio.Stdio,

@@ -1,12 +1,8 @@
 /**
- * The only way to take a lock outside `locks/`. A callback must work for every lifetime S, so it
- * cannot use a key borrowed during another acquisition. Only here, inside the permit, do we
- * instantiate S with never. No service is added.
- *
- * A callback that needs services besides its lease names them as the last type argument (`R`):
- * inferring them would also infer the lifetime, and let a stale lease through. A wrapper around an
- * effect its caller built passes that effect instead: it cannot hold a lease of this acquisition,
- * so its requirements are inferred.
+ * The only way to take a lock outside `locks/`. The lease a callback gets works in that callback
+ * alone: its lifetime `S` is fresh for each acquisition, so a function that asks for a lease can
+ * only run while the lock is held. A callback that needs services names them as the last type
+ * argument (`R`): inferring them would infer the lifetime too, and let a stale lease through.
  */
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -19,18 +15,18 @@ import * as LockOrder from "./LockOrder.ts";
 
 export type Lifetime = LockOrder.Lifetime;
 
-/** The key is part of the proof. A plain ID, or a copy with a different value, cannot stand in. */
+/** The private field makes it nominal: no plain ID or copy with another key can stand in. */
 class Locked<L extends LockOrder.Lock, K, S> {
   readonly lock: L;
-  readonly #value: Effect.Effect<K, never, S>;
+  readonly #key: K;
 
-  constructor(lock: L, key: K, check: Effect.Effect<void>) {
+  constructor(lock: L, key: K) {
     this.lock = lock;
-    this.#value = Effect.as(check, key);
+    this.#key = key;
   }
 
-  get value() {
-    return this.#value;
+  get value(): Effect.Effect<K, never, S> {
+    return Effect.succeed(this.#key);
   }
 }
 export type { Locked };
@@ -40,37 +36,31 @@ export type Use<L extends LockOrder.Lock, K, A, E, R = never> = <S extends Lifet
 ) => Effect.Effect<A, E, NoInfer<R> | S>;
 
 /** One lease per key, in the order they were taken; none for no key. */
-export type UseAll<L extends LockOrder.Lock, K, A, E, R = never> = <S extends Lifetime>(
+type UseAll<L extends LockOrder.Lock, K, A, E, R = never> = <S extends Lifetime>(
   locked: ReadonlyArray<Locked<L, K, S>>,
 ) => Effect.Effect<A, E, NoInfer<R> | S>;
 
 type Named<L extends LockOrder.Lock> = L & LockOrder.LiteralName<L["name"]>;
 
-const borrow = <L extends LockOrder.Lock, K, A, E, R>(
+/** Runs `use` with a lease, or an effect its caller built, which cannot hold one. */
+const lend = <L extends LockOrder.Lock, K, A, E, R>(
   lock: L,
   key: K,
-  use: Use<L, K, A, E, R>,
-): Effect.Effect<A, E, R> => LockOrder.lend((check) => use<never>(new Locked(lock, key, check)));
+  run: Use<L, K, A, E, R> | Effect.Effect<A, E, R>,
+) => (Effect.isEffect(run) ? run : Effect.suspend(() => run<never>(new Locked(lock, key))));
 
 /** Per-key lock. With `permits` above one, `tryKey` takes one share and `withKey` all of them. */
 export const keyed = <L extends LockOrder.Lock>(
   lock: Named<L>,
-  options?: { readonly permits?: number },
+  { permits = 1 }: { readonly permits?: number } = {},
 ) => {
-  const keys = KeyedLock.make<string>({ lock, permits: options?.permits ?? 1 });
-  const all = <K extends string, A, E, R>(
-    sorted: ReadonlyArray<K>,
-    taken: ReadonlyArray<Locked<L, K, never>>,
-    use: UseAll<L, K, A, E, R>,
-  ): Effect.Effect<A, E, R> => {
-    const key = sorted[taken.length];
-    if (key === undefined) return use<never>(taken);
-    return keys.withKey(
-      key,
-      LockOrder.lend((check) => all(sorted, [...taken, new Locked(lock, key, check)], use)),
+  const using = KeyedLock.make(permits);
+
+  const hold = <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) =>
+    using(key, (semaphore) =>
+      semaphore.withPermits(permits)(effect).pipe(LockOrder.holding(lock, key)),
     );
-  };
-  /** Holds every permit of `key` around `use`, or around an effect that holds no lease of it. */
+
   function withKey<K extends string, A, E, R = never>(
     key: K,
     use: Use<L, K, A, E, R>,
@@ -83,10 +73,10 @@ export const keyed = <L extends LockOrder.Lock>(
     key: K,
     run: Use<L, K, A, E, R> | Effect.Effect<A, E, R>,
   ) {
-    return keys.withKey(key, Effect.isEffect(run) ? run : borrow(lock, key, run));
+    return hold(key, lend(lock, key, run));
   }
 
-  /** Runs `use` (or an effect) with one permit of `key` only if it is free now; `None` otherwise. */
+  /** Runs with one permit of `key` only if it is free now; `None` otherwise. */
   function tryKey<K extends string, A, E, R = never>(
     key: K,
     use: Use<L, K, A, E, R>,
@@ -99,13 +89,12 @@ export const keyed = <L extends LockOrder.Lock>(
     key: K,
     run: Use<L, K, A, E, R> | Effect.Effect<A, E, R>,
   ) {
-    return keys.withPermitsIfAvailable(key, 1)(Effect.isEffect(run) ? run : borrow(lock, key, run));
+    return using(key, (semaphore) =>
+      semaphore.withPermitsIfAvailable(1)(lend(lock, key, run).pipe(LockOrder.holding(lock, key))),
+    );
   }
 
-  /**
-   * Holds every key, deduplicated and in ascending order so two callers never deadlock. The keys
-   * are read once, here, so a retry takes the same ones.
-   */
+  /** Holds every key, deduplicated and in ascending order, so two callers never deadlock. */
   function withKeys<K extends string, A, E, R = never>(
     wanted: Iterable<K>,
     use: UseAll<L, K, A, E, R>,
@@ -118,8 +107,11 @@ export const keyed = <L extends LockOrder.Lock>(
     wanted: Iterable<K>,
     run: UseAll<L, K, A, E, R> | Effect.Effect<A, E, R>,
   ) {
-    const sorted = Arr.sort(Arr.dedupe(wanted), Str.Order);
-    return Effect.suspend(() => all(sorted, [], Effect.isEffect(run) ? () => run : run));
+    const keys = Arr.sort(Arr.dedupe(wanted), Str.Order);
+    const held = Effect.isEffect(run)
+      ? run
+      : Effect.suspend(() => run<never>(Arr.map(keys, (key) => new Locked(lock, key))));
+    return Arr.reduceRight(keys, held, (inner, key) => hold(key, inner));
   }
 
   return { withKey, tryKey, withKeys };
@@ -128,27 +120,20 @@ export const keyed = <L extends LockOrder.Lock>(
 export interface Mutex<L extends LockOrder.Lock> {
   readonly use: {
     <A, E, R = never>(use: Use<L, void, A, E, R>): Effect.Effect<A, E, NoInfer<R>>;
-    /** Around an effect the caller built, which can hold no lease of this acquisition. */
     <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R>;
   };
 }
 
-/**
- * One lock, or one per owner made where its owner is (a run, a ring): `key` then names the owner
- * for the ascending-key order between locks of the same rank.
- */
+/** One lock. `key` names its owner where each owner has one, for the order between them. */
 export const mutexUnsafe = <L extends LockOrder.Lock>(lock: Named<L>, key?: string): Mutex<L> => {
   const semaphore = Semaphore.makeUnsafe(1);
   function use<A, E, R = never>(use: Use<L, void, A, E, R>): Effect.Effect<A, E, NoInfer<R>>;
   function use<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R>;
   function use<A, E, R>(run: Use<L, void, A, E, R> | Effect.Effect<A, E, R>) {
-    const held = Effect.isEffect(run) ? run : borrow(lock, undefined, run);
-    return LockOrder.holding(lock, key)(semaphore.withPermit(held));
+    return LockOrder.holding(lock, key)(semaphore.withPermit(lend(lock, undefined, run)));
   }
   return { use };
 };
 
-export const mutex = <L extends LockOrder.Lock>(
-  lock: Named<L>,
-  key?: string,
-): Effect.Effect<Mutex<L>> => Effect.sync(() => mutexUnsafe(lock, key));
+export const mutex = <L extends LockOrder.Lock>(lock: Named<L>, key?: string) =>
+  Effect.sync(() => mutexUnsafe(lock, key));

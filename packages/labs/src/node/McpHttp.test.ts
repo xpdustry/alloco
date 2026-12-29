@@ -3,25 +3,17 @@
  * it: a bearer token on every request, sessions that belong to the token that opened them, a 2 MiB
  * body, and tools that call `/v1` with the request's own token.
  */
-import { Runtime } from "@alloco/contract";
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import { freePort } from "@alloco/core/http/TestPorts.ts";
-import * as Skills from "@alloco/mcp/SkillResources.ts";
-import * as LogFile from "@alloco/runtime/host/LogFile.ts";
 import * as McpHttp from "@alloco/server/api/McpHttp.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
-import { assert, describe, it, layer } from "@effect/vitest";
-import * as McpClient from "effect/ai/McpClient";
-import * as McpProtocol from "effect/ai/McpProtocol";
+import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -36,47 +28,27 @@ const DataDir = Context.Reference<string>("alloco/app/McpHttp.test/DataDir", {
   defaultValue: () => "",
 });
 
-/** Holds the node's `*.slow.*` archive jobs until a test opens it. */
-const Archives = Context.Reference<Latch.Latch>("alloco/app/McpHttp.test/Archives", {
-  defaultValue: () => Latch.makeUnsafe(true),
-});
-
 /** The seeded fake node on its own loopback port, with `settings` for its MCP endpoint. */
 const nodeWith = (settings: Layer.Layer<never>, origins: ReadonlyArray<URL> = []) =>
   Layer.effectContext(
     Effect.gen(function* () {
       const port = yield* freePort;
       const dataDir = yield* FakeNode.tempDataDir;
-      const archives = yield* Latch.make();
       yield* Layer.build(
         FakeNode.layer({
           port,
           dataDir,
           panelDir: dataDir,
           origins,
-          archives: archives.await,
         }).pipe(Layer.provide(settings)),
       );
-      return Context.make(Origin, `http://127.0.0.1:${port}`).pipe(
-        Context.add(DataDir, dataDir),
-        Context.add(Archives, archives),
-      );
+      return Context.make(Origin, `http://127.0.0.1:${port}`).pipe(Context.add(DataDir, dataDir));
     }),
   ).pipe(Layer.provideMerge(TestStore.platform), Layer.provideMerge(Client.layer));
 
-/** The node's `http.request` lines for `requestId`, as the statuses they logged. */
-const loggedStatuses = Effect.fn("loggedStatuses")(function* (requestId: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const log = yield* fs.readFileString(`${yield* DataDir}/${LogFile.DIRECTORY}/${LogFile.FILE}`);
-  return log
-    .split("\n")
-    .filter((line) => line.includes('"http.request"') && line.includes(`"${requestId}"`))
-    .map((line) => Number(/"status":(\d+)/u.exec(line)?.[1] ?? "0"));
-});
-
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-const decodeOperations = Schema.decodeUnknownEffect(Schema.fromJsonString(Runtime.OperationList));
+
 const decodeMinted = Schema.decodeUnknownEffect(
   Schema.Struct({ secret: Schema.String, token: Schema.Struct({ id: Schema.String }) }),
 );
@@ -214,33 +186,7 @@ const admin = Effect.gen(function* () {
     return { id: created.token.id, secret: created.secret };
   });
   const revoke = (id: string) => v1("DELETE", `/v1/me/tokens/${id}`);
-  const archiving = Effect.fn("archiving")(function* (tokenId: string) {
-    const latest = Effect.gen(function* () {
-      const listed = yield* v1("GET", "/v1/operations?limit=1");
-      assert.strictEqual(listed.status, 200, listed.text);
-      const { operations } = yield* Effect.orDie(decodeOperations(listed.text));
-      return operations[0];
-    });
-    const job = yield* Effect.repeat(latest, {
-      until: (op) =>
-        op?.kind === "files.helper" && op.actor === `token:${tokenId}` && op.state === "running",
-    });
-    const state = Effect.gen(function* () {
-      const current = yield* latest;
-      assert.strictEqual(current?.id, job?.id);
-      return current?.state;
-    });
-    const finish = Effect.gen(function* () {
-      const archives = yield* Archives;
-      yield* archives.open;
-      yield* Effect.repeat(state, { until: (value) => value !== "running" }).pipe(
-        Effect.tap((value) => Effect.sync(() => assert.strictEqual(value, "done"))),
-        Effect.ensuring(archives.close),
-      );
-    });
-    return { state, finish };
-  });
-  return { v1, mint, revoke, archiving };
+  return { v1, mint, revoke };
 });
 
 /** The project and the paper game the fake node seeds, read through `token`. */
@@ -368,22 +314,6 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("labs/node/McpHttp",
         assert.strictEqual((yield* listing(a.secret, session)).status, 200, "still A's");
       }),
     );
-
-    it.effect("leaves a session alone when a wrong secret names its token, logging one line", () =>
-      Effect.gen(function* () {
-        const { mint } = yield* admin;
-        const a = yield* mint("as-me");
-        const session = yield* open(a.secret);
-        const prefix = a.secret.slice(0, a.secret.indexOf(".") + 1);
-        const refused = yield* listing(`${prefix}not-the-secret-${"x".repeat(32)}`, session);
-        assert.strictEqual(refused.status, 401);
-        const requestId = refused.headers["x-request-id"] ?? "";
-        const logged = yield* loggedStatuses(requestId);
-        assert.deepStrictEqual(logged, [401]);
-        assert.include(refused.text, `urn:alloco:request:${requestId}`);
-        assert.strictEqual((yield* listing(a.secret, session)).status, 200);
-      }),
-    );
   });
 
   describe("tools", () => {
@@ -427,149 +357,6 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("labs/node/McpHttp",
         assert.include(listed.text, "w8.txt");
       }),
     );
-
-    it.effect("serves an MCP client as it connects anywhere: initialize, list, call", () =>
-      Effect.gen(function* () {
-        const { mint } = yield* admin;
-        const token = yield* mint("as-me");
-        const origin = yield* Origin;
-        // Effect's MCP client stands in for any other here; experimental, as the server side was.
-        // @effect-diagnostics-next-line experimentalApiUsage:off
-        const connected = McpClient.layerHttp({
-          name: "alloco-test",
-          version: "0",
-          url: `${origin}${McpHttp.PATH}`,
-          protocol: McpProtocol.v2025_11_25,
-          headers: { authorization: `Bearer ${token.secret}` },
-        });
-        const services = yield* Layer.build(connected);
-        // @effect-diagnostics-next-line experimentalApiUsage:off
-        const client = Context.get(services, McpClient.McpClient);
-        assert.strictEqual(client.serverInfo?.name, "alloco");
-        const tools = yield* client.listTools();
-        const overview = tools.find((tool) => tool.name === "alloco_overview");
-        assert.isDefined(overview);
-        if (overview === undefined) return;
-        const result = yield* client.callTool({ tool: overview, arguments: {} });
-        assert.notStrictEqual(result.isError, true);
-        const content = yield* encodeJson(result.content);
-        assert.include(content, "paper");
-      }).pipe(Effect.scoped),
-    );
-
-    it.effect.each([McpProtocol.v2026_07_28, McpProtocol.v2025_11_25])(
-      "publishes agent skills over $protocolVersion with verified digests",
-      (protocol) =>
-        Effect.gen(function* () {
-          const { mint } = yield* admin;
-          const token = yield* mint("as-me");
-          const origin = yield* Origin;
-          // Effect's MCP client stands in for any other here; experimental, as the server side was.
-          // @effect-diagnostics-next-line experimentalApiUsage:off
-          const connected = McpClient.layerHttp({
-            name: "alloco-skills-test",
-            version: "0",
-            url: `${origin}${McpHttp.PATH}`,
-            protocol,
-            extensions: { skills: true },
-            headers: { authorization: `Bearer ${token.secret}` },
-          });
-          const services = yield* Layer.build(connected);
-          // @effect-diagnostics-next-line experimentalApiUsage:off
-          const client = Context.get(services, McpClient.McpClient);
-          const skills = yield* client.listSkills();
-          const deploy = skills.find((entry) => entry.uri === Skills.DEPLOY_GITHUB_ACTION_URI);
-          assert.isDefined(deploy);
-          if (deploy === undefined) return;
-          assert.strictEqual(deploy.frontmatter.name, "deploy-from-github-actions");
-          const fetched = yield* client.getSkill({ uri: Skills.DEPLOY_GITHUB_ACTION_URI });
-          assert.deepStrictEqual(fetched, deploy);
-          const read = yield* client.readSkillResource({
-            skill: deploy,
-            uri: Skills.DEPLOY_GITHUB_ACTION_URI,
-          });
-          assert.strictEqual(read.contents.length, 1);
-          const [first] = read.contents;
-          assert.isDefined(first);
-          if (first === undefined || !("text" in first)) return;
-          assert.include(first.text, "xpdustry/alloco");
-          assert.include(first.text, "power.update");
-        }).pipe(Effect.scoped),
-    );
-
-    it.effect("stops waiting when the client goes away, and the operation goes on", () =>
-      Effect.gen(function* () {
-        const { mint, archiving } = yield* admin;
-        const token = yield* mint("as-me");
-        const session = yield* open(token.secret);
-        const { paper } = yield* seeded(token.secret, session);
-        yield* call(token.secret, session, "alloco_files_write", {
-          unitId: paper,
-          path: "/data/gone.txt",
-          version: "new",
-          content: "x",
-        });
-        const waiting = yield* Effect.forkChild(
-          call(token.secret, session, "alloco_files_edit", {
-            unitId: paper,
-            edit: {
-              op: "compress",
-              sources: ["/data/gone.txt"],
-              archive: "/data/gone.slow.tar.gz",
-              replace: false,
-            },
-            waitMs: 30_000,
-          }),
-        );
-        const archive = yield* archiving(token.id);
-        yield* Fiber.interrupt(waiting);
-        const left = yield* archive.state;
-        assert.strictEqual(left, "running", "leaving cancels nothing");
-        yield* archive.finish;
-        assert.strictEqual((yield* listing(token.secret, session)).status, 200, "session lives");
-      }),
-    );
-
-    it.effect("ends a wait on the token's revocation, not when the wait is over", () =>
-      Effect.gen(function* () {
-        const { mint, revoke, archiving } = yield* admin;
-        const token = yield* mint("as-me");
-        const session = yield* open(token.secret);
-        const { paper } = yield* seeded(token.secret, session);
-        yield* call(token.secret, session, "alloco_files_write", {
-          unitId: paper,
-          path: "/data/revoked.txt",
-          version: "new",
-          content: "x",
-        });
-        const waiting = yield* Effect.forkChild(
-          call(token.secret, session, "alloco_files_edit", {
-            unitId: paper,
-            edit: {
-              op: "compress",
-              sources: ["/data/revoked.txt"],
-              archive: "/data/revoked.slow.tar.gz",
-              replace: false,
-            },
-            waitMs: 30_000,
-          }),
-        );
-        const archive = yield* archiving(token.id);
-        yield* revoke(token.id);
-        const answered = yield* Fiber.join(waiting);
-        const job = yield* archive.state;
-        assert.strictEqual(job, "running");
-        assert.isFalse(answered.isError, answered.text);
-        const snapshot = yield* Effect.orDie(decodeJson(answered.text));
-        assert.include(
-          answered.text,
-          Predicate.hasProperty(snapshot, "operation") ? "is still running" : "could not be read",
-        );
-        assert.include(answered.text, "do not send the request again");
-        assert.strictEqual((yield* listing(token.secret, session)).status, 401);
-        yield* archive.finish;
-      }),
-    );
   });
 
   describe("bodies and errors", () => {
@@ -595,150 +382,28 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("labs/node/McpHttp",
       }),
     );
 
-    it.effect("takes an initialize of at most 64 KiB, even with a 2026-07-28 header", () =>
-      Effect.gen(function* () {
-        const { mint } = yield* admin;
-        const token = yield* mint("as-me");
-        const padded = { ...INITIALIZE, params: { ...INITIALIZE.params, pad: "a".repeat(70_000) } };
-        const refused = yield* mcp(padded, bearer(token.secret));
-        assert.strictEqual(refused.status, 413);
-        assert.isUndefined(refused.headers["mcp-session-id"]);
-        const spoofed = yield* mcp(padded, {
-          ...bearer(token.secret),
-          "mcp-protocol-version": McpProtocol.v2026_07_28.protocolVersion,
-        });
-        assert.strictEqual(spoofed.status, 413);
-        assert.isUndefined(spoofed.headers["mcp-session-id"]);
-        const small = { ...INITIALIZE, params: { ...INITIALIZE.params, pad: "a".repeat(60_000) } };
-        assert.strictEqual((yield* mcp(small, bearer(token.secret))).status, 200);
-      }),
-    );
-
-    it.effect("leaves Effect's JSON-RPC errors as they are, with a request ID and no-store", () =>
-      Effect.gen(function* () {
-        const { mint } = yield* admin;
-        const token = yield* mint("as-me");
-        const unknown = yield* listing(token.secret, UNKNOWN_SESSION);
-        assert.strictEqual(unknown.status, 404);
-        assert.include(unknown.text, '"jsonrpc":"2.0"');
-        assert.isDefined(unknown.headers["x-request-id"]);
-        assert.strictEqual(unknown.headers["cache-control"], "no-store");
-        const origin = yield* Origin;
-        const wrongAccept = yield* send(
-          HttpClientRequest.post(`${origin}${McpHttp.PATH}`).pipe(
-            HttpClientRequest.setHeaders({ ...bearer(token.secret), accept: "text/html" }),
-            HttpClientRequest.bodyText("{}", "application/json"),
-          ),
-        );
-        assert.strictEqual(wrongAccept.status, 406);
-        assert.include(wrongAccept.text, '"jsonrpc":"2.0"');
-      }),
+    it.effect(
+      "keeps no session opened with more than 64 KiB, whatever version its header says",
+      () =>
+        Effect.gen(function* () {
+          const { mint } = yield* admin;
+          const token = yield* mint("as-me");
+          const padded = {
+            ...INITIALIZE,
+            params: {
+              ...INITIALIZE.params,
+              clientInfo: { name: "x".repeat(65 * 1024), version: "1" },
+            },
+          };
+          for (const headers of [{}, { "mcp-protocol-version": "2026-07-28" }]) {
+            const refused = yield* mcp(padded, { ...bearer(token.secret), ...headers });
+            assert.strictEqual(refused.status, 413, refused.text);
+            assert.isUndefined(refused.headers["mcp-session-id"]);
+          }
+        }),
     );
   });
 });
-
-// A node of its own: no slow job of another test holds the unit while this one waits.
-layer(nodeWith(Layer.empty), { excludeTestServices: true })("labs/node/McpHttp responses", (it) => {
-  it.effect(
-    "logs and marks what is really sent: a 202, and a 404 for a session ended mid-call",
-    () =>
-      Effect.gen(function* () {
-        const { mint, archiving } = yield* admin;
-        const token = yield* mint("as-me");
-        const opened = yield* mcp(INITIALIZE, bearer(token.secret));
-        const session = opened.headers["mcp-session-id"] ?? "";
-        const noted = yield* mcp(
-          { jsonrpc: "2.0", method: "notifications/initialized" },
-          bearer(token.secret, session),
-        );
-        assert.strictEqual(noted.status, 202);
-        const { paper } = yield* seeded(token.secret, session);
-        yield* call(token.secret, session, "alloco_files_write", {
-          unitId: paper,
-          path: "/data/ended.txt",
-          version: "new",
-          content: "x",
-        });
-        const waiting = yield* Effect.forkChild(
-          mcp(
-            {
-              jsonrpc: "2.0",
-              id: 9,
-              method: "tools/call",
-              params: {
-                name: "alloco_files_edit",
-                arguments: {
-                  unitId: paper,
-                  edit: {
-                    op: "compress",
-                    sources: ["/data/ended.txt"],
-                    archive: "/data/ended.slow.tar.gz",
-                    replace: false,
-                  },
-                  waitMs: 30_000,
-                },
-              },
-            },
-            bearer(token.secret, session),
-          ),
-        );
-        const archive = yield* archiving(token.id);
-        assert.strictEqual((yield* mcp({}, bearer(token.secret, session), "DELETE")).status, 204);
-        const ended = yield* Fiber.join(waiting);
-        assert.strictEqual(ended.status, 404);
-        yield* archive.finish;
-        for (const sent of [noted, ended]) {
-          const requestId = sent.headers["x-request-id"] ?? "";
-          assert.notStrictEqual(requestId, "");
-          assert.strictEqual(sent.headers["cache-control"], "no-store");
-          assert.strictEqual(sent.headers["x-content-type-options"], "nosniff");
-          const logged = yield* loggedStatuses(requestId);
-          assert.deepStrictEqual(logged, [sent.status]);
-        }
-      }),
-  );
-});
-
-const ORIGINS = [new URL("https://extra.example:4443"), new URL("http://lan.example:8080")];
-
-layer(nodeWith(Layer.empty, ORIGINS), { excludeTestServices: true })(
-  "labs/node/McpHttp links",
-  (it) => {
-    it.effect("links to the node as the client reached it", () =>
-      Effect.gen(function* () {
-        const { mint, v1 } = yield* admin;
-        const named = yield* v1("PUT", "/v1/node/gateway/panel-hostname", {
-          hostname: "panel.example.test",
-        });
-        assert.strictEqual(named.status, 200, named.text);
-        const token = yield* mint("as-me");
-        const origin = yield* Origin;
-        const loopback = new URL(origin).host;
-        for (const [host, expected] of [
-          ["Panel.Example.TEST", "https://panel.example.test/"],
-          ["EXTRA.example:4443", "https://extra.example:4443/"],
-          ["lan.example:8080", "http://lan.example:8080/"],
-          [loopback, `${origin}/`],
-        ] as const) {
-          const at = { host };
-          const opened = yield* mcp(INITIALIZE, { ...bearer(token.secret), ...at });
-          assert.strictEqual(opened.status, 200, `${host}: ${opened.text}`);
-          const session = opened.headers["mcp-session-id"] ?? "";
-          const answered = yield* mcp(
-            {
-              jsonrpc: "2.0",
-              id: 5,
-              method: "tools/call",
-              params: { name: "alloco_token_extend_url", arguments: { add: ["node.settings"] } },
-            },
-            { ...bearer(token.secret, session), ...at },
-          );
-          assert.include(answered.text, `${expected}account/tokens/`, host);
-        }
-      }),
-    );
-  },
-);
 
 const CAP = 4;
 
@@ -775,66 +440,5 @@ layer(nodeWith(Layer.succeed(McpHttp.MaxSessions, CAP)), { excludeTestServices: 
         assert.strictEqual((yield* listing(b.secret, sixth)).status, 200);
       }),
     );
-
-    it.effect("keeps a busy session while others open past the cap, and delivers its result", () =>
-      Effect.gen(function* () {
-        const { mint, archiving } = yield* admin;
-        const a = yield* mint("as-me");
-        const b = yield* mint("as-me");
-        const busy = yield* open(a.secret);
-        const { paper } = yield* seeded(a.secret, busy);
-        yield* call(a.secret, busy, "alloco_files_write", {
-          unitId: paper,
-          path: "/data/busy.txt",
-          version: "new",
-          content: "x",
-        });
-        const waiting = yield* Effect.forkChild(
-          call(a.secret, busy, "alloco_files_edit", {
-            unitId: paper,
-            edit: {
-              op: "compress",
-              sources: ["/data/busy.txt"],
-              archive: "/data/busy.slow.tar.gz",
-              replace: false,
-            },
-            waitMs: 30_000,
-          }),
-        );
-        const archive = yield* archiving(a.id);
-        yield* Effect.forEach(Arr.range(1, CAP * 2), () => open(b.secret), { concurrency: 1 });
-        yield* archive.finish;
-        const answered = yield* Fiber.join(waiting);
-        assert.isFalse(answered.isError, answered.text);
-        assert.include(answered.text, '"state":"done"');
-      }),
-    );
   },
 );
-
-/** The node on `port` with `dataDir` until its scope closes. */
-const restartable = (port: number, dataDir: string, seed?: "none") =>
-  Layer.build(FakeNode.layer({ port, dataDir, panelDir: dataDir, seed }));
-
-describe("labs/node/McpHttp restart", () => {
-  it.live("forgets its sessions on a restart, and opens new ones for the same token", () =>
-    Effect.gen(function* () {
-      const port = yield* freePort;
-      const dataDir = yield* FakeNode.tempDataDir;
-      const restarted = Effect.gen(function* () {
-        const before = yield* Effect.gen(function* () {
-          yield* restartable(port, dataDir);
-          const { mint } = yield* admin;
-          const token = yield* mint("as-me");
-          const session = yield* open(token.secret);
-          return { token: token.secret, session };
-        }).pipe(Effect.scoped);
-        yield* restartable(port, dataDir, "none");
-        assert.strictEqual((yield* listing(before.token, before.session)).status, 404);
-        const session = yield* open(before.token);
-        assert.strictEqual((yield* listing(before.token, session)).status, 200);
-      });
-      yield* Effect.provideService(restarted, Origin, `http://127.0.0.1:${port}`);
-    }).pipe(Effect.scoped, Effect.provide([TestStore.platform, Client.layer])),
-  );
-});

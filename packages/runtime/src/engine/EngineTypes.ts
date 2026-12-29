@@ -7,9 +7,9 @@ import type * as Stream from "effect/Stream";
 
 import type { Lsm } from "../host/HostResults.ts";
 import type { EngineError, EngineFailure, EngineOffline } from "./EngineErrors.ts";
-import type { Kind, Labels } from "./Labels.ts";
+import { carries, type Kind, type Labels } from "./Labels.ts";
 import type { MaskedBytes, MaskedText } from "./Masking.ts";
-import type { OtherMount, PreparedMount, PresentVolume, VolumeMount } from "./VolumePresence.ts";
+import type { OtherMount, PreparedVolume, PresentVolume, VolumeMount } from "./VolumePresence.ts";
 
 export const ContainerId = Schema.String.pipe(Schema.brand("ContainerId"));
 export type ContainerId = typeof ContainerId.Type;
@@ -50,7 +50,12 @@ export interface EventFilters {
   readonly labels?: Labels;
 }
 
-export interface MountInspect {
+export const passes = ({ type, event, labels = {} }: EventFilters, found: EngineEvent) =>
+  (type === undefined || type.some((each) => each === found.type)) &&
+  (event === undefined || event.includes(found.action)) &&
+  carries(found.attributes, labels);
+
+interface MountInspect {
   readonly type: string;
   readonly name: string | null;
   readonly source: string;
@@ -99,17 +104,9 @@ export interface ContainerSummary {
   readonly labels: Labels;
 }
 
-export interface LiveMounter {
-  readonly id: ContainerId;
-  readonly name: string;
+export interface LiveMounter extends Omit<ContainerSummary, "image"> {
   readonly state: "running" | "paused" | "restarting" | "unknown";
-  readonly labels: Labels;
-  readonly mounts: ReadonlyArray<{
-    readonly type: string;
-    readonly name: string | null;
-    readonly source: string;
-    readonly readOnly: boolean;
-  }>;
+  readonly mounts: ReadonlyArray<Omit<MountInspect, "destination">>;
 }
 
 export interface ContainerTraffic {
@@ -228,13 +225,13 @@ export type Mount =
       readonly target: string;
       readonly readOnly?: boolean;
     }
-  | { readonly type: "file"; readonly source: string; readonly target: string }
   | {
       readonly type: "folder";
       readonly source: string;
       readonly target: string;
       readonly readOnly?: boolean;
     }
+  | { readonly type: "file"; readonly source: string; readonly target: string }
   /** An image's filesystem, read-only. */
   | { readonly type: "image"; readonly source: string; readonly target: string };
 
@@ -259,7 +256,7 @@ export type IsolatedNetworkAttachment =
       readonly aliases?: ReadonlyArray<string>;
     };
 
-export type NetworkAttachment = IsolatedNetworkAttachment | { readonly mode: "host" };
+type NetworkAttachment = IsolatedNetworkAttachment | { readonly mode: "host" };
 
 export interface PortBinding {
   readonly containerPort: number;
@@ -297,48 +294,44 @@ interface ContainerCreateBase {
   readonly readOnlyRootfs?: boolean;
 }
 
-type ContainerSettings = ContainerCreateBase &
-  (
-    | {
-        readonly kind: "gateway";
-        readonly network: NetworkAttachment;
-        readonly userNamespaces?: never;
-      }
-    | {
-        readonly kind: "builder";
-        readonly network: IsolatedNetworkAttachment;
-        readonly userNamespaces?: boolean;
-      }
-    | {
-        readonly kind: "server" | "helper" | "installer";
-        readonly network: IsolatedNetworkAttachment;
-        readonly userNamespaces?: never;
-      }
-  );
+/** Only the gateway may use the host's network, and only a builder may nest user namespaces. */
+type KindSettings =
+  | {
+      readonly kind: "gateway";
+      readonly network: NetworkAttachment;
+      readonly userNamespaces?: never;
+    }
+  | {
+      readonly kind: "builder";
+      readonly network: IsolatedNetworkAttachment;
+      readonly userNamespaces?: boolean;
+    }
+  | {
+      readonly kind: "server" | "helper" | "installer";
+      readonly network: IsolatedNetworkAttachment;
+      readonly userNamespaces?: never;
+    };
+type ContainerSettings = ContainerCreateBase & KindSettings;
 
 export type ContainerCreateSpec<K extends ContainerSettings["kind"] = ContainerSettings["kind"]> =
-  ContainerSettings & {
-    readonly kind: K;
-    readonly mounts?: ReadonlyArray<Mount>;
-  };
+  ContainerSettings & { readonly kind: K; readonly mounts?: ReadonlyArray<Mount> };
 
-type RuntimeMount<V> = OtherMount | VolumeMount<V>;
+type RuntimeMounts<V> = ReadonlyArray<OtherMount | VolumeMount<V>>;
 
+/** What a container is made from: its volumes were found, and a server's were prepared. */
 export type RuntimeContainer = ContainerSettings &
   (
     | {
         readonly kind: "server";
-        readonly mounts?: ReadonlyArray<
-          PreparedMount | RuntimeMount<PresentVolume<"recipe-volume">>
-        >;
+        readonly mounts?: RuntimeMounts<PreparedVolume | PresentVolume<"recipe-volume">>;
       }
     | {
         readonly kind: "gateway";
-        readonly mounts?: ReadonlyArray<RuntimeMount<PresentVolume<"gateway-volume">>>;
+        readonly mounts?: RuntimeMounts<PresentVolume<"gateway-volume">>;
       }
     | {
         readonly kind: "installer" | "helper" | "builder";
-        readonly mounts?: ReadonlyArray<RuntimeMount<PresentVolume<"volume" | "recipe-volume">>>;
+        readonly mounts?: RuntimeMounts<PresentVolume<"volume" | "recipe-volume">>;
       }
   );
 

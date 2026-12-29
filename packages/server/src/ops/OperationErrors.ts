@@ -22,23 +22,13 @@ export class OperationNotRecoverable extends Schema.TaggedError<OperationNotReco
 ) {}
 
 export class BudgetExceeded extends Schema.TaggedError<BudgetExceeded>()("BudgetExceeded", {
-  resource: Schema.Literals(["cpu", "memory", "disk"]),
+  resource: Schema.Literals(["cpu", "memory"]),
   requested: Schema.Int,
   available: Schema.Int,
   budget: Schema.Int,
 }) {
   override get message() {
-    const unit = this.resource === "disk" ? " bytes" : "";
-    return `${this.resource}: ${this.requested}${unit} requested, ${this.available} of ${this.budget} available`;
-  }
-}
-
-/** Persisted step references a handler tag absent from this build. */
-export class UnknownStepTag extends Schema.TaggedError<UnknownStepTag>()("UnknownStepTag", {
-  tag: Schema.String,
-}) {
-  override get message() {
-    return `no handler for step ${this.tag}`;
+    return `${this.resource}: ${this.requested} requested, ${this.available} of ${this.budget} available`;
   }
 }
 

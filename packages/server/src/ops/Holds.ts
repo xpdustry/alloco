@@ -20,24 +20,14 @@ const RestoredRow = Schema.Struct({
   scope: Events.EventScope,
 });
 
-class OperationUnitHold {
-  readonly #unitId: Ids.UnitId;
-  readonly #operationId: Ids.OperationId;
+const held = Symbol("alloco/ops/OperationUnitHold");
 
-  constructor(unitId: Ids.UnitId, operationId: Ids.OperationId) {
-    this.#unitId = unitId;
-    this.#operationId = operationId;
-  }
-
-  get unitId() {
-    return this.#unitId;
-  }
-  get operationId() {
-    return this.#operationId;
-  }
+/** Proof that an operation held a unit: only `holdUnit` makes one. */
+export interface OperationUnitHold {
+  readonly [held]: true;
+  readonly unitId: Ids.UnitId;
+  readonly operationId: Ids.OperationId;
 }
-
-export type { OperationUnitHold };
 
 const verifyUnit = (operationId: Ids.OperationId, unitId: Ids.UnitId) =>
   Effect.flatMap(ownerOf(unitLock(unitId)), (owner) =>
@@ -55,10 +45,11 @@ export const recheck = (hold: OperationUnitHold) => verifyUnit(hold.operationId,
 
 export const holdUnit =
   (readDb: ReadDb["Service"], operationId: Ids.OperationId) => (unitId: Ids.UnitId) =>
-    Effect.map(
-      readDb.read(verifyUnit(operationId, unitId)),
-      () => new OperationUnitHold(unitId, operationId),
-    );
+    Effect.map(readDb.read(verifyUnit(operationId, unitId)), (): OperationUnitHold => ({
+      [held]: true,
+      unitId,
+      operationId,
+    }));
 
 export type HoldUnit = ReturnType<typeof holdUnit>;
 

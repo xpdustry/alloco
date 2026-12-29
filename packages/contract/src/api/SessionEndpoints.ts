@@ -2,10 +2,11 @@ import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Access from "../Access.ts";
-import { TooManyRequests } from "../Errors.ts";
+import { SharedRefusals, TooManyRequests } from "../Errors.ts";
+import { Pinned } from "../Pins.ts";
 
-const { Pinned } = Access.Pins;
-import { SharedRefusals } from "./SharedRefusals.ts";
+// The panel loads this file first. `Endpoints.ts` would bring most schemas of the API with it.
+const { get, post } = HttpApiEndpoint;
 
 export const MeSnapshot = Schema.Struct({
   ...Access.Me.fields,
@@ -14,18 +15,15 @@ export const MeSnapshot = Schema.Struct({
 }).annotate({
   identifier: "MeSnapshot",
   description:
-    "Caller, effective permissions, visible organisations and pins at one cursor. Tokens have no pins. While viewing as someone, this shows their organisations and pins.",
+    "Caller, permissions, visible orgs and pins (tokens have none; reflects viewed user while impersonating).",
 });
 
-export const me = HttpApiEndpoint.get("me", "/me", { success: MeSnapshot, error: SharedRefusals });
+export const me = get("me", "/me", { success: MeSnapshot });
 
-export const login = HttpApiEndpoint.post("login", "/auth/login", {
+export const login = post("login", "/auth/login", {
   payload: Access.Login,
   success: Access.SignedIn,
   error: [...SharedRefusals, TooManyRequests],
 });
 
-export const logout = HttpApiEndpoint.post("logout", "/auth/logout", {
-  success: HttpApiSchema.NoContent,
-  error: SharedRefusals,
-});
+export const logout = post("logout", "/auth/logout", { success: HttpApiSchema.NoContent });

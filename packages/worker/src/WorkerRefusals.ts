@@ -1,116 +1,77 @@
 import * as NodeUtil from "node:util";
 
-export interface Footprint {
-  readonly entries: number;
-  readonly bytes: number;
-  readonly inodes: number;
-  /** Unrounded sum of regular file sizes. */
-  readonly contents: number;
-}
+import type { Footprint, RefusalKind } from "./WorkerProtocol.ts";
 
-export const NO_FOOTPRINT: Footprint = { entries: 0, bytes: 0, inodes: 0, contents: 0 };
-
-const isEmpty = (footprint: Footprint) =>
-  footprint.entries === 0 &&
-  footprint.bytes === 0 &&
-  footprint.inodes === 0 &&
-  footprint.contents === 0;
-
+/** The job cannot be done as asked. `kind` says which refusals a client can act on. */
 export class Refused extends Error {
   readonly detail: string;
-  constructor(detail: string) {
+  readonly kind: RefusalKind;
+  constructor(detail: string, kind: RefusalKind = {}) {
     super(detail);
     this.detail = detail;
-  }
-}
-
-export class Missing extends Refused {}
-
-export class Exists extends Refused {
-  readonly entries: number | undefined;
-  constructor(detail: string, entries?: number) {
-    super(detail);
-    this.entries = entries;
+    this.kind = kind;
   }
 }
 
 export const refused = (name: string, reason: string) =>
   new Refused(name === "" ? reason : `${name}: ${reason}`);
 
+export const alreadyThere = (detail: string, entries = 1) =>
+  new Refused(detail, { exists: true, entries });
+
 export class DiskFull extends Error {
-  readonly detail: string;
-  footprint: Footprint;
-  constructor(detail: string, footprint: Footprint = NO_FOOTPRINT) {
+  readonly footprint: Footprint | undefined;
+  constructor(detail: string, footprint?: Footprint) {
     super(detail);
-    this.detail = detail;
     this.footprint = footprint;
   }
 }
 
-export const withFootprint = (error: unknown, footprint: Footprint): unknown => {
-  if (error instanceof DiskFull && isEmpty(error.footprint)) error.footprint = footprint;
-  return error;
-};
-
-export const hasFootprint = (error: DiskFull) => !isEmpty(error.footprint);
-
-/** Whether a job has changed the volume yet, for its failure to report. */
-export interface Progress {
-  mutated: boolean;
-}
-
+/** Why a restore stopped, and whether it had changed the volume by then. */
 export class Stopped extends Error {
   readonly reason: unknown;
   readonly mutated: boolean;
   constructor(reason: unknown, mutated: boolean) {
-    super(messageOf(reason));
+    super(reasonOf(reason));
     this.reason = reason;
     this.mutated = mutated;
   }
 }
 
 /** A person asked the job to stop, and it did: whoever throws this left nothing behind. */
-export class StoppedOnRequest extends Error {
-  constructor() {
-    super("stopped on request");
-  }
-}
+export class StoppedOnRequest extends Error {}
 
 export const errnoCode = (error: unknown): string | undefined =>
   error instanceof Error && "code" in error && typeof error.code === "string"
     ? error.code
     : undefined;
 
-export const isNoSpace = (error: unknown) => {
-  const code = errnoCode(error);
-  return code === "ENOSPC" || code === "EDQUOT";
-};
+export const isNoSpace = (error: unknown) => ["ENOSPC", "EDQUOT"].includes(errnoCode(error) ?? "");
 
-export const isMissing = (error: unknown) => {
-  const code = errnoCode(error);
-  return code === "ENOENT" || code === "ENOTDIR";
-};
+export const isMissing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes(errnoCode(error) ?? "");
 
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
-// Strip `/proc/self/fd/...` paths from OS error messages using Node's errno description.
-export const reasonOf = (error: unknown): string =>
-  error instanceof Error && "errno" in error && typeof error.errno === "number"
+/** A system error in words: its own message names a path under `/proc/self/fd`. */
+export const reasonOf = (error: unknown): string => {
+  if (!(error instanceof Error)) return String(error);
+  return "errno" in error && typeof error.errno === "number"
     ? NodeUtil.getSystemErrorMessage(error.errno)
-    : messageOf(error);
+    : error.message;
+};
 
-export const entryError = (name: string, error: unknown): unknown => {
+/** A system error on the entry `name`, saying so. Any other error as it is. */
+export const named = (name: string, error: unknown): unknown => {
   const code = errnoCode(error);
   if (code === undefined) return error;
-  if (code === "EACCES" || code === "EPERM")
-    return refused(name, "it cannot be read: permission denied");
-  const syscall = error instanceof Error && "syscall" in error ? error.syscall : undefined;
-  return Object.assign(new Error(`${name === "" ? "." : name}: ${reasonOf(error)}`), {
-    code,
-    syscall,
-  });
+  const detail = `${name === "" ? "." : name}: ${reasonOf(error)}`;
+  if (isNoSpace(error)) return new DiskFull(detail);
+  if (code === "EACCES" || code === "EPERM") return new Refused(detail);
+  return Object.assign(new Error(detail), { code });
 };
 
-export const diskFullOf = (name: string, error: unknown): unknown =>
-  isNoSpace(error) ? new DiskFull(`${name}: ${reasonOf(error)}`) : error;
+export const onEntry = <A>(name: string, call: () => A): A => {
+  try {
+    return call();
+  } catch (error) {
+    throw named(name, error);
+  }
+};

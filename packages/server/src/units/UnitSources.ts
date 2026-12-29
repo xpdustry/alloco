@@ -1,7 +1,6 @@
 import { Access, Ids, OperationSteps, Sources } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -50,42 +49,6 @@ export const standingOf = (release: Sources.UnitRelease | null) =>
   release === null
     ? ""
     : `${release.image} ${release.imageDigest} ${DateTime.toEpochMillis(release.deployedAt)}`;
-
-/**
- * Whether `build` was made from the source the server has now. The parts in `given` came with the
- * deploy itself, so they may differ.
- */
-export const isFollowedBy = Effect.fn("UnitSources.isFollowedBy")(function* (
-  held: Row,
-  build: BuildRows.Row,
-  given: ReadonlyArray<string>,
-) {
-  if (held.buildId === null) return false;
-  const partsOf = Effect.fnUntraced(function* (
-    id: Ids.BuildId,
-    source: Readonly<Record<string, string | null>>,
-  ) {
-    const args = yield* BuildRows.argRows(id);
-    const parts = [
-      ...Object.entries(source),
-      ...args.map((arg) => [`args.${arg.name}`, arg.secret_version_id ?? `=${arg.value}`] as const),
-    ];
-    return Object.fromEntries(parts.filter(([part]) => !given.includes(part)));
-  });
-  const { repository, context, dockerfile } = build;
-  const now = yield* partsOf(held.buildId, {
-    ...Struct.pick(held, ["repository", "context", "dockerfile", "integrationId"]),
-    ref: held.follows,
-  });
-  const made = yield* partsOf(build.id, {
-    repository,
-    context,
-    dockerfile,
-    integrationId: build.integration_id,
-    ref: build.ref,
-  });
-  return Equal.equals(now, made);
-});
 
 const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 

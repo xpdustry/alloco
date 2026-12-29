@@ -1,7 +1,17 @@
+// fallow-ignore-file boundary-violation -- old rows are only proven by the services that read them.
 import * as BunSqlite from "bun:sqlite";
 
+import { Access, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+
+import { Authorizer } from "#access/Authorizer.ts";
+import { Memberships } from "#access/Memberships.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import { Roles } from "#access/Roles.ts";
+import * as TestAccess from "#access/TestAccess.ts";
+import { Tokens } from "#access/Tokens.ts";
+import * as HistoryQueries from "#ops/HistoryQueries.ts";
 
 import * as Preflight from "./Preflight.ts";
 import { LATEST_MIGRATION, UPGRADE_FLOOR } from "./Schema.ts";
@@ -148,7 +158,7 @@ const ROWS: ReadonlyArray<readonly [table: string, given: Given]> = [
   ["health_finding", { id: "disk" }],
   ["alert", { id: ID("alr"), severity: "warning", scope: "node" }],
   ["discord_message", { sent_state: "open" }],
-  ["history_entry", { id: ID("aud"), unit_id: ID("unt"), verb: "unit.deploy" }],
+  ["history_entry", { id: ID("aud"), unit_id: ID("unt"), actor: "system", verb: "unit.deploy" }],
   ["pin", { project_id: ID("prj") }],
 ];
 
@@ -241,6 +251,103 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
           [[ID("bak"), "done"]],
         );
       });
+    }),
+  );
+
+  it.effect("drops port forwarding from roles and tokens, and still reads its history", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 47);
+      const [org, unit] = [Ids.OrgId.make(ID("org")), Ids.UnitId.make(ID("unt"))];
+      const [mixed, only] = [Ids.RoleId.make(ID("rol", 100)), Ids.RoleId.make(ID("rol", 101))];
+      const [both, alone] = [Ids.TokenId.make(ID("tok")), Ids.TokenId.make(ID("tok", 2))];
+      const scope = Access.unitScope(unit);
+      withFile(file, (db) => {
+        seed(db);
+        const role = (id: string, permissions_json: string) =>
+          insert(db, "role", {
+            id,
+            organisation_id: org,
+            name: id,
+            permissions_json,
+          });
+        role(mixed, '["console.read","network.forward","members.read"]');
+        role(only, '["network.forward"]');
+        insert(db, "person", { id: ID("per", 2), username: "bob" });
+        insert(db, "membership", {
+          id: ID("mem", 2),
+          person_id: ID("per", 2),
+          role_id: only,
+          scope,
+        });
+        insert(db, "token", { id: alone, secret_hash: "y" });
+        const grant = (token_id: string, permission: string) =>
+          insert(db, "token_grant", { token_id, scope, permission });
+        db.exec("DELETE FROM token_grant");
+        grant(both, "network.forward");
+        grant(both, "console.read");
+        grant(alone, "network.forward");
+        db.prepare("UPDATE invite SET role_id = ?").run(mixed);
+        db.prepare("UPDATE membership SET role_id = ? WHERE scope = 'node'").run(
+          Access.NODE_ADMIN_ROLE_ID,
+        );
+        insert(db, "history_entry", {
+          id: ID("aud", 2),
+          at: 2,
+          unit_id: unit,
+          actor: "system",
+          verb: "unit.forward",
+          detail_json: '{"port":25565}',
+        });
+      });
+
+      const services = TestAccess.zone(directory, () => Effect.void);
+      yield* Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const memberships = yield* Memberships;
+        const roles = yield* Roles;
+        const tokens = yield* Tokens;
+        const ada: Principal = { kind: "session", id: Ids.SessionId.make(ID("ses")) };
+
+        const listed = yield* roles.list(ada, org);
+        const held = new Map(listed.value.map(({ id, permissions }) => [id, permissions]));
+        assert.deepStrictEqual(held.get(mixed), ["console.read", "members.read"]);
+        assert.deepStrictEqual(held.get(only), []);
+        for (const { id, permissions } of Access.BUILT_IN_ROLES) {
+          if (held.has(id)) assert.deepStrictEqual(held.get(id), permissions);
+        }
+        const members = yield* memberships.list(ada, scope);
+        const invites = yield* memberships.invites(ada, org);
+        assert.isTrue(members.value.memberships.some(({ roleId }) => roleId === only));
+        assert.isTrue(invites.value.some(({ roleId }) => roleId === mixed));
+
+        const minted = yield* tokens.list(ada);
+        assert.deepStrictEqual(
+          Object.fromEntries(minted.value.map(({ id, grants }) => [id, grants])),
+          { [both]: [{ scope, permission: "console.read" }], [alone]: [] },
+        );
+        const may = (id: Ids.TokenId) =>
+          Effect.map(
+            authorizer.evaluate({ kind: "token", id }, [
+              { action: "power.read", targets: { unit } },
+              { action: "console.read", targets: { unit } },
+              { action: "network.read", targets: { scope } },
+              { action: "unit.update", targets: { unit } },
+            ]),
+            ({ decisions }) => decisions.map(({ status }) => status),
+          );
+        const bothMay = yield* may(both);
+        assert.deepStrictEqual(bothMay, ["allow", "allow", "allow", "deny"]);
+        const aloneMay = yield* may(alone);
+        assert.deepStrictEqual(aloneMay, ["deny", "deny", "deny", "deny"]);
+
+        const entries = yield* HistoryQueries.list(ada, { scope, limit: 10 });
+        assert.deepInclude(
+          entries.value.items.map(({ verb, detail }) => ({ verb, detail })),
+          { verb: "unit.forward", detail: { port: 25_565 } },
+        );
+      }).pipe(TestStore.boot(services));
     }),
   );
 

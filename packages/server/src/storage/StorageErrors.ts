@@ -5,6 +5,19 @@ import * as Schema from "effect/Schema";
 /** Re-exported host faults so `api/` can map storage errors without importing `host/`. */
 export type { HostFsError, QuotaError, SymlinkRefused } from "@alloco/runtime/host/HostErrors.ts";
 
+export class VolumeBudgetExceeded extends Schema.TaggedError<VolumeBudgetExceeded>()(
+  "VolumeBudgetExceeded",
+  {
+    requestedBytes: Schema.Int,
+    availableBytes: Schema.Int,
+    budgetBytes: Schema.Int,
+  },
+) {
+  override get message() {
+    return `disk: ${this.requestedBytes} bytes requested, ${this.availableBytes} of ${this.budgetBytes} available`;
+  }
+}
+
 export class VolumeHasBackups extends Schema.TaggedError<VolumeHasBackups>()("VolumeHasBackups", {
   backups: Schema.Int,
 }) {
@@ -35,27 +48,17 @@ export class NestedMountInvalid extends Schema.TaggedError<NestedMountInvalid>()
   }
 }
 
-export class SeedFailed extends Schema.TaggedError<SeedFailed>()("SeedFailed", {
-  path: Schema.String,
-  reason: Schema.String,
-}) {
-  override get message() {
-    return `seeding ${this.path}: ${this.reason}`;
-  }
-}
-
-export class SeedCapExceeded extends Schema.TaggedError<SeedCapExceeded>()("SeedCapExceeded", {
-  resource: Schema.Literals(["bytes", "entries"]),
-  cap: Schema.Int,
-}) {
-  override get message() {
-    return this.resource === "bytes"
-      ? "The image's files exceed the volume cap"
-      : "The image's files exceed the volume's file count cap";
-  }
-}
-
 export type TemplateError = TemplateSyntax.TemplateError;
+
+export class KeyPatchError extends Schema.TaggedError<KeyPatchError>()("KeyPatchError", {
+  target: Schema.String,
+  key: Schema.String,
+  detail: Schema.String,
+}) {
+  override get message() {
+    return `${this.target} ${this.key}: ${this.detail}`;
+  }
+}
 
 export class FilesPathRefused extends Schema.TaggedError<FilesPathRefused>()("FilesPathRefused", {
   path: Schema.String,
@@ -114,37 +117,34 @@ export class VolumeUnmeasurable extends Schema.TaggedError<VolumeUnmeasurable>()
   }
 }
 
-export const OverLimit = {
-  resource: Schema.optionalKey(Schema.Literals(["disk", "inodes"])),
-  bytesUsed: Schema.Int,
-  incomingBytes: Schema.Int,
-  capBytes: Schema.Int,
-  inodesUsed: Schema.optionalKey(Schema.Int),
-  incomingInodes: Schema.optionalKey(Schema.Int),
-  inodesCap: Schema.optionalKey(Schema.Int),
-  unmeasured: Schema.optionalKey(Unmeasured),
-};
-
 export class FilesOverDiskLimit extends Schema.TaggedError<FilesOverDiskLimit>()(
   "FilesOverDiskLimit",
   {
     volumeId: Schema.String,
-    volumeName: Schema.optionalKey(Schema.String),
-    ...OverLimit,
+    volumeName: Schema.String,
+    /** What the volume has too little of. */
+    resource: Schema.Literals(["disk", "inodes"]),
+    used: Schema.Int,
+    incoming: Schema.Int,
+    cap: Schema.Int,
+    /** What unfinished uploads will still take. */
+    held: Schema.Int,
+    unmeasured: Schema.optionalKey(Unmeasured),
   },
 ) {
   override get message() {
     if (this.unmeasured !== undefined) return unmeasuredMessage(this.unmeasured);
-    const volume = this.volumeName ?? "The volume";
-    if (
-      this.resource === "inodes" &&
-      this.inodesUsed !== undefined &&
-      this.incomingInodes !== undefined &&
-      this.inodesCap !== undefined
-    ) {
-      return `${volume} has no room for ${this.incomingInodes} more files: it has ${this.inodesUsed} of ${this.inodesCap}. Remove files or raise its limit.`;
-    }
-    return `${volume} has no room for ${Bytes.format(this.incomingBytes)} more: it uses ${Bytes.format(this.bytesUsed)} of ${Bytes.format(this.capBytes)}. Remove files or raise its limit.`;
+    const [incoming, used, held] =
+      this.resource === "inodes"
+        ? [`${this.incoming} more files`, `has ${this.used} of ${this.cap}`, `${this.held}`]
+        : [
+            `${Bytes.format(this.incoming)} more`,
+            `uses ${Bytes.format(this.used)} of ${Bytes.format(this.cap)}`,
+            Bytes.format(this.held),
+          ];
+    return this.held > 0
+      ? `${this.volumeName} has no room for ${incoming}: it ${used}, and unfinished uploads hold ${held}. Wait for them, cancel them or raise its limit.`
+      : `${this.volumeName} has no room for ${incoming}: it ${used}. Remove files or raise its limit.`;
   }
 }
 
@@ -154,35 +154,5 @@ export class FilesHelperFailed extends Schema.TaggedError<FilesHelperFailed>()(
 ) {
   override get message() {
     return `file helper exited with ${this.exitCode}: ${this.detail}`;
-  }
-}
-
-/** A compression that stopped because a person asked it to. */
-export class CompressionStopped extends Schema.TaggedError<CompressionStopped>()(
-  "CompressionStopped",
-  {},
-) {
-  override get message() {
-    return "Stopped. Nothing was created.";
-  }
-}
-
-/** A compression whose worker ended without saying how: its archive may be there or not. */
-export class CompressionUnconfirmed extends Schema.TaggedError<CompressionUnconfirmed>()(
-  "CompressionUnconfirmed",
-  { archive: Schema.String, output: Schema.String },
-) {
-  override get message() {
-    return `Could not confirm whether ${this.archive} was created. Check the folder before trying again. ${this.output}`;
-  }
-}
-
-export class UploadRejected extends Schema.TaggedError<UploadRejected>()("UploadRejected", {
-  uploadId: Schema.String,
-  offset: Schema.Int,
-  reason: Schema.String,
-}) {
-  override get message() {
-    return `upload ${this.uploadId} at ${this.offset}: ${this.reason}`;
   }
 }

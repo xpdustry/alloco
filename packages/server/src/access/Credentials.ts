@@ -8,35 +8,30 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import * as Str from "effect/String";
 
 import { KeyRing } from "#store/KeyRing.ts";
 
-/** Secret domain separator; HMAC digests for one kind never verify as another. */
+/** What a secret is for: one kind's digest never verifies as another's. */
 type Kind = "session" | "token" | "invite" | "bootstrap";
 
 /**
- * Put before an API token's secret, so it reads as alloco's wherever it leaks:
- * `alloco_tok_k7m4t9.<43 base64url characters>`. Tokens minted before have no prefix and verify
- * as they were minted, since the digest covers the whole secret. A secret scanner can match both:
- * `\b(?:alloco_)?tok_[0-9a-z]{6,26}\.[A-Za-z0-9_-]{43}` (no lookaround: most have none).
+ * Put before an API token's secret, so a leaked one reads as alloco's. Tokens minted before have no
+ * prefix and stay as they were, since the digest covers the whole secret. A scanner matches both:
+ * `\b(?:alloco_)?tok_[0-9a-z]{6,26}\.[A-Za-z0-9_-]{43}`.
  */
 export const TOKEN_PREFIX = "alloco_";
 
-/** Extracts the unverified row ID prefix from a `<id>.<random>` secret. */
+/** The unverified row ID in an `<id>.<random>` secret. */
 export const idOf = (secret: Redacted.Redacted<string>): string =>
-  Str.split(Redacted.value(secret), ".")[0];
+  Redacted.value(secret).split(".")[0] ?? "";
 
-/**
- * The unverified token ID of a bearer secret, with or without `TOKEN_PREFIX`. Which form a token
- * was minted in is for its digest to say: a prefix added or dropped fails it like any wrong secret.
- */
+/** The unverified token ID of a bearer secret, minted with the prefix or without. */
 export const tokenIdOf = (secret: Redacted.Redacted<string>): string => {
   const id = idOf(secret);
-  return Str.startsWith(TOKEN_PREFIX)(id) ? id.slice(TOKEN_PREFIX.length) : id;
+  return id.startsWith(TOKEN_PREFIX) ? id.slice(TOKEN_PREFIX.length) : id;
 };
 
-/** RFC 9106 Argon2id cost parameters. */
+/** Argon2id cost. */
 export interface PasswordHash {
   readonly memoryKiB: number;
   readonly passes: number;
@@ -44,150 +39,91 @@ export interface PasswordHash {
 }
 
 export interface Options {
-  /** Defaults to RFC 9106's memory-constrained recommendation: 64 MiB, 3 passes, 4 lanes. */
   readonly passwordHash?: PasswordHash | undefined;
 }
 
+/** What RFC 9106 recommends where memory is short. */
 const RFC_9106_64_MIB: PasswordHash = { memoryKiB: 64 * 1024, passes: 3, parallelism: 4 };
-const ARGON2_VERSION = 19;
-const SALT_BYTES = 16;
 const HASH_BYTES = 32;
-const SECRET_BYTES = 32;
-const MIN_MEMORY_KIB = 8;
-const MAX_MEMORY_KIB = 256 * 1024;
-const MIN_PASSES = 1;
-const MAX_PASSES = 32;
-const MIN_PARALLELISM = 1;
-const MAX_PARALLELISM = 16;
-const MIN_SALT_BYTES = 8;
-const MAX_SALT_BYTES = 64;
-const MIN_HASH_BYTES = 16;
-const MAX_HASH_BYTES = 64;
-/** The PHC string format libargon2 writes: salt and hash in unpadded base64. */
-const ARGON2_STORED =
-  /^\$argon2id\$v=19\$m=(?<memory>\d+),t=(?<passes>\d+),p=(?<parallelism>\d+)\$(?<salt>[A-Za-z0-9+/]+)\$(?<hash>[A-Za-z0-9+/]+)$/u;
 
-type Groups = Readonly<Record<string, string | undefined>>;
+/** The PHC string libargon2 writes, bounded so a damaged row cannot ask for the node's memory. */
+const STORED =
+  /^\$argon2id\$v=19\$m=([1-9]\d{0,5}),t=([1-9]\d?),p=([1-9]\d?)\$([A-Za-z0-9+/]{22})\$([A-Za-z0-9+/]{43})$/u;
 
-const inRange = (value: number, min: number, max: number) =>
-  Number.isSafeInteger(value) && value >= min && value <= max;
+const unpadded = (bytes: Buffer) => bytes.toString("base64").replace(/=+$/u, "");
 
-const validCost = (cost: PasswordHash) =>
-  inRange(cost.memoryKiB, MIN_MEMORY_KIB, MAX_MEMORY_KIB) &&
-  inRange(cost.passes, MIN_PASSES, MAX_PASSES) &&
-  inRange(cost.parallelism, MIN_PARALLELISM, MAX_PARALLELISM) &&
-  cost.memoryKiB >= 8 * cost.parallelism;
-
-const unpadded = (bytes: Buffer) => Str.replace(/=+$/u, "")(bytes.toString("base64"));
-
-const decodeUnpadded = (raw: string | undefined, minBytes: number, maxBytes: number) => {
-  if (raw === undefined || raw.length === 0) return undefined;
-  const decoded = Buffer.from(raw, "base64");
-  if (!inRange(decoded.length, minBytes, maxBytes)) return undefined;
-  return unpadded(decoded) === raw ? decoded : undefined;
-};
-
-const parseStored = (groups: Groups) => {
-  const cost: PasswordHash = {
-    memoryKiB: Number(groups["memory"]),
-    passes: Number(groups["passes"]),
-    parallelism: Number(groups["parallelism"]),
-  };
-  if (!validCost(cost)) return undefined;
-  const salt = decodeUnpadded(groups["salt"], MIN_SALT_BYTES, MAX_SALT_BYTES);
-  const expected = decodeUnpadded(groups["hash"], MIN_HASH_BYTES, MAX_HASH_BYTES);
-  if (salt === undefined || expected === undefined) return undefined;
-  return { cost, salt, expected };
-};
-
-/**
- * Runs OpenSSL Argon2id uninterruptibly once started because Node cannot cancel an in-flight
- * libuv job, keeping the semaphore permit held until the native callback finishes.
- */
-const argon2id = (
-  password: Redacted.Redacted<string>,
-  salt: Buffer,
-  cost: PasswordHash,
-  tagLength: number,
-) =>
+// Uninterruptible: Node cannot cancel a running derivation, so the permit stays held until it ends.
+const argon2id = (password: Redacted.Redacted<string>, nonce: Buffer, cost: PasswordHash) =>
   Effect.uninterruptible(
     Effect.callback<Buffer>((resume) => {
       NodeCrypto.argon2(
         "argon2id",
         {
           message: Redacted.value(password),
-          nonce: salt,
+          nonce,
           memory: cost.memoryKiB,
           passes: cost.passes,
           parallelism: cost.parallelism,
-          tagLength,
+          tagLength: HASH_BYTES,
         },
         (error, key) => resume(error === null ? Effect.succeed(key) : Effect.die(error)),
       );
     }),
   );
 
-const sameBytes = (expected: Buffer) => (actual: Buffer) =>
-  expected.length === actual.length && NodeCrypto.timingSafeEqual(expected, actual);
+export class Credentials extends Context.Service<Credentials>()("alloco/access/Credentials", {
+  make: Effect.fnUntraced(function* ({ passwordHash: cost = RFC_9106_64_MIB }: Options = {}) {
+    const keyRing = yield* KeyRing;
+    // One derivation at a time bounds memory, and leaves libuv's 4 threads to the filesystem.
+    const deriving = Lease.mutexUnsafe(LockOrder.Locks.passwordHash);
 
-const make = Effect.fn("Credentials.make")(function* (options: Options = {}) {
-  const keyRing = yield* KeyRing;
-  const cost = options.passwordHash ?? RFC_9106_64_MIB;
-  if (!validCost(cost)) {
-    return yield* Effect.die("invalid Argon2id passwordHash parameters");
-  }
-  // Serialize Argon2id derivations to bound peak memory and avoid starving libuv's 4-thread pool
-  // for filesystem I/O. Permit acquisition stays interruptible; only the native derivation is uninterruptible.
-  const deriving = Lease.mutexUnsafe(LockOrder.Locks.passwordHash);
-  const domain = (kind: Kind) => `access/${kind}`;
+    /** A secret shown once, and the keyed digest to store: a copy of the database signs in nobody. */
+    const mint = Effect.fn("Credentials.mint")(function* (kind: Kind, id: string) {
+      const random = NodeCrypto.randomBytes(32).toString("base64url");
+      const secret = `${kind === "token" ? TOKEN_PREFIX : ""}${id}.${random}`;
+      return {
+        secret: Redacted.make(secret),
+        hash: yield* keyRing.hmac(`access/${kind}`, secret),
+      };
+    });
 
-  /**
-   * Mints a fresh `<id>.<random>` secret (`alloco_<id>.<random>` for a token; shown once and never
-   * stored) and its keyed HMAC digest stored in SQLite so a database dump alone cannot authenticate.
-   */
-  const mint = Effect.fn("Credentials.mint")(function* (kind: Kind, id: string) {
-    const prefix = kind === "token" ? TOKEN_PREFIX : "";
-    const secret = `${prefix}${id}.${NodeCrypto.randomBytes(SECRET_BYTES).toString("base64url")}`;
-    return { secret: Redacted.make(secret), hash: yield* keyRing.hmac(domain(kind), secret) };
-  });
+    const matches = (kind: Kind, secret: Redacted.Redacted<string>, hash: string) =>
+      keyRing.hmacMatches(`access/${kind}`, secret, hash);
 
-  const matches = (kind: Kind, secret: Redacted.Redacted<string>, hash: string) =>
-    keyRing.hmacMatches(domain(kind), secret, hash);
+    const hashPassword = Effect.fn("Credentials.hashPassword")(function* (
+      password: Redacted.Redacted<string>,
+    ) {
+      yield* TxScope.assertOutsideWriteTx("Credentials.hashPassword");
+      const salt = NodeCrypto.randomBytes(16);
+      const hash = yield* deriving.use(() => argon2id(password, salt, cost));
+      const parameters = `m=${cost.memoryKiB},t=${cost.passes},p=${cost.parallelism}`;
+      return `$argon2id$v=19$${parameters}$${unpadded(salt)}$${unpadded(hash)}`;
+    });
 
-  /** Hashes a password into an Argon2id PHC string (`$argon2id$v=19$m=<KiB>,t=<passes>,p=<lanes>$<salt>$<hash>`). */
-  const hashPassword = Effect.fn("Credentials.hashPassword")(function* (
-    password: Redacted.Redacted<string>,
-  ) {
-    yield* TxScope.assertOutsideWriteTx("Credentials.hashPassword");
-    const salt = NodeCrypto.randomBytes(SALT_BYTES);
-    const hash = yield* deriving.use(() => argon2id(password, salt, cost, HASH_BYTES));
-    const parameters = `m=${cost.memoryKiB},t=${cost.passes},p=${cost.parallelism}`;
-    return `$argon2id$v=${ARGON2_VERSION}$${parameters}$${unpadded(salt)}$${unpadded(hash)}`;
-  });
+    /** Verifies at the cost `stored` names, so raising the default keeps old passwords good. */
+    const verifyPassword = Effect.fn("Credentials.verifyPassword")(function* (
+      password: Redacted.Redacted<string>,
+      stored: string,
+    ) {
+      yield* TxScope.assertOutsideWriteTx("Credentials.verifyPassword");
+      const [, memory, passes, parallelism, salt = "", hash = ""] = STORED.exec(stored) ?? [];
+      if (hash === "") return false;
+      const named = {
+        memoryKiB: Number(memory),
+        passes: Number(passes),
+        parallelism: Number(parallelism),
+      };
+      // Argon2 refuses less than 8 KiB for each lane.
+      if (named.memoryKiB < 8 * named.parallelism) return false;
+      const expected = Buffer.from(hash, "base64");
+      const actual = yield* deriving.use(() =>
+        argon2id(password, Buffer.from(salt, "base64"), named),
+      );
+      return NodeCrypto.timingSafeEqual(expected, actual);
+    });
 
-  /** Verifies a password using the cost parameters embedded in the stored PHC string so raising defaults keeps old hashes valid. */
-  const verifyPassword = Effect.fn("Credentials.verifyPassword")(function* (
-    password: Redacted.Redacted<string>,
-    stored: string,
-  ) {
-    yield* TxScope.assertOutsideWriteTx("Credentials.verifyPassword");
-    const groups = ARGON2_STORED.exec(stored)?.groups;
-    const parsed = groups === undefined ? undefined : parseStored(groups);
-    return parsed === undefined
-      ? false
-      : yield* deriving.use(() =>
-          argon2id(password, parsed.salt, parsed.cost, parsed.expected.length).pipe(
-            Effect.map(sameBytes(parsed.expected)),
-          ),
-        );
-  });
+    return { mint, matches, hashPassword, verifyPassword };
+  }),
+}) {}
 
-  return { mint, matches, hashPassword, verifyPassword };
-});
-
-export class Credentials extends Context.Service<
-  Credentials,
-  Effect.Success<ReturnType<typeof make>>
->()("alloco/access/Credentials") {}
-
-export const layer = (options?: Options) => Layer.effect(Credentials, make(options));
+export const layer = (options?: Options) => Layer.effect(Credentials, Credentials.make(options));

@@ -1,5 +1,4 @@
 /** The parts of the OCI image spec (v1.1) alloco reads; Docker's older media types carry the same JSON. */
-import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 
 export const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
@@ -24,7 +23,6 @@ const Descriptor = Schema.Struct({
   size: Schema.Int,
   platform: nullable(Schema.Struct({ os: Schema.String, architecture: Schema.String })),
 });
-type Descriptor = typeof Descriptor.Type;
 
 /** An index, which lists `manifests`, or a manifest, which has a `config` and `layers`. */
 const Document = Schema.Struct({
@@ -63,9 +61,3 @@ const ImageConfig = Schema.Struct({
   rootfs: Schema.Struct({ diff_ids: Schema.Array(Schema.String) }),
 });
 export const decodeConfig = Schema.decodeUnknownEffect(Schema.fromJsonString(ImageConfig));
-
-export const manifestFor = (manifests: ReadonlyArray<Descriptor>, architecture: string) =>
-  Arr.findFirst(
-    manifests,
-    ({ platform }) => platform?.os === "linux" && platform.architecture === architecture,
-  );

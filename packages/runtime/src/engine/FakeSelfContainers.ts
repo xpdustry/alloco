@@ -15,349 +15,230 @@ import {
 } from "./SelfObjects.ts";
 
 interface FakeSelfContainer extends SelfContainer {
-  readonly cmd?: ReadonlyArray<string> | undefined;
+  readonly cmd?: SelfSpec["cmd"];
 }
 
-type Operation = Exclude<
-  keyof SelfContainersShape,
-  | "list"
-  | "inspect"
-  | "inspectImage"
-  | "storageDir"
-  | "version"
-  | "restartMonitor"
-  | "gatewayLogs"
-  | "boundLogs"
-  | "withImageFile"
->;
+type Hooked = keyof SelfContainersShape;
+type FakeImage = Omit<ImageFound, "labels"> & Partial<Pick<ImageFound, "labels">>;
+/** `watched` defaults to what a start under its policy leaves. */
+type Seed = Pick<
+  FakeSelfContainer,
+  "name" | "image" | "env" | "running" | "restartPolicy" | "labels"
+> &
+  Partial<Omit<FakeSelfContainer, "id">> & { readonly id: string };
 
-type FakeImage = Omit<ImageFound, "labels"> & { readonly labels?: ImageFound["labels"] };
+/** On a start under its policy. */
+const watchedAgain = (container: FakeSelfContainer): FakeSelfContainer => ({
+  ...container,
+  restartCount: 0,
+  watched: container.restartPolicy === "always",
+});
 
-interface Shape {
-  readonly seed: (
-    container: Omit<
-      FakeSelfContainer,
-      "id" | "imageId" | "restartCount" | "restarting" | "watched" | "mounts" | "logPath"
-    > & {
-      readonly id: string;
-      readonly imageId?: string;
-      readonly restartCount?: number;
-      readonly restarting?: boolean;
-      /** Defaults to what a start under its policy leaves. */
-      readonly watched?: boolean;
-      readonly mounts?: SelfContainer["mounts"];
-      readonly logPath?: string;
-    },
-  ) => void;
-  readonly addImage: (ref: string, image: FakeImage) => void;
-  /** Gives an image a file, whose content is that of `source` on this host. */
-  readonly addImageFile: (image: string, file: string, source: string) => void;
-  readonly removeImage: (ref: string) => void;
-  readonly addRemote: (ref: string, image: FakeImage) => void;
-  readonly removeRemote: (ref: string) => void;
-  /** Makes `version` answer, or refuse, what `version` says. */
-  readonly setVersion: (version: Effect.Effect<string, EngineFailure>) => void;
-  readonly setRestartMonitor: (monitor: Effect.Effect<void, EngineFailure>) => void;
-  /** Adds a gateway whose log is `name` in its engine directory. */
-  readonly addGateway: (name: string) => void;
-  readonly all: () => ReadonlyArray<FakeSelfContainer>;
-  readonly byName: (name: string) => FakeSelfContainer | undefined;
-  readonly onStart: (
-    hook: (container: FakeSelfContainer) => Effect.Effect<void, EngineFailure>,
-  ) => void;
-  readonly onCall: (
-    hook: (operation: keyof SelfContainersShape) => Effect.Effect<void, EngineFailure>,
-  ) => void;
-  readonly calls: () => ReadonlyArray<string>;
-}
-
-export class FakeSelfContainersControl extends Context.Service<FakeSelfContainersControl, Shape>()(
-  "alloco/engine/FakeSelfContainersControl",
-) {}
-
-const make = Effect.sync(() => {
+const make = () => {
   const containers = new Map<string, FakeSelfContainer>();
   const images = new Map<string, ImageFound>();
   const imageFiles = new Map<string, string>();
   const remote = new Map<string, ImageFound>();
-  let engineVersion: Effect.Effect<string, EngineFailure> = Effect.succeed("2.4.4");
-  let restartMonitor: Effect.Effect<void, EngineFailure> = Effect.void;
   const gateways: Array<string> = [];
-  const imageOf = (image: FakeImage): ImageFound => ({ ...image, labels: image.labels ?? {} });
   const log: Array<string> = [];
+  let version: Effect.Effect<string, EngineFailure> = Effect.succeed("2.4.4");
+  let restartMonitor: Effect.Effect<void, EngineFailure> = Effect.void;
   let startHook: (container: FakeSelfContainer) => Effect.Effect<void, EngineFailure> = () =>
     Effect.void;
-  let callHook: (operation: keyof SelfContainersShape) => Effect.Effect<void, EngineFailure> = () =>
-    Effect.void;
-  const hooked = <A>(
-    operation: keyof SelfContainersShape,
-    effect: Effect.Effect<A, EngineFailure>,
-  ) =>
-    Effect.andThen(
-      Effect.suspend(() => callHook(operation)),
-      effect,
-    );
+  let callHook: (operation: Hooked) => Effect.Effect<void, EngineFailure> = () => Effect.void;
   let created = 0;
 
-  const find = (ref: string) =>
-    containers.get(ref) ?? [...containers.values()].find((container) => container.name === ref);
-
-  const existing = (operation: Operation, id: ContainerId) =>
-    Effect.suspend(() => {
-      const found = containers.get(id);
-      return found === undefined
-        ? Effect.fail(EngineNotFound.make({ operation, kind: "container", id }))
-        : Effect.succeed(found);
-    });
-
-  const change = (
-    operation: Operation,
-    id: ContainerId,
-    update: (container: FakeSelfContainer) => FakeSelfContainer,
-    entry: (container: FakeSelfContainer) => string,
-  ) =>
-    Effect.map(existing(operation, id), (container) => {
-      log.push(entry(container));
-      containers.set(id, update(container));
-    });
-
-  const create = (spec: SelfSpec) =>
-    Effect.suspend((): Effect.Effect<ContainerId, EngineFailure> => {
-      if (find(spec.name) !== undefined) {
-        return Effect.fail(EngineConflict.make({ operation: "create", detail: "name in use" }));
-      }
-      if (![...images.values()].some((image) => image.id === spec.image)) {
-        return Effect.fail(
-          EngineNotFound.make({ operation: "create", kind: "image", id: spec.image }),
-        );
-      }
-      created += 1;
-      const id = ContainerId.make(`new-${created}`);
-      log.push(`create:${spec.name}`);
-      containers.set(id, {
-        id,
-        name: spec.name,
-        image: spec.image,
-        imageId: spec.image,
-        running: false,
-        restarting: false,
-        restartCount: 0,
-        restartPolicy: spec.restartPolicy,
-        watched: false,
-        labels: {
-          ...[...images.values()].find((image) => image.id === spec.image)?.labels,
-          ...spec.labels,
-        },
-        env: spec.env,
-        mounts: spec.mounts,
-        logPath: `${spec.logDir}/${id}.log`,
-        cmd: spec.cmd,
-      });
-      return Effect.succeed(id);
-    });
-
-  const watchedAgain = (container: FakeSelfContainer): FakeSelfContainer => ({
-    ...container,
-    restartCount: 0,
-    watched: container.restartPolicy === "always",
-  });
-
-  const startStopped = (id: ContainerId) =>
-    change(
-      "start",
-      id,
-      (container) => watchedAgain({ ...container, running: true, restarting: false }),
-      (container) => `start:${container.name}`,
-    ).pipe(
-      Effect.andThen(existing("start", id)),
-      Effect.flatMap((container) => startHook(container)),
+  const hooked = <A>(operation: Hooked, effect: () => Effect.Effect<A, EngineFailure>) =>
+    Effect.andThen(
+      Effect.suspend(() => callHook(operation)),
+      Effect.suspend(effect),
     );
+  const all = () => Array.from(containers.values());
+  const find = (ref: string) =>
+    containers.get(ref) ?? all().find((container) => container.name === ref);
+  const imageBy = (ref: string) =>
+    images.get(ref) ??
+    Array.from(images.values()).find(({ id, repoDigests }) => [id, ...repoDigests].includes(ref));
+  const missing = (operation: Hooked, kind: "container" | "image", id: string) =>
+    EngineNotFound.make({ operation, kind, id });
+
+  /** Changes a container and says so in the log. */
+  const change = (
+    operation: Hooked,
+    id: ContainerId,
+    entry: (container: FakeSelfContainer) => string,
+    update: (container: FakeSelfContainer) => FakeSelfContainer,
+  ) =>
+    hooked(operation, () => {
+      const found = containers.get(id);
+      if (found === undefined) return missing(operation, "container", id);
+      log.push(entry(found));
+      containers.set(id, update(found));
+      return Effect.void;
+    });
 
   const engine = SelfContainers.of({
-    version: hooked(
-      "version",
-      Effect.suspend(() => engineVersion),
-    ),
-    restartMonitor: hooked(
-      "restartMonitor",
-      Effect.suspend(() => restartMonitor),
-    ),
+    version: hooked("version", () => version),
+    restartMonitor: hooked("restartMonitor", () => restartMonitor),
+    storageDir: hooked("storageDir", () => Effect.succeed("/var/lib/containerd")),
+    boundLogs: hooked("boundLogs", () => Effect.void),
     gatewayLogs: (engineDir) =>
-      hooked(
-        "gatewayLogs",
-        Effect.sync(() => gateways.map((name) => `${engineDir}/${name}`)),
-      ),
-    storageDir: hooked("storageDir", Effect.succeed("/var/lib/containerd")),
-    boundLogs: hooked("boundLogs", Effect.void),
-    list: hooked(
-      "list",
-      Effect.sync(() => [...containers.values()]),
-    ),
-    pullImage: (ref) =>
-      hooked(
-        "pullImage",
-        Effect.suspend(() => {
-          const found = remote.get(ref);
-          if (found === undefined) {
-            return Effect.fail(
-              EngineNotFound.make({ operation: "pullImage", kind: "image", id: ref }),
-            );
-          }
-          log.push(`pull:${ref}`);
-          images.set(ref, found);
-          return Effect.void;
-        }),
-      ),
-    inspect: (ref) =>
-      hooked(
-        "inspect",
-        Effect.sync(() => Option.fromNullishOr(find(ref))),
-      ),
+      hooked("gatewayLogs", () => Effect.succeed(gateways.map((name) => `${engineDir}/${name}`))),
+    list: hooked("list", () => Effect.succeed(all())),
+    inspect: (ref) => hooked("inspect", () => Effect.succeed(Option.fromNullishOr(find(ref)))),
     inspectImage: (ref) =>
-      hooked(
-        "inspectImage",
-        Effect.sync(() =>
-          Option.fromNullishOr(
-            images.get(ref) ??
-              [...images.values()].find(
-                (image) => image.id === ref || image.repoDigests.includes(ref),
-              ),
-          ),
-        ),
-      ),
+      hooked("inspectImage", () => Effect.succeed(Option.fromNullishOr(imageBy(ref)))),
+    pullImage: (ref) =>
+      hooked("pullImage", () => {
+        const found = remote.get(ref);
+        if (found === undefined) return missing("pullImage", "image", ref);
+        log.push(`pull:${ref}`);
+        images.set(ref, found);
+        return Effect.void;
+      }),
     withImageFile: Effect.fn("FakeSelfContainers.withImageFile")(function* (image, file, use) {
       yield* callHook("withImageFile");
       const source = imageFiles.get(`${image} ${file}`);
-      if (source === undefined) {
-        return yield* EngineNotFound.make({
-          operation: "withImageFile",
-          kind: "image",
-          id: image,
-        });
-      }
+      if (source === undefined) return yield* missing("withImageFile", "image", image);
       return yield* use(source);
     }),
-    create: (spec) => hooked("create", create(spec)),
-    start: (id) =>
-      hooked(
-        "start",
-        Effect.flatMap(existing("start", id), (found) =>
-          found.running
-            ? Effect.sync(() => containers.set(id, watchedAgain(found)))
-            : startStopped(id),
-        ),
-      ),
-    stop: (id) =>
-      hooked(
-        "stop",
-        change(
-          "stop",
+    create: ({ logDir, ...spec }) =>
+      hooked("create", () => {
+        if (find(spec.name) !== undefined) {
+          return EngineConflict.make({ operation: "create", detail: "name in use" });
+        }
+        const image = imageBy(spec.image);
+        if (image === undefined) return missing("create", "image", spec.image);
+        created += 1;
+        const id = ContainerId.make(`new-${created}`);
+        log.push(`create:${spec.name}`);
+        containers.set(id, {
+          ...spec,
           id,
-          (container) => ({ ...container, running: false, restarting: false, watched: false }),
-          (container) => `stop:${container.name}`,
-        ),
+          imageId: spec.image,
+          running: false,
+          restarting: false,
+          restartCount: 0,
+          watched: false,
+          labels: { ...image.labels, ...spec.labels },
+          logPath: `${logDir}/${id}.log`,
+        });
+        return Effect.succeed(id);
+      }),
+    start: (id) =>
+      hooked("start", () => {
+        const found = containers.get(id);
+        if (found === undefined) return missing("start", "container", id);
+        const started = watchedAgain({ ...found, running: true, restarting: false });
+        containers.set(id, found.running ? watchedAgain(found) : started);
+        if (found.running) return Effect.void;
+        log.push(`start:${found.name}`);
+        return startHook(started);
+      }),
+    stop: (id) =>
+      change(
+        "stop",
+        id,
+        ({ name }) => `stop:${name}`,
+        (container) => ({ ...container, running: false, restarting: false, watched: false }),
       ),
     remove: (id, { keepLog = false } = {}) =>
-      hooked(
+      change(
         "remove",
-        change(
-          "remove",
-          id,
-          (container) => container,
-          (container) => `remove:${container.name}${keepLog ? " without its log" : ""}`,
-        ).pipe(Effect.andThen(Effect.sync(() => containers.delete(id)))),
-      ),
+        id,
+        ({ name }) => `remove:${name}${keepLog ? " without its log" : ""}`,
+        (container) => container,
+      ).pipe(Effect.andThen(Effect.sync(() => containers.delete(id)))),
     rename: (id, name) =>
-      hooked(
-        "rename",
-        Effect.suspend((): Effect.Effect<void, EngineFailure> => {
-          const taken = find(name);
-          return taken !== undefined && taken.id !== id
-            ? Effect.fail(EngineConflict.make({ operation: "rename", detail: `${name} is in use` }))
-            : change(
-                "rename",
-                id,
-                ({ labels: { [REPLACES_LABEL]: _replaced, ...labels }, ...container }) => ({
-                  ...container,
-                  name,
-                  labels,
-                }),
-                (container) => `rename:${container.name}->${name}`,
-              );
-        }),
-      ),
-    setRestartPolicy: (id, policy) =>
-      hooked(
-        "setRestartPolicy",
-        change(
-          "setRestartPolicy",
+      Effect.suspend(() => {
+        const taken = find(name);
+        if (taken !== undefined && taken.id !== id) {
+          return EngineConflict.make({ operation: "rename", detail: `${name} is in use` });
+        }
+        return change(
+          "rename",
           id,
-          (container) => ({
+          (container) => `rename:${container.name}->${name}`,
+          ({ labels: { [REPLACES_LABEL]: _replaced, ...labels }, ...container }) => ({
             ...container,
-            restartPolicy: policy,
-            watched: policy === "always" && (container.watched || container.running),
+            name,
+            labels,
           }),
-          (container) => `policy:${container.name}=${policy}`,
-        ),
+        );
+      }),
+    setRestartPolicy: (id, restartPolicy) =>
+      change(
+        "setRestartPolicy",
+        id,
+        ({ name }) => `policy:${name}=${restartPolicy}`,
+        (container) => ({
+          ...container,
+          restartPolicy,
+          watched: restartPolicy === "always" && (container.watched || container.running),
+        }),
       ),
   });
 
-  const control: Shape = {
-    seed: (container) => {
-      containers.set(container.id, {
+  const control = {
+    seed: (container: Seed) => {
+      const { id, image, running, restartPolicy } = container;
+      containers.set(id, {
+        imageId: image,
+        restartCount: 0,
+        restarting: false,
+        watched: running && restartPolicy === "always",
+        mounts: [],
+        logPath: `/srv/alloco/logs/node/${id}.log`,
         ...container,
-        id: ContainerId.make(container.id),
-        imageId: container.imageId ?? container.image,
-        restartCount: container.restartCount ?? 0,
-        restarting: container.restarting ?? false,
-        watched: container.watched ?? (container.running && container.restartPolicy === "always"),
-        mounts: container.mounts ?? [],
-        logPath: container.logPath ?? `/srv/alloco/logs/node/${container.id}.log`,
+        id: ContainerId.make(id),
       });
     },
-    addImage: (ref, image) => {
-      images.set(ref, imageOf(image));
+    addImage: (ref: string, image: FakeImage) => {
+      images.set(ref, { labels: {}, ...image });
     },
-    addImageFile: (image, file, source) => {
+    /** Gives an image a file, whose content is that of `source` on this host. */
+    addImageFile: (image: string, file: string, source: string) => {
       imageFiles.set(`${image} ${file}`, source);
     },
-    removeImage: (ref) => {
-      const found = images.get(ref);
-      if (found === undefined) throw new Error(`no image ${ref}`);
-      const user = [...containers.values()].find((container) => container.imageId === found.id);
-      if (user !== undefined) throw new Error(`image ${ref} is in use by ${user.id}`);
-      for (const [key, image] of images) if (image.id === found.id) images.delete(key);
+    addRemote: (ref: string, image: FakeImage) => {
+      remote.set(ref, { labels: {}, ...image });
     },
-    addRemote: (ref, image) => {
-      remote.set(ref, imageOf(image));
-    },
-    removeRemote: (ref) => {
+    removeRemote: (ref: string) => {
       remote.delete(ref);
     },
-    setVersion: (version) => {
-      engineVersion = version;
+    setVersion: (answer: typeof version) => {
+      version = answer;
     },
-    setRestartMonitor: (monitor) => {
-      restartMonitor = monitor;
+    setRestartMonitor: (answer: typeof restartMonitor) => {
+      restartMonitor = answer;
     },
-    addGateway: (name) => {
+    /** Adds a gateway whose log is `name` in its engine directory. */
+    addGateway: (name: string) => {
       gateways.push(name);
     },
-    all: () => [...containers.values()],
-    byName: (name) => [...containers.values()].find((container) => container.name === name),
-    onStart: (hook) => {
+    all,
+    byName: (name: string) => all().find((container) => container.name === name),
+    onStart: (hook: typeof startHook) => {
       startHook = hook;
     },
-    onCall: (hook) => {
+    onCall: (hook: typeof callHook) => {
       callHook = hook;
     },
-    calls: () => [...log],
+    calls: (): ReadonlyArray<string> => [...log],
   };
   return { engine, control };
-});
+};
+
+export class FakeSelfContainersControl extends Context.Service<
+  FakeSelfContainersControl,
+  ReturnType<typeof make>["control"]
+>()("alloco/engine/FakeSelfContainersControl") {}
 
 export const layer = Layer.effectContext(
-  Effect.map(make, ({ engine, control }) =>
-    Context.make(SelfContainers, engine).pipe(Context.add(FakeSelfContainersControl, control)),
-  ),
+  Effect.sync(() => {
+    const { engine, control } = make();
+    return Context.make(SelfContainers, engine).pipe(
+      Context.add(FakeSelfContainersControl, control),
+    );
+  }),
 );

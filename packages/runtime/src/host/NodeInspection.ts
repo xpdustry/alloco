@@ -1,255 +1,311 @@
+/** What the kernel says of this node in `/proc`, `/sys` and `statfs`. */
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
-import type * as Path from "effect/Path";
-import * as Str from "effect/String";
 
-import * as CgroupParse from "./CgroupParse.ts";
 import { CgroupNotFound, fsError } from "./HostErrors.ts";
-import type { HostShape, Lsm, NodeProbe } from "./HostResults.ts";
-import { clonesIn } from "./Native.ts";
-import * as Proc from "./Proc.ts";
+import type { CgroupMetrics, IoStat, Ipv6Probe, NodeProbe, Route, Storage } from "./HostResults.ts";
+import * as Native from "./Native.ts";
 
-/** `statfs` magic numbers of the filesystems that live in memory: tmpfs and ramfs. */
+/** `statfs` magic numbers of tmpfs and ramfs. */
 const MEMORY_FILESYSTEMS: ReadonlySet<number> = new Set([0x01_02_19_94, 0x85_84_58_f6]);
 
-export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) => {
-  const host = (...segments: ReadonlyArray<string>) => path.join(root, ...segments);
+/** `undefined` when the file is missing or cannot be read. */
+const textOf = (file: string) => {
+  try {
+    return NodeFS.readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+};
 
-  const readText = (file: string) => fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+const wordsOf = (text: string) => text.split(/\s+/u).filter((word) => word !== "");
+const rowsOf = (text = "") =>
+  text
+    .split("\n")
+    .map(wordsOf)
+    .filter((words) => words.length > 0);
 
-  const readOptional = (file: string) => fs.readFileString(file).pipe(Effect.option);
+const integer = (word: string | undefined) =>
+  word !== undefined && /^\d+$/u.test(word) ? Number(word) : null;
 
-  const deviceId = (dir: string) => Str.trim(NodeFS.readFileSync(path.join(dir, "dev"), "utf8"));
+export const counterIn = (file: string) => integer(textOf(file)?.trim());
+
+const limitIn = (file: string) => {
+  const text = textOf(file)?.trim();
+  return text === "max" ? "max" : integer(text);
+};
+
+/** The number after `key` in a cgroup file such as `cpu.stat`: `null` without the file. */
+export const fieldIn = (file: string, key: string) => {
+  const text = textOf(file);
+  return text === undefined
+    ? null
+    : (integer(rowsOf(text).find(([name]) => name === key)?.[1]) ?? 0);
+};
+
+const portOf = (address = "") => Number.parseInt(address.slice(address.lastIndexOf(":") + 1), 16);
+
+/** The local ports in `/proc/net/{tcp,udp}{,6}` that `isHeld` keeps. */
+const portsIn = (texts: ReadonlyArray<string | undefined>, isHeld: (row: Socket) => boolean) =>
+  new Set(
+    texts
+      .flatMap((text) => rowsOf(text).slice(1))
+      .filter(([, , remote, state]) => isHeld({ state, remotePort: portOf(remote) }))
+      .map(([, local]) => portOf(local))
+      .filter((port) => port > 0),
+  );
+
+interface Socket {
+  readonly state: string | undefined;
+  readonly remotePort: number;
+}
+
+const isListening = ({ state }: Socket) => state === "0A";
+/** A UDP socket with a remote port is an outbound flow on an ephemeral port, such as a DNS lookup. */
+const isBound = ({ remotePort }: Socket) => remotePort === 0;
+
+const IFA_F_DADFAILED = 0x08;
+const IFA_F_TENTATIVE = 0x40;
+const RTF_UP = 0x1;
+const RTF_REJECT = 0x200;
+
+const ipv6Text = (hex: string) =>
+  new URL(`http://[${(hex.match(/.{4}/gu) ?? []).join(":")}]`).hostname.slice(1, -1);
+
+const isUnusable = (flags = "0") =>
+  (Number.parseInt(flags, 16) & (IFA_F_DADFAILED | IFA_F_TENTATIVE)) !== 0;
+
+const ipv6Of = (addresses: string | undefined, routes: string | undefined): Ipv6Probe => ({
+  addresses: rowsOf(addresses).flatMap(([hex = "", , , scope, flags]) =>
+    scope !== "00" || isUnusable(flags) || /^f[cd]/u.test(hex) ? [] : [ipv6Text(hex)],
+  ),
+  defaultRoute: rowsOf(routes).some(
+    ([destination, prefix, , , , , , , flags = "0", device]) =>
+      destination === "0".repeat(32) &&
+      prefix === "00" &&
+      device !== "lo" &&
+      (Number.parseInt(flags, 16) & RTF_REJECT) === 0,
+  ),
+});
+
+/** `/proc/net/route` prints addresses and masks as little-endian hex words. */
+const octetsOf = (hex: string) => [...Buffer.from(hex, "hex")].toReversed();
+
+const routesOf = (text: string | undefined): ReadonlyArray<Route> =>
+  rowsOf(text)
+    .slice(1)
+    .flatMap(([device = "", destination = "", , flags = "0", , , , mask = ""]) => {
+      if ((Number.parseInt(flags, 16) & RTF_UP) === 0) return [];
+      const bits = octetsOf(mask).map((octet) => octet.toString(2));
+      const prefix = bits.join("").replaceAll("0", "").length;
+      return [{ device, destination: `${octetsOf(destination).join(".")}/${prefix}` }];
+    });
+
+/** The last mount over `path` in a `mountinfo` file, with the options of the mount and its filesystem. */
+export const mountOf = (mountInfo: string | undefined, path: string) =>
+  rowsOf(mountInfo)
+    .map((words) => {
+      const [fsType = "unknown", , superOptions = ""] = words.slice(words.indexOf("-") + 1);
+      const [, , , , escaped = "", options = ""] = words;
+      const mountPoint = escaped.replaceAll(/\\(?<octal>[0-7]{3})/gu, (_, octal: string) =>
+        String.fromCodePoint(Number.parseInt(octal, 8)),
+      );
+      return { mountPoint, fsType, options: [...options.split(","), ...superOptions.split(",")] };
+    })
+    .filter(({ mountPoint }) => mountPoint === "/" || `${path}/`.startsWith(`${mountPoint}/`))
+    .reduce<{ mountPoint: string; fsType: string; options: Array<string> } | undefined>(
+      (best, mount) => (mount.mountPoint.length >= (best?.mountPoint.length ?? 0) ? mount : best),
+      undefined,
+    );
+
+const PROJECT_QUOTA_OPTIONS = new Set(["prjquota", "prjjquota", "pquota"]);
+
+/** `quotactl_fd` came with Linux 5.14. */
+const hasQuotactlFd = (release: string) => {
+  const [major = 0, minor = 0] = release.split(".").map((part) => Number.parseInt(part, 10));
+  return major > 5 || (major === 5 && minor >= 14);
+};
+
+const quotaOf = (mountInfo: string | undefined, path: string, release: string) => {
+  const mount = mountOf(mountInfo, path);
+  const fsType = mount?.fsType ?? "unknown";
+  const isMounted =
+    (fsType === "ext4" || fsType === "xfs") &&
+    mount?.options.some((option) => PROJECT_QUOTA_OPTIONS.has(option)) === true;
+  if (!isMounted) {
+    const detail = `${fsType} at ${path} is not mounted with project quotas`;
+    return { supported: false, fsType, detail };
+  }
+  return hasQuotactlFd(release)
+    ? { supported: true, fsType, detail: `${fsType} with project quotas` }
+    : { supported: false, fsType, detail: `kernel ${release} predates quotactl_fd (5.14)` };
+};
+
+const attemptAsync = <A>(operation: string, path: string, run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: fsError(operation, path) });
+
+export const storageOf = (path: string) =>
+  Effect.map(
+    attemptAsync("statfs", path, () =>
+      Promise.all([NodeFS.promises.statfs(path), NodeFS.promises.stat(path)]),
+    ),
+    ([stats, stat]): Storage => ({
+      device: String(stat.dev),
+      availableBytes: stats.bavail * stats.bsize,
+      totalBytes: stats.blocks * stats.bsize,
+      blockBytes: stats.bsize,
+      availableFiles: stats.ffree,
+      totalFiles: stats.files,
+    }),
+  );
+
+const NO_STORAGE: Storage = {
+  device: "",
+  availableBytes: 0,
+  totalBytes: 0,
+  blockBytes: 0,
+  availableFiles: 0,
+  totalFiles: 0,
+};
+
+/** Whether `path` is on a filesystem kept in memory, never written to a disk. */
+export const inMemory = (path: string) =>
+  Effect.map(
+    attemptAsync("statfs", path, () => NodeFS.promises.statfs(path)),
+    ({ type }) => MEMORY_FILESYSTEMS.has(type),
+  );
+
+/** Whether files below `from` can be cloned into the directory `into`, sharing their blocks. */
+export const canClone = Effect.fn("Host.canClone")(function* (from: string, into: string) {
+  const [source, scratch] = yield* Effect.all([storageOf(from), storageOf(into)], {
+    concurrency: 1,
+  });
+  if (source.device !== scratch.device) return false;
+  // A filesystem without unnamed files is none that clones.
+  return yield* Effect.try({
+    try: () => Native.clonesIn(into),
+    catch: fsError("clone", into),
+  }).pipe(
+    Effect.catchIf(
+      ({ detail }) => /EOPNOTSUPP|ENOTSUP|EISDIR/u.test(detail),
+      () => Effect.succeed(false),
+    ),
+  );
+});
+
+/** `root` is where `/proc` and `/sys` are. */
+export const make = (root: string) => {
+  const read = (file: string) => textOf(NodePath.join(root, file));
 
   /** Whole disks a RAID, LVM or dm-crypt device is built on: `io.stat` never lists partitions. */
   const readDisksUnder = (device: string): ReadonlyArray<string> => {
-    try {
-      const slaves = path.join(host("sys/dev/block"), device, "slaves");
-      return NodeFS.readdirSync(slaves).flatMap((name) => {
-        const dir = NodeFS.realpathSync(path.join(slaves, name));
-        const disk = NodeFS.existsSync(path.join(dir, "partition")) ? path.dirname(dir) : dir;
-        const id = deviceId(disk);
-        return [id, ...readDisksUnder(id)];
-      });
-    } catch {
-      return [];
-    }
+    const slaves = NodePath.join(root, "sys/dev/block", device, "slaves");
+    if (!NodeFS.existsSync(slaves)) return [];
+    return NodeFS.readdirSync(slaves).flatMap((name) => {
+      const dir = NodeFS.realpathSync(NodePath.join(slaves, name));
+      const disk = NodeFS.existsSync(`${dir}/partition`) ? NodePath.dirname(dir) : dir;
+      const id = textOf(`${disk}/dev`)?.trim() ?? "";
+      return [id, ...readDisksUnder(id)];
+    });
   };
-
-  // Kept for the process's life: the metrics loop asks every two seconds, and stacks rarely change.
-  const diskCache = new Map<string, ReadonlyArray<string>>();
+  // Kept for the process's life: metrics ask every two seconds, and stacks rarely change.
+  const known = new Map<string, ReadonlyArray<string>>();
   const disksUnder = (device: string) => {
-    const known = diskCache.get(device) ?? readDisksUnder(device);
-    diskCache.set(device, known);
-    return known;
+    const disks = known.get(device) ?? readDisksUnder(device);
+    known.set(device, disks);
+    return disks;
   };
 
-  /**
-   * Reads cgroupfs synchronously: its files are kernel memory that never waits on a disk, and the
-   * metrics loop reads eight of them per running unit every two seconds, where async reads cost
-   * ~50 KiB of allocation each round.
-   */
-  const readCgroupMetrics: HostShape["readCgroupMetrics"] = Effect.fn("Host.readCgroupMetrics")(
-    function* (cgroupPath) {
-      const textOf = (file: string) => {
-        try {
-          return NodeFS.readFileSync(path.join(cgroupPath, file), "utf8");
-        } catch {
-          return undefined;
-        }
-      };
-      const read = <A>(file: string, parse: (text: string) => A | null): A | null => {
-        const text = textOf(file);
-        return text === undefined ? null : parse(text);
-      };
-      const metrics = yield* Effect.sync(() =>
-        NodeFS.existsSync(cgroupPath)
-          ? {
-              cpu: read("cpu.stat", CgroupParse.cpuStat),
-              memory: {
-                current: read("memory.current", CgroupParse.counter),
-                max: read("memory.max", CgroupParse.limit),
-                swapMax: read("memory.swap.max", CgroupParse.limit),
-                events: read("memory.events", CgroupParse.memoryEvents),
-              },
-              io: read("io.stat", (text) =>
-                CgroupParse.totalIo(CgroupParse.ioStat(text), disksUnder),
-              ),
-              pids: {
-                current: read("pids.current", CgroupParse.counter),
-                max: read("pids.max", CgroupParse.limit),
-              },
-            }
-          : undefined,
-      );
-      if (metrics === undefined) return yield* CgroupNotFound.make({ path: cgroupPath });
-      return metrics;
-    },
-  );
+  /** The kernel counts one write to a RAID1 array on the array and again on each of its disks. */
+  const ioOf = (file: string): IoStat | null => {
+    const text = textOf(file);
+    if (text === undefined) return null;
+    const devices = rowsOf(text);
+    const covered = new Set(devices.flatMap(([device = ""]) => disksUnder(device)));
+    const sum = (key: string) =>
+      devices
+        .filter(([device = ""]) => !covered.has(device))
+        .flatMap((pairs) => pairs.filter((pair) => pair.startsWith(`${key}=`)))
+        .reduce((total, pair) => total + Number(pair.slice(key.length + 1)), 0);
+    return { readBytes: sum("rbytes"), writeBytes: sum("wbytes") };
+  };
 
-  const probeLsm = Effect.gen(function* () {
-    // securityfs is seldom mounted inside a container: no list says nothing of what the host runs.
-    const listed = yield* readOptional(host("sys/kernel/security/lsm"));
-    const apparmor = yield* readText(host("sys/module/apparmor/parameters/enabled"));
-    const selinux = yield* readOptional(host("sys/fs/selinux/enforce"));
-    const kind: Lsm =
-      Str.trim(apparmor) === "Y" ? "apparmor" : Option.isSome(selinux) ? "selinux" : "none";
-    const modules = Str.trim(Option.getOrElse(listed, () => ""));
-    const detail =
-      kind === "apparmor"
-        ? "AppArmor enabled"
-        : kind === "selinux"
-          ? `SELinux ${Str.trim(Option.getOrElse(selinux, () => "")) === "1" ? "enforcing" : "permissive"}`
-          : Option.isNone(listed)
-            ? "neither AppArmor nor SELinux is enabled"
-            : `neither AppArmor nor SELinux is enabled (active: ${modules === "" ? "none" : modules})`;
-    return { kind, detail };
-  });
-
-  const probeQuota = Effect.fn("Host.probeQuota")(function* (volumesDir: string, release: string) {
-    const real = yield* fs.realPath(volumesDir).pipe(Effect.orElseSucceed(() => volumesDir));
-    const mountInfo = yield* readText(host("proc/self/mountinfo"));
-    const mounts = Proc.mountInfo(mountInfo);
-    const mount = Proc.mountOf(mounts, real);
-    const fsType = mount?.fsType ?? "unknown";
-    if (mount === undefined || !Proc.hasProjectQuota(mount)) {
-      return {
-        supported: false,
-        fsType,
-        detail: `${fsType} at ${real} is not mounted with project quotas`,
-      };
-    }
-    if (!Proc.kernelAtLeast(release, 5, 14)) {
-      return {
-        supported: false,
-        fsType,
-        detail: `kernel ${Str.trim(release)} predates quotactl_fd (5.14)`,
-      };
-    }
-    return { supported: true, fsType, detail: `${fsType} with project quotas` };
-  });
-
-  const storageOf: HostShape["storageOf"] = (target) =>
-    Effect.tryPromise({
-      try: () => Promise.all([NodeFS.promises.statfs(target), NodeFS.promises.stat(target)]),
-      catch: fsError("statfs", target),
-    }).pipe(
-      Effect.map(([stats, stat]) => ({
-        device: String(stat.dev),
-        availableBytes: stats.bavail * stats.bsize,
-        totalBytes: stats.blocks * stats.bsize,
-        blockBytes: stats.bsize,
-        availableFiles: stats.ffree,
-        totalFiles: stats.files,
-      })),
-    );
-
-  const inMemory: HostShape["inMemory"] = (target) =>
-    Effect.tryPromise({
-      try: () => NodeFS.promises.statfs(target),
-      catch: fsError("statfs", target),
-    }).pipe(Effect.map((stats) => MEMORY_FILESYSTEMS.has(stats.type)));
-
-  const canClone: HostShape["canClone"] = Effect.fn("Host.canClone")(function* (from, into) {
-    const [source, scratch] = yield* Effect.all([storageOf(from), storageOf(into)], {
-      concurrency: 1,
+  /** Synchronous: cgroup files are kernel memory, and metrics read them all every two seconds. */
+  const readCgroupMetrics = (path: string): Effect.Effect<CgroupMetrics, CgroupNotFound> =>
+    Effect.suspend(() => {
+      if (!NodeFS.existsSync(path)) return CgroupNotFound.make({ path });
+      const usageUsec = fieldIn(`${path}/cpu.stat`, "usage_usec");
+      const oomKill = fieldIn(`${path}/memory.events`, "oom_kill");
+      return Effect.succeed({
+        cpu: usageUsec === null ? null : { usageUsec },
+        memory: {
+          current: counterIn(`${path}/memory.current`),
+          max: limitIn(`${path}/memory.max`),
+          swapMax: limitIn(`${path}/memory.swap.max`),
+          events: oomKill === null ? null : { oomKill },
+        },
+        io: ioOf(`${path}/io.stat`),
+        pids: { current: counterIn(`${path}/pids.current`), max: limitIn(`${path}/pids.max`) },
+      });
     });
-    if (source.device !== scratch.device) return false;
-    // A filesystem without unnamed files is none that clones.
-    return yield* Effect.try({ try: () => clonesIn(into), catch: fsError("clone", into) }).pipe(
-      Effect.catchIf(
-        ({ detail }) => /EOPNOTSUPP|ENOTSUP|EISDIR/u.test(detail),
-        () => Effect.succeed(false),
-      ),
-    );
-  });
 
-  const probeIpv6: HostShape["probeIpv6"] = Effect.gen(function* () {
-    const addresses = yield* readText(host("proc/net/if_inet6"));
-    const routes = yield* readText(host("proc/net/ipv6_route"));
-    return {
-      addresses: Proc.globalIpv6Addresses(addresses),
-      defaultRoute: Proc.hasIpv6DefaultRoute(routes),
-    };
-  });
+  const lsmOf = (): NodeProbe["lsm"] => {
+    if (read("sys/module/apparmor/parameters/enabled")?.trim() === "Y") {
+      return { kind: "apparmor", detail: "AppArmor enabled" };
+    }
+    const selinux = read("sys/fs/selinux/enforce")?.trim();
+    if (selinux !== undefined) {
+      return { kind: "selinux", detail: `SELinux ${selinux === "1" ? "enforcing" : "permissive"}` };
+    }
+    return { kind: "none", detail: "neither AppArmor nor SELinux is enabled" };
+  };
 
-  const probeNode: HostShape["probeNode"] = Effect.fn("Host.probeNode")(function* ({
-    volumesDir,
-    gatewayPorts: { httpPort, httpsPort },
+  const ipv6 = () => ipv6Of(read("proc/net/if_inet6"), read("proc/net/ipv6_route"));
+  const listening = () => portsIn([read("proc/net/tcp"), read("proc/net/tcp6")], isListening);
+
+  const probeNode = Effect.fn("Host.probeNode")(function* (options: {
+    readonly volumesDir: string;
+    readonly gatewayPorts: { readonly httpPort: number; readonly httpsPort: number };
   }) {
-    const osRelease = yield* readText(host("proc/sys/kernel/osrelease"));
-    const release = Str.trim(osRelease);
-    const controllers = yield* readOptional(host("sys/fs/cgroup/cgroup.controllers"));
-    const v1 = yield* fs
-      .exists(host("sys/fs/cgroup/memory"))
-      .pipe(Effect.orElseSucceed(() => false));
-    const enabled: ReadonlyArray<string> = Option.match(controllers, {
-      onNone: () => [],
-      onSome: CgroupParse.controllers,
-    });
-    const routes = yield* readText(host("proc/net/route"));
-    const tcp = yield* readText(host("proc/net/tcp"));
-    const tcp6 = yield* readText(host("proc/net/tcp6"));
-    const listening = new Set([...Proc.listeningPorts(tcp), ...Proc.listeningPorts(tcp6)]);
-    const storage = yield* storageOf(volumesDir).pipe(
-      Effect.orElseSucceed(() => ({
-        device: "",
-        availableBytes: 0,
-        totalBytes: 0,
-        blockBytes: 0,
-        availableFiles: 0,
-        totalFiles: 0,
-      })),
+    const { volumesDir, gatewayPorts } = options;
+    const storageHeadroom = yield* Effect.orElseSucceed(storageOf(volumesDir), () => NO_STORAGE);
+    const volumes = yield* Effect.orElseSucceed(
+      attemptAsync("realpath", volumesDir, () => NodeFS.promises.realpath(volumesDir)),
+      () => volumesDir,
     );
-    return {
-      kernelVersion: release,
+    const kernelVersion = read("proc/sys/kernel/osrelease")?.trim() ?? "";
+    const controllers = read("sys/fs/cgroup/cgroup.controllers");
+    const enabled = wordsOf(controllers ?? "");
+    const isV1 = NodeFS.existsSync(NodePath.join(root, "sys/fs/cgroup/memory"));
+    const tcp = listening();
+    const probe: NodeProbe = {
+      kernelVersion,
       cgroup: {
-        version: Option.isSome(controllers) ? "2" : v1 ? "1" : "none",
+        version: controllers === undefined ? (isV1 ? "1" : "none") : "2",
         cpu: enabled.includes("cpu"),
         memory: enabled.includes("memory"),
         pids: enabled.includes("pids"),
         io: enabled.includes("io"),
       },
-      lsm: yield* probeLsm,
-      projectQuota: yield* probeQuota(volumesDir, release),
-      portsFree: { http: !listening.has(httpPort), https: !listening.has(httpsPort) },
-      ipv6: yield* probeIpv6,
-      storageHeadroom: storage,
-      routes: Proc.ipv4Routes(routes),
-    } satisfies NodeProbe;
-  });
-
-  const portsInUse: HostShape["portsInUse"] = Effect.gen(function* () {
-    const [tcp, tcp6, udp, udp6] = yield* Effect.forEach(
-      ["tcp", "tcp6", "udp", "udp6"],
-      (file) => readText(host("proc/net", file)),
-      { concurrency: 1 },
-    );
-    return {
-      tcp: new Set([...Proc.listeningPorts(tcp ?? ""), ...Proc.listeningPorts(tcp6 ?? "")]),
-      udp: new Set([...Proc.boundUdpPorts(udp ?? ""), ...Proc.boundUdpPorts(udp6 ?? "")]),
+      lsm: lsmOf(),
+      projectQuota: quotaOf(read("proc/self/mountinfo"), volumes, kernelVersion),
+      portsFree: { http: !tcp.has(gatewayPorts.httpPort), https: !tcp.has(gatewayPorts.httpsPort) },
+      ipv6: ipv6(),
+      storageHeadroom,
+      routes: routesOf(read("proc/net/route")),
     };
+    return probe;
   });
 
   return {
     probeNode,
-    probeIpv6,
-    portsInUse,
-    storageOf,
-    inMemory,
-    canClone,
     readCgroupMetrics,
-  } satisfies Pick<
-    HostShape,
-    | "probeNode"
-    | "probeIpv6"
-    | "portsInUse"
-    | "storageOf"
-    | "inMemory"
-    | "canClone"
-    | "readCgroupMetrics"
-  >;
+    probeIpv6: Effect.sync(ipv6),
+    portsInUse: Effect.sync(() => ({
+      tcp: listening(),
+      udp: portsIn([read("proc/net/udp"), read("proc/net/udp6")], isBound),
+    })),
+  };
 };

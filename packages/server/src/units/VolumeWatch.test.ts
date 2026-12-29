@@ -5,7 +5,8 @@ import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { onNode } from "#storage/TestFiles.ts";
+import { onNode, setUsage, tamper } from "#storage/TestFiles.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
@@ -92,5 +93,37 @@ layer(TestStore.platform, { buildPerTest: true })("VolumeWatch", (it) => {
         }),
       { softQuota: true },
     ),
+  );
+
+  it.effect.each(["its cap", "an operation"] as const)(
+    "says nothing of a volume that %s changed while it was measured",
+    (what) =>
+      onNode(
+        ({ volume, directory }) =>
+          Effect.gen(function* () {
+            const control = yield* FakeHostControl;
+            yield* setUsage(directory, { bytesUsed: volume.capBytes, inodesUsed: 2 });
+            const change =
+              what === "its cap"
+                ? tamper((sql) => sql`UPDATE volume SET cap_bytes = cap_bytes * 2`)
+                : lock(volume.id);
+            const commits = yield* CommitCoordinator;
+            yield* control.interceptOnce(
+              "walkDiskUsage",
+              directory,
+              Effect.provideService(change, CommitCoordinator, commits).pipe(Effect.orDie),
+            );
+            yield* VolumeWatch.pass;
+            const meanwhile = yield* TestAccess.select`SELECT 1 FROM alert`;
+            assert.deepStrictEqual(meanwhile, []);
+            yield* what === "its cap"
+              ? tamper((sql) => sql`UPDATE volume SET cap_bytes = ${volume.capBytes}`)
+              : unlock;
+            yield* VolumeWatch.pass;
+            const after = yield* TestAccess.select`SELECT 1 FROM alert`;
+            assert.lengthOf(after, 1);
+          }),
+        { softQuota: true },
+      ),
   );
 });

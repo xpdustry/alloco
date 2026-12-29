@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Ownership } from "./Scalars.ts";
+import * as Ownership from "./Ownership.ts";
 
 const constructors = [
   Ownership.hostUid,

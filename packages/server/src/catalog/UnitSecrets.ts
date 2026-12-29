@@ -3,7 +3,6 @@ import * as EventBus from "@alloco/core/events/EventBus.ts";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import { KnownSecrets } from "@alloco/runtime/engine/KnownSecrets.ts";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -15,12 +14,12 @@ import { Secrets } from "#store/Secrets.ts";
 
 import * as Environment from "./Environment.ts";
 
+/** The secrets of one server and its project, as last read. */
 interface Held {
   readonly unit: Ids.UnitId;
-  /** Those that `values` are of, or `undefined` until all of them could be read. */
-  versions: string | undefined;
   values: ReadonlyArray<Redacted.Redacted<string>>;
-  readonly now: () => Held["values"];
+  /** Whether `values` are all of them, as far as events told. */
+  isCurrent: boolean;
   /** The last refresh that began: it alone may answer. */
   turn: number;
 }
@@ -34,35 +33,28 @@ const make = Effect.gen(function* () {
   const bus = yield* EventBus.EventBus;
   const units = new Map<string, Held>();
 
-  const refresh = Effect.fn("ServerSecrets.refresh")(
+  const refresh = Effect.fn("UnitSecrets.refresh")(
     function* (held: Held) {
       held.turn += 1;
       const { turn } = held;
       const { own, project } = yield* readDb.read(Environment.read(held.unit));
-      const entries = Environment.secretsOf([...own, ...project]);
-      const versions = Arr.join(
-        Arr.map(entries, ({ version }) => version),
-        " ",
-      );
-      if (versions === held.versions) return;
       const [values, unreadable] = yield* Effect.partition(
-        entries,
+        Environment.secretsOf([...own, ...project]),
         ({ version }) => secrets.decryptVersion(version),
         { concurrency: 1 },
       );
       if (turn !== held.turn) return;
       held.values = values;
-      held.versions = unreadable.length === 0 ? versions : undefined;
-      if (unreadable.length > 0) {
-        yield* Effect.logWarning("a secret that cannot be read is not masked in output", {
-          unitId: held.unit,
-          error: unreadable[0],
-        });
-      }
+      held.isCurrent = unreadable.length === 0;
+      if (held.isCurrent) return;
+      yield* Effect.logWarning("a secret that cannot be read is not masked in output", {
+        unitId: held.unit,
+        error: unreadable[0],
+      });
     },
     (refreshed, held) =>
       Effect.catch(refreshed, (error) => {
-        held.versions = undefined;
+        held.isCurrent = false;
         return Effect.logWarning("changed secrets are not masked in output yet", {
           unitId: held.unit,
           error,
@@ -96,18 +88,12 @@ const make = Effect.gen(function* () {
   yield* listen(signals).pipe(Effect.andThen(Loops.forever(again)), Background.forkScoped);
 
   return KnownSecrets.of({
-    of: Effect.fn("ServerSecrets.of")(function* (unit) {
+    of: Effect.fn("UnitSecrets.of")(function* (unit) {
       if (!isUnit(unit)) return () => [];
-      const held: Held = units.get(unit) ?? {
-        unit,
-        versions: undefined,
-        values: [],
-        now: () => held.values,
-        turn: 0,
-      };
+      const held: Held = units.get(unit) ?? { unit, values: [], isCurrent: false, turn: 0 };
       units.set(unit, held);
-      if (held.versions === undefined) yield* refresh(held);
-      return held.now;
+      if (!held.isCurrent) yield* refresh(held);
+      return () => held.values;
     }),
   });
 });

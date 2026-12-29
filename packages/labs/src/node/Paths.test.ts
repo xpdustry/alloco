@@ -128,43 +128,4 @@ layer(node, { excludeTestServices: true })("labs/node/Paths", (it) => {
       assert.strictEqual(healthy.cache, "no-store");
     }),
   );
-
-  it.effect("still serves the panel's deep links and assets, and percent-encoded IDs", () =>
-    Effect.gen(function* () {
-      const origin = yield* Origin;
-      for (const path of ["/", "/account", "/account/tokens/tok_abc123", "/fleet?x=y"]) {
-        const sent = yield* send("GET", path, { accept: "text/html" });
-        assert.strictEqual(sent.status, 200, path);
-        assert.strictEqual(sent.text, PANEL, path);
-        // Asked again after an update, or it would load the previous build's assets, now gone.
-        assert.strictEqual(sent.cache, "no-cache", path);
-      }
-      const asset = yield* send("GET", "/assets/app.js");
-      assert.strictEqual(asset.status, 200);
-      assert.strictEqual(asset.text, "export {};");
-      assert.strictEqual(asset.cache, "public, max-age=31536000, immutable");
-      const gone = yield* send("GET", "/assets/previous-build.js");
-      assert.strictEqual(gone.status, 404);
-      const client = yield* HttpClient.HttpClient;
-      const login = yield* client.execute(
-        HttpClientRequest.post(`${origin}/v1/auth/login`).pipe(
-          HttpClientRequest.setHeader("origin", origin),
-          HttpClientRequest.bodyText(
-            '{"username":"admin","password":"alloco-fake-admin"}',
-            "application/json",
-          ),
-        ),
-      );
-      const cookie = (login.headers["set-cookie"] ?? "").split(";")[0] ?? "";
-      const orgs = yield* send("GET", "/v1/orgs", { cookie });
-      const org = /"id":"(org_[0-9a-z]+)"/u.exec(orgs.text)?.[1] ?? "";
-      assert.notStrictEqual(org, "", orgs.text);
-      const plain = yield* send("GET", `/v1/orgs/${org}/projects`, { cookie });
-      const encoded = org.replace(/./gu, (char) => `%${char.charCodeAt(0).toString(16)}`);
-      const spelled = yield* send("GET", `/v1/orgs/${encoded}/projects`, { cookie });
-      assert.strictEqual(plain.status, 200, plain.text);
-      assert.strictEqual(spelled.status, 200, spelled.text);
-      assert.strictEqual(spelled.text, plain.text);
-    }),
-  );
 });

@@ -54,7 +54,7 @@ export const LISTING = listing("-print");
 // Keep the directory itself, but never stat files the writer can rename during the walk.
 export const SNAPSHOT_LISTING = listing("-path ./live -prune -print -o -print");
 
-export interface Entry {
+interface Entry {
   readonly type: string;
   readonly mode: number;
   readonly uid: string;

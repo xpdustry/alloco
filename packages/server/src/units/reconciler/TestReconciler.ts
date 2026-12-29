@@ -1,8 +1,10 @@
 import { Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
 
 import { HALTED_CAUSE, RECOVERING_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
 import { POLICY } from "./Restart.ts";
+import * as StartSlots from "./StartSlots.ts";
 import * as Supervision from "./Supervision.ts";
 
 const unitId = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzz");
@@ -29,10 +31,8 @@ export interface State {
   readonly at: number;
   /** The engine came back and alloco has not recorded its volumes again yet. */
   readonly recovering: boolean;
-  /** Since when an operation of this process holds the run paused. */
-  readonly pausedAt: number | null;
-  /** When that operation resumed it. */
-  readonly resumedAt: number | null;
+  /** The node has a start slot for it. */
+  readonly slot: boolean;
 }
 
 type End = "crash" | "oom" | "stop" | "reboot" | "lost";
@@ -92,6 +92,7 @@ export const initial = (scenario: Scenario): State => {
           engineStartedAt: nanos(now - 100),
           readyAt: open === "ready" ? now : null,
           readyBy: open === "ready" ? null : now + 20,
+          pausedAt: null,
           probe: null,
         };
   const rows: Decisions.Rows = {
@@ -116,14 +117,13 @@ export const initial = (scenario: Scenario): State => {
     restart: { ...Supervision.EMPTY.restart, crashes, streak },
   };
 
-  return { rows, seen: live, memory, at: now, recovering, pausedAt: null, resumedAt: null };
+  return { rows, seen: live, memory, at: now, recovering, slot: false };
 };
 
 export type Observation =
   | Exclude<End, "stop">
   | "live"
   | "paused"
-  | "suspended"
   | "missing"
   | "restarted"
   | "replaced";
@@ -132,10 +132,17 @@ export const observe = (state: State, observation: Observation): State => {
   switch (observation) {
     case "live":
       return state;
-    case "paused":
-      return { ...state, seen: { ...live, paused: true } };
-    case "suspended":
-      return { ...state, seen: { ...live, paused: true }, at: now + 50, pausedAt: now };
+    case "paused": {
+      const { rows, at } = state;
+      const { openRun } = rows;
+      // Only an operation's own pause stops the clock of a readiness wait.
+      const stopsClock = rows.held && openRun !== null && openRun.readyAt === null;
+      return {
+        ...state,
+        seen: { ...live, paused: true },
+        rows: stopsClock ? { ...rows, openRun: { ...openRun, pausedAt: at - 5 } } : rows,
+      };
+    }
     case "missing":
       return { ...state, seen: null };
     case "restarted":
@@ -215,14 +222,19 @@ const checkReadiness = (
   }
 };
 
-const checkPaused = ({ rows, seen, at, memory, resumedAt }: State, plan: Decisions.Plan) => {
+const checkPaused = ({ rows, seen, memory, at }: State, plan: Decisions.Plan) => {
   if (rows.held && seen?.paused === true && plan.adopt === null && plan.close === null) {
     check(plan.action._tag === "none", "a paused run is not probed");
     check(!plan.readyLate, "a paused run is not late");
-    check(plan.memory.slot.readyBy === memory.slot.readyBy, "a pause leaves the deadline alone");
+    check(plan.memory.readyBy === memory.readyBy, "a pause leaves the deadline alone");
+    check(plan.resumedBy === null, "a pause goes on");
   }
-  if (plan.readyLate && resumedAt !== null)
-    check(at >= resumedAt + 20, "a resumed run gets the rest of its wait");
+  if (plan.resumedBy !== null) {
+    const { readyBy = null, pausedAt = null } = rows.openRun ?? {};
+    check(seen?.paused === false && pausedAt !== null, "only a run that was paused resumes");
+    check(plan.resumedBy === at + (readyBy ?? 0) - pausedAt, "a pause takes no readiness time");
+    check(plan.memory.readyBy === plan.resumedBy && !plan.readyLate, "goes by the new deadline");
+  }
 };
 
 const checkPower = ({ rows, seen }: State, plan: Decisions.Plan) => {
@@ -248,7 +260,7 @@ const checkPower = ({ rows, seen }: State, plan: Decisions.Plan) => {
   }
 };
 
-const checkStart = ({ rows, seen, at, memory, recovering }: State, plan: Decisions.Plan) => {
+const checkStart = ({ rows, seen, at, memory, recovering, slot }: State, plan: Decisions.Plan) => {
   const { action, close, adopt } = plan;
   const open = rows.openRun;
   const running = seen?.running === true;
@@ -260,7 +272,7 @@ const checkStart = ({ rows, seen, at, memory, recovering }: State, plan: Decisio
   check(!recovering, "never start while the engine recovers");
   check((open === null || close !== null) && adopt === null, "one open run at launch");
   check(memory.restart.due === null || memory.restart.due <= at, "wait for backoff");
-  check(Supervision.holdsSlot(memory, at), "only start with a slot");
+  check(slot && plan.slot === "take", "only start with a slot");
   const restart = rows.lastRun?.cause === "crash" || rows.lastRun?.cause === "after OOM";
   const reuse = restart && !rows.configPending;
   check(action.reuse === reuse, "reuse only an unchanged crash restart");
@@ -287,7 +299,7 @@ const checkRecovering = ({ rows, memory, recovering }: State, plan: Decisions.Pl
   check(plan.action._tag === "none", "leave the engine alone during recovery");
   check((plan.state?.state ?? rows.state) === "waiting", "wait while recovering");
   check((plan.state?.cause ?? rows.cause) === RECOVERING_CAUSE, "report the recovery cause");
-  check(plan.memory.slot._tag === "none", "a recovering engine gives no start slot");
+  check(plan.slot === "free", "a recovering engine gives no start slot");
   if (plan.close === null) {
     check(
       plan.memory.restart.crashes.length === memory.restart.crashes.length &&
@@ -346,7 +358,7 @@ const checkBackoff = ({ rows, memory, at }: State, plan: Decisions.Plan) => {
 };
 
 const openRun = (
-  { rows, seen, at, memory, recovering, pausedAt, resumedAt }: State,
+  { rows, seen, at, memory, recovering, slot }: State,
   { action, adopt }: Decisions.Plan,
 ): State => {
   const fresh = action._tag === "start" && !action.reuse;
@@ -356,7 +368,7 @@ const openRun = (
   const ready = adopt?.ready ?? readiness.kind === "running";
   if (action._tag === "start")
     check(
-      memory.slot.readyBy === at + readiness.timeoutMs,
+      memory.readyBy === at + readiness.timeoutMs,
       "give the run the correct readiness interval",
     );
   const containerId = adopt?.containerId ?? live.containerId;
@@ -367,7 +379,8 @@ const openRun = (
     engineStartedAt: startedAt,
     startedAt: at,
     readyAt: ready ? at : null,
-    readyBy: ready ? null : memory.slot.readyBy,
+    readyBy: ready ? null : memory.readyBy,
+    pausedAt: null,
     probe: null,
   };
   const started =
@@ -384,29 +397,9 @@ const openRun = (
       cause: null,
     },
     seen: adopt === null ? { ...live, startedAt } : seen,
-    memory: ready ? { ...started, slot: { _tag: "none", readyBy: started.slot.readyBy } } : started,
+    memory: started,
     recovering,
-    pausedAt,
-    resumedAt,
-  };
-};
-
-/** What `unpauseFor` does to the unit an operation paused, before it lets go of it. */
-const resumed = (state: State, pausedAt: number): State => {
-  const { rows, seen, memory, at } = state;
-  const open = rows.openRun;
-  const pausedMs = at - pausedAt;
-  const readyBy = open === null || open.readyBy === null ? null : open.readyBy + pausedMs;
-  return {
-    ...state,
-    rows: {
-      ...rows,
-      openRun: open === null || open.readyAt !== null ? open : { ...open, readyBy },
-    },
-    seen: seen === null ? null : { ...seen, paused: false },
-    memory: Supervision.extended(memory, pausedMs),
-    pausedAt: null,
-    resumedAt: at,
+    slot,
   };
 };
 
@@ -415,13 +408,6 @@ const stopped = (state: State, containerId: string) => {
   const { rows } = state;
   const intent = rows.intent ?? { containerId, reason: "Stopped.", at: state.at };
   return exited(rows.openRun === null ? state : { ...state, rows: { ...rows, intent } }, "stop");
-};
-
-const grant = (state: State): State => {
-  check(state.memory.slot._tag === "queued", "only queued starts get a slot");
-  const memory = Supervision.granted(state.memory, state.at);
-  check(memory.slot._tag === "held", "a grant holds a slot");
-  return { ...state, memory };
 };
 
 const advance = (state: State, plan: Decisions.Plan): State | null => {
@@ -436,16 +422,20 @@ const advance = (state: State, plan: Decisions.Plan): State | null => {
     openRun:
       open === null
         ? null
-        : { ...open, readyAt: plan.ready ? at : open.readyAt, probe: plan.probe ?? open.probe },
+        : {
+            ...open,
+            ...(plan.resumedBy === null ? {} : { readyBy: plan.resumedBy, pausedAt: null }),
+            readyAt: plan.ready ? at : open.readyAt,
+            probe: plan.probe ?? open.probe,
+          },
   };
   const next = { ...state, rows: after, memory };
   if (adopt !== null || action._tag === "start") return openRun(next, plan);
-  if (rows.held && state.pausedAt !== null) return resumed(next, state.pausedAt);
   if (rows.held) return { ...next, rows: { ...after, held: false } };
   if (action._tag === "stop") return stopped(next, action.containerId);
   if (action._tag === "unpause" && seen !== null)
     return { ...next, seen: { ...seen, paused: false } };
-  if (plan.row === "queued") return grant(next);
+  if (plan.row === "queued") return { ...next, slot: true };
   if (plan.row === "recovering") {
     check(plan.wakeAt === null, "the engine's recovery wakes every unit once it ends");
     return { ...next, recovering: false };
@@ -458,7 +448,7 @@ const advance = (state: State, plan: Decisions.Plan): State | null => {
     return {
       ...next,
       rows: { ...after, openRun: { ...open, readyAt: at } },
-      memory: { ...memory, slot: { _tag: "none", readyBy: memory.slot.readyBy }, probedAt: null },
+      memory: { ...memory, probedAt: null },
     };
   }
   return wake(next, plan);
@@ -477,7 +467,7 @@ const wake = (next: State, plan: Decisions.Plan): State | null => {
       open.containerId === seen.containerId && open.engineStartedAt === seen.startedAt,
       "steady reports the right run",
     );
-    check(memory.slot._tag === "none", "readiness releases the slot");
+    check(plan.slot === "free", "readiness releases the slot");
     return exited(next, "crash");
   }
   if (plan.ready) return next;
@@ -498,8 +488,11 @@ const wake = (next: State, plan: Decisions.Plan): State | null => {
   return null;
 };
 
-const decided = ({ rows, seen, memory, at, recovering }: State) =>
-  Decisions.decide(rows, seen, { recovering }, memory, { mono: at, wall: at });
+const decided = ({ rows, seen, memory, at, recovering, slot }: State) =>
+  Decisions.decide(rows, seen, { recovering, slot, slotFreeAt: null }, memory, {
+    mono: at,
+    wall: at,
+  });
 
 export const pass = (state: State) => {
   const plan = decided(state);
@@ -521,10 +514,196 @@ export const successors = function* (
   const next = advance(state, plan);
   if (next === null) return;
   if (plan.row === "queued" && state.at === now) {
-    yield ["grant start slot", next];
-    yield ["slot expires before start", { ...next, at: next.memory.slot.readyBy ?? state.at }];
+    yield ["a start slot frees", next];
   } else if (plan.row === "steady" && next.seen?.running === false) {
     yield ["process crashes", next];
     yield ["out of memory", exited(next, "oom")];
   } else yield [plan.row, next];
+};
+
+/** What becomes of a server's passes, from its first or once it is queued. */
+export type Trouble =
+  | "none"
+  | "hangs"
+  | "fails"
+  | "held"
+  | "refused"
+  | "hangs later"
+  | "held later";
+
+interface Contender {
+  readonly trouble: Trouble;
+  readonly phase: "idle" | "queued" | "hung" | "started" | "ready";
+  readonly woken: boolean;
+  readonly timer: number | null;
+  readonly taken: number | null;
+  readonly waiting: number | null;
+}
+
+/** Servers that contend for the node's start slots, the one that goes first first. */
+export interface Contention {
+  readonly at: number;
+  readonly limit: number;
+  /** Since when a slot is free that a healthy queued server could take. */
+  readonly unusedSince: number | null;
+  readonly units: ReadonlyArray<Contender>;
+}
+
+const contenderIds = Arr.map(["a", "b", "c"], (letter) =>
+  Ids.UnitId.make(`unt_01hzzzzzzzzzzzzzzzzzzzzzz${letter}`),
+);
+const ranks = new Map(
+  Arr.map(contenderIds, (id, i) => [id, { name: `${i}`, dependents: contenderIds.length - i }]),
+);
+/** A model state has no infinite numbers. */
+const FOREVER = Number.MAX_SAFE_INTEGER;
+
+export const contention = (
+  troubles: ReadonlyArray<Trouble>,
+  limit: number,
+  gathered: boolean,
+): Contention => {
+  const slots = StartSlots.make();
+  const wanted = Arr.map(contenderIds, (id) => ({ unitId: id, wanted: "running" }) as const);
+  if (gathered) slots.gather(wanted, now);
+  return {
+    at: now,
+    limit,
+    unusedSince: null,
+    units: Arr.map(troubles, (trouble, i) => {
+      const waiting = slots.waiting.get(contenderIds[i] ?? unitId) ?? null;
+      return {
+        trouble,
+        phase: "idle",
+        woken: true,
+        timer: null,
+        taken: null,
+        waiting: waiting === Infinity ? FOREVER : waiting,
+      };
+    }),
+  };
+};
+
+type Slots = ReturnType<typeof StartSlots.make>;
+
+const slotsOf = ({ units }: Contention): Slots => {
+  const slots = StartSlots.make();
+  for (const [i, { taken, waiting }] of units.entries()) {
+    const id = contenderIds[i] ?? unitId;
+    if (taken !== null) slots.taken.set(id, taken);
+    if (waiting !== null) slots.waiting.set(id, waiting === FOREVER ? Infinity : waiting);
+  }
+  return slots;
+};
+
+/** What the unit's pass comes to, and whether it wakes those queued. */
+const passing = (slots: Slots, id: Ids.UnitId, unit: Contender, state: Contention) => {
+  const { at, limit, units } = state;
+  const { trouble } = unit;
+  const later = unit.phase === "queued";
+  const idle = { ...unit, phase: "idle", woken: false, timer: null } as const;
+  if (trouble === "hangs" || (trouble === "hangs later" && later)) {
+    return { unit: { ...idle, phase: "hung" } as const, wakes: false };
+  }
+  if (trouble === "fails") return { unit: idle, wakes: slots.waiting.delete(id) };
+  const { rows } = initial({
+    kind: "probe",
+    wanted: "running",
+    held: trouble === "held" || (trouble === "held later" && later),
+    stop: "none",
+    configPending: false,
+    blocker: "none",
+    streak: 0,
+    open: "none",
+    recovering: false,
+  });
+  const savedReadiness = { ...rows.savedReadiness, timeoutMs: 300_000 };
+  const plan = Decisions.decide(
+    { ...rows, savedReadiness },
+    null,
+    { recovering: false, ...slots.look(id, ranks, limit, at) },
+    Supervision.EMPTY,
+    { mono: at, wall: at },
+  );
+  const free = limit - slots.taken.size;
+  const { takes, left } = slots.settle(id, plan);
+  const better = Arr.takeWhile(units, (other) => other !== unit);
+  check(!takes || Arr.filter(better, isHealthyQueued).length < free, "no start out of turn");
+  if (plan.row === "queued") {
+    return { unit: { ...idle, phase: "queued", timer: plan.wakeAt } as const, wakes: left };
+  }
+  if (!takes) return { unit: idle, wakes: left };
+  if (trouble === "refused") return { unit: idle, wakes: slots.taken.delete(id) };
+  return { unit: { ...idle, phase: "started" } as const, wakes: left };
+};
+
+/** The unit's pass, or its run becoming ready, as `UnitReconciler` goes about them. */
+const contend = (state: Contention, turn: number, event: "pass" | "ready"): Contention => {
+  const { at, limit } = state;
+  const slots = slotsOf(state);
+  const wakesFor = (unit: Contender, id: Ids.UnitId): { unit: Contender; wakes: boolean } => {
+    if (event === "pass") return passing(slots, id, unit, state);
+    slots.taken.delete(id);
+    return { unit: { ...unit, phase: "ready" }, wakes: true };
+  };
+  const acted = Arr.map(state.units, (unit, i) =>
+    i === turn ? wakesFor(unit, contenderIds[i] ?? unitId) : { unit, wakes: false },
+  );
+  const wakes = Arr.some(acted, (each) => each.wakes);
+  const units = Arr.map(acted, ({ unit }, i): Contender => {
+    const id = contenderIds[i] ?? unitId;
+    const waiting = slots.waiting.get(id) ?? null;
+    return {
+      ...unit,
+      woken: unit.woken || (wakes && waiting !== null && unit.phase !== "hung"),
+      taken: slots.taken.get(id) ?? null,
+      waiting: waiting === Infinity ? FOREVER : waiting,
+    };
+  });
+  check(slots.taken.size <= limit, "never more starts than slots");
+  const unused = slots.taken.size < limit && Arr.some(units, isHealthyQueued);
+  return { at, limit, unusedSince: unused ? (state.unusedSince ?? at) : null, units };
+};
+
+const isHealthyQueued = ({ trouble, phase }: Contender) => trouble === "none" && phase === "queued";
+const hangs = ({ trouble }: Contender) => trouble === "hangs" || trouble === "hangs later";
+
+/** Every pass that is due, in any order, and every start becoming ready. Time passes only then. */
+export const contentionSteps = function* (
+  state: Contention,
+): Generator<readonly [string, Contention]> {
+  const { at, units, unusedSince } = state;
+  for (const { trouble, waiting } of units) {
+    const keptMs = trouble === "hangs" ? (waiting ?? now) - now : 0;
+    check(keptMs <= StartSlots.KEPT_MS, "a first pass is awaited only so long");
+  }
+  let due = false;
+  for (const [i, unit] of units.entries()) {
+    if (unit.woken) {
+      due = true;
+      yield [`pass ${i}`, contend(state, i, "pass")];
+    } else if (unit.phase === "started") yield [`ready ${i}`, contend(state, i, "ready")];
+  }
+  if (due) return;
+  const unusedMs = unusedSince === null ? 0 : at - unusedSince;
+  const mayKeep = StartSlots.KEPT_MS * Arr.filter(units, hangs).length;
+  const timers = Arr.flatMap(units, ({ timer }) => (timer === null ? [] : [timer]));
+  const next = Math.min(...timers);
+  if (unusedSince !== null) {
+    check(
+      unusedMs < mayKeep && next - unusedSince <= mayKeep,
+      "no free slot stays unused while a server could take it",
+    );
+  }
+  if (timers.length > 0) {
+    check(next > at, "time goes on");
+    const woken = Arr.map(units, (unit) =>
+      unit.timer === next ? { ...unit, woken: true, timer: null } : unit,
+    );
+    yield ["time passes", { ...state, at: next, units: woken }];
+  } else if (Arr.every(units, ({ phase }) => phase !== "started")) {
+    for (const { trouble, phase } of units) {
+      check(trouble !== "none" || phase === "ready", "every healthy server starts");
+    }
+  }
 };

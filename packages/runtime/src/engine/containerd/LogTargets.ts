@@ -1,18 +1,14 @@
 /**
- * One file per container or build for log shippers, in Prometheus' `file_sd` format, which Grafana Alloy
- * reads with `discovery.file`. It names the log files and the server they belong to.
+ * One file per server, build and gateway for log shippers, in Prometheus' `file_sd` format, which Grafana
+ * Alloy reads with `discovery.file`. It names the log files and the server they belong to.
  */
-import { FileMode } from "@alloco/contract";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { Label, type Labels } from "../Labels.ts";
+import type { Created } from "./ContainerExtensionCodecs.ts";
 import * as JsonFile from "./JsonFile.ts";
-
-const PRIVATE_DIR = FileMode.dirOf({ owner: { r: true, w: true, x: true } });
 
 const file = JsonFile.make(
   Schema.Array(
@@ -23,83 +19,86 @@ const file = JsonFile.make(
   ),
 );
 
-interface Target {
+interface Container {
   readonly id: string;
-  readonly kind: "server" | "gateway" | "build";
-  readonly organisation?: string | undefined;
-  readonly project: string;
-  readonly server: string;
-  /** Stays the same when someone renames the server. */
-  readonly serverId?: string | undefined;
+  readonly labels: Labels;
+  readonly output: Created["output"];
 }
 
-/** None for short-lived workers. */
-export const ofContainer = (id: string, labels: Labels): Option.Option<Target> => {
-  const kind = labels[Label.kind];
-  if (kind === "gateway") {
-    return Option.some({ id, kind, project: "alloco", server: "gateway" });
+/** `null` for workers, which live shortly and whose output can contain secrets. */
+const labelsOf = ({ id, labels, output }: Container): Labels | null => {
+  if (output === "streamed") return null;
+  if (labels[Label.kind] === "gateway") {
+    return {
+      service_name: "alloco/gateway",
+      kind: "gateway",
+      project: "alloco",
+      server: "gateway",
+    };
   }
-  if (kind !== "server") return Option.none();
-  return Option.some({
-    id,
-    kind,
-    organisation: labels[Label.organisationName],
-    project: labels[Label.projectName] ?? "unknown",
-    server: labels[Label.unitName] ?? id,
-    serverId: labels[Label.unit],
-  });
+  if (labels[Label.kind] !== "server") return null;
+  const organisation = labels[Label.organisationName];
+  const project = labels[Label.projectName] ?? "unknown";
+  const server = labels[Label.unitName] ?? id;
+  const serverId = labels[Label.unit];
+  return {
+    service_name: `${organisation === undefined ? "" : `${organisation}/`}${project}/${server}`,
+    kind: "server",
+    ...(organisation === undefined ? {} : { organisation }),
+    project,
+    server,
+    // Stays the same when someone renames the server.
+    ...(serverId === undefined ? {} : { server_id: serverId }),
+  };
 };
 
-/** Files named after a container's ID. Builds have their own files here. */
-const OF_CONTAINER = /^(?<id>[0-9a-f]{64})\.json(?:\.next)?$/u;
+/** Builds keep their own files: `BuildOutput` makes and removes them. */
+export const isBuild = (name: string) => name.startsWith("bld_");
 
-export const make = (dependencies: {
-  readonly fs: FileSystem.FileSystem;
-  readonly engineDir: string;
-}) => {
-  const { fs, engineDir } = dependencies;
+export const make = (fs: FileSystem.FileSystem, engineDir: string) => {
   const dir = `${engineDir}/log-targets`;
   const pathOf = (id: string) => `${dir}/${id}.json`;
 
-  const write = Effect.fnUntraced(function* (target: Target) {
-    const { id, kind, organisation, project, server, serverId } = target;
-    yield* file.write(fs, pathOf(id), [
-      {
-        targets: [id],
-        labels: {
-          __path__: `${engineDir}/logs/${id}/*.log`,
-          service_name: Arr.join(
-            [...(organisation === undefined ? [] : [organisation]), project, server],
-            "/",
-          ),
-          kind,
-          ...(organisation === undefined ? {} : { organisation }),
-          project,
-          server,
-          ...(serverId === undefined ? {} : { server_id: serverId }),
-        },
-      },
-    ]);
-  });
+  const writeLabels = (id: string, labels: Labels) => {
+    const __path__ = `${engineDir}/logs/${id}/*.log`;
+    return file.write(fs, pathOf(id), [{ targets: [id], labels: { __path__, ...labels } }]);
+  };
+  const write = (container: Container) => {
+    const labels = labelsOf(container);
+    return labels === null ? Effect.void : writeLabels(container.id, labels);
+  };
+  // Alloy only watches a directory that exists when it starts.
+  const makeDir = fs.makeDirectory(dir, { recursive: true, mode: JsonFile.PRIVATE_DIR });
 
   return {
-    dir,
-    /** Alloy only watches a directory that exists when it starts. */
-    prepare: fs.makeDirectory(dir, { recursive: true, mode: PRIVATE_DIR }),
     write,
+    writeBuild: ({
+      id,
+      organisation,
+      project,
+    }: Record<"id" | "organisation" | "project", string>) =>
+      Effect.andThen(
+        makeDir,
+        writeLabels(id, {
+          service_name: `${organisation}/${project}/build`,
+          kind: "build",
+          organisation,
+          project,
+          server: "build",
+        }),
+      ),
     remove: (id: string) => fs.remove(pathOf(id), { force: true }),
-    has: (id: string) => fs.exists(pathOf(id)),
-    /** Removes what a crash left of containers that no longer exist. */
-    keepOnly: Effect.fnUntraced(function* (containers: ReadonlySet<string>) {
+    /** Makes the files that a crash left out, and removes those of anything else. */
+    repair: Effect.fnUntraced(function* (containers: ReadonlyArray<Container>) {
+      yield* makeDir;
+      const known = new Set(containers.map(({ id }) => `${id}.json`));
       const names = yield* JsonFile.names(fs, dir);
-      const stale = Arr.filter(names, (name) => {
-        const id = OF_CONTAINER.exec(name)?.groups?.["id"];
-        return id !== undefined && !containers.has(id);
-      });
-      yield* Effect.forEach(stale, (name) => fs.remove(`${dir}/${name}`, { force: true }), {
-        concurrency: 1,
-        discard: true,
-      });
+      yield* Effect.forEach(
+        names.filter((name) => !known.has(name) && !isBuild(name)),
+        (name) => fs.remove(`${dir}/${name}`, { force: true }),
+        { concurrency: 1, discard: true },
+      );
+      yield* Effect.forEach(containers, write, { concurrency: 1, discard: true });
     }),
   };
 };

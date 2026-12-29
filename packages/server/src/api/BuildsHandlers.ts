@@ -4,47 +4,30 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { Builds } from "#builds/Builds.ts";
 
-import * as EngineGate from "./EngineGate.ts";
-import { asCaller, call, snapshot, spread } from "./HandlerContext.ts";
-import { DEFAULT_PAGE_LIMIT } from "./OperationsHandlers.ts";
-import { concealed } from "./ProblemMap.ts";
-import { extractResourceReferences } from "./RequestResourceReferences.ts";
+import { as, by, DEFAULT_PAGE_LIMIT, engineGate, flat } from "./HandlerContext.ts";
 
 export const layer = HttpApiBuilder.group(
   Api,
   "builds",
   Effect.fn("Builds.handlers")(function* (handlers) {
     const builds = yield* Builds;
-    const engine = yield* EngineGate.make;
+    const engine = yield* engineGate;
 
-    return handlers
-      .handle("listBuilds", ({ params, query }) =>
-        spread(builds.list, params.projectId, {
-          before: query.before,
-          limit: query.limit ?? DEFAULT_PAGE_LIMIT,
-          deployable: query.deployable,
-        }).pipe(concealed(params.projectId)),
-      )
-      .handle("createBuild", ({ params, payload }) =>
-        asCaller((principal) =>
-          engine
-            .gated(
-              principal,
-              [{ action: "build.create", targets: { project: params.projectId } }],
-              builds.create(principal, params.projectId, payload),
-              extractResourceReferences("builds.createBuild", { body: payload }),
-            )
-            .pipe(concealed(params.projectId)),
+    return handlers.handleAll({
+      listBuilds: by((who, { params, query: { limit = DEFAULT_PAGE_LIMIT, ...query } }) =>
+        flat(builds.list(who, params.projectId, { ...query, limit })),
+      ),
+      createBuild: by((who, { params: { projectId: project }, payload }) =>
+        Effect.andThen(
+          engine.admits(who, [{ action: "build.create", targets: { project } }]),
+          builds.create(who, project, payload),
         ),
-      )
-      .handle("getBuild", ({ params }) =>
-        snapshot("build", builds.get, params.buildId).pipe(concealed(params.buildId)),
-      )
-      .handle("readBuildLog", ({ params, query }) =>
-        call(builds.log, params.buildId, query.after, query.epoch).pipe(concealed(params.buildId)),
-      )
-      .handle("cancelBuild", ({ params }) =>
-        call(builds.cancel, params.buildId).pipe(concealed(params.buildId)),
-      );
+      ),
+      getBuild: by((who, { params }) => builds.get(who, params.buildId).pipe(as("build"))),
+      readBuildLog: by((who, { params, query }) =>
+        builds.log(who, params.buildId, query.after, query.epoch),
+      ),
+      cancelBuild: by((who, { params }) => builds.cancel(who, params.buildId)),
+    });
   }),
 );

@@ -3,13 +3,11 @@ import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import { resourceChanged, resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import type { Viewer } from "#access/AccessPolicy.ts";
-import { Authorizer } from "#access/Authorizer.ts";
+import { Authorizer, type Viewer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -18,75 +16,25 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import * as Parser from "./format/Parser.ts";
 
-interface Seeded {
-  readonly added: ReadonlyArray<string>;
-  readonly updated: ReadonlyArray<string>;
-}
-
-interface RevisionPage {
-  readonly revisions: ReadonlyArray<Catalog.RecipeRevisionSummary>;
-  readonly nextBefore: Ids.RecipeRevisionId | null;
-}
+const createdAt = Schema.DateTimeUtcFromMillis;
+const SummaryRow = Schema.Struct({ ...Catalog.RecipeRevisionSummary.fields, createdAt });
+const RevisionRow = Schema.Struct({ ...Catalog.RecipeRevision.fields, createdAt });
+const RecipeRow = Schema.Struct({
+  ...Catalog.Recipe.fields,
+  shareGroups: Schema.fromJsonString(Catalog.Recipe.fields.shareGroups),
+  builtIn: Schema.BooleanFromBit,
+  latestRevision: Schema.fromJsonString(RevisionRow),
+  createdAt,
+  /** The hash of the shipped YAML it was last brought up to. */
+  builtinHash: Schema.NullOr(Schema.String),
+});
+type Row = typeof RecipeRow.Type;
 
 const encodeShareGroups = Schema.encodeEffect(
-  Schema.fromJsonString(Schema.Array(Catalog.ShareGroup)),
+  Schema.fromJsonString(Catalog.Recipe.fields.shareGroups),
 );
-const RecipeRow = Schema.Struct({
-  id: Ids.RecipeId,
-  slug: Schema.String,
-  name: Schema.String,
-  share_groups_json: Catalog.ShareGroup.pipe(Schema.Array, Schema.fromJsonString),
-  builtin: Schema.Int,
-  revision: Schema.Int,
-  created_at: Schema.Int,
-  revision_id: Ids.RecipeRevisionId,
-  number: Schema.Int,
-  yaml: Schema.String,
-  hash: Schema.String,
-  revision_created_at: Schema.Int,
-});
 
 const hashOf = (yaml: string) => `sha256:${Crypto.sha256Hex(yaml)}`;
-
-const SummaryRow = Schema.Struct({
-  id: Ids.RecipeRevisionId,
-  recipe_id: Ids.RecipeId,
-  number: Schema.Int,
-  hash: Schema.String,
-  created_at: Schema.Int,
-});
-const RevisionRow = Schema.Struct({ ...SummaryRow.fields, yaml: Schema.String });
-
-const summaryOf = (row: typeof SummaryRow.Type): Catalog.RecipeRevisionSummary => ({
-  id: row.id,
-  recipeId: row.recipe_id,
-  number: row.number,
-  hash: row.hash,
-  createdAt: DateTime.makeUnsafe(row.created_at),
-});
-
-const revisionOf = (row: typeof RevisionRow.Type): Catalog.RecipeRevision => ({
-  ...summaryOf(row),
-  yaml: row.yaml,
-});
-
-const recipeOf = (row: typeof RecipeRow.Type): Catalog.Recipe => ({
-  id: row.id,
-  slug: row.slug,
-  name: row.name,
-  shareGroups: row.share_groups_json,
-  builtIn: row.builtin === 1,
-  latestRevision: revisionOf({
-    id: row.revision_id,
-    recipe_id: row.id,
-    number: row.number,
-    yaml: row.yaml,
-    hash: row.hash,
-    created_at: row.revision_created_at,
-  }),
-  revision: row.revision,
-  createdAt: DateTime.makeUnsafe(row.created_at),
-});
 
 type Where = ReturnType<Query["and"]>;
 
@@ -96,10 +44,10 @@ const allows = (sql: Query) => sql`
   ))
 `;
 
-/** Recipes an organisation in `organisations` allows, or runs on a live server. */
-const seenBy = (sql: Query, organisations: "all" | ReadonlySet<Ids.OrgId>) => {
-  if (organisations === "all") return sql.and([]);
-  const orgs = Arr.fromIterable(organisations);
+/** Recipes an organisation the viewer sees allows, or runs on a live server. */
+const seenBy = (sql: Query, { organisationsSeen }: Viewer) => {
+  if (organisationsSeen === "all") return sql.and([]);
+  const orgs = Arr.fromIterable(organisationsSeen);
   if (!Arr.isReadonlyArrayNonEmpty(orgs)) return sql.and([sql`1 = 0`]);
   return sql.and([
     sql`(
@@ -115,32 +63,28 @@ const seenBy = (sql: Query, organisations: "all" | ReadonlySet<Ids.OrgId>) => {
   ]);
 };
 
-const runnableIn = (sql: Query, org: Ids.OrgId) =>
-  sql.and([sql`EXISTS (SELECT 1 FROM organisation o WHERE o.id = ${org} AND ${allows(sql)})`]);
-
-const visibleTo = (viewer: Viewer) =>
-  ReadSql.useSync((sql) => seenBy(sql, viewer.organisationsSeen));
-
 /** Whether `viewer` sees `recipe`, or saw it until it was deleted. */
 export const reads = Effect.fn("Recipes.reads")(function* (viewer: Viewer, recipe: Ids.RecipeId) {
   const sql = yield* ReadSql;
   const count = yield* sql`
-    SELECT count(*) AS count FROM recipe r
-    WHERE r.id = ${recipe} AND ${seenBy(sql, viewer.organisationsSeen)}
+    SELECT count(*) AS count FROM recipe r WHERE r.id = ${recipe} AND ${seenBy(sql, viewer)}
   `.pipe(Rows.count);
   return count > 0;
 });
 
-const selectRecipes = (where: Where) =>
+const selectRecipes = (where: (sql: Query) => Where) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT r.id, r.slug, r.name, r.share_groups_json, r.builtin_hash IS NOT NULL AS builtin,
-        r.revision, r.created_at, v.id AS revision_id, v.number, v.yaml, v.hash, v.created_at AS revision_created_at
+      SELECT r.id, r.slug, r.name, r.share_groups_json AS "shareGroups", r.revision,
+        r.builtin_hash IS NOT NULL AS "builtIn", r.builtin_hash AS "builtinHash",
+        r.created_at AS "createdAt",
+        json_object('id', v.id, 'recipeId', r.id, 'number', v.number, 'yaml', v.yaml,
+          'hash', v.hash, 'createdAt', v.created_at) AS "latestRevision"
       FROM recipe r
       JOIN recipe_revision v ON v.recipe_id = r.id
         AND v.number = (SELECT max(number) FROM recipe_revision WHERE recipe_id = r.id)
-      WHERE r.deleted_at IS NULL AND ${where} ORDER BY r.slug
-    `.pipe(Rows.all(RecipeRow), Effect.map(Arr.map(recipeOf))),
+      WHERE r.deleted_at IS NULL AND ${where(sql)} ORDER BY r.slug
+    `.pipe(Rows.all(RecipeRow)),
   );
 
 export const iconsOf = Effect.fn("Recipes.iconsOf")(function* (
@@ -148,299 +92,202 @@ export const iconsOf = Effect.fn("Recipes.iconsOf")(function* (
   ids: ReadonlyArray<Ids.RecipeId>,
 ) {
   if (ids.length === 0) return new Map<Ids.RecipeId, string | null>();
-  const sql = yield* ReadSql;
-  const recipes = yield* selectRecipes(
-    sql.and([sql.in("r.id", ids), seenBy(sql, viewer.organisationsSeen)]),
+  const recipes = yield* selectRecipes((sql) =>
+    sql.and([sql.in("r.id", ids), seenBy(sql, viewer)]),
   );
   return new Map(
     recipes.map(({ id, latestRevision }) => [id, Catalog.recipeIcon(latestRevision.yaml)]),
   );
 });
 
-const fetchRecipe = (id: Ids.RecipeId, where?: Where) =>
-  ReadSql.use((sql) =>
-    selectRecipes(sql.and([sql`r.id = ${id}`, ...(where === undefined ? [] : [where])])),
+const fetchRecipe = (id: Ids.RecipeId, viewer?: Viewer) =>
+  selectRecipes((sql) =>
+    sql.and([sql`r.id = ${id}`, ...(viewer === undefined ? [] : [seenBy(sql, viewer)])]),
   ).pipe(Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: id }))));
-
-const fetchRevisions = Effect.fn("Recipes.fetchRevisions")(function* (
-  recipe: Ids.RecipeId,
-  page: { readonly before?: Ids.RecipeRevisionId | undefined; readonly limit: number },
-  visible: Where,
-) {
-  const sql = yield* ReadSql;
-  yield* fetchRecipe(recipe, visible);
-  const before =
-    page.before === undefined
-      ? sql`1 = 1`
-      : sql`number < (
-          SELECT number FROM recipe_revision WHERE id = ${page.before} AND recipe_id = ${recipe}
-        )`;
-  const rows = yield* sql`
-    SELECT id, recipe_id, number, coalesce(w.hash, v.hash) AS hash, created_at
-    FROM recipe_revision v LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id
-    WHERE recipe_id = ${recipe} AND ${before} ORDER BY number DESC LIMIT ${page.limit + 1}
-  `.pipe(Rows.all(SummaryRow));
-  const revisions = Arr.map(Arr.take(rows, page.limit), summaryOf);
-  const last = revisions.at(-1);
-  return {
-    revisions,
-    nextBefore: rows.length > page.limit && last !== undefined ? last.id : null,
-  } satisfies RevisionPage;
-});
-
-const fetchRevision = Effect.fn("Recipes.fetchRevision")(function* (
-  recipe: Ids.RecipeId,
-  revision: Ids.RecipeRevisionId,
-  visible: Where,
-) {
-  const sql = yield* ReadSql;
-  yield* fetchRecipe(recipe, visible);
-  return yield* sql`
-    SELECT id, recipe_id, number, coalesce(w.yaml, v.yaml) AS yaml, coalesce(w.hash, v.hash) AS hash, created_at
-    FROM recipe_revision v LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id
-    WHERE id = ${revision} AND recipe_id = ${recipe}
-  `.pipe(
-    Rows.all(RevisionRow),
-    Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: revision }))),
-    Effect.map(revisionOf),
-  );
-});
-
-const shareGroupsJson = (groups: ReadonlyArray<Catalog.ShareGroup>) =>
-  encodeShareGroups(groups).pipe(Effect.catchTags({ SchemaError: Effect.die }));
 
 /** What saving `yaml` as a recipe would be refused for, each problem at its path. */
 export const checked = (yaml: string): Catalog.RecipeChecked => ({
-  problems: Parser.problemsOf(yaml),
+  problems: Result.match(Parser.parseNew(yaml), {
+    onFailure: ({ issues }) => issues,
+    onSuccess: () => [],
+  }),
 });
-
-const refuseInvalid = (yaml: string) =>
-  Effect.mapError(Effect.fromResult(Parser.parseNew(yaml)), (invalid) =>
-    Invalid.make({ code: "invalid_recipe", detail: invalid.message }),
-  );
 
 const appendRevision = Effect.fn("Recipes.appendRevision")(function* (
   recipe: Ids.RecipeId,
   number: number,
   yaml: string,
-  now: number,
 ) {
   const sql = yield* WriteSql;
-  yield* refuseInvalid(yaml);
-  const id = yield* Ids.make("rcv");
+  yield* Effect.mapError(Effect.fromResult(Parser.parseNew(yaml)), ({ message }) =>
+    Invalid.make({ code: "invalid_recipe", detail: message }),
+  );
   yield* sql`
     INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
-    VALUES (${id}, ${recipe}, ${number}, ${yaml}, ${hashOf(yaml)}, ${now})
+    VALUES (${yield* Ids.make("rcv")}, ${recipe}, ${number}, ${yaml}, ${hashOf(yaml)},
+      ${yield* Clock.currentTimeMillis})
   `;
 });
 
-const refuseTakenSlug = Effect.fn("Recipes.refuseTakenSlug")(function* (slug: string) {
-  const sql = yield* ReadSql;
-  const taken = yield* sql`
-    SELECT id FROM recipe WHERE slug = ${slug} AND deleted_at IS NULL
-  `.pipe(Rows.ids);
-  if (taken.length > 0) {
-    return yield* Conflict.make({
-      code: "slug_taken",
-      detail: `A recipe named ${slug} already exists.`,
-    });
-  }
-});
+const changed = (resourceId: Ids.RecipeId, revision: number) =>
+  Effect.map(Clock.currentTimeMillis, (now) =>
+    resourceChanged({ scope: "node", resourceId, revision, kind: "recipe", now }),
+  );
 
-const applyUpdate = Effect.fn("Recipes.applyUpdate")(function* (
-  current: Catalog.Recipe,
-  input: Catalog.RecipeUpdate,
-) {
-  const sql = yield* WriteSql;
-  if (input.revision !== current.revision) {
-    return yield* Conflict.make({
-      code: "stale_revision",
-      detail: `The recipe changed (revision ${current.revision}, requested ${input.revision}). Reload and retry.`,
-    });
-  }
-  const now = yield* Clock.currentTimeMillis;
-  const latest = current.latestRevision;
-  if (input.yaml !== undefined && hashOf(input.yaml) !== latest.hash) {
-    yield* appendRevision(current.id, latest.number + 1, input.yaml, now);
-  }
-  yield* sql`
-    UPDATE recipe SET name = ${input.name ?? current.name},
-      share_groups_json = ${yield* shareGroupsJson(input.shareGroups ?? current.shareGroups)},
-      revision = revision + 1, updated_at = ${now}
-    WHERE id = ${current.id}
-  `;
-});
-
-const insertRecipe = Effect.fn("Recipes.insertRecipe")(function* (
-  input: Catalog.RecipeCreate,
-  builtin: boolean,
+const insert = Effect.fn("Recipes.insert")(function* (
+  { slug, name, shareGroups = [], yaml }: Catalog.RecipeCreate,
+  builtIn: boolean,
 ) {
   const sql = yield* WriteSql;
   const id = yield* Ids.make("rcp");
   const now = yield* Clock.currentTimeMillis;
+  const groups = yield* Effect.orDie(encodeShareGroups(shareGroups));
   yield* sql`
     INSERT INTO recipe (id, slug, name, share_groups_json, builtin_hash, created_at, updated_at)
-    VALUES (${id}, ${input.slug}, ${input.name},
-      ${yield* shareGroupsJson(input.shareGroups ?? [])},
-      ${builtin ? hashOf(input.yaml) : null}, ${now}, ${now})
+    VALUES (${id}, ${slug}, ${name}, ${groups}, ${builtIn ? hashOf(yaml) : null}, ${now}, ${now})
   `;
-  yield* appendRevision(id, 1, input.yaml, now);
-  return {
-    id,
-    event: resourceChanged({ scope: "node", resourceId: id, revision: 1, kind: "recipe", now }),
-  };
+  yield* appendRevision(id, 1, yaml);
+  return { id, event: yield* changed(id, 1) };
 });
 
-const BuiltinRow = Schema.Struct({
-  id: Ids.RecipeId,
-  slug: Schema.String,
-  name: Schema.String,
-  builtin_hash: Schema.String,
-  revision: Schema.Int,
-  number: Schema.Int,
-  hash: Schema.String,
-  yaml: Schema.String,
-});
-
-/** Live built-ins whose latest revision is still the shipped YAML they were seeded with. */
-const unedited = ReadSql.use((sql) =>
-  sql`
-    SELECT r.id, r.slug, r.name, r.builtin_hash, r.revision, v.number, v.hash, v.yaml FROM recipe r
-    JOIN recipe_revision v ON v.recipe_id = r.id
-      AND v.number = (SELECT max(number) FROM recipe_revision WHERE recipe_id = r.id)
-    WHERE r.deleted_at IS NULL AND r.builtin_hash IS NOT NULL AND v.hash = r.builtin_hash
-  `.pipe(Rows.all(BuiltinRow)),
-);
-
-/** The name the recipe's shipped YAML gave it, which the recipe keeps until someone renames it. */
-const shippedName = (yaml: string) =>
-  Result.match(Parser.parse(yaml), {
-    onFailure: () => undefined,
-    onSuccess: ({ recipe }) => recipe.name,
-  });
-
-/**
- * Appends `builtin`'s shipped YAML as the recipe's next revision, and takes its name unless someone
- * renamed the recipe; servers stay where they are.
- */
-const updateBuiltin = Effect.fn("Recipes.updateBuiltin")(function* (
-  row: typeof BuiltinRow.Type,
-  builtin: Catalog.RecipeCreate,
+/** Saves `next` over `current`, its YAML as a new revision where it differs from the latest. */
+const revise = Effect.fn("Recipes.revise")(function* (
+  { id, latestRevision: latest, revision }: Row,
+  next: Pick<Row, "name" | "shareGroups" | "builtinHash"> & { readonly yaml: string },
 ) {
   const sql = yield* WriteSql;
-  const now = yield* Clock.currentTimeMillis;
-  yield* appendRevision(row.id, row.number + 1, builtin.yaml, now);
-  const name = row.name === shippedName(row.yaml) ? builtin.name : row.name;
+  if (hashOf(next.yaml) !== latest.hash) yield* appendRevision(id, latest.number + 1, next.yaml);
   yield* sql`
-    UPDATE recipe SET name = ${name}, builtin_hash = ${hashOf(builtin.yaml)},
-      revision = revision + 1, updated_at = ${now}
-    WHERE id = ${row.id}
+    UPDATE recipe SET name = ${next.name}, builtin_hash = ${next.builtinHash},
+      share_groups_json = ${yield* Effect.orDie(encodeShareGroups(next.shareGroups))},
+      revision = revision + 1, updated_at = ${yield* Clock.currentTimeMillis}
+    WHERE id = ${id}
   `;
-  return resourceChanged({
-    scope: "node",
-    resourceId: row.id,
-    revision: row.revision + 1,
-    kind: "recipe",
-    now,
-  });
+  return yield* changed(id, revision + 1);
 });
 
-/** Includes soft-deleted slugs so deleted built-ins are not re-seeded on reboot. */
-const knownSlugs = ReadSql.use((sql) =>
-  sql`SELECT DISTINCT slug AS id FROM recipe`.pipe(
-    Rows.ids,
-    Effect.map((rows) => new Set(Arr.map(rows, (row) => row.id))),
-  ),
-);
+/** Whether someone gave `recipe` another name than its shipped YAML did. */
+const isRenamed = ({ name, latestRevision }: Row) =>
+  Result.match(Parser.parse(latestRevision.yaml), {
+    onFailure: () => true,
+    onSuccess: (recipe) => recipe.name !== name,
+  });
 
-export const list = (principal: Principal, organisation?: Ids.OrgId) =>
-  Authorizer.use((authorizer) =>
-    authorizer.read(
-      principal,
-      Effect.fn("Recipes.list")(function* (viewer) {
+export const Recipes = Effect.gen(function* () {
+  const authorizer = yield* Authorizer;
+
+  /**
+   * The recipes the caller sees: all of them for a caller holding something on the node, else those
+   * an organisation they see allows or runs. With `organisation`, only those its new servers may run.
+   */
+  const list = (principal: Principal, organisation?: Ids.OrgId) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.gen(function* () {
+        if (organisation !== undefined) yield* viewer.require("org.read", { org: organisation });
+        const recipes: ReadonlyArray<Catalog.Recipe> = yield* selectRecipes((sql) =>
+          organisation === undefined
+            ? seenBy(sql, viewer)
+            : sql.and([
+                sql`EXISTS (
+                  SELECT 1 FROM organisation o WHERE o.id = ${organisation} AND ${allows(sql)}
+                )`,
+              ]),
+        );
+        return recipes;
+      }),
+    );
+
+  const get = (principal: Principal, recipe: Ids.RecipeId) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.map(fetchRecipe(recipe, viewer), (found): Catalog.Recipe => found),
+    );
+
+  /** A page of revisions without their YAML, newest first. */
+  const revisions = (
+    principal: Principal,
+    recipe: Ids.RecipeId,
+    page: { readonly before?: Ids.RecipeRevisionId | undefined; readonly limit: number },
+  ) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.gen(function* () {
         const sql = yield* ReadSql;
-        if (organisation !== undefined) {
-          yield* viewer.require("org.read", { org: organisation });
-          return yield* selectRecipes(runnableIn(sql, organisation));
-        }
-        return yield* selectRecipes(seenBy(sql, viewer.organisationsSeen));
-      }),
-    ),
-  );
-
-export const get = (principal: Principal, recipe: Ids.RecipeId) =>
-  Authorizer.use((authorizer) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.flatMap(visibleTo(viewer), (visible) => fetchRecipe(recipe, visible)),
-    ),
-  );
-
-export const revisions = (
-  principal: Principal,
-  recipe: Ids.RecipeId,
-  page: { readonly before?: Ids.RecipeRevisionId | undefined; readonly limit: number },
-) =>
-  Authorizer.use((authorizer) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.flatMap(visibleTo(viewer), (visible) => fetchRevisions(recipe, page, visible)),
-    ),
-  );
-
-export const revision = (principal: Principal, recipe: Ids.RecipeId, id: Ids.RecipeRevisionId) =>
-  Authorizer.use((authorizer) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.flatMap(visibleTo(viewer), (visible) => fetchRevision(recipe, id, visible)),
-    ),
-  );
-
-export const create = (principal: Principal, input: Catalog.RecipeCreate) =>
-  Authorizer.use((authorizer) =>
-    authorizer.run(
-      principal,
-      "recipe.write",
-      {},
-      Effect.fn("Recipes.create")(function* () {
-        yield* refuseTakenSlug(input.slug);
-        const { id, event } = yield* insertRecipe(input, false);
-        return { result: yield* fetchRecipe(id), events: [event] };
-      }),
-    ),
-  );
-
-export const update = (principal: Principal, recipe: Ids.RecipeId, input: Catalog.RecipeUpdate) =>
-  Authorizer.use((authorizer) =>
-    authorizer.run(
-      principal,
-      "recipe.write",
-      {},
-      Effect.fn("Recipes.update")(function* () {
-        const current = yield* fetchRecipe(recipe);
-        yield* applyUpdate(current, input);
-        const updated = yield* fetchRecipe(recipe);
-        const now = yield* Clock.currentTimeMillis;
+        yield* fetchRecipe(recipe, viewer);
+        const before =
+          page.before === undefined
+            ? sql`1 = 1`
+            : sql`v.number < (
+                SELECT number FROM recipe_revision WHERE id = ${page.before} AND recipe_id = ${recipe}
+              )`;
+        const rows = yield* sql`
+          SELECT v.id, v.recipe_id AS "recipeId", v.number, coalesce(w.hash, v.hash) AS hash,
+            v.created_at AS "createdAt"
+          FROM recipe_revision v LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id
+          WHERE v.recipe_id = ${recipe} AND ${before}
+          ORDER BY v.number DESC LIMIT ${page.limit + 1}
+        `.pipe(Rows.all(SummaryRow));
+        const shown = Arr.take(rows, page.limit);
+        const last = shown.at(-1);
         return {
-          result: updated,
-          events: [
-            resourceChanged({
-              scope: "node",
-              resourceId: recipe,
-              revision: updated.revision,
-              kind: "recipe",
-              now,
-            }),
-          ],
+          revisions: shown,
+          nextBefore: rows.length > page.limit && last !== undefined ? last.id : null,
         };
       }),
-    ),
-  );
+    );
 
-const remove = (principal: Principal, recipe: Ids.RecipeId) =>
-  Authorizer.use((authorizer) =>
-    authorizer.run(
-      principal,
-      "recipe.write",
-      {},
-      Effect.fn("Recipes.delete")(function* () {
+  const revision = (principal: Principal, recipe: Ids.RecipeId, id: Ids.RecipeRevisionId) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.gen(function* () {
+        const sql = yield* ReadSql;
+        yield* fetchRecipe(recipe, viewer);
+        return yield* sql`
+          SELECT v.id, v.recipe_id AS "recipeId", v.number, coalesce(w.yaml, v.yaml) AS yaml,
+            coalesce(w.hash, v.hash) AS hash, v.created_at AS "createdAt"
+          FROM recipe_revision v LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id
+          WHERE v.id = ${id} AND v.recipe_id = ${recipe}
+        `.pipe(Rows.oneOr(RevisionRow, () => NotFound.make({ resource: id })));
+      }),
+    );
+
+  const create = (principal: Principal, input: Catalog.RecipeCreate) =>
+    authorizer.run(principal, "recipe.write", {}, () =>
+      Effect.gen(function* () {
+        const taken = yield* selectRecipes((sql) => sql.and([sql`r.slug = ${input.slug}`]));
+        if (taken.length > 0) {
+          return yield* Conflict.make({
+            code: "slug_taken",
+            detail: `A recipe named ${input.slug} already exists.`,
+          });
+        }
+        const { id, event } = yield* insert(input, false);
+        const result: Catalog.Recipe = yield* fetchRecipe(id);
+        return { result, events: [event] };
+      }),
+    );
+
+  const update = (principal: Principal, recipe: Ids.RecipeId, input: Catalog.RecipeUpdate) =>
+    authorizer.run(principal, "recipe.write", {}, () =>
+      Effect.gen(function* () {
+        const current = yield* fetchRecipe(recipe);
+        if (input.revision !== current.revision) {
+          return yield* Conflict.make({
+            code: "stale_revision",
+            detail: `The recipe changed (revision ${current.revision}, requested ${input.revision}). Reload and retry.`,
+          });
+        }
+        const event = yield* revise(current, {
+          name: input.name ?? current.name,
+          shareGroups: input.shareGroups ?? current.shareGroups,
+          yaml: input.yaml ?? current.latestRevision.yaml,
+          builtinHash: current.builtinHash,
+        });
+        const result: Catalog.Recipe = yield* fetchRecipe(recipe);
+        return { result, events: [event] };
+      }),
+    );
+
+  const remove = (principal: Principal, recipe: Ids.RecipeId) =>
+    authorizer.run(principal, "recipe.write", {}, () =>
+      Effect.gen(function* () {
         const sql = yield* WriteSql;
         yield* fetchRecipe(recipe);
         const units = yield* sql`
@@ -449,10 +296,7 @@ const remove = (principal: Principal, recipe: Ids.RecipeId) =>
         if (units > 0) {
           return yield* Conflict.make({
             code: "recipe_in_use",
-            detail:
-              units === 1
-                ? "1 unit still uses this recipe."
-                : `${units} units still use this recipe.`,
+            detail: `${units} ${units === 1 ? "unit still uses" : "units still use"} this recipe.`,
           });
         }
         const now = yield* Clock.currentTimeMillis;
@@ -462,44 +306,46 @@ const remove = (principal: Principal, recipe: Ids.RecipeId) =>
           events: [resourceDeleted({ scope: "node", resourceId: recipe, now })],
         };
       }),
-    ),
-  );
+    );
 
-export const seed = (builtins: ReadonlyArray<Catalog.RecipeCreate>) =>
-  Authorizer.use((authorizer) =>
-    authorizer.runSystem(
-      "built-in recipes",
-      "recipe.write",
-      {},
-      Effect.fn("Recipes.seed")(function* () {
-        const known = yield* knownSlugs;
-        const fresh = Arr.filter(builtins, (builtin) => !known.has(builtin.slug));
-        const kept = yield* unedited;
-        const stale = Arr.filterMap(builtins, (builtin) => {
-          const row = kept.find((each) => each.slug === builtin.slug);
-          return row === undefined || row.builtin_hash === hashOf(builtin.yaml)
-            ? Result.failVoid
-            : Result.succeed([row, builtin] as const);
-        });
-        // Built-in recipes are validated in tests; an invalid built-in is a build defect.
-        const added = yield* Effect.forEach(
-          fresh,
-          (builtin) => insertRecipe(builtin, true).pipe(Effect.catchTags({ Invalid: Effect.die })),
-          { concurrency: 1 },
-        );
-        const updated = yield* Effect.forEach(
-          stale,
-          ([row, builtin]) =>
-            updateBuiltin(row, builtin).pipe(Effect.catchTags({ Invalid: Effect.die })),
-          { concurrency: 1 },
-        );
-        const seeded: Seeded = {
-          added: Arr.map(fresh, (builtin) => builtin.slug),
-          updated: Arr.map(stale, ([row]) => row.slug),
-        };
-        return { result: seeded, events: [...Arr.map(added, (each) => each.event), ...updated] };
-      }),
-    ),
-  );
+  /**
+   * Saves the shipped recipes at boot: a slug that never existed is added, and one nobody edited
+   * gains a revision when its shipped YAML changed. A deleted or edited recipe, or one that only
+   * shares the slug, is left as it is; no server moves to the new revision.
+   */
+  const seed = (builtins: ReadonlyArray<Catalog.RecipeCreate>) =>
+    authorizer.runSystem("built-in recipes", "recipe.write", {}, () =>
+      Effect.gen(function* () {
+        const sql = yield* WriteSql;
+        const slugs = yield* sql`SELECT DISTINCT slug AS id FROM recipe`.pipe(Rows.ids);
+        const known = new Set(Arr.map(slugs, ({ id }) => id));
+        const live = yield* selectRecipes((where) => where.and([]));
+        const added: Array<string> = [];
+        const updated: Array<string> = [];
+        const events: Array<ReturnType<typeof resourceChanged>> = [];
+        for (const builtin of builtins) {
+          const current = live.find(({ slug }) => slug === builtin.slug);
+          const builtinHash = hashOf(builtin.yaml);
+          if (!known.has(builtin.slug)) {
+            const { event } = yield* insert(builtin, true);
+            events.push(event);
+            added.push(builtin.slug);
+          } else if (
+            current !== undefined &&
+            current.builtinHash === current.latestRevision.hash &&
+            current.builtinHash !== builtinHash
+          ) {
+            const name = isRenamed(current) ? current.name : builtin.name;
+            const { shareGroups } = current;
+            const next = { name, shareGroups, yaml: builtin.yaml, builtinHash };
+            const event = yield* revise(current, next);
+            events.push(event);
+            updated.push(builtin.slug);
+          }
+        }
+        return { result: { added, updated }, events };
+      }).pipe(Effect.catchTags({ Invalid: Effect.die })),
+    );
 
-export { remove as delete };
+  return { list, get, revisions, revision, create, update, delete: remove, seed };
+});

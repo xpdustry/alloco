@@ -1,128 +1,116 @@
-import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
+import { HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
+import { EngineOffline } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
 import * as Runtime from "../Runtime.ts";
 import { Authentication } from "./Authentication.ts";
 import {
-  EngineRefusals,
   ProjectParams,
-  Query,
-  SharedRefusals,
   UnitParams,
   VolumeParams,
+  Query,
   created,
   removed,
+  del,
+  get,
+  patch,
+  post,
+  put,
 } from "./Endpoints.ts";
 
 const SeenRevision = Query.seq.annotate({
-  description: "Expected resource revision; returns 409 if it changed.",
+  description: "Expected revision; returns 409 if changed.",
 });
 
 export class StorageGroup extends HttpApiGroup.make("storage")
   .add(
-    HttpApiEndpoint.get("listVolumes", "/projects/:projectId/volumes", {
+    get("listVolumes", "/projects/:projectId/volumes", {
       params: ProjectParams,
       success: Runtime.VolumeList,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("createVolume", "/projects/:projectId/volumes", {
+    post("createVolume", "/projects/:projectId/volumes", {
       params: ProjectParams,
       payload: Runtime.VolumeCreate,
       success: created(Runtime.Volume),
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("getVolume", "/volumes/:volumeId", {
+    get("getVolume", "/volumes/:volumeId", {
       params: VolumeParams,
       success: Runtime.VolumeSnapshot,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("previewVolumeFiles", "/volumes/:volumeId/accept-files", {
+    get("previewVolumeFiles", "/volumes/:volumeId/accept-files", {
       params: VolumeParams,
       success: Runtime.VolumeSnapshot,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("acceptVolumeFiles", "/volumes/:volumeId/accept-files", {
+    post("acceptVolumeFiles", "/volumes/:volumeId/accept-files", {
       params: VolumeParams,
       payload: Runtime.AcceptVolumeFiles,
       success: Runtime.Volume,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.patch("updateVolumeCap", "/volumes/:volumeId/cap", {
+    patch("updateVolumeCap", "/volumes/:volumeId/cap", {
       params: VolumeParams,
       payload: Runtime.VolumeCapUpdate,
       success: Runtime.Volume,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.delete("deleteVolume", "/volumes/:volumeId", {
+    del("deleteVolume", "/volumes/:volumeId", {
       params: VolumeParams,
       query: {
         deleteBackups: Schema.optional(
           Query.flag.annotate({
             description:
-              "When `true`, also deletes all backups and archives for this volume. Otherwise returns `volume_has_backups` with the backup count.",
+              "If `true`, also deletes all backups for this volume; else fails with `volume_has_backups`.",
           }),
         ),
       },
       success: removed,
-      error: EngineRefusals,
+      error: EngineOffline,
     }),
-    HttpApiEndpoint.put("setVolumeBackupPolicy", "/volumes/:volumeId/backup-policy", {
+    put("setVolumeBackupPolicy", "/volumes/:volumeId/backup-policy", {
       params: VolumeParams,
       payload: Runtime.VolumeBackupPolicyUpdate,
       success: Runtime.Volume,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("getVolumeUsage", "/volumes/:volumeId/usage", {
+    get("getVolumeUsage", "/volumes/:volumeId/usage", {
       params: VolumeParams,
       success: Runtime.VolumeUsageSnapshot,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("listManagedFiles", "/units/:unitId/managed-files", {
+    get("listManagedFiles", "/units/:unitId/managed-files", {
       params: UnitParams,
       success: Runtime.ManagedFileList,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("createManagedFile", "/units/:unitId/managed-files", {
+    post("createManagedFile", "/units/:unitId/managed-files", {
       params: UnitParams,
       payload: Runtime.ManagedFileCreate,
       success: created(Runtime.ManagedFile),
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("previewManagedFile", "/units/:unitId/managed-files/preview", {
+    post("previewManagedFile", "/units/:unitId/managed-files/preview", {
       params: UnitParams,
       payload: Runtime.ManagedFilePreviewRequest,
       success: Runtime.ManagedFilePreview,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.patch("updateManagedFile", "/units/:unitId/managed-files/:fileId", {
+    patch("updateManagedFile", "/units/:unitId/managed-files/:fileId", {
       params: { ...UnitParams, fileId: Ids.ManagedFileId },
       payload: Runtime.ManagedFileUpdate,
       success: Runtime.ManagedFile,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.delete("deleteManagedFile", "/units/:unitId/managed-files/:fileId", {
+    del("deleteManagedFile", "/units/:unitId/managed-files/:fileId", {
       params: { ...UnitParams, fileId: Ids.ManagedFileId },
       query: { revision: SeenRevision },
       success: removed,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.get("listKeyPatches", "/units/:unitId/key-patches", {
+    get("listKeyPatches", "/units/:unitId/key-patches", {
       params: UnitParams,
       success: Runtime.KeyPatchList,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.put("setKeyPatch", "/units/:unitId/key-patches", {
+    put("setKeyPatch", "/units/:unitId/key-patches", {
       params: UnitParams,
       payload: Runtime.KeyPatchSet,
       success: Runtime.KeyPatch,
-      error: SharedRefusals,
     }),
-    HttpApiEndpoint.delete("deleteKeyPatch", "/units/:unitId/key-patches", {
+    del("deleteKeyPatch", "/units/:unitId/key-patches", {
       params: UnitParams,
       query: { target: Schema.String.check(Schema.isMinLength(1)), revision: SeenRevision },
       success: removed,
-      error: SharedRefusals,
     }),
   )
   .middleware(Authentication) {}

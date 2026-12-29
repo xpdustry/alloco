@@ -79,6 +79,18 @@ it.effect("sends a password to the registry's own token service only", () =>
   }),
 );
 
+it.effect("stops reading a token that is far too long", () =>
+  Effect.gen(function* () {
+    const { resolveImage } = yield* resolving((line) =>
+      line.startsWith("GET")
+        ? Response.json({ token: "t".repeat(256 * 1024) })
+        : challenge(`Bearer realm="https://reg.example/token"`),
+    );
+    const refused = yield* Effect.flip(resolveImage("reg.example/a:1"));
+    assert.include(refused.message, "larger than 262144 bytes");
+  }),
+);
+
 it.effect("does not answer a challenge from where the registry redirected", () =>
   Effect.gen(function* () {
     const { resolveImage, seen } = yield* resolving((line) =>
@@ -117,9 +129,9 @@ it.effect("asks Docker Hub for a short name, and says when there is no image", (
 it("reads several challenges in one header", () => {
   assert.deepStrictEqual(
     Registry.challengesOf(`Basic realm="a \\"b\\"", Bearer realm="https://x/t",scope=pull`),
-    [
-      { scheme: "basic", fields: { realm: 'a "b"' } },
-      { scheme: "bearer", fields: { realm: "https://x/t", scope: "pull" } },
-    ],
+    new Map([
+      ["basic", new Map([["realm", 'a "b"']])],
+      ["bearer", new Map(Object.entries({ realm: "https://x/t", scope: "pull" }))],
+    ]),
   );
 });

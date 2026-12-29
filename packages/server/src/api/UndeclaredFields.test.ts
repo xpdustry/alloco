@@ -124,7 +124,7 @@ const isProblem = Schema.is(Problem);
 layer(TestStore.platform, { buildPerTest: true })("api/Undeclared", (it) => {
   it.effect(
     "refuses a query or a body an operation declares none of, on every operation",
-    withSeed(function* ({ send, cookie, first }, { org }) {
+    withSeed(function* ({ send, cookie, first }) {
       const all = operations();
       const wrong: Array<string> = [];
       const refusedFor = Effect.fn("refusedFor")(function* (
@@ -151,7 +151,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Undeclared", (it) => {
         }
       }
       const streams = yield* Effect.forEach(
-        [`/v1/events?scope=org:${org}&stray=1`, `/v1/units/${first.id}/console?stray=1`],
+        ["/v1/events?scope=all&stray=1", `/v1/units/${first.id}/console?stray=1`],
         (path) => Effect.map(send.get(path, cookie), (sent) => sent.status),
         { concurrency: 1 },
       );

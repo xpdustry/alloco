@@ -19,7 +19,7 @@ export const layer = (options: Options = {}) =>
   Layer.mergeAll(
     SystemBackups.layer(options.backups),
     CaddyContainer.layer(options.gateway),
-    LoginThrottle.layer(),
+    LoginThrottle.layer,
     Pairings.layer,
     SystemLogs.layer(options.logs),
   );

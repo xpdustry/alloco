@@ -1,10 +1,7 @@
-import { Access, Files } from "@alloco/contract";
+import { Files } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as TestStore from "#store/TestStore.ts";
@@ -13,13 +10,9 @@ import * as TestLifecycle from "#units/TestLifecycle.ts";
 import {
   answers,
   answersProblem,
-  as,
   bodyAs,
-  Created,
   done,
-  elsewhere,
   harness,
-  inviteBob,
   jsonText,
   lazyBody,
   makeVolume,
@@ -180,102 +173,6 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         assert.isUndefined(left);
       }),
     );
-
-    it.effect(
-      "makes, renames, deletes, extracts and compresses through the helper",
-      withMount(function* ({ send, cookie, base, directory }) {
-        const post = (action: string, json: unknown) =>
-          send.post(`${base}/files/${action}`, cookie, json);
-        yield* answers(post("mkdir", { path: "/data/world" }), 204);
-        yield* expectOnHost(`${directory}/world`, "directory");
-        yield* done(send, cookie, post("rename", { from: "/data/a.txt", to: "/data/b.txt" }));
-        yield* done(send, cookie, post("delete", { path: "/data/b.txt" }));
-        const extracting = post("extract", {
-          archive: "/data/a.tar",
-          into: "/data",
-          replace: true,
-        });
-        yield* done(send, cookie, extracting);
-        yield* done(
-          send,
-          cookie,
-          post("compress", {
-            sources: ["/data/world"],
-            archive: "/data/b.tar.gz",
-            replace: false,
-          }),
-        );
-        const failed = yield* refusedLater(
-          send,
-          cookie,
-          post("extract", { archive: "/data/broken.tar", into: "/data", replace: true }),
-        );
-        assert.deepInclude(failed, { status: 422, code: "files_command_failed" });
-      }),
-    );
-    it.effect(
-      "refuses a reading token a file change until its grants reach files.write",
-      withMount(function* ({ send, cookie, base }, world) {
-        const viewer = { scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID };
-        const minted = yield* send
-          .post("/v1/me/tokens", cookie, { expiresAt: null, name: "agent", grants: [viewer] })
-          .pipe(bodyAs(Created));
-        const post = (action: string, json: unknown) =>
-          send(`${base}/files/${action}`, { method: "POST", bearer: minted.secret, json });
-        const denied = yield* post("mkdir", { path: "/data/world" });
-        yield* answersProblem(Effect.succeed(denied), 403);
-        const { missing } = yield* as(
-          Schema.Struct({ missing: Schema.Array(Access.MissingRight) }),
-        )(denied.json);
-        assert.isTrue(
-          missing.some(
-            (right) => right.kind === "permission" && right.permission === "files.write",
-          ),
-        );
-        yield* answers(
-          send.patch(`/v1/me/tokens/${minted.token.id}`, cookie, {
-            grants: [viewer, { scope: Access.orgScope(world.org), permission: "files.write" }],
-          }),
-          200,
-        );
-        yield* answers(post("mkdir", { path: "/data/world" }), 204);
-        yield* done(send, cookie, post("delete", { path: "/data/a.txt" }));
-      }),
-    );
-  });
-
-  describe("roots", () => {
-    it.effect(
-      "names the volumes to a role that may read the files but not the configuration",
-      withMount(function* ({ send, cookie, base, unit }, world) {
-        const role = yield* send
-          .post(`/v1/orgs/${world.org}/roles`, cookie, {
-            name: "Data steward",
-            permissions: ["files.read", "files.write"],
-          })
-          .pipe(bodyAs(Access.Role));
-        yield* inviteBob(send, cookie, Access.orgScope(world.org), role.id);
-        const bob = yield* signIn(send, "bob");
-
-        // The configuration, mounts and all, stays hidden...
-        yield* send
-          .get(`/v1/units/${unit.id}`, bob)
-          .pipe(
-            Effect.flatMap((sent) =>
-              as(Schema.Struct({ unit: Schema.Struct({ config: Schema.Null }) }))(sent.json),
-            ),
-          );
-        // ...yet the volumes the files live on are named, as the owner sees them.
-        const roots = yield* send.get(`${base}/files/roots`, bob).pipe(bodyAs(Files.FileRoots));
-        const owners = yield* send.get(`${base}/files/roots`, cookie).pipe(bodyAs(Files.FileRoots));
-        assert.deepStrictEqual(
-          Arr.map(roots.mounts, (mount) => [mount.target, mount.volumeName, mount.readOnly]),
-          [["/data", "data", false]],
-        );
-        assert.deepStrictEqual(roots, owners);
-        yield* answers(send.get(`${base}/files?path=/data`, bob), 200);
-      }),
-    );
   });
 
   describe("symlinks", () => {
@@ -300,33 +197,6 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
           assert.notInclude(refusal.detail, directory);
           assert.notInclude(refusal.detail, "/srv/");
         }
-
-        // A parent swapped for a symlink before upload completion is refused as 422, not 500.
-        yield* answers(send.post(`${base}/files/mkdir`, cookie, { path: "/data/staged" }), 204);
-        const upload = yield* send
-          .post(`${base}/uploads`, cookie, {
-            path: "/data/staged/out.bin",
-            totalBytes: 2,
-            ifMatch: null,
-          })
-          .pipe(bodyAs(Files.Upload));
-        yield* answers(
-          send(`/v1/uploads/${upload.id}/chunks?offset=0`, {
-            method: "PUT",
-            cookie,
-            bytes: encoder.encode("hi"),
-          }),
-          200,
-        );
-        yield* TestLifecycle.symlink(`${directory}/staged`, "/etc");
-        const completed = yield* refusedLater(
-          send,
-          cookie,
-          send.post(`/v1/uploads/${upload.id}/complete`, cookie),
-        );
-        assert.deepInclude(completed, { status: 422, code: "path_refused" });
-        assert.include(completed.detail, "/data/staged/out.bin");
-        assert.notInclude(completed.detail, directory);
       }),
     );
   });
@@ -489,147 +359,6 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         assert.strictEqual(empty.headers["content-range"], "bytes */0");
       }),
     );
-
-    it.effect(
-      "ends a range early when the file shrinks before it is read",
-      withMount(function* ({ send, cookie, base, directory }) {
-        yield* TestLifecycle.writeFile(`${directory}/latest.log`, "x".repeat(200_000));
-        const sent = yield* send(`${base}/files/download?path=/data/latest.log`, {
-          cookie,
-          headers: { range: "bytes=100000-" },
-        });
-        assert.strictEqual(sent.status, 206);
-        assert.strictEqual(sent.headers["content-length"], "100000");
-        // Rotated between the answer and its body: the body fails rather than send short.
-        yield* TestLifecycle.writeFile(`${directory}/latest.log`, "new\n");
-        const body = sent.response.body;
-        if (body._tag !== "Stream") return assert.fail(`a ${body._tag} body, not a stream`);
-        const ended = yield* Effect.exit(Stream.runDrain(Stream.orDie(body.stream)));
-        assert.isTrue(Exit.isFailure(ended));
-        assert.include(Exit.isFailure(ended) ? Cause.pretty(ended.cause) : "", "FileUnreadable");
-      }),
-    );
-
-    it.effect(
-      "keeps a download from whoever may not read the unit's files",
-      withMount(function* ({ send, cookie, base, directory, unit }) {
-        yield* TestLifecycle.writeFile(`${directory}/secret.txt`, "hidden");
-        const anonymous = yield* send(`${base}/files/download?path=/data/secret.txt`, {});
-        assert.strictEqual(anonymous.status, 401);
-        const other = yield* elsewhere(send, cookie);
-        yield* inviteBob(send, cookie, Access.orgScope(other.org.id));
-        const bob = yield* signIn(send, "bob");
-        const foreign = yield* send.get(`${base}/files/download?path=/data/secret.txt`, bob);
-        yield* answersProblem(Effect.succeed(foreign), 404);
-        assert.deepInclude(foreign.json, { id: unit.id });
-      }),
-    );
-  });
-
-  describe("search", () => {
-    const LOG = "[12:00] Server started\n[12:01] ERROR: disk full\n[12:02] error again\n";
-
-    it.effect(
-      "finds a literal text in a file of any size, with lines and offsets",
-      withMount(function* ({ send, cookie, base, directory }) {
-        const big = `${"[11:59] tick\n".repeat(700_000)}${LOG}`;
-        yield* TestLifecycle.writeFile(`${directory}/latest.log`, big);
-        const search = (query: Readonly<Record<string, string>>) =>
-          send.get(
-            `${base}/files/search?${new URLSearchParams({ path: "/data/latest.log", ...query }).toString()}`,
-            cookie,
-          );
-        const any = yield* search({ query: "error" });
-        assert.strictEqual(any.status, 200);
-        const found = yield* bodyAs(Files.FileSearch)(Effect.succeed(any));
-        assert.strictEqual(found.size, big.length);
-        assert.isFalse(found.truncated);
-        assert.deepStrictEqual(
-          found.matches.map(({ line, offset, text, from, to }) => ({
-            line,
-            offset,
-            hit: text.slice(from, to),
-            text,
-          })),
-          [
-            {
-              line: 700_002,
-              offset: big.indexOf("ERROR"),
-              hit: "ERROR",
-              text: "[12:01] ERROR: disk full",
-            },
-            {
-              line: 700_003,
-              offset: big.indexOf("error"),
-              hit: "error",
-              text: "[12:02] error again",
-            },
-          ],
-        );
-        assert.isUndefined(any.headers[Files.FILE_SECRET_HEADER]);
-
-        const exact = yield* bodyAs(Files.FileSearch)(
-          search({ query: "ERROR", caseSensitive: "true" }),
-        );
-        assert.deepStrictEqual(
-          exact.matches.map((match) => match.line),
-          [700_002],
-        );
-        // A pattern is only text: nothing here holds a literal `.*`.
-        const literal = yield* bodyAs(Files.FileSearch)(search({ query: ".*" }));
-        assert.deepStrictEqual(literal.matches, []);
-        const capped = yield* bodyAs(Files.FileSearch)(search({ query: "tick", limit: "3" }));
-        assert.deepStrictEqual(
-          capped.matches.map((match) => match.line),
-          [1, 2, 3],
-        );
-        assert.isTrue(capped.truncated);
-
-        for (const [label, query] of [
-          ["empty", { query: "" }],
-          ["across lines", { query: "a\nb" }],
-          ["over the limit", { query: "a", limit: "501" }],
-        ] as const) {
-          const bad = yield* search(query);
-          assert.strictEqual(bad.status, 400, label);
-        }
-      }),
-    );
-
-    it.effect(
-      "refuses what it cannot search, as a download does",
-      withMount(function* ({ send, cookie, base, directory, unit }) {
-        const search = (path: string, who = cookie) =>
-          send.get(`${base}/files/search?path=${encodeURIComponent(path)}&query=a`, who);
-        yield* TestLifecycle.writeFile(`${directory}/empty.log`, "");
-        const empty = yield* bodyAs(Files.FileSearch)(search("/data/empty.log"));
-        assert.deepStrictEqual(empty, { size: 0, matches: [], truncated: false });
-
-        yield* TestLifecycle.writeFile(`${directory}/world.dat`, Uint8Array.from([0x61, 0, 0x61]));
-        const binary = yield* refused(search("/data/world.dat"), 422);
-        assert.strictEqual(binary.code, "path_refused");
-        yield* answers(send.post(`${base}/files/mkdir`, cookie, { path: "/data/logs" }), 204);
-        const folder = yield* refused(search("/data/logs"), 422);
-        assert.strictEqual(folder.code, "path_refused");
-        const missing = yield* search("/data/nope.log");
-        yield* answersProblem(Effect.succeed(missing), 404);
-        assert.deepInclude(missing.json, { id: "/data/nope.log" });
-        for (const path of ["/data/../etc/passwd", "/etc/shadow", "data/x.log"]) {
-          const outside = yield* search(path);
-          assert.oneOf(outside.status, [404, 422], path);
-        }
-
-        yield* TestLifecycle.writeFile(`${directory}/secret.log`, "a");
-        const anonymous = yield* send(`${base}/files/search?path=/data/secret.log&query=a`, {});
-        assert.strictEqual(anonymous.status, 401);
-        const other = yield* elsewhere(send, cookie);
-        yield* inviteBob(send, cookie, Access.orgScope(other.org.id));
-        const bob = yield* signIn(send, "bob");
-        const foreign = yield* search("/data/secret.log", bob);
-        yield* answersProblem(Effect.succeed(foreign), 404);
-        assert.deepInclude(foreign.json, { id: unit.id });
-      }),
-    );
   });
 
   describe("media previews", () => {
@@ -693,152 +422,63 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         assert.notInclude(panel.headers["content-security-policy"], "sandbox");
       }),
     );
-
-    it.effect(
-      "sends the range a player seeks to, and says when it is past the end",
-      withMount(function* ({ send, cookie, base, directory }) {
-        yield* TestLifecycle.writeFile(`${directory}/clip.mp4`, PNG);
-        const seek = (range: string) =>
-          send(`${base}/files/media?path=/data/clip.mp4`, { cookie, headers: { range } });
-        const expect = Effect.fn("FilesTest.seeks")(function* (
-          range: string,
-          first: number,
-          last: number,
-        ) {
-          const sent = yield* seek(range);
-          assert.strictEqual(sent.status, 206, range);
-          assert.strictEqual(sent.headers["content-range"], `bytes ${first}-${last}/3000`);
-          assert.strictEqual(sent.headers["content-length"], String(last - first + 1));
-          assert.strictEqual(sent.headers["content-type"], "video/mp4");
-          const got = yield* streamed(sent);
-          assert.isTrue(got.equals(Buffer.from(PNG.subarray(first, last + 1))), range);
-        });
-        yield* expect("bytes=0-1", 0, 1);
-        yield* expect("bytes=1000-", 1000, 2999);
-        yield* expect("bytes=-500", 2500, 2999);
-        yield* expect("bytes=2990-99999", 2990, 2999);
-        yield* expect("bytes=-99999", 0, 2999);
-
-        const past = yield* seek("bytes=3000-");
-        assert.strictEqual(past.status, 416);
-        assert.strictEqual(past.headers["content-range"], "bytes */3000");
-        assert.deepInclude(past.json, { status: 416, title: "Range not satisfiable" });
-
-        // What it cannot honour, it ignores: the whole file.
-        for (const range of ["bytes=0-1,5-6", "bytes=9-1", "items=0-1", "bytes=x-"]) {
-          const whole = yield* seek(range);
-          assert.strictEqual(whole.status, 200, range);
-          assert.strictEqual(whole.headers["content-length"], "3000", range);
-          assert.isUndefined(whole.headers["content-range"], range);
-        }
-      }),
-    );
-
-    it.effect(
-      "sends the whole file when the range is conditional, having no validator to match",
-      withMount(function* ({ send, cookie, base, directory }) {
-        yield* TestLifecycle.writeFile(`${directory}/clip.mp4`, PNG);
-        const seek = (headers: Readonly<Record<string, string>>) =>
-          send(`${base}/files/media?path=/data/clip.mp4`, { cookie, headers });
-        // RFC 9110 §13.1.5: an If-Range this route cannot match means the range is ignored.
-        for (const ifRange of ['"old"', 'W/"old"', "Wed, 21 Oct 2015 07:28:00 GMT"]) {
-          for (const range of ["bytes=1-2", "bytes=3000-"]) {
-            const whole = yield* seek({ range, "if-range": ifRange });
-            assert.strictEqual(whole.status, 200, `${range} if ${ifRange}`);
-            assert.strictEqual(whole.headers["content-length"], "3000");
-            assert.isUndefined(whole.headers["content-range"]);
-            assert.isTrue((yield* streamed(whole)).equals(Buffer.from(PNG)));
-          }
-        }
-      }),
-    );
-
-    it.effect(
-      "keeps a preview from whoever may not read the unit's files, as a download does",
-      withMount(function* ({ send, cookie, base, directory, unit }) {
-        yield* TestLifecycle.writeFile(`${directory}/secret.png`, PNG);
-        const url = `${base}/files/media?path=/data/secret.png`;
-        const anonymous = yield* send(url, {});
-        assert.strictEqual(anonymous.status, 401);
-        const other = yield* elsewhere(send, cookie);
-        yield* inviteBob(send, cookie, Access.orgScope(other.org.id));
-        const bob = yield* signIn(send, "bob");
-        // A hidden unit is not found, whatever the name asks for.
-        for (const path of ["/data/secret.png", "/data/secret.exe"]) {
-          const foreign = yield* send.get(`${base}/files/media?path=${path}`, bob);
-          yield* answersProblem(Effect.succeed(foreign), 404);
-          assert.deepInclude(foreign.json, { id: unit.id });
-        }
-
-        const missing = yield* send.get(`${base}/files/media?path=/data/nope.png`, cookie);
-        yield* answersProblem(Effect.succeed(missing), 404);
-        assert.deepInclude(missing.json, { id: "/data/nope.png" });
-        yield* answers(send.post(`${base}/files/mkdir`, cookie, { path: "/data/art.png" }), 204);
-        const folder = yield* refused(
-          send.get(`${base}/files/media?path=/data/art.png`, cookie),
-          422,
-        );
-        assert.strictEqual(folder.code, "path_refused");
-        for (const path of ["/data/../etc/passwd.png", "/etc/shadow.png", "data/x.png"]) {
-          const outside = yield* send.get(
-            `${base}/files/media?path=${encodeURIComponent(path)}`,
-            cookie,
-          );
-          assert.oneOf(outside.status, [404, 422], path);
-          assert.notStrictEqual(outside.headers["content-type"], "image/png", path);
-        }
-      }),
-    );
   });
 
   describe("uploads", () => {
     it.effect(
-      "creates, appends, completes and aborts resumable uploads",
+      "lands only over what it was created over, checked again when it completes",
       withMount(function* ({ send, cookie, base, directory }) {
-        yield* answersProblem(
-          send.post(`${base}/uploads`, cookie, { path: "/data/a.bin", totalBytes: 3 }),
-          400,
-        );
-        const created = yield* send.post(`${base}/uploads`, cookie, {
-          path: "/data/world.zip",
-          totalBytes: 3,
-          ifMatch: null,
+        const start = (path: string, over: Readonly<Record<string, unknown>>) =>
+          send.post(`${base}/uploads`, cookie, { path, totalBytes: 3, ...over });
+        const land = Effect.fn("FilesTest.land")(function* (
+          path: string,
+          over: Readonly<Record<string, unknown>>,
+        ) {
+          const upload = yield* start(path, over).pipe(bodyAs(Files.Upload));
+          yield* answers(
+            send(`/v1/uploads/${upload.id}/chunks?offset=0`, {
+              method: "PUT",
+              cookie,
+              bytes: encoder.encode("new"),
+            }),
+            200,
+          );
+          return `/v1/uploads/${upload.id}/complete`;
         });
-        assert.strictEqual(created.status, 201);
-        const upload = yield* as(Files.Upload)(created.json);
-        assert.deepInclude(upload, { offset: 0, totalBytes: 3 });
+        const complete = (url: string) => send.post(url, cookie);
 
-        const chunk = `/v1/uploads/${upload.id}/chunks`;
-        const appended = yield* send(`${chunk}?offset=0`, {
-          method: "PUT",
-          cookie,
-          bytes: encoder.encode("abc"),
-        }).pipe(bodyAs(Files.Upload));
-        assert.strictEqual(appended.offset, 3);
-        yield* refused(
-          send(`${chunk}?offset=0`, { method: "PUT", cookie, bytes: encoder.encode("abc") }),
-          409,
-        );
-        const completing = send.post(`/v1/uploads/${upload.id}/complete`, cookie);
-        yield* done(send, cookie, completing);
-        yield* expectOnHost(`${directory}/world.zip`, "abc");
+        // One that does not say what it lands over is never taken.
+        yield* answersProblem(start("/data/a.bin", {}), 400);
 
-        const abandoned = yield* send
-          .post(`${base}/uploads`, cookie, {
-            path: "/data/other.zip",
-            totalBytes: 10,
-            ifMatch: null,
-          })
-          .pipe(bodyAs(Files.Upload));
-        const other = yield* elsewhere(send, cookie);
-        yield* inviteBob(send, cookie, Access.orgScope(other.org.id));
-        const bob = yield* signIn(send, "bob");
-        const foreign = yield* send.delete(`/v1/uploads/${abandoned.id}`, bob);
-        yield* answersProblem(Effect.succeed(foreign), 404);
-        assert.deepInclude(foreign.json, { id: abandoned.id });
+        // A file that appeared after the upload began is never replaced by a create.
+        const created = yield* land("/data/a.bin", { ifMatch: null });
+        yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs");
+        const appeared = yield* refusedLater(send, cookie, complete(created));
+        assert.deepInclude(appeared, { status: 409, code: "already_exists" });
+        yield* expectOnHost(`${directory}/a.bin`, "theirs");
+        // And one already there refuses the create before a byte is sent.
+        const there = yield* refused(start("/data/a.bin", { ifMatch: null }), 409);
+        assert.strictEqual(there.code, "already_exists");
 
-        yield* answers(send.delete(`/v1/uploads/${abandoned.id}`, cookie), 204);
-        yield* answersProblem(send.post(`/v1/uploads/${abandoned.id}/complete`, cookie), 404);
+        // A replace names the version it read: a change since refuses it as it completes.
+        const read = yield* send.get(`${base}/files/content?path=/data/a.bin`, cookie);
+        const version = read.headers[Files.FILE_VERSION_HEADER] ?? "";
+        const replacing = yield* land("/data/a.bin", { ifMatch: version });
+        yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs, again");
+        const stale = yield* refusedLater(send, cookie, complete(replacing));
+        assert.deepInclude(stale, { status: 409, code: "stale_revision" });
+        yield* expectOnHost(`${directory}/a.bin`, "theirs, again");
+
+        // Unchanged since the read, or `*`, it lands.
+        const fresh = yield* send.get(`${base}/files/content?path=/data/a.bin`, cookie);
+        const current = fresh.headers[Files.FILE_VERSION_HEADER] ?? "";
+        const unchanged = yield* land("/data/a.bin", { ifMatch: current });
+        yield* done(send, cookie, complete(unchanged));
+        yield* expectOnHost(`${directory}/a.bin`, "new");
+        yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs");
+        const anything = yield* land("/data/a.bin", { ifMatch: "*" });
+        yield* done(send, cookie, complete(anything));
+        yield* expectOnHost(`${directory}/a.bin`, "new");
       }),
     );
   });

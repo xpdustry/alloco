@@ -1,11 +1,8 @@
 /**
- * In-memory TLS certificate observer for routed hostnames. Polls loopback TLS handshakes (falling
- * back to Caddy's issuance log on failure) every minute until active, then hourly to detect expiry
- * or failed renewals. A hostname whose certificate failed raises `certificate_failed` on its
- * server (the panel's on the node), resolved once one is served again or the name is no longer
- * routed.
+ * Watches the certificate Caddy serves for each routed hostname, every minute until there is a
+ * valid one and then every hour, and raises `certificate_failed` when it cannot get one.
  */
-import { Access, DnsWarnings, Ids, type Runtime } from "@alloco/contract";
+import { Access, DnsWarnings, type Events, Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Arr from "effect/Array";
@@ -26,7 +23,7 @@ import * as Rows from "#store/Rows.ts";
 import { Caddy, type CertificateSeen } from "./Caddy.ts";
 import { CaddySync } from "./CaddySync.ts";
 
-export interface Observed {
+interface Observed {
   readonly seen: CertificateSeen;
   readonly checkedAt: number;
 }
@@ -46,62 +43,36 @@ export interface Options {
 }
 
 const SubjectRow = Schema.Struct({ subject: Schema.String });
-const UnitRow = Schema.Struct({ unit_id: Ids.UnitId, waiting: Schema.Literals([0, 1]) });
+const UnitRow = Schema.Struct({ unit: Ids.UnitId, waiting: Schema.BooleanFromBit });
 
 const subjectOf = (hostname: string) => `domain:${hostname}`;
 
-/**
- * Where a hostname's alert is filed: the server its domain routes to, else the node's panel.
- * `null` while its DNS does not point here yet: a certificate cannot be issued before then, but
- * for one proven through a DNS integration.
- */
-const scopeOf = (hostname: string) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT p.unit_id,
-        d.dns_integration_id IS NULL AND d.dns_lost_detail IS ${DnsWarnings.NOT_POINTING}
-          AS waiting
-      FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-      WHERE d.hostname = ${hostname} AND d.kind = 'http' AND d.acme_state = 'active'
-      ORDER BY d.id LIMIT 1
-    `.pipe(
-      Rows.all(UnitRow),
-      Effect.map(([row]): Runtime.Place | null =>
-        row === undefined ? "node" : row.waiting === 1 ? null : Access.unitScope(row.unit_id),
-      ),
-    ),
-  );
-
-/** Raises `certificate_failed` for the names that failed, and resolves it for those that healed. */
-const settleAlerts = Effect.fn("GatewayCertificates.settleAlerts")(function* (
-  failed: ReadonlyArray<readonly [string, string]>,
-  healed: ReadonlyArray<string>,
+/** What to raise for a failing name: on the server its domain routes to, else on the node's panel. */
+const raise = Effect.fn("GatewayCertificates.raise")(function* (
+  hostname: string,
+  reason: string,
   at: number,
 ) {
-  const raised = yield* Effect.forEach(
-    failed,
-    ([hostname, reason]) =>
-      Effect.flatMap(scopeOf(hostname), (scope) =>
-        scope === null
-          ? Effect.succeed([])
-          : Alerts.raise({
-              kind: "certificate_failed",
-              severity: "critical",
-              scope,
-              subject: subjectOf(hostname),
-              summary: `The certificate for ${hostname} could not be issued or renewed: ${reason}`,
-              detail: { hostname, reason },
-              at,
-            }).pipe(Effect.map((event) => [event])),
-      ),
-    { concurrency: 1 },
-  );
-  const resolved = yield* Effect.forEach(
-    healed,
-    (hostname) => Alerts.resolve("certificate_failed", subjectOf(hostname), at),
-    { concurrency: 1 },
-  );
-  return { result: undefined, events: [...raised.flat(), ...resolved.flat()] };
+  const sql = yield* ReadSql;
+  const [claim] = yield* sql`
+    SELECT p.unit_id AS unit,
+      d.dns_integration_id IS NULL AND d.dns_lost_detail IS ${DnsWarnings.NOT_POINTING} AS waiting
+    FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
+    WHERE d.hostname = ${hostname} AND d.kind = 'http' AND d.acme_state = 'active'
+    ORDER BY d.id LIMIT 1
+  `.pipe(Rows.all(UnitRow));
+  // Without a DNS integration, no certificate can be issued before the name points here.
+  if (claim?.waiting === true) return [];
+  const raised = yield* Alerts.raise({
+    kind: "certificate_failed",
+    severity: "critical",
+    scope: claim === undefined ? "node" : Access.unitScope(claim.unit),
+    subject: subjectOf(hostname),
+    summary: `The certificate for ${hostname} could not be issued or renewed: ${reason}`,
+    detail: { hostname, reason },
+    at,
+  });
+  return [raised];
 });
 
 const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) {
@@ -119,36 +90,41 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
     ),
   );
 
-  /**
-   * Brings the alerts up to date with what was just looked at: raised after two failed looks in a
-   * row, not on every look; healed only once Caddy's routes are known, as a boot starts without.
-   */
+  /** Raises after two failed looks in a row, and resolves once served again or no longer routed. */
   const alert = Effect.fn("GatewayCertificates.alert")(function* (
-    looked: ReadonlyArray<readonly [string, Observed]>,
+    looked: ReadonlyMap<string, Observed>,
     known: ReadonlyMap<string, Observed>,
-    routed: ReadonlyArray<string>,
-    rendered: boolean,
+    gone: (hostname: string) => boolean,
   ) {
     const rows = yield* openAlerts;
-    const open = new Set(Arr.map(rows, (row) => row.subject));
-    const failed = Arr.flatMap(looked, ([hostname, { seen }]) =>
+    const open = Arr.map(rows, ({ subject }) => subject.slice(subjectOf("").length));
+    const healed = Arr.filter(
+      open,
+      (hostname) => looked.get(hostname)?.seen.state === "active" || gone(hostname),
+    );
+    const failed = Arr.flatMap([...looked], ([hostname, { seen }]) =>
       seen.state === "failed" &&
       known.get(hostname)?.seen.state === "failed" &&
-      !open.has(subjectOf(hostname))
-        ? [[hostname, seen.reason] as const]
+      !open.includes(hostname)
+        ? [{ hostname, reason: seen.reason }]
         : [],
     );
-    const active = new Set(
-      Arr.flatMap(looked, ([hostname, { seen }]) => (seen.state === "active" ? [hostname] : [])),
-    );
-    const served = new Set(routed);
-    const healed = Arr.flatMap([...open], (subject) => {
-      const hostname = subject.slice("domain:".length);
-      return active.has(hostname) || (rendered && !served.has(hostname)) ? [hostname] : [];
-    });
     if (failed.length === 0 && healed.length === 0) return;
     const at = yield* Clock.currentTimeMillis;
-    yield* commits.commit(settleAlerts(failed, healed, at));
+    yield* commits.commit(
+      Effect.gen(function* () {
+        const events: Array<Events.EventDraft> = [];
+        for (const { hostname, reason } of failed) {
+          const raised = yield* raise(hostname, reason, at);
+          events.push(...raised);
+        }
+        for (const hostname of healed) {
+          const resolved = yield* Alerts.resolve("certificate_failed", subjectOf(hostname), at);
+          events.push(...resolved);
+        }
+        return { result: undefined, events };
+      }),
+    );
   });
 
   const look = Effect.fn("GatewayCertificates.look")(function* (hostname: string) {
@@ -170,17 +146,17 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
       look,
       { concurrency: CONCURRENCY },
     );
-    yield* alert(looked, known, routed, rendered).pipe(
+    const seen = new Map(looked);
+    // A boot starts without Caddy's routes: until they are known, no name is gone.
+    const gone = (hostname: string) => rendered && !routed.includes(hostname);
+    yield* alert(seen, known, gone).pipe(
       Effect.catchCause((cause) => Effect.logWarning("certificate alerts not updated", cause)),
     );
-    yield* Ref.update(observed, (current) => {
-      const next = new Map(looked);
-      for (const hostname of routed) {
-        const kept = current.get(hostname);
-        if (!next.has(hostname) && kept !== undefined) next.set(hostname, kept);
-      }
-      return next;
-    });
+    yield* Ref.update(
+      observed,
+      (current) =>
+        new Map(Arr.filter([...current, ...seen], ([hostname]) => routed.includes(hostname))),
+    );
   });
 
   const checkNow = sweep(() => true);
@@ -202,14 +178,16 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
   }
 
   return {
+    /** The certificate last seen for `hostname`, once it was looked at. */
     of: (hostname: string) => Effect.map(Ref.get(observed), (all) => all.get(hostname)),
+    /** Looks at every routed hostname now. */
     checkNow,
   };
 });
 
-export class GatewayCertificates extends Context.Service<
-  GatewayCertificates,
-  Effect.Success<ReturnType<typeof make>>
->()("alloco/domains/GatewayCertificates") {}
+export class GatewayCertificates extends Context.Service<GatewayCertificates>()(
+  "alloco/domains/GatewayCertificates",
+  { make },
+) {}
 
 export const layer = (options: Options = {}) => Layer.effect(GatewayCertificates, make(options));

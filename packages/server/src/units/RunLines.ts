@@ -21,12 +21,10 @@ const follow = Effect.gen(function* () {
   const place = (lines: RunLines) =>
     commits
       .commit(
-        ReconcileRows.placeRunLines({
-          unitId: Ids.UnitId.make(lines.unitId),
-          containerId: lines.containerId,
-          generation: lines.generation,
-          span: { firstSeq: lines.firstSeq, lastSeq: lines.lastSeq },
-        }),
+        Effect.map(
+          ReconcileRows.placeRunLines(Ids.UnitId.make(lines.unitId), lines, lines),
+          (events) => ({ result: undefined, events }),
+        ),
       )
       .pipe(
         Effect.catch((error) =>

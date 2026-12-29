@@ -10,29 +10,22 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 const SettingsRow = Schema.Struct({
   starts: System.StartSettings.pipe(Schema.fromJsonString, Schema.NullOr),
-  start_settings_revision: Schema.Int,
+  revision: Schema.Int,
 });
 const encodeSettings = Schema.encodeEffect(Schema.fromJsonString(System.StartSettings));
 
-const readRow = ReadSql.use((sql) =>
+export const readRevised = ReadSql.use((sql) =>
   sql`
-    SELECT json_extract(settings_json, '$.starts') AS starts, start_settings_revision
+    SELECT json_extract(settings_json, '$.starts') AS starts, start_settings_revision AS revision
     FROM installation WHERE singleton = 1
   `.pipe(
     Rows.one(SettingsRow),
-    Effect.map((row) => ({
-      settings: row.starts ?? System.DEFAULT_START_SETTINGS,
-      revision: row.start_settings_revision,
+    Effect.map(({ starts, revision }): System.RevisedStartSettings => ({
+      ...(starts ?? System.DEFAULT_START_SETTINGS),
+      revision,
     })),
   ),
 );
-
-export const read = Effect.map(readRow, (row) => row.settings);
-
-export const readRevised = Effect.map(readRow, (row): System.RevisedStartSettings => ({
-  ...row.settings,
-  revision: row.revision,
-}));
 
 /** Saves the settings a caller read at `revision`: starts already under way keep their turn. */
 export const write = Effect.fn("StartSettings.write")(function* (

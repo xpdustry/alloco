@@ -59,8 +59,6 @@ resolve() {
 url=${INPUT_URL:-}
 [[ $url =~ ^https?://[^[:space:]]+$ ]] || die "url: expected an http:// or https:// URL on one line"
 echo "ALLOCO_URL=$url" >>"$GITHUB_ENV"
-# A job is no place to suggest an update, and its output is read by the next step.
-echo "ALLOCO_NO_UPDATE_CHECK=1" >>"$GITHUB_ENV"
 
 wanted=$(resolve)
 if [[ $wanted == preinstalled ]]; then

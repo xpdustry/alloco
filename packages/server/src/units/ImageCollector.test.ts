@@ -12,16 +12,15 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
+import { UnitSpec } from "#catalog/UnitRows.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import * as ContainerSpec from "./ContainerSpec.ts";
-import { GRACE_MS, ImageCollector, imageSpaceCheck, normalizeRef } from "./ImageCollector.ts";
+import { GRACE_MS, ImageCollector, normalizeRef } from "./ImageCollector.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 
-const MiB = 1024 * 1024;
-const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
+const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(UnitSpec));
 
 /** `unit` runs `ref`, pinned as alloco pins it: its spec names the reference and its digest. */
 const pin = Effect.fn("ImageCollectorTest.pin")(function* (unit: Ids.UnitId, ref: string) {
@@ -62,6 +61,9 @@ const retire = (unit: Ids.UnitId) =>
     ),
   );
 
+const naming = (ref: string) =>
+  TestLifecycle.GRACEFUL_RECIPE.replace(/image: .*/u, `image: ${ref}`);
+
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const operationNaming = Effect.fn("ImageCollectorTest.operationNaming")(function* (ref: string) {
@@ -100,7 +102,6 @@ layer(TestStore.platform, { buildPerTest: true })("image collection", (it) => {
           };
           for (const ref of Object.values(refs)) {
             yield* control.addImage(ref);
-            yield* control.setImageSize(ref, 100 * MiB);
           }
           // Someone else tagged the shared image too, and runs a container from the busy one.
           const shared = yield* engine.inspectImage(refs.shared);
@@ -118,15 +119,12 @@ layer(TestStore.platform, { buildPerTest: true })("image collection", (it) => {
 
           const first = yield* collector.collect;
           assert.deepStrictEqual(first.removed, [], "nothing goes before its day is up");
-          assert.strictEqual(first.reclaimableBytes, 300 * MiB);
-          const waiting = yield* collector.space;
-          assert.strictEqual(imageSpaceCheck(waiting).status, "pass");
+          assert.lengthOf(first.unwanted, 3);
 
           yield* TestClock.adjust(GRACE_MS);
           const second = yield* collector.collect;
           const old = yield* Effect.flip(engine.inspectImage(refs.old));
           assert.strictEqual(old._tag, "EngineNotFound");
-          assert.strictEqual(second.reclaimedBytes, 100 * MiB);
           assert.strictEqual(second.removed.length, 1);
 
           const left = yield* engine.listImages;
@@ -139,10 +137,39 @@ layer(TestStore.platform, { buildPerTest: true })("image collection", (it) => {
           assert.notInclude(tags, refs.shared);
           assert.include(tags, "mine/shared:1");
           assert.isTrue(Arr.some(left, (image) => image.id === shared.id));
+        }),
+      ),
+    );
 
-          const space = yield* collector.space;
-          assert.strictEqual(space.reclaimedBytes, 100 * MiB);
-          assert.include(imageSpaceCheck(space).found, "100 MiB given back");
+    it.effect("collects what only an old recipe revision names, beside a server without one", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const control = yield* FakeEngineControl;
+          const collector = yield* ImageCollector;
+          for (const ref of ["games/v1:1", "games/v2:1", "games/kept:1"]) {
+            yield* control.addImage(ref);
+          }
+          const project = yield* TestAccess.project(org, "images");
+          const own = yield* TestAccess.unit(project, "own");
+          yield* pin(own, "games/kept:1");
+          const newer = yield* Ids.make("rcv");
+          const first = yield* TestLifecycle.recipeRevision(naming("games/v1:1"));
+          const commits = yield* CommitCoordinator;
+          yield* commits.commit(
+            WriteSql.use((sql) =>
+              Effect.as(
+                sql`
+                  INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
+                  SELECT ${newer}, recipe_id, 2, ${naming("games/v2:1")}, 'newer', 0
+                  FROM recipe_revision WHERE id = ${first}
+                `,
+                { result: undefined },
+              ),
+            ),
+          );
+          const { unwanted } = yield* collector.collect;
+          const old = yield* Effect.flatMap(Engine, (engine) => engine.inspectImage("games/v1:1"));
+          assert.deepStrictEqual(unwanted, [old.id]);
         }),
       ),
     );

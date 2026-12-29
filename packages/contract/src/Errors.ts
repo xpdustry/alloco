@@ -2,16 +2,11 @@
  * RFC 9457 wire errors returned by `/v1` endpoints.
  * Clients discriminate on `type`, so `type` and extension fields stay required in generated types.
  */
-import * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
 import { HttpApiError } from "effect/http-api";
-import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import { MissingRight } from "./Access.ts";
 import * as Ids from "./Ids.ts";
-import * as Refusals from "./Refusals.ts";
 
 const TYPE_BASE = "https://alloco.dev/problems";
 
@@ -28,7 +23,7 @@ export class Forbidden extends HttpApiError.Problem<Forbidden>()(
     missing: Schema.Array(MissingRight),
     extendUrl: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "If the owner has the permissions listed in `missing`, this link lets them review and approve adding those permissions to the token. Absolute when the node knows its public address.",
+        "Link for the token owner to grant `missing` permissions, when the owner has them.",
     }),
   },
 ) {}
@@ -58,7 +53,6 @@ export const ConflictCode = Schema.Literals([
   "console_write_failed",
   "disk_limit_exceeded",
   "exec_limit",
-  "forward_limit",
   "hostname_taken",
   "image_unresolved",
   "integration_in_use",
@@ -102,7 +96,7 @@ export const ConflictCode = Schema.Literals([
 ]).annotate({
   identifier: "ConflictCode",
   description:
-    "Machine-readable conflict reason. For `stale_revision`, refetch the latest resource before retrying. `budget_exceeded` and `disk_limit_exceeded` include `capacity`. `image_unresolved` means the image registry did not return a digest, so no changes were saved.",
+    "`stale_revision`: refetch before retrying. `budget_exceeded`/`disk_limit_exceeded`: see `capacity`. `image_unresolved`: registry returned no digest.",
 });
 export type ConflictCode = typeof ConflictCode.Type;
 
@@ -136,8 +130,6 @@ export const ValidationCode = Schema.Literals([
   "wrong_password",
 ]).annotate({
   identifier: "ValidationCode",
-  description:
-    "Machine-readable validation error code explaining why the request values were rejected.",
 });
 export type ValidationCode = typeof ValidationCode.Type;
 
@@ -153,7 +145,7 @@ export const Capacity = Schema.Struct({
 }).annotate({
   identifier: "Capacity",
   description:
-    "Resource capacity shortfall. CPU is in millicores, memory and disk are in bytes, and inodes are entry counts. Without `volumeId`, `limit` is the organisation budget. With `volumeId`, `limit` is that volume's cap and `requested` is the resulting volume usage.",
+    "Units: CPU millicores, memory/disk bytes, inodes count. Without `volumeId`, `limit` is the org budget; with `volumeId`, the volume cap.",
 });
 export type Capacity = typeof Capacity.Type;
 
@@ -169,12 +161,11 @@ export class Conflict extends HttpApiError.Problem<Conflict>()(
     detail: Schema.String,
     capacity: Capacity.pipe(Schema.Array, Schema.optionalKey),
     backups: Amount.pipe(Schema.optionalKey).annotate({
-      description:
-        "Number of backups that deleting the volume would also delete. Returned with `volume_has_backups`.",
+      description: "Backup count returned with `volume_has_backups`.",
     }),
     entries: Amount.pipe(Schema.optionalKey).annotate({
       description:
-        "Number of existing items an archive operation would overwrite. Returned with `already_exists`. Retry with `replace: true` to confirm.",
+        "Existing items returned with `already_exists`; pass `replace: true` to overwrite.",
     }),
   },
 ) {}
@@ -189,7 +180,7 @@ export class Busy extends HttpApiError.Problem<Busy>()(
   {
     locks: Schema.Array(Schema.String),
     operations: Schema.Array(Ids.OperationId).pipe(Schema.optionalKey).annotate({
-      description: "Operations using these resources. Check their status before retrying.",
+      description: "Operations holding these resources.",
     }),
   },
 ) {}
@@ -205,8 +196,7 @@ export class ValidationProblem extends HttpApiError.Problem<ValidationProblem>()
     code: ValidationCode,
     detail: Schema.String,
     pointer: Schema.String.pipe(Schema.optionalKey).annotate({
-      description:
-        "RFC 6901 JSON Pointer to the rejected request field, such as `/routes/2/path`, when a single field caused the error.",
+      description: "RFC 6901 JSON Pointer to the rejected field.",
     }),
   },
 ) {}
@@ -220,9 +210,7 @@ export class PayloadTooLarge extends HttpApiError.Problem<PayloadTooLarge>()(
   },
   {
     detail: Schema.String,
-    limitBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-      description: "Maximum allowed request body size in bytes.",
-    }),
+    limitBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   },
 ) {}
 
@@ -274,44 +262,19 @@ export class Unavailable extends HttpApiError.Problem<Unavailable>()(
     ]),
     detail: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "Reason the service is unavailable, such as a system backup error or an update failure. When `service` is `node`, alloco is completing a restart or update and temporarily rejects mutations; retry after the `Retry-After` delay. When `service` is `disk`, the disk with alloco's data failed and retrying does not help; `detail` says what to do. When `service` is `engine`, the engine is back and alloco is recording its volumes again; retry in a moment. When `service` is `container`, alloco could not read one container's state.",
+        "`node`: update/restart settling (retry after `Retry-After`). `disk`: data disk failed (do not retry). `engine`: re-scanning volumes (retry shortly).",
     }),
   },
 ) {}
 
-const decodeMissing = Schema.decodeUnknownOption(Schema.Array(MissingRight));
-const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
-
-const isTransientProblem = (error: unknown) =>
-  Effect.map(
-    Refusals.read(error),
-    (refused) =>
-      refused._tag === "unreachable" ||
-      ((refused._tag === "status" || refused._tag === "problem") &&
-        TRANSIENT_STATUSES.has(refused.status)),
-  );
-
-const problemBackoff = (interval: Duration.Input, patience: Duration.Input) =>
-  Schedule.exponential(interval).pipe(
-    Schedule.modifyDelay(({ duration }) =>
-      Effect.succeed(Duration.min(duration, Duration.seconds(5))),
-    ),
-    Schedule.upTo({ duration: patience }),
-  );
-
-export const ClientProblems = {
-  missingOf: (problem: Readonly<Record<string, unknown>>) =>
-    Option.getOrElse(decodeMissing(problem["missing"]), (): ReadonlyArray<MissingRight> => []),
-  absoluteLink: (link: string, origin: string | undefined) =>
-    origin === undefined || origin === "" || !link.startsWith("/")
-      ? link
-      : new URL(link, origin).href,
-  transient: isTransientProblem,
-  backoff: problemBackoff,
-  patiently: <A, E, R>(
-    read: Effect.Effect<A, E, R>,
-    interval: Duration.Input,
-    patience: Duration.Input,
-  ) =>
-    Effect.retry(read, { while: isTransientProblem, schedule: problemBackoff(interval, patience) }),
-};
+/** What any call behind `Authentication` may answer. */
+export const SharedRefusals = [
+  Unauthenticated,
+  Forbidden,
+  NotFound,
+  Conflict,
+  Busy,
+  ValidationProblem,
+  // Before any endpoint runs: the data disk failed, or an update still settles.
+  Unavailable,
+] as const;

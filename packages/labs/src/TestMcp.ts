@@ -1,22 +1,14 @@
 /** Run the registered MCP handlers against the authenticated /v1 test router. */
-import { Api } from "@alloco/contract";
-import * as McpHandlers from "@alloco/mcp/McpHandlers.ts";
-import { type Refused, tools } from "@alloco/mcp/McpToolkit.ts";
-import { Authenticator } from "@alloco/server/access/Authenticator.ts";
-import { as, Created, harness, ORIGIN } from "@alloco/server/api/TestHttp.ts";
+import * as McpServer from "@alloco/mcp/McpServer.ts";
+import { tools } from "@alloco/mcp/Tools.ts";
+import { bodyAs, Created, harness, ORIGIN } from "@alloco/server/api/TestHttp.ts";
 import { assert } from "@effect/vitest";
-import type { AiError, Tool } from "effect/ai";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientResponse, HttpServerResponse } from "effect/http";
-import { HttpApiClient } from "effect/http-api";
+import { HttpClient, HttpClientRequest, HttpClientResponse, HttpServerResponse } from "effect/http";
 import * as Layer from "effect/Layer";
+import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-
-type Tools = typeof tools.tools;
-
-export const refusal = (failure: Refused | AiError.AiError) =>
-  "hint" in failure ? Effect.succeed(failure) : Effect.die(failure);
 
 const methodOf = (
   method: string,
@@ -36,7 +28,7 @@ const methodOf = (
 
 export const mcpFor = Effect.fn("TestMcp.mcpFor")(function* (bearer: string) {
   const { send } = yield* harness;
-  const authenticator = yield* Authenticator;
+  const services = yield* Effect.context<Effect.Services<ReturnType<typeof send>>>();
   const http = HttpClient.make((request, url) => {
     const bytes = request.body._tag === "Uint8Array" ? request.body.body : undefined;
     const headers: Record<string, string> = {};
@@ -50,18 +42,20 @@ export const mcpFor = Effect.fn("TestMcp.mcpFor")(function* (bearer: string) {
       headers,
       ...(bytes === undefined ? {} : { bytes }),
     }).pipe(
-      Effect.provideService(Authenticator, authenticator),
+      Effect.provideContext(services),
       Effect.map(({ response }) =>
         HttpClientResponse.fromWeb(request, HttpServerResponse.toWeb(response)),
       ),
     );
   });
-  const api = yield* HttpApiClient.make(Api, { baseUrl: ORIGIN }).pipe(
-    Effect.provideService(HttpClient.HttpClient, http),
+  const handlers = yield* Layer.build(
+    McpServer.layer(
+      http.pipe(HttpClient.mapRequest(HttpClientRequest.prependUrl(ORIGIN))),
+      Effect.succeed(ORIGIN),
+    ),
   );
-  const handlers = yield* Layer.build(McpHandlers.layer(api, ORIGIN));
   const kit = yield* tools.pipe(Effect.provide(handlers));
-  return <N extends keyof Tools>(name: N, params: Tool.ParametersEncoded<Tools[N]>) =>
+  return (name: string, params: Schema.Json) =>
     kit
       .handle(name, params)
       .pipe(Effect.flatMap(Stream.runCollect), Effect.map(Arr.map((one) => one.encodedResult)));
@@ -73,12 +67,8 @@ export const mintToken = Effect.fn("TestMcp.mintToken")(function* (
   grants: ReadonlyArray<unknown>,
 ) {
   const { send } = yield* harness;
-  return yield* send("/v1/me/tokens", {
-    method: "POST",
-    cookie,
-    json: { expiresAt: null, name, grants },
-  }).pipe(
+  return yield* send.post("/v1/me/tokens", cookie, { expiresAt: null, name, grants }).pipe(
     Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
-    Effect.flatMap((sent) => as(Created)(sent.json)),
+    bodyAs(Created),
   );
 });

@@ -1,9 +1,7 @@
-import { type Events, FileMode, Ids } from "@alloco/contract";
+import { type Events, Ids } from "@alloco/contract";
 import * as EventBus from "@alloco/core/events/EventBus.ts";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as BunPath from "@effect/platform-bun/BunPath";
-import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
-import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import { assert } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -12,15 +10,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
 import * as Commit from "./Commit.ts";
 import * as FailpointsControl from "./FailpointsControl.ts";
 import * as KeyRing from "./KeyRing.ts";
+import { PRIVATE_FILE } from "./Preflight.ts";
 import * as ReadDb from "./ReadDb.ts";
 import { ReadSql } from "./ReadSql.ts";
-import { migrationsThrough } from "./Schema.ts";
 import * as Secrets from "./Secrets.ts";
+import * as Sqlite from "./Sqlite.ts";
 import * as WriteDb from "./WriteDb.ts";
 import { type Tx, WriteSql } from "./WriteSql.ts";
 
@@ -47,19 +45,6 @@ export const dataDir = Effect.gen(function* () {
 export const databaseFile = (directory: string) => `${directory}/alloco.db`;
 export const keyFile = (directory: string) => `${directory}/master.key`;
 
-const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
-
-/** Runs the migrations up to `id` that the database file in `directory` has not run yet. */
-const migrateThrough = (directory: string, id: number) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const sql = yield* SqliteClient.make({ filename: databaseFile(directory) });
-      yield* SqliteMigrator.run({ loader: migrationsThrough(id) }).pipe(
-        Effect.provideService(SqlClient.SqlClient, sql),
-      );
-    }),
-  ).pipe(Effect.orDie);
-
 /** What `builtThrough` left, by `id`: each is built once per worker, in one run of the migrator. */
 const built = new Map<number, Uint8Array>();
 
@@ -76,7 +61,11 @@ export const builtThrough = Effect.fn("TestStore.builtThrough")(function* (
   });
   yield* fs.chmod(databaseFile(directory), PRIVATE_FILE);
   if (before !== undefined) return;
-  yield* migrateThrough(directory, id);
+  yield* Sqlite.open(databaseFile(directory), { readonly: false }).pipe(
+    Effect.flatMap((sql) => WriteDb.migrate(sql, id)),
+    Effect.scoped,
+    Effect.orDie,
+  );
   // Closing its last connection moved the WAL into the file, which is whole on its own.
   const bytes = yield* fs.readFile(databaseFile(directory));
   built.set(id, bytes);

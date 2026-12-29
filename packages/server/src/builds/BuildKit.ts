@@ -1,20 +1,19 @@
 /**
- * Rootless BuildKit execution. Runs `buildctl-daemonless.sh` in a user-namespaced `builder`
- * container with the build's scratch at `/work` (checkout at `/work/src`), its project's build cache
- * at `/work/buildkit`, BuildKit's state, and a FIFO at `/out/image`, which streams the built image to
- * the node as an OCI archive.
+ * Rootless BuildKit. Runs `buildctl-daemonless.sh` in a user-namespaced `builder` container with the
+ * build's scratch at `/work` (checkout at `/work/src`), its project's cache at `/work/buildkit`, and
+ * a FIFO at `/out/image`, which streams the built image to the node as an OCI archive.
  */
-import { type Ids, Ownership, type System } from "@alloco/contract";
+import { Builds as Wire, type Ids, Ownership, type System } from "@alloco/contract";
 import * as Attached from "@alloco/core/fibers/Attached.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import * as Lines from "@alloco/runtime/console/ConsoleLines.ts";
+import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
 import * as Policy from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
 import type {
-  RuntimeContainer,
   ContainerId,
   EngineShape,
   EnvValue,
@@ -22,8 +21,6 @@ import type {
 } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
 import * as Masking from "@alloco/runtime/engine/Masking.ts";
-import type { MaskedText } from "@alloco/runtime/engine/Masking.ts";
-import { Host } from "@alloco/runtime/host/Host.ts";
 import { KIND_DEFAULTS, SMALL_LIMITS, stepLabels } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -31,23 +28,19 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
-import * as StepDefinitions from "#ops/StepDefinitions.ts";
+import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import buildkit from "#shell/buildkit.sh" with { type: "text" };
 
-import * as BuildArgs from "./BuildArgs.ts";
 import { CACHE_MOUNTPOINT, keptBytesOf } from "./BuildDisks.ts";
-import * as RegistryAuths from "./RegistryAuths.ts";
 
-/** Local repository prefix for built images (`alloco.local/` is reserved from user image refs). */
-export const IMAGE_REPOSITORY = "alloco.local/build";
-
-export const imageTag = (build: Ids.BuildId) => `${IMAGE_REPOSITORY}:${build}`;
+export const IMAGE_REPOSITORY = Wire.BUILT_IMAGE_REPOSITORY;
+export const imageTag = Wire.builtImage;
 
 /** Matches the rootless BuildKit image's `user` (uid/gid 1000) with `/etc/subuid` and `/etc/subgid` grants. */
 export const BUILDER_USER = {
@@ -55,312 +48,201 @@ export const BUILDER_USER = {
   gid: Ownership.containerGid(1000),
 };
 
-/** What `buildctl` writes about the image it exported. */
-const RESULT_FILE = "metadata.json";
-const RESULT_MAX_BYTES = 64 * 1024;
 const SCRATCH = "/work";
-const OUT = "/out";
-const ENTRYPOINT = ["/bin/sh", "-c"];
 const PROBE_TIMEOUT = Duration.seconds(60);
 const FOLLOW_EVERY = Duration.millis(500);
 const MiB = 1024 * 1024;
 /** JVM, cargo and pnpm builds start thousands of threads; `Hardening.ts` caps any container at 4096. */
 const BUILD_PIDS_LIMIT = 4096;
-const TAIL_LINES = 6;
+/** A worker's harvested log is its last 64 KiB. */
+const HARVESTED = 64 * 1024;
 
-/** `rootlesskit` keeps its state here, on a read-only rootfs (BuildKit's own is `--root /work/buildkit`). */
+/** `rootlesskit` keeps its state here, on a read-only rootfs. */
 const STATE_TMPFS: TmpfsMount = { path: "/home/user/.local/share/buildkit", sizeBytes: 64 * MiB };
-
-/** Writable `HOME` for `buildctl` registry auth on a read-only rootfs. */
 const BASE_ENV = { HOME: "/tmp", TMPDIR: "/tmp" } as const;
 
 /** A build's context directory relative to the checkout, `.` for its root. */
-export const contextPath = (context: string) => {
-  const parts = Arr.filter(Str.split(context, "/"), (part) => part !== "" && part !== ".");
-  return parts.length === 0 ? "." : Arr.join(parts, "/");
-};
+export const contextPath = (context: string) =>
+  Arr.join(
+    Arr.filter(Str.split(context, "/"), (part) => part !== "" && part !== "."),
+    "/",
+  ) || ".";
 
-/** What the build cache keeps between builds, in BuildKit's MB. */
-const keptMegabytes = (diskBytes: number) => Math.floor(keptBytesOf(diskBytes) / 1_000_000);
+/** The last lines a program printed, as an error shows them. */
+export const tailOf = (logs: string) =>
+  Arr.takeRight(Arr.filter(Arr.map(Str.split(logs, "\n"), Str.trim), Str.isNonEmpty), 6);
+
+export type BuildArg =
+  | { readonly name: string; readonly plain: string }
+  | {
+      readonly name: string;
+      readonly secret: Redacted.Redacted<string>;
+      readonly version: Ids.SecretVersionId;
+    };
 
 export interface BuildJob {
   readonly buildId: Ids.BuildId;
-  /** Host directories: the build's scratch and its project's build cache. */
+  /** Host directories: the build's scratch, its project's cache, and the image's FIFO. */
   readonly scratch: string;
   readonly cache: string;
-  /** Host directory of the FIFO the built image leaves through. */
   readonly pipe: string;
   readonly network: string;
   readonly context: string;
   readonly dockerfile: string;
   readonly limits: System.BuildSettings;
-  readonly args: ReadonlyArray<BuildArgs.Opened>;
-  /** Every registry credential its pulls may sign in with, by registry host. */
-  readonly registries: RegistryAuths.ByHost;
+  readonly args: ReadonlyArray<BuildArg>;
+  /** What its pulls may sign in with, by registry host. */
+  readonly registries: Readonly<
+    Record<string, { readonly username: string; readonly password: Redacted.Redacted<string> }>
+  >;
 }
 
-/** Env var a secret argument reaches `buildctl --secret` through. */
 const secretEnv = (name: string) => `ALLOCO_SECRET_${name}`;
 
-/** `buildctl build` flags for `args`: a `--build-arg` per plain one, a `--secret` per secret one. */
-const buildFlags = (args: ReadonlyArray<BuildArgs.Opened>): ReadonlyArray<string> =>
-  Arr.flatMap(args, (arg) =>
-    "plain" in arg
-      ? ["--opt", `build-arg:${arg.name}=${arg.plain}`]
-      : ["--secret", `id=${arg.name},env=${secretEnv(arg.name)}`],
-  );
+/** BuildKit looks Docker Hub up under its v1 index URL, and every other registry by its host. */
+const registryKey = (host: string) => (host === "docker.io" ? "https://index.docker.io/v1/" : host);
 
-const secretEnvOf = (job: BuildJob): Record<string, EnvValue> => {
-  const env: Record<string, EnvValue> = {};
+export const buildRequest = (job: BuildJob, image: string): StepDefinitions.StepWorkerRequest => {
+  const { limits } = job;
+  const logins = Arr.map(Object.entries(job.registries), ([host, { username, password }]) => ({
+    key: registryKey(host),
+    password,
+    auth: Buffer.from(`${username}:${Redacted.value(password)}`).toString("base64"),
+  }));
+  const secrets: Record<string, EnvValue> = {};
   for (const arg of job.args) {
-    if ("secret" in arg) env[secretEnv(arg.name)] = { secret: arg.secret, version: arg.version };
+    if ("secret" in arg)
+      secrets[secretEnv(arg.name)] = { secret: arg.secret, version: arg.version };
   }
-  if (Object.keys(job.registries).length > 0) {
-    env["ALLOCO_DOCKER_AUTH"] = {
-      secret: RegistryAuths.dockerConfig(job.registries),
+  if (logins.length > 0) {
+    const auths = Object.fromEntries(Arr.map(logins, ({ key, auth }) => [key, { auth }]));
+    secrets["ALLOCO_DOCKER_AUTH"] = {
+      secret: Redacted.make(canonicalJson({ auths })),
       version: "registry-auth",
     };
   }
-  return env;
+  return {
+    kind: "buildkit",
+    image,
+    entrypoint: ["/bin/sh", "-c"],
+    command: [
+      buildkit,
+      "buildkit",
+      ...Arr.flatMap(job.args, (arg) =>
+        "plain" in arg
+          ? ["--opt", `build-arg:${arg.name}=${arg.plain}`]
+          : ["--secret", `id=${arg.name},env=${secretEnv(arg.name)}`],
+      ),
+    ],
+    env: {
+      ...secrets,
+      ...BASE_ENV,
+      BUILDKITD_FLAGS: `--root ${SCRATCH}/${CACHE_MOUNTPOINT}`,
+      ALLOCO_KEEP_MB: String(Math.floor(keptBytesOf(limits.diskBytes) / 1_000_000)),
+      ALLOCO_BUILD: job.buildId,
+      ALLOCO_TAG: imageTag(job.buildId),
+      ALLOCO_CONTEXT: contextPath(job.context),
+      ALLOCO_DOCKERFILE: job.dockerfile,
+    },
+    user: BUILDER_USER,
+    userNamespaces: true,
+    mounts: [
+      { type: "folder", source: job.scratch, target: SCRATCH },
+      { type: "folder", source: job.cache, target: `${SCRATCH}/${CACHE_MOUNTPOINT}` },
+      { type: "folder", source: job.pipe, target: "/out", readOnly: true },
+    ],
+    tmpfs: [STATE_TMPFS],
+    network: { mode: "bridge", network: job.network },
+    limits: {
+      cpuMillis: limits.cpuMillis,
+      memoryBytes: limits.memoryBytes,
+      pidsLimit: BUILD_PIDS_LIMIT,
+    },
+    deadlineMs: Duration.toMillis(Duration.minutes(limits.timeoutMinutes)),
+    alsoSecret: Arr.flatMap(logins, ({ password, auth }) => [password, Redacted.make(auth)]),
+  };
 };
 
-export type BuildOutcome =
-  | { readonly status: "ok"; readonly digest: string }
-  | {
-      readonly status: "failed" | "timed_out" | "vanished";
-      readonly logs: string;
-      /** True if any build output line reported ENOSPC or EDQUOT. */
-      readonly sawOutOfSpace?: boolean;
-    };
+/** Looks for the step's builder until it started, as a log ends until its container has. */
+const startedBuilder = (engine: EngineShape, context: StepDefinitions.StepContext) =>
+  engine.listContainers(stepLabels(context.operationId, context.stepIdx)).pipe(
+    Effect.map(
+      (found) => found.find(({ state }) => state !== "created" && state !== "unknown")?.id,
+    ),
+    Effect.tap((found) => (found === undefined ? Effect.sleep(FOLLOW_EVERY) : Effect.void)),
+    Effect.withTracerEnabled(false),
+    Loops.repeat({
+      until: (found: ContainerId | undefined): found is ContainerId => found !== undefined,
+    }),
+  );
+
+/** What `harvested` has past the longest end of `delivered` that it starts with. */
+const missed = (harvested: string, delivered: string) => {
+  let at = Math.max(0, delivered.length - harvested.length);
+  while (!harvested.startsWith(delivered.slice(at))) at += 1;
+  return harvested.slice(delivered.length - at);
+};
+
+const ended = (lines: ReadonlyArray<string>) => Arr.join(Arr.map(lines, Str.concat("\n")), "");
+
+type OnLines = (lines: ReadonlyArray<Masking.MaskedText>) => Effect.Effect<void>;
+
+/** Runs or resumes the step's builder, handing its lines to `onLines` as they come. */
+export const runOn = (engine: EngineShape, image: string) =>
+  Effect.fn("BuildKit.run")(function* (
+    context: StepDefinitions.StepContext,
+    job: BuildJob,
+    onLines: OnLines,
+  ) {
+    const request = buildRequest(job, image);
+    // Lines lose their terminal codes, which can join the parts of a secret.
+    const mask = Masking.make(Policy.secretsOf(request)).text;
+    let delivered = "";
+    const deliver = Effect.fnUntraced(function* (lines: ReadonlyArray<string>) {
+      if (lines.length === 0) return;
+      delivered = (delivered + ended(lines)).slice(-HARVESTED);
+      yield* onLines(Arr.map(lines, mask));
+    });
+    const follow = Effect.gen(function* () {
+      const builder = yield* startedBuilder(engine, context);
+      const framer = Lines.framer();
+      yield* engine
+        .logs(builder, { follow: true })
+        .pipe(Loops.each(({ chunk }) => deliver(framer.push(chunk))));
+      yield* deliver(framer.flush());
+    });
+    const ran = yield* context
+      .runWorker(request)
+      .pipe(Effect.result, Attached.alongside(Effect.ignore(follow)));
+    const from = Result.merge(ran);
+    if ("logs" in from) {
+      const framer = Lines.framer();
+      const harvested = [...framer.push(new TextEncoder().encode(from.logs)), ...framer.flush()];
+      const rest = missed(ended(harvested), delivered);
+      yield* deliver(Arr.filter(Str.split(rest, "\n"), Str.isNonEmpty));
+    }
+    yield* Effect.fromResult(ran);
+  });
 
 export interface Probe {
   readonly usable: boolean;
   readonly detail: string;
 }
 
-type OutcomeTag = "WorkerFailed" | "WorkerTimedOut" | "WorkerDiskCapReached" | "WorkerVanished";
-export type BuildRunFailure = Exclude<
-  StepDefinitions.RunWorkerFailure,
-  { readonly _tag: OutcomeTag }
->;
-
 interface Shape {
-  /** Runs a rootless BuildKit probe container immediately and caches the result. */
+  /** Starts rootless BuildKit in a container of its own to see whether it can run here. */
   readonly probe: Effect.Effect<Probe, EngineFailure>;
-  /** Returns the cached probe result, probing first if none has run yet. */
-  readonly usable: Effect.Effect<Probe, EngineFailure>;
   readonly latest: Effect.Effect<Option.Option<Probe>>;
-  /** Runs or resumes a BuildKit step worker, streaming live output to `onLine` plus any missed tail on exit. */
-  readonly run: (
-    context: StepDefinitions.StepContext,
-    job: BuildJob,
-    onLine: (lines: ReadonlyArray<MaskedText>) => Effect.Effect<void>,
-  ) => Effect.Effect<BuildOutcome, BuildRunFailure>;
+  readonly run: ReturnType<typeof runOn>;
 }
 
 export class BuildKit extends Context.Service<BuildKit, Shape>()("alloco/builds/BuildKit") {}
 
-const Digest = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/u));
-const Exported = Schema.Struct({ "containerimage.digest": Digest });
-const decodeResult = Schema.decodeUnknownOption(Schema.fromJsonString(Exported));
-
-/** Kernel ENOSPC/EDQUOT messages. BuildKit unlinks a failed step's snapshot before exit, so statfs may see the cache nearly empty. */
-const OUT_OF_SPACE = /\b(?:no space left on device|disk quota exceeded)\b/iu;
-
-const saysOutOfSpace = (line: string) => OUT_OF_SPACE.test(line);
-
-const linesOf = (text: string) =>
-  Arr.filter(Arr.map(Str.split(text, "\n"), Str.trim), Str.isNonEmpty);
-
-const tailOf = (text: string) => Arr.join(Arr.takeRight(linesOf(text), TAIL_LINES), "\n");
-
-const framed = (text: MaskedText): ReadonlyArray<string> => {
-  const framer = Lines.framer();
-  return [...framer.push(new TextEncoder().encode(text)), ...framer.flush()];
-};
-
-/** Retained delivered-line window matching the 64 KiB harvested log tail. */
-const DELIVERED_WINDOW = 64 * 1024;
-
-/**
- * Returns lines in `harvested` not already sent in `delivered` by finding the longest suffix/prefix
- * overlap (allowing the first harvested line to be truncated at the 64 KiB tail boundary).
- */
-const missed = (harvested: ReadonlyArray<MaskedText>, delivered: ReadonlyArray<string>) => {
-  const overlaps = (k: number) => {
-    const from = delivered.length - k;
-    for (let i = 0; i < k; i += 1) {
-      const kept = harvested[i] ?? "";
-      const sent = delivered[from + i] ?? "";
-      if (i === 0 ? !sent.endsWith(kept) : kept !== sent) return false;
-    }
-    return true;
-  };
-  for (let k = Math.min(harvested.length, delivered.length); k > 0; k -= 1) {
-    if (overlaps(k)) return harvested.slice(k);
-  }
-  return harvested;
-};
-
-export const buildRequest = (job: BuildJob, image: string): StepDefinitions.StepWorkerRequest => ({
-  kind: "buildkit",
-  image,
-  entrypoint: ENTRYPOINT,
-  command: [buildkit, "buildkit", ...buildFlags(job.args)],
-  env: {
-    ...secretEnvOf(job),
-    ...BASE_ENV,
-    BUILDKITD_FLAGS: `--root ${SCRATCH}/${CACHE_MOUNTPOINT}`,
-    ALLOCO_KEEP_MB: String(keptMegabytes(job.limits.diskBytes)),
-    ALLOCO_BUILD: job.buildId,
-    ALLOCO_TAG: imageTag(job.buildId),
-    ALLOCO_CONTEXT: contextPath(job.context),
-    ALLOCO_DOCKERFILE: job.dockerfile,
-  },
-  user: BUILDER_USER,
-  userNamespaces: true,
-  mounts: [
-    { type: "folder", source: job.scratch, target: SCRATCH },
-    { type: "folder", source: job.cache, target: `${SCRATCH}/${CACHE_MOUNTPOINT}` },
-    { type: "folder", source: job.pipe, target: OUT, readOnly: true },
-  ],
-  tmpfs: [STATE_TMPFS],
-  network: { mode: "bridge", network: job.network },
-  limits: {
-    cpuMillis: job.limits.cpuMillis,
-    memoryBytes: job.limits.memoryBytes,
-    pidsLimit: BUILD_PIDS_LIMIT,
-  },
-  deadlineMs: Duration.toMillis(Duration.minutes(job.limits.timeoutMinutes)),
-  alsoSecret: RegistryAuths.secretsOf(job.registries),
+/** The latest answer, or a first one. */
+export const usable = Effect.fnUntraced(function* (buildKit: BuildKit["Service"]) {
+  const latest = yield* buildKit.latest;
+  if (Option.isNone(latest)) yield* Effect.ignore(buildKit.probe);
 });
-
-type Ran = Result.Result<{ readonly logs: MaskedText }, StepDefinitions.RunWorkerFailure>;
-
-/** The typed result a build that exited 0 left, as JSON text; `logs` is that build's masked log. */
-export type ResultReader = (job: BuildJob, logs: string) => Effect.Effect<Option.Option<string>>;
-
-/** Reads what BuildKit wrote about its image into the job's scratch. */
-const scratchResult =
-  (host: Host["Service"]): ResultReader =>
-  (job) =>
-    host.readFile(job.scratch, RESULT_FILE, { maxBytes: RESULT_MAX_BYTES }).pipe(
-      Effect.map(Option.map((read) => new TextDecoder().decode(read.content))),
-      Effect.catch((error) =>
-        Effect.as(Effect.logWarning("the build result could not be read", error), Option.none()),
-      ),
-    );
-
-const outcomeOf = (
-  ran: Ran,
-  sawOutOfSpace: boolean,
-  result: Effect.Effect<Option.Option<string>>,
-): Effect.Effect<BuildOutcome, BuildRunFailure> => {
-  if (Result.isSuccess(ran)) {
-    const logs = ran.success.logs;
-    return Effect.map(result, (text) =>
-      Option.match(Option.flatMap(text, decodeResult), {
-        onNone: (): BuildOutcome => ({
-          status: "failed",
-          logs: `${logs}\nBuildKit reported no image.`,
-        }),
-        onSome: (found): BuildOutcome => ({
-          status: "ok",
-          digest: found["containerimage.digest"],
-        }),
-      }),
-    );
-  }
-  const error = ran.failure;
-  if (error._tag === "WorkerFailed" || error._tag === "WorkerDiskCapReached")
-    return Effect.succeed({ status: "failed", logs: error.logs, sawOutOfSpace });
-  if (error._tag === "WorkerTimedOut")
-    return Effect.succeed({ status: "timed_out", logs: error.logs });
-  if (error._tag === "WorkerVanished") return Effect.succeed({ status: "vanished", logs: "" });
-  return Effect.fail(error);
-};
-
-const logsOf = (ran: Ran) => {
-  if (Result.isSuccess(ran)) return ran.success.logs;
-  return "logs" in ran.failure ? ran.failure.logs : Masking.EMPTY;
-};
-
-/**
- * Looks for the step's builder until it started, as a log ends until its container has. Untraced,
- * as the looks only add noise.
- */
-const stepWorker = (engine: EngineShape, context: StepDefinitions.StepContext) =>
-  engine
-    .listContainers({
-      ...stepLabels(context.operationId, context.stepIdx),
-      [Label.kind]: "builder",
-    })
-    .pipe(
-      Effect.map(
-        (containers) =>
-          containers.find(({ state }) => state !== "created" && state !== "unknown")?.id,
-      ),
-      Effect.tap((found) => (found === undefined ? Effect.sleep(FOLLOW_EVERY) : Effect.void)),
-      Effect.withTracerEnabled(false),
-      Loops.repeat({
-        until: (found: ContainerId | undefined): found is ContainerId => found !== undefined,
-      }),
-    );
-
-/** Streams the builder's output to `onLines`. */
-const follow = Effect.fn("BuildKit.follow")(function* (
-  engine: EngineShape,
-  context: StepDefinitions.StepContext,
-  maskText: (text: string) => MaskedText,
-  onLines: (lines: ReadonlyArray<MaskedText>) => Effect.Effect<void>,
-) {
-  const found = yield* stepWorker(engine, context);
-  const framer = Lines.framer();
-  yield* engine
-    .logs(found, { follow: true })
-    .pipe(Loops.each(({ chunk }) => onLines(framer.push(chunk).map(maskText))));
-  yield* onLines(framer.flush().map(maskText));
-});
-
-export const runOn =
-  (engine: EngineShape, image: string, readResult: ResultReader) =>
-  (
-    context: StepDefinitions.StepContext,
-    job: BuildJob,
-    onLine: (lines: ReadonlyArray<MaskedText>) => Effect.Effect<void>,
-  ): Effect.Effect<BuildOutcome, BuildRunFailure> =>
-    Effect.gen(function* () {
-      const request = buildRequest(job, image);
-      // Lines lose their terminal codes, which can join the parts of a secret.
-      const maskText = Masking.make(Policy.secretsOf(request)).text;
-      const delivered: Array<string> = [];
-      let sawOutOfSpace = false;
-      const told = (lines: ReadonlyArray<MaskedText>) =>
-        Effect.andThen(
-          Effect.sync(() => {
-            sawOutOfSpace ||= Arr.some(lines, saysOutOfSpace);
-          }),
-          onLine(lines),
-        );
-      const remember = (lines: ReadonlyArray<string>) =>
-        Effect.sync(() => {
-          delivered.push(...lines);
-          if (delivered.length > 2 * DELIVERED_WINDOW) {
-            delivered.splice(0, delivered.length - DELIVERED_WINDOW);
-          }
-        });
-      const onLines = (lines: ReadonlyArray<MaskedText>) =>
-        lines.length === 0 ? Effect.void : Effect.andThen(remember(lines), told(lines));
-      const ran = yield* context
-        .runWorker(request)
-        .pipe(
-          Effect.result,
-          Attached.alongside(follow(engine, context, maskText, onLines).pipe(Effect.ignore)),
-        );
-      const logs = logsOf(ran);
-      yield* told(missed(framed(logs).map(maskText), delivered));
-      return yield* outcomeOf(ran, sawOutOfSpace, readResult(job, logs));
-    });
 
 export interface Options {
   /** Pinned rootless BuildKit image; builds are disabled when omitted. */
@@ -369,94 +251,66 @@ export interface Options {
 
 const unusable = (detail: string): Probe => ({ usable: false, detail });
 
-const make = Effect.fn("BuildKit.make")(function* (options: Options) {
+const probeOn = Effect.fn("BuildKit.probeOn")(function* (engine: EngineShape, image: string) {
+  const name = objectName(engine.installation, "builder-probe");
+  const stale = yield* engine.listContainers({ [Label.kind]: "builder" });
+  for (const container of Arr.filter(stale, (found) => found.name === name)) {
+    yield* engine.removeContainer(container.id, { force: true });
+  }
+  yield* engine
+    .inspectImage(image)
+    .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(image) }));
+  const id = yield* Effect.acquireRelease(
+    engine.createContainer({
+      name,
+      kind: "builder",
+      image,
+      readOnlyRootfs: true,
+      user: BUILDER_USER,
+      userNamespaces: true,
+      capAdd: KIND_DEFAULTS.buildkit.capabilities,
+      entrypoint: ["buildctl-daemonless.sh"],
+      cmd: ["debug", "workers"],
+      env: BASE_ENV,
+      tmpfs: [STATE_TMPFS],
+      resources: SMALL_LIMITS,
+      network: { mode: "none" },
+    }),
+    (created) => Effect.ignore(engine.removeContainer(created, { force: true })),
+  );
+  yield* engine.startContainer(id);
+  const exited = yield* engine.waitContainer(id).pipe(Effect.timeoutOption(PROBE_TIMEOUT));
+  if (Option.isNone(exited)) return unusable("The builder probe did not finish within 60 s.");
+  if (exited.value.exitCode === 0) {
+    return { usable: true, detail: "Rootless BuildKit starts in its hardened builder container." };
+  }
+  const logs = yield* engine.logs(id).pipe(
+    Stream.map((output) => output.chunk),
+    Stream.decodeText,
+    Stream.mkString,
+  );
+  const said = Arr.join(tailOf(logs), "\n");
+  return unusable(`The builder probe exited ${exited.value.exitCode}: ${said}`);
+}, Effect.scoped);
+
+const make = Effect.fn("BuildKit.make")(function* ({ builderImage: image }: Options) {
   const engine = yield* Engine;
-  const host = yield* Host;
   const latest = yield* Ref.make(Option.none<Probe>());
   const probing = yield* Lease.mutex(LockOrder.Locks.buildProbe);
-  const image = options.builderImage;
-
-  const ensureImage = (ref: string) =>
-    engine
-      .inspectImage(ref)
-      .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(ref) }), Effect.asVoid);
-
-  const probeSpec = (ref: string): RuntimeContainer => ({
-    name: objectName(engine.installation, "builder-probe"),
-    kind: "builder",
-    image: ref,
-    readOnlyRootfs: true,
-    user: BUILDER_USER,
-    userNamespaces: true,
-    capAdd: KIND_DEFAULTS.buildkit.capabilities,
-    entrypoint: ["buildctl-daemonless.sh"],
-    cmd: ["debug", "workers"],
-    env: BASE_ENV,
-    tmpfs: [STATE_TMPFS],
-    resources: SMALL_LIMITS,
-    network: { mode: "none" },
-  });
-
-  const probeOnce = (ref: string) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const spec = probeSpec(ref);
-        const stale = yield* engine.listContainers({ [Label.kind]: "builder" });
-        for (const container of Arr.filter(stale, (found) => found.name === spec.name)) {
-          yield* engine
-            .removeContainer(container.id, { force: true })
-            .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
-        }
-        yield* ensureImage(ref);
-        const id = yield* Effect.acquireRelease(engine.createContainer(spec), (created) =>
-          engine.removeContainer(created, { force: true }).pipe(Effect.ignore),
-        );
-        yield* engine.startContainer(id);
-        const exited = yield* engine.waitContainer(id).pipe(Effect.timeoutOption(PROBE_TIMEOUT));
-        if (Option.isNone(exited)) return unusable("The builder probe did not finish within 60 s.");
-        const logs = yield* engine.logs(id).pipe(
-          Stream.map((output) => output.chunk),
-          Stream.decodeText,
-          Stream.mkString,
-        );
-        return exited.value.exitCode === 0
-          ? { usable: true, detail: "Rootless BuildKit starts in its hardened builder container." }
-          : unusable(`The builder probe exited ${exited.value.exitCode}: ${tailOf(logs)}`);
-      }),
-    ).pipe(
-      Effect.catchTags({
-        EngineBadRequest: (error) => Effect.succeed(unusable(error.detail)),
-        EngineError: (error) => Effect.succeed(unusable(error.detail)),
-        EngineNotFound: (error) => Effect.succeed(unusable(error.message)),
-        EngineConflict: (error) => Effect.succeed(unusable(error.detail)),
-      }),
-    );
-
-  const probe: Shape["probe"] = probing.use(() =>
-    Effect.gen(function* () {
-      const found =
-        image === undefined
-          ? unusable("No builder image is configured: set ALLOCO_BUILDER_IMAGE.")
-          : yield* probeOnce(image);
-      yield* Ref.set(latest, Option.some(found));
-      return found;
-    }),
-  );
-
-  const usable: Shape["usable"] = Effect.flatMap(Ref.get(latest), (known) =>
-    Option.isSome(known) ? Effect.succeed(known.value) : probe,
-  );
-
-  const run: Shape["run"] =
+  const probed =
     image === undefined
-      ? () => Effect.succeed({ status: "failed", logs: "No builder image is configured." })
-      : runOn(engine, image, scratchResult(host));
-
+      ? Effect.succeed(unusable("No builder image is configured: set ALLOCO_BUILDER_IMAGE."))
+      : probeOn(engine, image).pipe(
+          Effect.catchIf(
+            (error) => error._tag !== "EngineOffline",
+            (error) => Effect.succeed(unusable(error.message)),
+          ),
+        );
   return BuildKit.of({
-    probe,
-    usable,
+    probe: probing.use(() => Effect.tap(probed, (found) => Ref.set(latest, Option.some(found)))),
     latest: Ref.get(latest),
-    run,
+    // Without an image the probe already refused the build.
+    run: runOn(engine, image ?? ""),
   });
 });
 

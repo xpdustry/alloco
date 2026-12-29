@@ -62,7 +62,6 @@ const BUILD =
   `build create --project ${id("prj")} --ref main --repository https://github.com/a/b --secret-arg`.split(
     " ",
   );
-const RECIPE = ["recipe", "test", "r.yaml", "--image", "alloco:1", "--set"];
 
 /** A run of each command that reads a secret, up to the flags that say where it is. */
 const READERS: Readonly<Record<string, ReadonlyArray<string>>> = {
@@ -74,7 +73,6 @@ const READERS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "integration update --credential": [id("int")],
   "people create --password": ["--username", "bob"],
   "people reset-password --password": [id("per")],
-  "recover fetch-db --secret-access-key": S3,
   "recover reset-password --password": ["--data-dir", "/nonexistent", "--username", "ada"],
   "system backups offsite set --secret-access-key": S3,
   "system docker-hub set --token": ["--username", "bob"],
@@ -107,7 +105,6 @@ describe("CLI flags", () => {
         [...BUILD, `NAME=@${SECRET}`],
         [...BUILD, `${SECRET}=`],
         [...BUILD, SECRET, "--secret-arg", SECRET],
-        [...RECIPE, SECRET],
         ["variable", "set", "--unit", id("unt"), "--dotenv", SECRET],
         ["unit", "exec", id("unt"), "--env", SECRET, "--", "true"],
       ];

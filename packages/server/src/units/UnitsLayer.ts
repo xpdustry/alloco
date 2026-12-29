@@ -25,6 +25,3 @@ export const core = (options: Options = {}) =>
 /** Metrics loop and engine watcher (sits above `OperationRunner`). */
 export const top = (options: Options = {}) =>
   Layer.mergeAll(MetricsLoop.layer(options.metrics), EngineWatcher.layer);
-
-export const layer = (options: Options = {}) =>
-  top(options).pipe(Layer.provideMerge(core(options)));

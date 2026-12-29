@@ -9,10 +9,8 @@ import { Ownership } from "@alloco/contract";
 import type { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { RegistryAuth } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
-import type { WorkerFailed } from "@alloco/runtime/worker/WorkerErrors.ts";
 import { parseUserSpec, type UserIds } from "@alloco/worker/PasswdUsers.ts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 
 import * as BuildRows from "#builds/BuildRows.ts";
 import { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
@@ -20,31 +18,26 @@ import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 
 const IMAGE = "/img";
 
-const EXPLICIT = "run the server as an explicit numeric uid and gid instead";
-
-interface AppUser {
-  readonly uid: Ownership.ContainerUid;
-  readonly gid: Ownership.ContainerGid;
-}
-
-/** Maps root to `DEFAULT_APP_USER`, rejects out-of-range IDs, and replaces GID 0 with the default app group. */
-const ownUser = (raw: string, ids: UserIds): Effect.Effect<AppUser, StepRefused> => {
-  if (ids.uid === 0) return Effect.succeed(Ownership.DEFAULT_APP_USER);
-  const gid = ids.gid === 0 ? Ownership.DEFAULT_APP_USER.gid : ids.gid;
-  if (!Ownership.isContainerUid(ids.uid) || !Ownership.isContainerGid(gid)) {
-    return Effect.fail(
-      StepRefused.make({ reason: `the image's user ${raw} is out of the id range: ${EXPLICIT}` }),
-    );
-  }
-  return Effect.succeed({ uid: ids.uid, gid });
+/** Root becomes the default app user, and group 0 the default app group. */
+const ownUser = (raw: string, { uid, gid }: UserIds) => {
+  if (uid === 0) return Effect.succeed(Ownership.DEFAULT_APP_USER);
+  const own = gid === 0 ? Ownership.DEFAULT_APP_USER.gid : gid;
+  return Ownership.isContainerUid(uid) && Ownership.isContainerGid(own)
+    ? Effect.succeed({ uid, gid: own })
+    : Effect.fail(
+        StepRefused.make({
+          reason: `the image's user ${raw} is out of the id range: run the server as an explicit numeric uid and gid instead`,
+        }),
+      );
 };
 
-const refusal = (raw: string, failure: WorkerFailed) => {
-  const said = Option.getOrUndefined(AllocoWorker.resultOf(failure.logs));
-  return said?.status === "refused"
-    ? StepRefused.make({ reason: said.detail ?? `the image's user ${raw} is not known` })
-    : failure;
-};
+/** What the worker said, whether it failed or not. */
+const saidIn = Effect.fnUntraced(function* (raw: string, logs: string) {
+  const said = AllocoWorker.resultOf(logs);
+  if (said?.status !== "refused") return said;
+  const reason = said.detail ?? `the image's user ${raw} is not known`;
+  return yield* StepRefused.make({ reason });
+});
 
 export const resolveImageUser = Effect.fn("ImageUser.resolveImageUser")(function* (
   context: StepDefinitions.StepContext,
@@ -53,7 +46,7 @@ export const resolveImageUser = Effect.fn("ImageUser.resolveImageUser")(function
   workerImage: string,
   auth: RegistryAuth | undefined,
 ) {
-  const found = yield* engine.inspectImage(image).pipe(
+  const { user } = yield* engine.inspectImage(image).pipe(
     Effect.catchTags({
       EngineNotFound: () =>
         BuildRows.isBuiltDigest(image)
@@ -61,28 +54,25 @@ export const resolveImageUser = Effect.fn("ImageUser.resolveImageUser")(function
           : engine.pullImage(image, auth),
     }),
   );
-  const spec = parseUserSpec(found.user);
+  const spec = parseUserSpec(user);
   if (spec.kind === "root") return Ownership.DEFAULT_APP_USER;
-  if (spec.kind === "ids") return yield* ownUser(found.user, spec);
+  if (spec.kind === "ids") return yield* ownUser(user, spec);
   const ran = yield* context
     .runWorker({
       kind: "resolve-user",
       image: workerImage,
-      entrypoint: AllocoWorker.WORKER_ENTRYPOINT,
-      command: AllocoWorker.commandOf("resolve-user", { image: IMAGE, user: found.user }),
+      ...AllocoWorker.job("resolve-user", { image: IMAGE, user }),
       mounts: [{ type: "image", source: image, target: IMAGE }],
     })
-    .pipe(Effect.catchTags({ WorkerFailed: (failed) => Effect.fail(refusal(found.user, failed)) }));
-  const said = Option.getOrUndefined(AllocoWorker.resultOf(ran.logs));
-  if (said?.status === "refused") {
-    return yield* StepRefused.make({
-      reason: said.detail ?? `the image's user ${found.user} is not known`,
-    });
-  }
+    .pipe(
+      Effect.catchTags({
+        WorkerFailed: (failed) => Effect.andThen(saidIn(user, failed.logs), Effect.fail(failed)),
+      }),
+    );
+  const said = yield* saidIn(user, ran.logs);
   if (said?.status !== "ok" || said.user === undefined) {
-    return yield* StepFailed.make({
-      reason: "the resolve-user worker ended without naming a user",
-    });
+    const reason = "the resolve-user worker ended without naming a user";
+    return yield* StepFailed.make({ reason });
   }
-  return yield* ownUser(found.user, said.user);
+  return yield* ownUser(user, said.user);
 });

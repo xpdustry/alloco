@@ -7,64 +7,13 @@ import * as Match from "effect/Match";
 import type { SqlError } from "effect/sql";
 
 import type * as AccessErrors from "#access/AccessErrors.ts";
-import type * as BackupErrors from "#backups/BackupErrors.ts";
 import type * as BackupStoreErrors from "#backups/store/BackupStoreErrors.ts";
 import type * as OpsErrors from "#ops/OperationErrors.ts";
-import { overCap, problemOf as filesProblem } from "#storage/files/FileProblems.ts";
+import { overCap, problemOf } from "#storage/files/FileProblems.ts";
 import type * as StorageErrors from "#storage/StorageErrors.ts";
 import type * as StoreErrors from "#store/StoreErrors.ts";
 import type * as SystemErrors from "#system/SystemErrors.ts";
 import type * as UnitErrors from "#units/UnitErrors.ts";
-
-export type Known =
-  | StoreErrors.NotFound
-  | StoreErrors.Conflict
-  | StoreErrors.Invalid
-  | AccessErrors.Unauthenticated
-  | AccessErrors.Forbidden
-  | AccessErrors.GrantCeilingExceeded
-  | AccessErrors.InvalidCredentials
-  | AccessErrors.BootstrapAlreadyCompleted
-  | ConsoleErrors.ConsoleNotAttached
-  | ConsoleErrors.ConsoleCommandTooLong
-  | ConsoleErrors.ConsoleWriteFailed
-  | ConsoleErrors.ConsoleRingError
-  | StorageErrors.VolumeHasBackups
-  | StorageErrors.TemplateError
-  | StorageErrors.HostFsError
-  | StorageErrors.SymlinkRefused
-  | StorageErrors.QuotaError
-  | StorageErrors.FilesPathRefused
-  | StorageErrors.FilesNotFound
-  | StorageErrors.FilesExist
-  | StorageErrors.FilesOverDiskLimit
-  | StorageErrors.FilesHelperFailed
-  | StorageErrors.UploadRejected
-  | OpsErrors.OperationBusy
-  | OpsErrors.OperationNotRecoverable
-  | OpsErrors.BudgetExceeded
-  | UnitErrors.DiskLimitExceeded
-  | UnitErrors.EngineRecovering
-  | EngineErrors.EngineOffline
-  | EngineErrors.EngineError
-  | EngineErrors.EngineBadRequest
-  | EngineErrors.EngineNotFound
-  | EngineErrors.EngineConflict
-  | BackupStoreErrors.BackupStoreError
-  | BackupStoreErrors.BackupDestinationInvalid
-  | BackupErrors.UploadTooLarge
-  | SystemErrors.LoginThrottled
-  | SystemErrors.PairingInvalid
-  | SystemErrors.PairingsFull
-  | SystemErrors.SystemBackupFailed
-  | SystemErrors.UpdaterUnavailable
-  | StoreErrors.StoreError
-  | StoreErrors.StoreBusy
-  | StoreErrors.StoreFull
-  | StoreErrors.FailpointTriggered
-  | StoreErrors.SecretDecryptError
-  | StoreErrors.SecretNotFound
-  | SqlError.SqlError;
 
 type Problem =
   | Errors.Unauthenticated
@@ -74,11 +23,8 @@ type Problem =
   | Errors.Busy
   | Errors.ValidationProblem;
 
-const conflict = (
-  code: Errors.ConflictCode,
-  detail: string,
-  capacity?: ReadonlyArray<Errors.Capacity>,
-) => Errors.Conflict.make(capacity === undefined ? { code, detail } : { code, detail, capacity });
+const conflict = (code: Errors.ConflictCode, detail: string) =>
+  Errors.Conflict.make({ code, detail });
 const invalid = (code: Errors.ValidationCode, detail: string, pointer?: string) =>
   Errors.ValidationProblem.make(
     pointer === undefined ? { code, detail } : { code, detail, pointer },
@@ -93,8 +39,31 @@ const forbidden = (
     extendUrl === undefined ? { detail, missing } : { detail, missing, extendUrl },
   );
 
-const defect = () => undefined;
-const unauthenticated = () => Errors.Unauthenticated.make({});
+/** Nothing the caller did or can mend: the request dies, and the log says why. */
+type Fault =
+  | ConsoleErrors.ConsoleRingError
+  | StorageErrors.HostFsError
+  | StorageErrors.SymlinkRefused
+  | StorageErrors.QuotaError
+  | EngineErrors.EngineError
+  | EngineErrors.EngineBadRequest
+  | EngineErrors.EngineNotFound
+  | EngineErrors.EngineConflict
+  | StoreErrors.StoreError
+  | StoreErrors.StoreFull
+  | StoreErrors.FailpointTriggered
+  | StoreErrors.SecretDecryptError
+  | StoreErrors.SecretNotFound
+  | SqlError.SqlError;
+
+const unauthenticated = (
+  _error:
+    | AccessErrors.Unauthenticated
+    | AccessErrors.InvalidCredentials
+    | AccessErrors.InvalidBootstrapToken,
+) => Errors.Unauthenticated.make({});
+const throttled = (refused: SystemErrors.LoginThrottled | SystemErrors.PairingsFull) =>
+  Errors.TooManyRequests.make({ retryAfterSeconds: refused.retryAfterSeconds });
 
 const notFound = (id: string) => Errors.NotFound.make({ id });
 
@@ -104,136 +73,142 @@ type Outage =
   | Errors.TooManyRequests
   | Errors.PayloadTooLarge;
 
+const filesProblem = (
+  refusal:
+    | StorageErrors.FilesNotFound
+    | StorageErrors.FilesExist
+    | StorageErrors.FilesOverDiskLimit
+    | StorageErrors.FilesPathRefused
+    | StorageErrors.FilesHelperFailed,
+) => problemOf(refusal);
+
 const handlers = {
-  NotFound: (missing) => notFound(missing.resource),
-  Conflict: (clash) => conflict(clash.code, clash.detail),
-  Invalid: (bad) => invalid(bad.code, bad.detail, bad.pointer),
+  NotFound: (missing: StoreErrors.NotFound) => notFound(missing.resource),
+  Conflict: (clash: StoreErrors.Conflict) => conflict(clash.code, clash.detail),
+  Invalid: (bad: StoreErrors.Invalid) => invalid(bad.code, bad.detail, bad.pointer),
   Unauthenticated: unauthenticated,
   InvalidCredentials: unauthenticated,
-  Forbidden: (refused) => forbidden(refused.reason, refused.missing, refused.extendUrl),
-  GrantCeilingExceeded: (refused) =>
+  InvalidBootstrapToken: unauthenticated,
+  Forbidden: (refused: AccessErrors.Forbidden) =>
+    forbidden(refused.reason, refused.missing, refused.extendUrl),
+  GrantCeilingExceeded: (refused: AccessErrors.GrantCeilingExceeded) =>
     forbidden(
       "You can only grant permissions you have on this resource.",
       refused.missing,
       refused.extendUrl,
     ),
-  PairingInvalid: () => notFound("pairing"),
-  PairingsFull: (full) =>
-    Errors.TooManyRequests.make({ retryAfterSeconds: full.retryAfterSeconds }),
-  BootstrapAlreadyCompleted: () => conflict("bootstrap_completed", "This node is already set up."),
-  LoginThrottled: (throttled) =>
-    Errors.TooManyRequests.make({ retryAfterSeconds: throttled.retryAfterSeconds }),
-  SystemBackupFailed: (failed) =>
+  InviteInvalid: (_error: AccessErrors.InviteInvalid) => notFound("invite"),
+  PairingInvalid: (_error: SystemErrors.PairingInvalid) => notFound("pairing"),
+  PairingsFull: throttled,
+  BootstrapAlreadyCompleted: (_error: AccessErrors.BootstrapAlreadyCompleted) =>
+    conflict("bootstrap_completed", "This node is already set up."),
+  LoginThrottled: throttled,
+  SystemBackupFailed: (failed: SystemErrors.SystemBackupFailed) =>
     Errors.Unavailable.make({ service: "backup_store", detail: failed.detail }),
-  UpdaterUnavailable: (failed) =>
+  UpdaterUnavailable: (failed: SystemErrors.UpdaterUnavailable) =>
     Errors.Unavailable.make({ service: "updater", detail: failed.detail }),
   FilesNotFound: filesProblem,
   FilesExist: filesProblem,
-  VolumeHasBackups: (kept) =>
+  VolumeHasBackups: (kept: StorageErrors.VolumeHasBackups) =>
     Errors.Conflict.make({
       code: "volume_has_backups",
       detail: kept.message,
       backups: kept.backups,
     }),
-  BudgetExceeded: (over) =>
-    conflict("budget_exceeded", over.message, [
-      {
-        resource: over.resource,
-        requested: over.requested,
-        available: over.available,
-        limit: over.budget,
-      },
-    ]),
-  DiskLimitExceeded: (over) =>
-    conflict(
-      "disk_limit_exceeded",
-      over.message,
-      Arr.flatMap(over.volumes, (volume) => {
-        const items: Array<Errors.Capacity> = [];
-        if (volume.bytesUsed > volume.capBytes) {
-          items.push(
-            overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk", volume.name),
-          );
-        }
-        if (volume.inodesUsed > volume.inodesCap) {
-          items.push(
-            overCap(volume.volumeId, volume.inodesUsed, volume.inodesCap, 0, "inodes", volume.name),
-          );
-        }
-        return items.length > 0
-          ? items
-          : [overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk", volume.name)];
+  VolumeBudgetExceeded: (over: StorageErrors.VolumeBudgetExceeded) =>
+    Errors.Conflict.make({
+      code: "budget_exceeded",
+      detail: over.message,
+      capacity: [
+        {
+          resource: "disk",
+          requested: over.requestedBytes,
+          available: over.availableBytes,
+          limit: over.budgetBytes,
+        },
+      ],
+    }),
+  BudgetExceeded: (over: OpsErrors.BudgetExceeded) =>
+    Errors.Conflict.make({
+      code: "budget_exceeded",
+      detail: over.message,
+      capacity: [
+        {
+          resource: over.resource,
+          requested: over.requested,
+          available: over.available,
+          limit: over.budget,
+        },
+      ],
+    }),
+  DiskLimitExceeded: (over: UnitErrors.DiskLimitExceeded) =>
+    Errors.Conflict.make({
+      code: "disk_limit_exceeded",
+      detail: over.message,
+      capacity: Arr.flatMap(over.volumes, (volume) => {
+        const { volumeId, name, bytesUsed, capBytes, inodesUsed, inodesCap } = volume;
+        const disk = overCap(volumeId, bytesUsed, capBytes, 0, "disk", name);
+        if (inodesUsed <= inodesCap) return [disk];
+        const inodes = overCap(volumeId, inodesUsed, inodesCap, 0, "inodes", name);
+        return bytesUsed > capBytes ? [disk, inodes] : [inodes];
       }),
-    ),
-  OperationNotRecoverable: (settledAlready) =>
+    }),
+  OperationNotRecoverable: (settledAlready: OpsErrors.OperationNotRecoverable) =>
     conflict(
       "operation_not_recoverable",
       `This operation is ${settledAlready.state}. Recovery is only available when it needs attention.`,
     ),
-  ConsoleNotAttached: () =>
+  ConsoleNotAttached: (_error: ConsoleErrors.ConsoleNotAttached) =>
     conflict(
       "console_not_attached",
       "The console is disconnected. Start the server or wait for it to reconnect.",
     ),
-  ConsoleCommandTooLong: (error) => conflict("console_command_too_long", error.message),
-  ConsoleWriteFailed: () =>
+  ConsoleCommandTooLong: (error: ConsoleErrors.ConsoleCommandTooLong) =>
+    conflict("console_command_too_long", error.message),
+  ConsoleWriteFailed: (_error: ConsoleErrors.ConsoleWriteFailed) =>
     conflict("console_write_failed", "The console did not accept the command."),
   FilesOverDiskLimit: filesProblem,
-  UploadRejected: filesProblem,
-  OperationBusy: (busy) =>
+  OperationBusy: (busy: OpsErrors.OperationBusy) =>
     Errors.Busy.make({
       locks: busy.locks,
       ...(busy.operations === undefined ? {} : { operations: busy.operations }),
     }),
-  TemplateError: (bad) => invalid("template_error", bad.detail),
+  TemplateError: (bad: StorageErrors.TemplateError) => invalid("template_error", bad.detail),
+  KeyPatchError: (bad: StorageErrors.KeyPatchError) => invalid("key_patch_error", bad.message),
   FilesPathRefused: filesProblem,
   FilesHelperFailed: filesProblem,
-  EngineOffline: (error) =>
+  EngineOffline: (error: EngineErrors.EngineOffline) =>
     error.containerId === undefined
       ? Errors.EngineOffline.make({})
       : Errors.Unavailable.make({ service: "container", detail: error.message }),
-  EngineRecovering: (recovering) =>
+  EngineRecovering: (recovering: UnitErrors.EngineRecovering) =>
     Errors.Unavailable.make({ service: "engine", detail: recovering.message }),
-  BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),
-  BackupDestinationInvalid: (bad) => conflict("backup_destination_invalid", bad.detail),
-  UploadTooLarge: (big) =>
+  BackupStoreError: (_error: BackupStoreErrors.BackupStoreError) =>
+    Errors.Unavailable.make({ service: "backup_store" }),
+  BackupDestinationInvalid: (bad: BackupStoreErrors.BackupDestinationInvalid) =>
+    conflict("backup_destination_invalid", bad.detail),
+  UploadTooLarge: (big: BackupStoreErrors.UploadTooLarge) =>
     Errors.PayloadTooLarge.make({ detail: big.detail, limitBytes: big.limitBytes }),
-  ConsoleRingError: defect,
-  HostFsError: defect,
-  SymlinkRefused: defect,
-  QuotaError: defect,
-  EngineError: defect,
-  EngineBadRequest: defect,
-  EngineNotFound: defect,
-  EngineConflict: defect,
-  StoreBusy: () => Errors.Busy.make({ locks: ["store"] }),
-  StoreError: defect,
-  StoreFull: defect,
-  FailpointTriggered: defect,
-  SecretDecryptError: defect,
-  SecretNotFound: defect,
-  SqlError: defect,
-} satisfies {
-  [K in Known["_tag"]]: (
-    error: Extract<Known, { readonly _tag: K }>,
-  ) => Problem | Outage | undefined;
+  StoreBusy: (_error: StoreErrors.StoreBusy) => Errors.Busy.make({ locks: ["store"] }),
 };
 
-export type ProblemOf<E extends Known> = Exclude<
-  ReturnType<(typeof handlers)[E["_tag"]]>,
-  undefined
->;
+type Mapped = {
+  [K in keyof typeof handlers]: Parameters<(typeof handlers)[K]>[0];
+}[keyof typeof handlers];
 
-export type Allowed = {
-  [K in Known["_tag"]]: ProblemOf<Extract<Known, { readonly _tag: K }>> extends Problem
-    ? Extract<Known, { readonly _tag: K }>
+export type Known = Mapped | Fault;
+
+export type ProblemOf<E extends Known> =
+  Extract<E, Mapped> extends infer M extends Mapped
+    ? ReturnType<(typeof handlers)[M["_tag"]]>
     : never;
-}[Known["_tag"]];
+
+const isMapped = (error: Known): error is Mapped => Object.hasOwn(handlers, error._tag);
 
 function translate<E extends Known>(error: E): Effect.Effect<never, ProblemOf<E>>;
 function translate(error: Known): Effect.Effect<never, Problem | Outage> {
+  if (!isMapped(error)) return Effect.die(error);
   const problem = Match.valueTags(error, handlers);
-  if (problem === undefined) return Effect.die(error);
   return problem._tag === "Unavailable"
     ? Effect.andThen(
         Effect.logWarning(`${problem.service} unavailable`, error),

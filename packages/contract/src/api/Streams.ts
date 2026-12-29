@@ -22,7 +22,7 @@ const problem = (description: string, name: string) => ({
   content: { "application/problem+json": { schema: ref(name) } },
 });
 const REFUSALS: OpenApi.OpenAPISpecResponses = {
-  "400": problem("Malformed scope or cursor.", "BadRequestProblemEncoded"),
+  "400": problem("Malformed query.", "BadRequestProblemEncoded"),
   "401": problem("Sign in or provide a valid token.", "UnauthenticatedEncoded"),
   "403": problem("Missing required permission.", "ForbiddenEncoded"),
   "404": problem("Resource not found or inaccessible.", "NotFoundEncoded"),
@@ -33,17 +33,16 @@ const EVENTS: OpenApi.OpenAPISpecPathItem = {
   get: {
     tags: ["events"],
     operationId: "events.stream",
-    summary: "Server-Sent Events (`text/event-stream`) delivering `Event` payloads for a scope.",
+    summary: "SSE stream of `Event` payloads.",
     description:
-      "Fetch initial snapshots first, then subscribe using their `cursor` as `after`. On reconnect, `Last-Event-ID` takes precedence over `after`. If the cursor can no longer be replayed, the server sends a `reset` event; fetch fresh snapshots and resubscribe. Comment lines act as heartbeats.",
+      "Subscribe using a snapshot `cursor` as `after` (`Last-Event-ID` wins on reconnect). A `reset` event means refetch snapshots and resubscribe.",
     parameters: [
       {
         name: "scope",
         in: "query",
         required: true,
-        description:
-          "Target scope: `all`, `node`, `me`, `org:<id>`, `project:<id>`, or `unit:<id>`. `all` streams your own account and every organisation you can see over one connection, and follows the organisations you join or leave. It includes the node's own events if you can read the node, and changes to the recipes you can see.",
-        schema: { type: "string" },
+        description: "Everything visible to the caller.",
+        schema: { type: "string", enum: ["all"] },
       },
       {
         name: "after",
@@ -56,14 +55,14 @@ const EVENTS: OpenApi.OpenAPISpecPathItem = {
         name: "Last-Event-ID",
         in: "header",
         required: false,
-        description: "Last received event `id`, sent automatically by `EventSource` on reconnect.",
+        description: "Last event `id` (overrides `after`).",
         schema: { type: "string" },
       },
     ],
     security: SECURITY,
     responses: {
       "200": {
-        description: "Stream of committed events while the credential remains valid.",
+        description: "Committed event stream.",
         content: { "text/event-stream": { schema: ref("Event") } },
       },
       ...REFUSALS,
@@ -75,16 +74,16 @@ const CONSOLE: OpenApi.OpenAPISpecPathItem = {
   get: {
     tags: ["console"],
     operationId: "console.connect",
-    summary: "Interactive unit console over WebSocket using JSON text frames.",
+    summary: "Interactive unit console over WebSocket (JSON frames).",
     description:
-      "The server emits `ConsoleServerFrame` messages: replayed lines after `after` (or a `gap` frame to fetch over REST), then `ready`, then live lines. Callers with `console.send` can send `ConsoleClientFrame` commands, each acknowledged with `sent`. The connection closes if `console.read` is revoked.",
+      "Emits replayed `ConsoleServerFrame` lines after `after` (or `gap`), then `ready`, then live lines. Callers with `console.send` may send `ConsoleClientFrame` commands.",
     parameters: [
       { name: "unitId", in: "path", required: true, schema: ref("UnitId") },
       {
         name: "after",
         in: "query",
         required: false,
-        description: "Replay lines after this sequence number (`seq`).",
+        description: "Replay lines after this `seq`.",
         schema: { type: "string" },
       },
     ],

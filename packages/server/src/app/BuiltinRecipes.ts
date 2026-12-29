@@ -14,7 +14,7 @@ import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
 import * as Parser from "#recipes/format/Parser.ts";
-import * as Recipes from "#recipes/Recipes.ts";
+import { Recipes } from "#recipes/Recipes.ts";
 
 export const DEFAULT_DIR = NodeURL.fileURLToPath(new URL("../../../../recipes", import.meta.url));
 
@@ -38,13 +38,13 @@ export const read = Effect.fn("BuiltinRecipes.read")(function* (dir: string) {
           "recipe.builtin.invalid",
           {
             file,
-            issues: Arr.join(result.failure.issues, "; "),
+            issues: result.failure.message,
           },
           "warn",
         );
         return [];
       }
-      const { slug, name } = result.success.recipe;
+      const { slug, name } = result.success;
       const builtin: Catalog.RecipeCreate = { slug, name, yaml };
       return [builtin];
     }),
@@ -54,9 +54,10 @@ export const read = Effect.fn("BuiltinRecipes.read")(function* (dir: string) {
 });
 
 export const seed = Effect.fn("BuiltinRecipes.seed")(function* (dir: string) {
+  const recipes = yield* Recipes;
   const logger = yield* Logger;
   yield* read(dir).pipe(
-    Effect.flatMap(Recipes.seed),
+    Effect.flatMap(recipes.seed),
     Effect.flatMap(({ added, updated }) =>
       Effect.andThen(
         added.length === 0

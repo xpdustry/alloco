@@ -60,23 +60,6 @@ layer(TestStore.platform, { buildPerTest: true })("units/GracefulStop", (it) => 
     ),
   );
 
-  it.effect("saves and stops a game the same way on a restart", () =>
-    TestLifecycle.world((world) =>
-      Effect.gen(function* () {
-        const game = yield* runningGame(world);
-        yield* TestLifecycle.obeys(game.container, { saves: true, exits: true });
-        yield* (yield* UnitReconciler).restart(world.admin, game.unit);
-        const written = yield* TestLifecycle.stdinOf(game.container);
-        assert.strictEqual(written, "save alloco\nexit\n");
-        const after = yield* ending(game.container);
-        assert.isFalse(after.signalled);
-        const again = yield* TestLifecycle.started(game.unit);
-        const running = yield* Effect.flatMap(Engine, (engine) => engine.inspectContainer(again));
-        assert.isTrue(running.state.running);
-      }),
-    ),
-  );
-
   it.effect("lets the game exit normally even when its save timed out", () =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
@@ -107,19 +90,6 @@ layer(TestStore.platform, { buildPerTest: true })("units/GracefulStop", (it) => 
         yield* TestLifecycle.toldOnStdin(game.container, "exit\n");
         yield* TestClock.adjust("30 seconds");
         yield* Fiber.join(stopping);
-        const ended = yield* ending(game.container);
-        assert.deepStrictEqual(ended, { exitCode: 143, signalled: true });
-      }),
-    ),
-  );
-
-  it.effect("signals straight away a server whose recipe says nothing of stopping", () =>
-    TestLifecycle.world((world) =>
-      Effect.gen(function* () {
-        const game = yield* runningGame(world, { plain: true });
-        yield* (yield* UnitReconciler).stop(world.admin, game.unit);
-        const written = yield* TestLifecycle.stdinOf(game.container);
-        assert.strictEqual(written, "");
         const ended = yield* ending(game.container);
         assert.deepStrictEqual(ended, { exitCode: 143, signalled: true });
       }),

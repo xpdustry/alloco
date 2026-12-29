@@ -17,17 +17,14 @@ import { Label } from "@alloco/runtime/engine/Labels.ts";
 import * as EngineLive from "@alloco/runtime/engine/LiveEngine.ts";
 import { NodeArchitecture } from "@alloco/runtime/host/Architecture.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
-import type { HostShape, Ipv6Probe } from "@alloco/runtime/host/HostResults.ts";
+import type { Ipv6Probe } from "@alloco/runtime/host/HostResults.ts";
 import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import { CHEAP_PASSWORD_HASH } from "@alloco/server/access/TestAccess.ts";
-import * as Router from "@alloco/server/api/Router.ts";
-import { as } from "@alloco/server/api/TestHttp.ts";
-import * as WebSocketTransport from "@alloco/server/api/WebSocketTransport.ts";
+import { bodyAs } from "@alloco/server/api/TestHttp.ts";
 import * as Assembly from "@alloco/server/app/Assembly.ts";
 import * as BuildKit from "@alloco/server/builds/BuildKit.ts";
-import * as ServerSecrets from "@alloco/server/catalog/UnitSecrets.ts";
+import * as UnitSecrets from "@alloco/server/catalog/UnitSecrets.ts";
 import * as Caddy from "@alloco/server/domains/Caddy.ts";
-import * as CaddySync from "@alloco/server/domains/CaddySync.ts";
 import * as CloudflareIps from "@alloco/server/domains/CloudflareIps.ts";
 import * as DnsCheck from "@alloco/server/domains/DnsCheck.ts";
 import * as DomainsLayer from "@alloco/server/domains/DomainsLayer.ts";
@@ -55,8 +52,8 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Formatter from "effect/Formatter";
 import { identity } from "effect/Function";
-import { HttpRouter } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as EffectLogger from "effect/Logger";
 import * as Option from "effect/Option";
@@ -167,9 +164,6 @@ const inContainer = (container: string, args: ReadonlyArray<string>) => [
 export const exec = (container: string, args: ReadonlyArray<string>) =>
   Effect.suspend(() => ctr(inContainer(container, args)));
 
-export const execRun = (container: string, args: ReadonlyArray<string>) =>
-  Effect.suspend(() => ctrRun(inContainer(container, args)));
-
 interface ByHand {
   readonly name: string;
   readonly image: string;
@@ -239,9 +233,6 @@ export const logsOf = Effect.fn("Lab.logsOf")(function* (container: string) {
     "",
   );
 });
-
-/** Freezes `container` from outside alloco. */
-export const pause = (container: string) => ctr(["tasks", "pause", container]);
 
 /** Ends `container`'s process from outside alloco, as `kill` on the host does. */
 export const kill = (container: string) => ctr(["tasks", "kill", "--signal=SIGKILL", container]);
@@ -371,6 +362,23 @@ export const eventually = <A, E, R>(
     ),
   );
 
+class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { answer: Schema.String }) {
+  override get message() {
+    return `the last answer was ${this.answer}`;
+  }
+}
+
+/** Asks until the answer is `right`. Out of time, the failure shows the last answer. */
+export const until = <A, E, R>(
+  ask: Effect.Effect<A, E, R>,
+  right: (answer: A) => boolean,
+  options?: Parameters<typeof eventually>[1],
+) =>
+  eventually(
+    Effect.filterOrFail(ask, right, (answer) => NotYet.make({ answer: Formatter.format(answer) })),
+    options,
+  );
+
 /** Runs `effect` every `every` until interrupted: a lab watching what the engine and host show. */
 export const watch = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
@@ -394,42 +402,14 @@ const Described = Schema.fromJsonString(
       process: Schema.Struct({
         args: Schema.Array(Schema.String),
         env: Schema.Array(Schema.String),
-        cwd: Schema.String,
-        user: Schema.Struct({ uid: Schema.Int, gid: Schema.Int }),
-        noNewPrivileges: Schema.optionalKey(Schema.Boolean),
-        apparmorProfile: Schema.optionalKey(Schema.String),
-        capabilities: Schema.optionalKey(
-          Schema.Struct({
-            bounding: Schema.optionalKey(Schema.Array(Schema.String)),
-            effective: Schema.optionalKey(Schema.Array(Schema.String)),
-          }),
-        ),
       }),
-      root: Schema.Struct({ path: Schema.String, readonly: Schema.optionalKey(Schema.Boolean) }),
       mounts: Schema.Array(
         Schema.Struct({
-          type: Schema.optionalKey(Schema.String),
           source: Schema.optionalKey(Schema.String),
           destination: Schema.String,
           options: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
         }),
       ),
-      linux: Schema.Struct({
-        cgroupsPath: Schema.String,
-        namespaces: Schema.Array(
-          Schema.Struct({ type: Schema.String, path: Schema.optionalKey(Schema.String) }),
-        ),
-        maskedPaths: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
-        readonlyPaths: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
-        seccomp: Schema.optionalKey(Schema.Struct({ defaultAction: Schema.String })),
-        resources: Schema.optionalKey(
-          Schema.Struct({
-            memory: Schema.optionalKey(Schema.Struct({ limit: Schema.Int, swap: Schema.Int })),
-            cpu: Schema.optionalKey(Schema.Struct({ quota: Schema.Int, period: Schema.Int })),
-            pids: Schema.optionalKey(Schema.Struct({ limit: Schema.Int })),
-          }),
-        ),
-      }),
     }),
   }),
 );
@@ -488,8 +468,6 @@ export interface NodeDirs {
   readonly root: string;
   readonly adminSocket: string;
   readonly logDir: string;
-  /** The operator's `gateway-overlay.json` in the node's data directory, read on every gateway sync. */
-  readonly overlayFile: string;
   readonly gatewayPorts: GatewayPorts.GatewayPorts;
 }
 
@@ -553,7 +531,7 @@ export const removeState = Effect.fn("Lab.removeState")(function* (stateDir: str
  * Where a node keeps everything, to boot again from after its process died: its own directories
  * and SQLite store under `root` and `store`, kept past the lab.
  */
-export interface Persisted {
+interface Persisted {
   readonly root: string;
   readonly store: string;
   /** Leaves the engine objects in place when this boot ends well, as a node restart does. */
@@ -561,7 +539,7 @@ export interface Persisted {
 }
 
 /** What a lab changes about the node beyond its directories. */
-export interface Overrides {
+interface Overrides {
   /** Where alloco's Caddy client connects, when the lab puts something in front of the socket. */
   readonly caddyClientSocket?: string;
   /** How long a soft-quota disk usage walk stays cached, shortened by the soft-cap labs. */
@@ -599,7 +577,7 @@ const PUBLIC_IPV6: Ipv6Probe = { addresses: ["2001:db8::1"], defaultRoute: true 
 const withPublicIpv6 = <E, R>(host: Layer.Layer<Host.Host, E, R>) =>
   Layer.effect(
     Host.Host,
-    Effect.map(Host.Host, (found): HostShape => ({
+    Effect.map(Host.Host, (found): Host.HostShape => ({
       ...found,
       probeIpv6: Effect.succeed(PUBLIC_IPV6),
       probeNode: (options) =>
@@ -650,7 +628,6 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
     root,
     adminSocket: `${NodeEngine.gatewaySocketDirOf(stateDir)}/admin.sock`,
     logDir: `${root}/logs`,
-    overlayFile: `${store}/gateway-overlay.json`,
     gatewayPorts,
   };
   const stored = TestNode.storeOf(store);
@@ -677,23 +654,16 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
         ),
       );
     }),
-  ).pipe(Layer.provide(ServerSecrets.layer), Layer.provide(stored), Layer.provide(logged));
+  ).pipe(Layer.provide(UnitSecrets.layer), Layer.provide(stored), Layer.provide(logged));
   const publicHttp = Layer.fresh(Client.layer);
-  // As `Boot.ts` reads it: through the host's own reader, from the node's data directory.
-  const synced = Layer.unwrap(
-    Effect.map(Effect.service(Host.Host), (host) =>
-      DomainsLayer.layer({
-        adminSocket: dirs.adminSocket,
-        panelPort,
-        gatewayPorts,
-        proxyToken: Redacted.make(PROXY_TOKEN),
-        accessLog: `${dirs.logDir}/access.log`,
-        cloudflareEvery: null,
-        readOverlay: CaddySync.overlayIn(host.readFile, store),
-      }),
-    ),
-  ).pipe(Layer.provide(Host.layer()));
-  const gateway = synced.pipe(
+  const gateway = DomainsLayer.layer({
+    adminSocket: dirs.adminSocket,
+    panelPort,
+    gatewayPorts,
+    proxyToken: Redacted.make(PROXY_TOKEN),
+    accessLog: `${dirs.logDir}/access.log`,
+    cloudflareEvery: null,
+  }).pipe(
     Layer.provideMerge(
       Caddy.layer({
         socketPath: overrides.caddyClientSocket ?? dirs.adminSocket,
@@ -892,61 +862,6 @@ export const httpGet = (hostname: string, path = "/") =>
     }),
   );
 
-export interface Streaming {
-  readonly status: number;
-  /** Everything the body said so far. */
-  readonly text: () => string;
-  /** Why the body stopped, once it did. */
-  readonly ended: () => string | undefined;
-}
-
-/**
- * `GET https://<hostname><path>` through Caddy, its body read as it arrives (an SSE stream) until
- * the scope closes, which drops the connection.
- */
-export const httpsStream = (
-  hostname: string,
-  path: string,
-  headers: Readonly<Record<string, string>> = {},
-) =>
-  Effect.acquireRelease(
-    Effect.flatMap(LabPlace.LabPlace, ({ gatewayPorts }) =>
-      Effect.callback<
-        { readonly request: NodeHttp.ClientRequest; readonly streaming: Streaming },
-        Error
-      >((resume) => {
-        let text = "";
-        let ended: string | undefined;
-        const stop = (why: string) => {
-          ended ??= why;
-        };
-        const request = NodeHttps.get(
-          throughCaddy(gatewayPorts, hostname, path, headers),
-          (response) => {
-            response.setEncoding("utf8");
-            response.on("data", (chunk: string) => {
-              text += chunk;
-            });
-            response.on("end", () => stop("ended"));
-            response.on("error", (error) => stop(error.message));
-            response.on("close", () => stop("closed"));
-            const streaming: Streaming = {
-              status: response.statusCode ?? 0,
-              text: () => text,
-              ended: () => ended,
-            };
-            resume(Effect.succeed({ request, streaming }));
-          },
-        );
-        request.on("error", (error) => {
-          stop(error.message);
-          resume(Effect.fail(error));
-        });
-      }),
-    ),
-    ({ request }) => Effect.sync(() => request.destroy()),
-  ).pipe(Effect.map(({ streaming }) => streaming));
-
 /** Stands in for the panel on its loopback port: answers every request with its headers, `name: value` a line. */
 export const panelStandIn = Effect.acquireRelease(
   Effect.flatMap(LabPlace.LabPlace, ({ panelPort }) =>
@@ -966,20 +881,6 @@ export const panelStandIn = Effect.acquireRelease(
       server.closeAllConnections();
       server.close(() => resume(Effect.void));
     }),
-);
-
-/**
- * The node's own router on the panel's loopback port, as `Boot.ts` serves it, WebSockets and
- * all: what Caddy proxies the panel hostname to. Closed with the scope.
- */
-export const panelServer = Layer.build(
-  Layer.unwrap(
-    Effect.map(LabPlace.LabPlace, ({ panelPort }) =>
-      HttpRouter.serve(Assembly.buildRouter({ port: panelPort, origins: [] }), Router.SERVE).pipe(
-        Layer.provide(WebSocketTransport.layer(panelPort)),
-      ),
-    ),
-  ),
 );
 
 const probeImage = build("alloco-lab/probe", PROBE_DOCKERFILE);
@@ -1005,15 +906,6 @@ const networkOf = Effect.fnUntraced(function* (container: string) {
   if (Option.isNone(pid)) return yield* Effect.die(`${container} does not run`);
   return [`--with-ns=network:/proc/${pid.value}/ns/net`];
 });
-
-/**
- * What `program` prints as Python, given `args`, from a probe sharing the network of `container`: a client that reaches a server's private ports on 127.0.0.1.
- */
-export const besideServer = (
-  container: string,
-  program: string,
-  args: ReadonlyArray<string> = [],
-) => Effect.flatMap(networkOf(container), (network) => probed(network, program, args));
 
 /**
  * Reaches `host`:`port` as a player does: over TCP, whether a connection is held or answered,
@@ -1101,13 +993,6 @@ export const connected = Effect.fn("Lab.connected")(function* (port: number) {
     }).pipe(Effect.timeout("20 seconds"), Effect.orDie);
   return { closed, exchange };
 });
-
-/**
- * What `program` prints as Python, given `args`, from a probe on the host's network: a client that reaches the
- * ports the node publishes, on 127.0.0.1 and [::1], as players arriving from outside do.
- */
-export const fromOutside = (program: string, args: ReadonlyArray<string> = []) =>
-  probed(NETWORK_OF_HOST, program, args);
 
 /**
  * The probe server, `python3 -c PROGRAM <name> <mode>`. `serve` greets every TCP connection on
@@ -1224,7 +1109,7 @@ export interface ProbeServer {
   readonly container: string;
 }
 
-export interface ProbeOptions {
+interface ProbeOptions {
   readonly name: string;
   /** The scene's project unless named. */
   readonly projectId?: Ids.ProjectId;
@@ -1246,15 +1131,15 @@ export interface ProbeOptions {
 
 /** The unit as `GET /v1/units/:id` shows it. */
 export const unitNow = (scene: Pick<TestNode.Node, "send" | "cookie">, unitId: Ids.UnitId) =>
-  scene.send(`/v1/units/${unitId}`, { cookie: scene.cookie }).pipe(
-    Effect.flatMap((sent) => as(Catalog.UnitSnapshot)(sent.json)),
+  scene.send.get(`/v1/units/${unitId}`, scene.cookie).pipe(
+    bodyAs(Catalog.UnitSnapshot),
     Effect.map((snapshot) => snapshot.unit),
   );
 
 /** The unit's runs as `GET /v1/units/:id/runs` lists them, oldest first. */
 export const runsOf = (scene: Pick<TestNode.Node, "send" | "cookie">, unitId: Ids.UnitId) =>
-  scene.send(`/v1/units/${unitId}/runs`, { cookie: scene.cookie }).pipe(
-    Effect.flatMap((sent) => as(Runtime.UnitRunList)(sent.json)),
+  scene.send.get(`/v1/units/${unitId}/runs`, scene.cookie).pipe(
+    bodyAs(Runtime.UnitRunList),
     Effect.map((list) => Arr.reverse(list.runs)),
   );
 

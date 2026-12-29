@@ -1,46 +1,79 @@
+import { Ids } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 
-import { type Edge, wouldCreateCycle } from "./StartDependencyGraph.ts";
+import { type Edge, startRounds, wouldCreateCycle } from "./StartDependencyGraph.ts";
 
 const chain: ReadonlyArray<Edge> = [
   ["web", "api"],
   ["api", "db"],
 ];
+const looped: ReadonlyArray<Edge> = [...chain, ["db", "web"]];
+const diamond: ReadonlyArray<Edge> = [
+  ["top", "left"],
+  ["top", "right"],
+  ["left", "bottom"],
+  ["right", "bottom"],
+];
 
-describe("catalog/Deps", () => {
-  it("accepts an order that stays acyclic", () => {
-    assert.isUndefined(wouldCreateCycle(chain, "db", ["cache"]));
-    assert.isUndefined(wouldCreateCycle(chain, "worker", ["api", "db"]));
-    assert.isUndefined(wouldCreateCycle([], "web", []));
-  });
+it.each<{
+  readonly why: string;
+  readonly edges: ReadonlyArray<Edge>;
+  readonly unit: string;
+  readonly after: ReadonlyArray<string>;
+  readonly loop?: ReadonlyArray<string>;
+}>([
+  { why: "a longer chain", edges: chain, unit: "db", after: ["cache"] },
+  { why: "two paths to one unit", edges: chain, unit: "worker", after: ["api", "db"] },
+  { why: "itself", edges: chain, unit: "db", after: ["db"], loop: ["db", "db"] },
+  {
+    why: "a unit that waits for it",
+    edges: chain,
+    unit: "db",
+    after: ["web"],
+    loop: ["db", "web", "api", "db"],
+  },
+  { why: "nothing, in place of the edge that looped", edges: looped, unit: "db", after: [] },
+  {
+    why: "a loop its other edges close",
+    edges: looped,
+    unit: "api",
+    after: ["db"],
+    loop: ["api", "db", "web", "api"],
+  },
+  { why: "a diamond", edges: diamond, unit: "extra", after: ["top"] },
+  {
+    why: "the top of the diamond it ends",
+    edges: diamond,
+    unit: "bottom",
+    after: ["top"],
+    loop: ["bottom", "top", "left", "bottom"],
+  },
+])("starts after $why", ({ after, edges, loop, unit }) => {
+  assert.deepStrictEqual(wouldCreateCycle(edges, unit, after), loop);
+});
 
-  it("refuses a unit starting after itself", () => {
-    assert.deepStrictEqual(wouldCreateCycle(chain, "db", ["db"]), ["db", "db"]);
-  });
+const unit = (name: string) => Ids.UnitId.make(`unt_01hzzzzzzzzzzzzzzzzzzzzzz${name}`);
+const web = unit("w");
+const api = unit("a");
+const db = unit("d");
+const cache = unit("c");
 
-  it("names the loop a new edge would close", () => {
-    assert.deepStrictEqual(wouldCreateCycle(chain, "db", ["web"]), ["db", "web", "api", "db"]);
-  });
-
-  it("replaces the unit's own edges rather than adding to them", () => {
-    const looped: ReadonlyArray<Edge> = [...chain, ["db", "web"]];
-    assert.isUndefined(wouldCreateCycle(looped, "db", []));
-    assert.deepStrictEqual(wouldCreateCycle(looped, "api", ["db"]), ["api", "db", "web", "api"]);
-  });
-
-  it("follows diamonds without revisiting", () => {
-    const diamond: ReadonlyArray<Edge> = [
-      ["top", "left"],
-      ["top", "right"],
-      ["left", "bottom"],
-      ["right", "bottom"],
+describe("startRounds", () => {
+  it("layers an acyclic group so each round follows its dependencies", () => {
+    const edges: ReadonlyArray<Edge> = [
+      [web, api],
+      [api, db],
+      [web, cache],
     ];
-    assert.isUndefined(wouldCreateCycle(diamond, "extra", ["top"]));
-    assert.deepStrictEqual(wouldCreateCycle(diamond, "bottom", ["top"]), [
-      "bottom",
-      "top",
-      "left",
-      "bottom",
-    ]);
+    assert.deepStrictEqual(startRounds([web, api, db, cache], edges), [[db, cache], [api], [web]]);
+  });
+
+  it("starts a loop together once nothing else in it can go first", () => {
+    const edges: ReadonlyArray<Edge> = [
+      [web, api],
+      [api, db],
+      [db, api],
+    ];
+    assert.deepStrictEqual(startRounds([web, api, db, cache], edges), [[cache], [web, api, db]]);
   });
 });

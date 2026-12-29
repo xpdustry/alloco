@@ -123,7 +123,7 @@ const decodeOperations = Schema.decodeUnknownEffect(Operations);
 type Node = Pick<Lab.Scene, "send" | "cookie">;
 
 const bodyOf = Effect.fn("SecretsLab.bodyOf")(function* (node: Node, path: string) {
-  const sent = yield* node.send(path, { cookie: node.cookie });
+  const sent = yield* node.send.get(path, node.cookie);
   assert.strictEqual(sent.status, 200, path);
   const body = yield* Lab.encodeJson(sent.json);
   showsNone(path, body);
@@ -131,8 +131,8 @@ const bodyOf = Effect.fn("SecretsLab.bodyOf")(function* (node: Node, path: strin
 });
 
 const searchApi = Effect.fn("SecretsLab.searchApi")(function* (node: Node, unit: Ids.UnitId) {
-  const { json: runs } = yield* node.send(`/v1/units/${unit}/runs`, { cookie: node.cookie });
-  const { json: operations } = yield* node.send("/v1/operations", { cookie: node.cookie });
+  const { json: runs } = yield* node.send.get(`/v1/units/${unit}/runs`, node.cookie);
+  const { json: operations } = yield* node.send.get("/v1/operations", node.cookie);
   const listedRuns = yield* decodeRuns(runs);
   const listedOperations = yield* decodeOperations(operations);
   const bodies = yield* Effect.forEach(
@@ -171,21 +171,15 @@ const searchDisk = Effect.fn("SecretsLab.searchDisk")(function* (dirs: ReadonlyA
 });
 
 const exec = Effect.fn("SecretsLab.exec")(function* (node: Node, unit: Ids.UnitId, cmd: string) {
-  const sent = yield* node.send(`/v1/units/${unit}/exec`, {
-    method: "POST",
-    cookie: node.cookie,
-    json: { cmd: ["sh", "-c", cmd] },
+  const sent = yield* node.send.post(`/v1/units/${unit}/exec`, node.cookie, {
+    cmd: ["sh", "-c", cmd],
   });
   assert.strictEqual(sent.status, 200);
   return yield* Lab.encodeJson(sent.json);
 });
 
 const say = (node: Node, unit: Ids.UnitId, command: string) =>
-  node.send(`/v1/units/${unit}/console/commands`, {
-    method: "POST",
-    cookie: node.cookie,
-    json: { command },
-  });
+  node.send.post(`/v1/units/${unit}/console/commands`, node.cookie, { command });
 
 const setSecret = Effect.fn("SecretsLab.setSecret")(function* (
   node: Node,
@@ -194,10 +188,8 @@ const setSecret = Effect.fn("SecretsLab.setSecret")(function* (
   value: string,
   revision: number | null,
 ) {
-  const sent = yield* node.send(`/v1/${holder}/variables`, {
-    method: "POST",
-    cookie: node.cookie,
-    json: { edits: [{ op: "set", key, kind: "secret", value, revision }] },
+  const sent = yield* node.send.post(`/v1/${holder}/variables`, node.cookie, {
+    edits: [{ op: "set", key, kind: "secret", value, revision }],
   });
   assert.strictEqual(sent.status, 200);
   return yield* Lab.encodeJson(sent.json);

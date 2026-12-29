@@ -8,7 +8,6 @@ import { type CommitBody, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { NO_FILES } from "./UnitSpecs.ts";
 import { writeFiles, writeMounts } from "./UnitWrites.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("UnitWrites", (it) => {
@@ -18,7 +17,8 @@ layer(TestStore.platform, { buildPerTest: true })("UnitWrites", (it) => {
         const commits = yield* CommitCoordinator;
         const files = writeFiles(
           {
-            ...NO_FILES,
+            keyPatches: [],
+            removed: [],
             managedFiles: [{ target: "/data/test", content: "test", executable: false }],
           },
           1,

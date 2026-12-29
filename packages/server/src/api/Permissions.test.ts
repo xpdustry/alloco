@@ -31,8 +31,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import { REQUEST_ID_POLICIES, type ResourceReferencePolicy } from "./RequestResourceReferences.ts";
-import { operations } from "./TestContract.ts";
+import { namedIds, operations, UNOWNED } from "./TestContract.ts";
 import {
   answers,
   answersProblem,
@@ -52,6 +51,8 @@ import {
   signIn,
   withAdmin,
   withSeed,
+  mint,
+  holding,
 } from "./TestHttp.ts";
 
 type IdName =
@@ -650,6 +651,18 @@ const NOT_VIEWED = [
 /** Org A's token is its Owner's: nobody else finds it, so there is no change to refuse. */
 const NOT_NORAS = ["access.updateToken", "access.revokeToken"];
 
+/** Reads that refuse even who holds their grant, as Org A has nothing they could answer with. */
+const NOTHING_TO_READ = [
+  "auth.previewPairing",
+  "catalog.draftUnitRecipe",
+  "files.readFile",
+  "files.downloadFile",
+  "files.searchFile",
+  "files.previewFile",
+  "backups.downloadBackup",
+  "system.listOffsiteBackups",
+];
+
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
 
 interface Endpoint {
@@ -946,28 +959,6 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
   return ids;
 });
 
-/** A person the node admin makes, holding `roleId` on Org A, signed in. */
-const holding = Effect.fn("Permissions.holding")(function* (
-  send: Send,
-  cookie: string,
-  username: string,
-  org: ContractIds.OrgId,
-  roleId: string,
-) {
-  const person = yield* send
-    .post("/v1/people", cookie, { username, password: PASSWORD })
-    .pipe(bodyAs(System.Person));
-  yield* answers(
-    send.post("/v1/memberships", cookie, {
-      personId: person.id,
-      scope: Access.orgScope(org),
-      roleId,
-    }),
-    201,
-  );
-  return yield* signIn(send, username);
-});
-
 layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
   it("classifies every OpenAPI operation, including the separately served streams", () => {
     // SSE permission is checked in Api.test.ts; upgrades require ConsoleStream.test.ts's socket.
@@ -978,16 +969,9 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
   });
 
   it("lets no endpoint classified as naming no organisation take one of its ids", () => {
-    // `node` and `cursor` ids name no organisation; every other admission is a tenant's id.
-    const policies: Readonly<Record<string, Readonly<Record<string, ResourceReferencePolicy>>>> =
-      REQUEST_ID_POLICIES;
-    const tenanted = Arr.flatMap(Rec.toEntries(CASES), ([key, entry]) => {
-      const fields = Object.entries(policies[key] ?? {});
-      return isUntenanted(entry)
-        ? Arr.flatMap(fields, ([field, policy]) =>
-            policy === "node" || policy === "cursor" ? [] : [`${key} ${field}`],
-          )
-        : [];
+    const tenanted = namedIds.filter((named) => {
+      const entry = CASES[named.split(" ")[0] ?? ""];
+      return entry !== undefined && isUntenanted(entry) && !UNOWNED.has(named);
     });
     assert.deepStrictEqual(tenanted, []);
   });
@@ -1088,7 +1072,13 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
       }
       // A role of nothing but the floor sees the place, but reads neither files nor roles:
       // those parents are as missing to it as no ID.
-      const member = yield* holding(send, cookie, "dave", org, ids.roleId);
+      const { cookie: member } = yield* holding(
+        send,
+        cookie,
+        "dave",
+        Access.orgScope(org),
+        ContractIds.RoleId.make(ids.roleId),
+      );
       for (const id of [run, ids.domainId]) {
         assert.strictEqual((yield* parentOf(id, member)).status, 200, id);
       }
@@ -1135,29 +1125,43 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           const stranger = yield* signIn(send, "bob");
           const real = yield* orgA(send, cookie, admin, org);
           const fake = unseen(real);
-          const member = yield* holding(send, cookie, "dave", org, real.roleId);
+          const { cookie: member } = yield* holding(
+            send,
+            cookie,
+            "dave",
+            Access.orgScope(org),
+            ContractIds.RoleId.make(real.roleId),
+          );
           const viewer = yield* signIn(send, "carol");
           const third = Arr.findFirst(
             (yield* send.get("/v1/orgs", cookie).pipe(bodyAs(Access.OrganisationList)))
               .organisations,
             (each) => each.name === "third",
           );
-          const receiver = yield* holding(
+          const { cookie: receiver } = yield* holding(
             send,
             cookie,
             "rita",
-            Option.getOrThrow(third).id,
+            Access.orgScope(Option.getOrThrow(third).id),
             Access.OWNER_ROLE_ID,
           );
-          const operator = yield* holding(send, cookie, "oscar", org, Access.OPERATOR_ROLE_ID);
-          const owner = yield* holding(send, cookie, "erin", org, Access.OWNER_ROLE_ID);
-          const { secret: bearer } = yield* send
-            .post("/v1/me/tokens", owner, {
-              expiresAt: null,
-              name: "agent",
-              grants: [{ scope: `org:${org}`, roleId: Access.OWNER_ROLE_ID }],
-            })
-            .pipe(bodyAs(Created));
+          const { cookie: operator } = yield* holding(
+            send,
+            cookie,
+            "oscar",
+            Access.orgScope(org),
+            Access.OPERATOR_ROLE_ID,
+          );
+          const { cookie: owner } = yield* holding(
+            send,
+            cookie,
+            "erin",
+            Access.orgScope(org),
+            Access.OWNER_ROLE_ID,
+          );
+          const { secret: bearer } = yield* mint(send, owner, [
+            { scope: `org:${org}`, roleId: Access.OWNER_ROLE_ID },
+          ]);
           const credentials: Credentials = {
             anonymous: {},
             stranger: { cookie: stranger },
@@ -1255,7 +1259,13 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           const { send, cookie } = yield* asAdmin;
           const real = yield* orgA(send, cookie, admin, org);
           // Nora holds everything there is, so nothing is refused for want of a grant.
-          const nora = yield* holding(send, cookie, "nora", org, Access.OWNER_ROLE_ID);
+          const { cookie: nora } = yield* holding(
+            send,
+            cookie,
+            "nora",
+            Access.orgScope(org),
+            Access.OWNER_ROLE_ID,
+          );
           const { person } = yield* send.get("/v1/me", nora).pipe(bodyAs(Access.Me));
           yield* answers(
             send.post("/v1/memberships", cookie, {
@@ -1296,6 +1306,11 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
             ),
             [],
             "every change is refused as read-only",
+          );
+          assert.deepStrictEqual(
+            Arr.flatMap(own, ({ answer, key }) => (answer.startsWith("2") ? [] : [key])),
+            NOTHING_TO_READ,
+            "every read answers whoever holds its grant",
           );
           const told = (answers: typeof seen) =>
             Arr.map(answers, ({ answer, key }) => `${key}: ${Str.replace(CURSOR, "")(answer)}`);

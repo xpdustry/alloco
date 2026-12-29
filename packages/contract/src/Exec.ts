@@ -1,8 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { Bytes } from "./Scalars.ts";
-
-const { MiB } = Bytes;
+import { MiB } from "./Bytes.ts";
 import { VariableKey } from "./Catalog.ts";
 
 export const EXEC_MARKER = "ALLOCO_EXEC_ID";
@@ -28,37 +26,33 @@ export const ExecRequest = Schema.Struct({
       Schema.makeFilter((cmd) => (cmd[0] === "" ? "the program must not be empty" : undefined)),
     )
     .annotate({
-      description:
-        "Program and arguments executed directly without a shell. Wrap in `sh -c` for pipes or redirections.",
+      description: "Program and arguments without a shell (use `sh -c` for pipes).",
     }),
   workdir: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^\/[^\0]*$/u), Schema.isMaxLength(4096)).annotate({
-      description:
-        "Absolute working directory inside the container. Defaults to the container working directory.",
+      description: "Absolute container working directory (defaults to container's).",
     }),
   ),
   env: Schema.optionalKey(
     Schema.Array(Schema.Struct({ key: VariableKey, value: Schema.String }))
       .check(Schema.isMaxLength(EXEC_BOUNDS.env))
       .annotate({
-        description:
-          "Extra environment variables added for this command. `ALLOCO_EXEC_ID` is reserved.",
+        description: "Extra env vars (`ALLOCO_EXEC_ID` is reserved).",
       }),
   ),
   timeoutMs: Schema.optionalKey(
     between(EXEC_BOUNDS.timeoutMs.min, EXEC_BOUNDS.timeoutMs.max).annotate({
-      description: `Maximum execution time in milliseconds (default ${EXEC_BOUNDS.timeoutMs.default}). On timeout, alloco stops reading output and attempts to terminate the process.`,
+      description: `Timeout in ms (default ${EXEC_BOUNDS.timeoutMs.default}).`,
     }),
   ),
   maxOutputBytes: Schema.optionalKey(
     between(EXEC_BOUNDS.outputBytes.min, EXEC_BOUNDS.outputBytes.max).annotate({
-      description: `Maximum bytes retained for stdout and for stderr (default and max ${EXEC_BOUNDS.outputBytes.max}). Extra output is discarded.`,
+      description: `Max bytes per stdout/stderr (default/max ${EXEC_BOUNDS.outputBytes.max}).`,
     }),
   ),
 }).annotate({
   identifier: "ExecRequest",
-  description:
-    "Executes one command inside a running unit container as the unit's user, with no TTY or stdin. Limited to 2 concurrent commands per unit and 8 per node; exceeding the limit returns `exec_limit`.",
+  description: "Runs as the unit's user without TTY/stdin. Limit: 2/unit, 8/node (`exec_limit`).",
 });
 export type ExecRequest = typeof ExecRequest.Type;
 
@@ -71,12 +65,11 @@ export const ExecResult = Schema.Struct({
   stderrTruncated: Schema.Boolean,
   killed: Schema.Boolean.annotate({
     description:
-      "True when alloco confirmed a timed-out command exited. Termination locates processes by `ALLOCO_EXEC_ID` using `/bin/sh`, `tr`, and `grep`, so processes that clear their environment may keep running. `false` with `timedOut: true` means the process may still be running.",
+      "True when a timed-out command was confirmed exited; `false` with `timedOut: true` means it may still run.",
   }),
   durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 }).annotate({
   identifier: "ExecResult",
-  description:
-    "Command execution result. `exitCode` is `null` if the command timed out. Output is UTF-8 decoded; `stdoutTruncated` and `stderrTruncated` indicate output exceeded `maxOutputBytes`.",
+  description: "`exitCode` is `null` on timeout.",
 });
 export type ExecResult = typeof ExecResult.Type;

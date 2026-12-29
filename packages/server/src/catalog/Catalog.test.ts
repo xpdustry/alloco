@@ -1,22 +1,20 @@
 import { Access, Catalog, Ids } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
 import { KnownSecrets } from "@alloco/runtime/engine/KnownSecrets.ts";
-import { assert, describe, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import { assert, layer } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
 
-import { Authorizer } from "#access/Authorizer.ts";
 import { Organisations } from "#access/Organisations.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Shares from "#access/Shares.ts";
-import { join, NOWHERE, refusal, select, volume } from "#access/TestAccess.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as Recipes from "#recipes/Recipes.ts";
+import { answers, conflict, join, refuses, select } from "#access/TestAccess.ts";
+import { Recipes } from "#recipes/Recipes.ts";
 import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
@@ -26,1151 +24,730 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AddressPool from "./AddressPool.ts";
 import { Projects } from "./Projects.ts";
-import { catalogTest, retire } from "./TestCatalog.ts";
-import { TestHostPorts } from "./TestHostPorts.ts";
-import { Units } from "./Units.ts";
-import * as ServerSecrets from "./UnitSecrets.ts";
-import { Variables } from "./Variables.ts";
+import { catalogTest, retire, TestNode } from "./TestCatalog.ts";
+import { fetchUnit } from "./UnitRows.ts";
+import { Units, updateRecord } from "./Units.ts";
+import * as UnitSecrets from "./UnitSecrets.ts";
+import { type Owner, Variables } from "./Variables.ts";
 
-/** The call fails with `tag`: one line per refusal a test expects. */
-const refused = <A, E extends { readonly _tag: string }, R>(
-  call: Effect.Effect<A, E, R>,
-  tag: E["_tag"],
-) => Effect.map(refusal(call), (got) => assert.strictEqual(got, tag));
+const write = (strings: TemplateStringsArray, ...args: ReadonlyArray<unknown>) =>
+  TestStore.write(WriteSql.use((sql) => sql(strings, ...args)));
 
-const decodeVersion = Schema.decodeUnknownEffect(Ids.SecretVersionId);
-const isUnitLimits = Schema.is(Catalog.UnitLimits);
+/** Why `call` is refused, in the words its caller reads. */
+const saysOf = <A, E extends { readonly message: string }, R>(call: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.flip(call), ({ message }) => message);
 
-/** The least a server can be made from. */
-const RECIPE_YAML = recipeYaml("ghcr.io/example/game:1");
-
-const mainContext = Effect.fn("Catalog.mainContext")(function* (world: {
-  readonly admin: TestAccess.World["admin"];
-  readonly org: Ids.OrgId;
-}) {
+/** Project `main` with the stopped servers `lobby` and `hub`, and ports 30000-30100 to publish. */
+const stocked = Effect.fnUntraced(function* ({
+  admin,
+  org,
+}: Pick<TestAccess.World, "admin" | "org">) {
   const projects = yield* Projects;
   const units = yield* Units;
   const organisations = yield* Organisations;
-  const variables = yield* Variables;
-  const project = yield* projects.create(world.admin, world.org, { name: "main" });
-  return { ...world, projects, units, organisations, variables, project };
+  const project = yield* projects.create(admin, org, { name: "main" });
+  const make = (name: string, more: Partial<Parameters<typeof units.create>[2]> = {}) =>
+    units.create(admin, project.id, { name, kind: "game", ...more });
+  const lobby = yield* make("lobby");
+  const hub = yield* make("hub");
+  const range = yield* organisations.addPortRange(admin, org, {
+    fromPort: 30_000,
+    toPort: 30_100,
+  });
+  const observe = (state: string) =>
+    write`UPDATE unit SET observed_state = ${state} WHERE id = ${lobby.id}`;
+  return { projects, units, organisations, project, make, lobby, hub, range, observe };
 });
 
-const withMain = <Y extends Effect.Effect<unknown, unknown, unknown>>(
-  test: (ctx: Effect.Success<ReturnType<typeof mainContext>>) => Generator<Y, void, unknown>,
-) =>
-  catalogTest(function* (world) {
-    yield* Effect.fnUntraced(test)(yield* mainContext(world));
-  });
+const secret = (key: string, value: string) => ({ op: "set", key, kind: "secret", value }) as const;
+const plain = (key: string, value: string) => ({ op: "set", key, kind: "value", value }) as const;
+
+const isUnitLimits = Schema.is(Catalog.UnitLimits);
+
+const RECIPE = recipeYaml("ghcr.io/example/game:1");
 
 layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
-  describe("catalog/Projects", () => {
-    it.effect(
-      "hands each project the first free /24 and takes it back on delete",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const one = yield* projects.create(admin, org, { name: "one" });
-        const two = yield* projects.create(admin, org, { name: "two" });
-        assert.strictEqual(one.subnet, "10.42.1.0/24");
-        assert.strictEqual(two.subnet, "10.42.2.0/24");
-        yield* refused(projects.create(admin, org, { name: "one" }), "Conflict");
-        yield* projects.delete(admin, one.id);
-        const three = yield* projects.create(admin, org, { name: "three" });
-        assert.strictEqual(three.subnet, "10.42.1.0/24");
-      }),
-    );
+  it.effect(
+    "gives each project the first free /24 of the pool, and keeps it when the pool changes",
+    catalogTest(function* ({ admin, org }) {
+      const projects = yield* Projects;
+      const one = yield* projects.create(admin, org, { name: "one" });
+      const two = yield* projects.create(admin, org, { name: "two" });
+      assert.deepStrictEqual([one.subnet, two.subnet], ["10.42.1.0/24", "10.42.2.0/24"]);
+      yield* projects.delete(admin, one.id);
+      const three = yield* projects.create(admin, org, { name: "three" });
+      assert.strictEqual(three.subnet, "10.42.1.0/24");
 
-    it.effect(
-      "takes new subnets from a changed pool, and leaves the old projects' as they were",
-      catalogTest(function* ({ admin, org }) {
-        const before = yield* (yield* Projects).create(admin, org, { name: "before" });
-        assert.strictEqual(before.subnet, "10.42.1.0/24");
-        // The node restarted with ALLOCO_ADDRESS_POOL=10.43.0.0/16.
-        const projects = yield* Projects.pipe(
-          Effect.provideService(AddressPool.AddressPool, { a: 10, b: 43 }),
-        );
-        const after = yield* projects.create(admin, org, { name: "after" });
-        assert.strictEqual(after.subnet, "10.43.1.0/24");
-        const kept = yield* projects.get(admin, before.id);
-        assert.strictEqual(kept.value.subnet, "10.42.1.0/24");
-        const lobby = yield* (yield* Units).create(admin, after.id, {
-          name: "lobby",
-          kind: "game",
-        });
-        assert.strictEqual(lobby.bridgeIp, "10.43.1.2");
-      }),
-    );
+      // The node restarts with ALLOCO_ADDRESS_POOL=10.43.0.0/16.
+      const moved = yield* Effect.provideService(Projects, AddressPool.AddressPool, {
+        a: 10,
+        b: 43,
+      });
+      const after = yield* moved.create(admin, org, { name: "after" });
+      assert.strictEqual(after.subnet, "10.43.1.0/24");
+      const { value: kept } = yield* moved.get(admin, two.id);
+      assert.strictEqual(kept.subnet, "10.42.2.0/24");
+      const server = yield* (yield* Units).create(admin, after.id, { name: "a", kind: "game" });
+      assert.strictEqual(server.bridgeIp, "10.43.1.2");
+    }),
+  );
 
-    it.effect(
-      "refuses a stale revision and a delete while units remain",
-      withMain(function* ({ admin, projects, units, project }) {
-        const renamed = yield* projects.update(admin, project.id, {
-          name: "primary",
-          revision: 1,
-        });
-        assert.strictEqual(renamed.revision, 2);
-        yield* refused(
-          projects.update(admin, project.id, { name: "again", revision: 1 }),
-          "Conflict",
-        );
-        yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        yield* refused(projects.delete(admin, project.id), "Conflict");
-      }),
-    );
-  });
+  it.effect(
+    "edits a project at its revision, deletes it once empty, and files both in the history",
+    catalogTest(function* ({ admin, org }) {
+      const projects = yield* Projects;
+      const { id } = yield* projects.create(admin, org, { name: "main" });
+      yield* answers(conflict(projects.create(admin, org, { name: "main" })), "name_taken");
+      const look = { icon: "hard drive", color: "violet" };
+      yield* projects.update(admin, id, { name: "main", look, revision: 1 });
+      yield* projects.update(admin, id, { name: "primary", revision: 2 });
+      const { value: listed } = yield* projects.list(admin, org);
+      assert.deepStrictEqual(listed[0]?.look, look, "a rename keeps the look");
+      const cleared = yield* projects.update(admin, id, {
+        name: "primary",
+        look: null,
+        revision: 3,
+      });
+      assert.isNull(cleared.look);
+      const stale = projects.update(admin, id, { name: "again", revision: 3 });
+      yield* answers(conflict(stale), "stale_revision");
 
-  describe("catalog/Projects look", () => {
-    it.effect(
-      "keeps a look for every reader through renames until it is cleared",
-      withMain(function* ({ admin, org, projects, project }) {
-        assert.isNull(project.look);
-        const look = { icon: "hard drive", color: "violet" };
-        yield* projects.update(admin, project.id, { name: "main", look, revision: 1 });
-        yield* projects.update(admin, project.id, { name: "primary", revision: 2 });
-        const listed = yield* projects.list(admin, org);
-        assert.deepStrictEqual(listed.value[0]?.look, look);
-        const cleared = yield* projects.update(admin, project.id, {
-          name: "primary",
-          look: null,
-          revision: 3,
-        });
-        assert.isNull(cleared.look);
-      }),
-    );
-  });
+      const lobby = yield* (yield* Units).create(admin, id, { name: "lobby", kind: "game" });
+      yield* answers(conflict(projects.delete(admin, id)), "project_not_empty");
+      yield* retire(lobby.id);
+      yield* projects.delete(admin, id);
+      yield* answers(
+        select`
+          SELECT verb, organisation_id, project_id, unit_id, place, detail_json,
+            actor = 'system'
+          FROM history_entry WHERE verb LIKE 'project.%' ORDER BY at, seq
+        `,
+        [
+          ["project.created", org, id, null, `project:${id}`, '{"name":"main"}', 0],
+          ["project.renamed", org, id, null, `project:${id}`, '{"from":"main","to":"primary"}', 0],
+          ["project.deleted", org, id, null, `project:${id}`, '{"name":"primary"}', 0],
+        ],
+      );
+    }),
+  );
 
-  describe("catalog/Projects history", () => {
-    it.effect(
-      "files a project's creation, rename and deletion under it",
-      withMain(function* ({ admin, org, projects, project }) {
-        yield* projects.update(admin, project.id, { name: "primary", revision: 1 });
-        // Saving the same name changes nothing worth a line.
-        yield* projects.update(admin, project.id, { name: "primary", revision: 2 });
-        yield* projects.delete(admin, project.id);
-        const filed = yield* select`
-            SELECT verb, organisation_id, project_id, unit_id, place, detail_json
-            FROM history_entry WHERE verb LIKE 'project.%' ORDER BY at, seq
-          `;
-        const place = `project:${project.id}`;
-        assert.deepStrictEqual(filed, [
-          ["project.created", org, project.id, null, place, '{"name":"main"}'],
-          ["project.renamed", org, project.id, null, place, '{"from":"main","to":"primary"}'],
-          ["project.deleted", org, project.id, null, place, '{"name":"primary"}'],
-        ]);
-        const actors = yield* select`
-            SELECT DISTINCT actor FROM history_entry WHERE verb LIKE 'project.%'
-          `;
-        assert.strictEqual(actors.length, 1);
-        assert.notStrictEqual(actors[0]?.[0], "system");
-      }),
-    );
-  });
+  it.effect(
+    "gives every server finite limits, a bridge address and a name of its own",
+    catalogTest(function* (world) {
+      const { hub, lobby, make, units } = yield* stocked(world);
+      assert.deepInclude(lobby, {
+        limits: Catalog.DEFAULT_LIMITS,
+        bridgeIp: "10.42.1.2",
+        wantedState: "stopped",
+      });
+      assert.strictEqual(hub.bridgeIp, "10.42.1.3");
+      const smallest = { cpuMillis: 10, memoryMiB: 6, pidsLimit: 1 };
+      const tiny = yield* make("tiny", { limits: smallest });
+      assert.deepStrictEqual(tiny.limits, smallest);
+      for (const over of [
+        { cpuMillis: 0 },
+        { cpuMillis: 9 },
+        { memoryMiB: 5 },
+        { pidsLimit: 4097 },
+      ]) {
+        const limits = { ...smallest, ...over };
+        yield* refuses("Invalid", make("bad", { limits }));
+        assert.isFalse(isUnitLimits(limits));
+      }
 
-  describe("catalog/Units", () => {
-    it.effect(
-      "gives every unit finite default limits and its own bridge address",
-      withMain(function* ({ admin, units, project }) {
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        const web = yield* units.create(admin, project.id, { name: "web", kind: "app" });
-        assert.deepStrictEqual(lobby.limits, Catalog.DEFAULT_LIMITS);
-        assert.strictEqual(lobby.bridgeIp, "10.42.1.2");
-        assert.strictEqual(web.bridgeIp, "10.42.1.3");
-        assert.strictEqual(lobby.wantedState, "stopped");
-        const zero = { cpuMillis: 0, memoryMiB: 512, pidsLimit: 64 };
-        yield* refused(
-          units.create(admin, project.id, { name: "bad", kind: "app", limits: zero }),
-          "Invalid",
-        );
-        const outOfBounds = [
-          { cpuMillis: 9, memoryMiB: 512, pidsLimit: 64 },
-          { cpuMillis: 100, memoryMiB: 5, pidsLimit: 64 },
-          { cpuMillis: 100, memoryMiB: 512, pidsLimit: 4097 },
-        ];
-        for (const limits of outOfBounds) {
-          yield* refused(
-            units.create(admin, project.id, { name: "bad", kind: "app", limits }),
-            "Invalid",
-          );
-        }
-        const smallest = { cpuMillis: 10, memoryMiB: 6, pidsLimit: 1 };
-        const tiny = yield* units.create(admin, project.id, {
-          name: "tiny",
-          kind: "app",
-          limits: smallest,
-        });
-        assert.deepStrictEqual(tiny.limits, smallest);
-        assert.isFalse(isUnitLimits({ ...smallest, pidsLimit: 4097 }));
-      }),
-    );
-
-    it.effect(
-      "orders starts within the project or across a share",
-      withMain(function* ({ admin, org, projects, units, organisations, project }) {
-        const db = yield* units.create(admin, project.id, { name: "db", kind: "app" });
-        const api = yield* units.create(admin, project.id, {
-          name: "api",
-          kind: "app",
-          startsAfter: [db.id],
-        });
-        assert.deepStrictEqual(api.startsAfter, [db.id]);
-
-        const other = yield* organisations.create(admin, {
-          name: "friends",
-          budget: { cpuMillis: 0, memoryMiB: 0, diskMiB: 0 },
-        });
-        const theirs = yield* projects.create(admin, other.id, { name: "shared" });
-        const auth = yield* units.create(admin, theirs.id, { name: "auth", kind: "app" });
-        const after = (name: string, startsAfter: ReadonlyArray<Ids.UnitId>) =>
-          units.create(admin, project.id, { name, kind: "app", startsAfter });
-        yield* refused(after("gateway", [db.id, auth.id]), "Invalid");
-        yield* Shares.create(admin, { scope: Access.unitScope(auth.id), receivingOrgId: org });
-        const gateway = yield* after("gateway", [db.id, auth.id]);
-        assert.deepStrictEqual([...gateway.startsAfter].sort(), [db.id, auth.id].sort());
-
-        // Same organisation, another project: allowed when the caller sees the unit.
-        const tools = yield* projects.create(admin, org, { name: "tools" });
-        const cache = yield* units.create(admin, tools.id, { name: "cache", kind: "app" });
-        const across = yield* after("worker", [cache.id]);
-        assert.deepStrictEqual(across.startsAfter, [cache.id]);
-        const lead = yield* join(
-          admin,
-          "lead",
-          Access.projectScope(project.id),
-          Access.OWNER_ROLE_ID,
-        );
-        const leadAfter = (startsAfter: ReadonlyArray<Ids.UnitId>) =>
-          units.create(lead.principal, project.id, { name: "batch", kind: "app", startsAfter });
-        const nowhere = Ids.UnitId.make(`unt_${NOWHERE}`);
-        const unseen = yield* Effect.flip(leadAfter([cache.id]));
-        const missing = yield* Effect.flip(leadAfter([nowhere]));
-        assert.deepStrictEqual([unseen._tag, missing._tag], ["Invalid", "Invalid"]);
-        if (unseen._tag === "Invalid" && missing._tag === "Invalid") {
-          assert.strictEqual(
-            Str.replace(cache.id, nowhere)(unseen.detail),
-            missing.detail,
-            "unseen and missing read the same",
-          );
-        }
-      }),
-    );
-
-    it.effect(
-      "renames a unit and nothing else through PATCH",
-      withMain(function* ({ admin, units, project }) {
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        yield* units.create(admin, project.id, { name: "hub", kind: "game" });
-        const renamed = yield* units.update(admin, lobby.id, { name: "arena", revision: 1 });
-        assert.deepStrictEqual(
-          [renamed.name, renamed.revision, renamed.limits, renamed.wantedState],
-          ["arena", 2, lobby.limits, lobby.wantedState],
-        );
-        yield* refused(units.update(admin, lobby.id, { name: "hub", revision: 2 }), "Conflict");
-        yield* refused(units.update(admin, lobby.id, { name: "x", revision: 1 }), "Conflict");
-      }),
-    );
-
-    it.effect(
-      "lets whoever may delete a server do it, and leaves a tombstone",
-      withMain(function* ({ admin, org, units, organisations, project }) {
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        const bob = yield* join(admin, "bob", Access.unitScope(lobby.id), Access.OWNER_ROLE_ID);
-        yield* units.update(bob.principal, lobby.id, {
-          name: "lobby-1",
-          revision: lobby.revision,
-        });
-        const authorizer = yield* Authorizer;
-        const decided = yield* authorizer.evaluate(bob.principal, [
-          { action: "unit.delete", targets: { unit: lobby.id } },
-        ]);
-        assert.strictEqual(decided.decisions[0]?.status, "allow", "an Owner on the server");
-        const range = yield* organisations.addPortRange(admin, org, {
-          fromPort: 31_000,
-          toPort: 31_010,
-        });
-        yield* units.addPort(admin, lobby.id, {
-          containerPort: 25565,
-          protocol: "tcp",
-          hostPort: 31_005,
-        });
-        yield* volume(project.id, "world", [lobby.id]);
-        const file = yield* Ids.make("mfl");
-        yield* TestStore.write(
-          WriteSql.use(
-            (sql) => sql`
-              INSERT INTO managed_file (id, unit_id, target, kind, content, created_at, updated_at)
-              VALUES (${file}, ${lobby.id}, '/etc/motd', 'text', 'hi', 0, 0)
-            `,
-          ),
-        );
-        yield* TestStore.write(
-          WriteSql.use(
-            (sql) => sql`
-              INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
-              VALUES (${lobby.id}, '/server.properties', 'properties', '{}', 0, 0)
-            `,
-          ),
-        );
-        yield* refused(organisations.releasePortRange(admin, org, range.id), "Conflict");
-        const friends = yield* organisations.create(admin, {
-          name: "friends",
-          budget: TestAccess.BUDGET,
-        });
-        const share = yield* Shares.create(admin, {
-          scope: Access.unitScope(lobby.id),
-          receivingOrgId: friends.id,
-        });
-
-        yield* retire(lobby.id);
-        yield* refused(units.get(admin, lobby.id), "NotFound");
-        const rows =
-          yield* select`SELECT name, deleted_at IS NOT NULL FROM unit WHERE id = ${lobby.id}`;
-        assert.deepStrictEqual(rows, [["lobby-1", 1]]);
-        const left = yield* select`
-              SELECT (SELECT count(*) FROM unit_port WHERE unit_id = ${lobby.id}),
-                (SELECT count(*) FROM mount WHERE unit_id = ${lobby.id}),
-                (SELECT count(*) FROM managed_file WHERE unit_id = ${lobby.id}),
-                (SELECT count(*) FROM key_patch WHERE unit_id = ${lobby.id}),
-                (SELECT count(*) FROM share WHERE id = ${share.id} AND revoked_at IS NULL)
-            `;
-        assert.deepStrictEqual(left, [[0, 0, 0, 0, 0]], "a deleted server holds nothing");
-        yield* organisations.releasePortRange(admin, org, range.id);
-      }),
-    );
-
-    it.effect(
-      "publishes host ports only from the organisation's free ranges",
-      withMain(function* ({ admin, org, units, organisations, project }) {
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        const hub = yield* units.create(admin, project.id, { name: "hub", kind: "game" });
-        const published = { containerPort: 6567, protocol: "udp", hostPort: 30_000 } as const;
-        yield* refused(units.addPort(admin, lobby.id, published), "Conflict");
-        yield* organisations.addPortRange(admin, org, { fromPort: 30_000, toPort: 30_100 });
-        const port = yield* units.addPort(admin, lobby.id, published);
-        assert.strictEqual(port.hostPort, 30_000);
-        yield* refused(
-          units.addPort(admin, lobby.id, { containerPort: 6567, protocol: "udp" }),
-          "Conflict",
-        );
-        yield* refused(units.addPort(admin, hub.id, published), "Conflict");
-        yield* units.removePort(admin, lobby.id, port.id);
-        const moved = yield* units.addPort(admin, hub.id, published);
-        assert.strictEqual(moved.unitId, hub.id);
-        const listed = yield* units.ports(admin, hub.id);
-        assert.deepStrictEqual(listed.value, [moved]);
-      }),
-    );
-
-    it.effect(
-      "stages a port a process on the host holds, but never one another server has",
-      withMain(function* ({ admin, org, units, organisations, project }) {
-        const host = yield* TestHostPorts;
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        yield* organisations.addPortRange(admin, org, {
-          fromPort: 30_000,
-          toPort: 30_100,
-        });
-        yield* host.hold("tcp", 30_000);
-        yield* host.hold("udp", 30_001);
-        // A cutover: the old server still runs on the host while the stopped one is staged.
-        const staged = yield* units.addPort(admin, lobby.id, {
-          containerPort: 80,
-          protocol: "tcp",
-          hostPort: 30_000,
-        });
-        assert.strictEqual(staged.hostPort, 30_000);
-        const other = yield* units.addPort(admin, lobby.id, {
-          containerPort: 80,
-          protocol: "udp",
-          hostPort: 30_002,
-        });
-        const moved = yield* units.updatePort(admin, lobby.id, other.id, { hostPort: 30_001 });
-        assert.strictEqual(moved.hostPort, 30_001);
-        const already = yield* Effect.flip(
-          units.addPort(admin, lobby.id, {
-            containerPort: 81,
-            protocol: "udp",
-            hostPort: 30_001,
+      const rename = (name: string, revision: number) =>
+        TestStore.write(
+          Effect.gen(function* () {
+            const found = yield* fetchUnit(lobby.id);
+            yield* updateRecord(() => Effect.succeed(false), found, { name, revision }, false);
           }),
         );
-        assert.strictEqual(
-          already.message,
-          "Port 30001/udp is published by another server. Choose another port.",
-        );
+      yield* rename("arena", 1);
+      const { value: renamed } = yield* units.get(world.admin, lobby.id);
+      assert.deepStrictEqual(
+        [renamed.name, renamed.revision, renamed.limits, renamed.wantedState],
+        ["arena", 2, lobby.limits, lobby.wantedState],
+      );
+      yield* answers(conflict(rename("hub", 2)), "name_taken");
+      yield* answers(conflict(rename("x", 1)), "stale_revision");
+    }),
+  );
 
-        // A running server's next restart, or crash restart, must find a new port free.
-        yield* host.hold("tcp", 30_003);
-        const unpublished = yield* units.addPort(admin, lobby.id, {
-          containerPort: 82,
-          protocol: "tcp",
+  it.effect(
+    "starts a server only after others its creator sees, and never says which exist",
+    catalogTest(function* (world) {
+      const { admin, org } = world;
+      const { lobby, make, organisations, project, projects, units } = yield* stocked(world);
+      const friends = yield* organisations.create(admin, {
+        name: "friends",
+        budget: TestAccess.BUDGET,
+      });
+      const theirs = yield* projects.create(admin, friends.id, { name: "shared" });
+      const auth = yield* units.create(admin, theirs.id, { name: "auth", kind: "app" });
+      const startsAfter = [lobby.id, auth.id];
+      yield* refuses("Invalid", make("gateway", { startsAfter }));
+      yield* Shares.create(admin, {
+        scope: Access.unitScope(auth.id),
+        receivingOrgId: org,
+      });
+      const gateway = yield* make("gateway", { startsAfter });
+      assert.sameMembers([...gateway.startsAfter], startsAfter);
+
+      // Another project of the same organisation: the admin sees it, the lead of `main` does not.
+      const tools = yield* projects.create(admin, org, { name: "tools" });
+      const cache = yield* units.create(admin, tools.id, { name: "cache", kind: "app" });
+      const worker = yield* make("worker", { startsAfter: [cache.id] });
+      assert.deepStrictEqual(worker.startsAfter, [cache.id]);
+      const onMain = Access.projectScope(project.id);
+      const lead = yield* join(admin, "lead", onMain, Access.OWNER_ROLE_ID);
+      const nowhere = Ids.UnitId.make(`unt_${TestAccess.NOWHERE}`);
+      const batch = (after: Ids.UnitId) =>
+        units.create(lead.principal, project.id, {
+          name: "batch",
+          kind: "app",
+          startsAfter: [after],
         });
-        yield* TestStore.write(
-          WriteSql.use(
-            (sql) => sql`UPDATE unit SET observed_state = 'running' WHERE id = ${lobby.id}`,
-          ),
-        );
-        const outside =
-          "Port 30003/tcp is in use by a process outside alloco. Choose another port.";
-        const refusals = yield* Effect.forEach(
-          [
-            units.addPort(admin, lobby.id, {
-              containerPort: 83,
-              protocol: "tcp",
-              hostPort: 30_003,
-            }),
-            units.updatePort(admin, lobby.id, unpublished.id, { hostPort: 30_003 }),
-          ],
-          Effect.flip,
-          { concurrency: 1 },
-        );
-        assert.deepStrictEqual(
-          Arr.map(refusals, (error) => error.message),
-          [outside, outside],
-        );
-        const free = yield* units.updatePort(admin, lobby.id, unpublished.id, {
-          hostPort: 30_004,
-        });
-        assert.strictEqual(free.hostPort, 30_004);
-      }),
-    );
+      yield* refuses("Invalid", batch(cache.id), batch(nowhere));
+      const unseen = yield* saysOf(batch(cache.id));
+      yield* answers(saysOf(batch(nowhere)), unseen.replace(cache.id, nowhere));
+    }),
+  );
 
-    it.effect(
-      "replaces an organisation's port ranges at once, never stranding a published port",
-      withMain(function* ({ admin, org, units, organisations, project }) {
-        const spans = (organisation: Access.Organisation) =>
-          Arr.map(organisation.portRanges, (range) => [range.fromPort, range.toPort]);
-        const setRanges = (ranges: ReadonlyArray<{ fromPort: number; toPort: number }>) =>
-          Effect.flatMap(organisations.get(admin, org), ({ value }) =>
-            organisations.setPortRanges(admin, org, { ranges, revision: value.revision }),
-          );
-        const conflict = (ranges: ReadonlyArray<{ fromPort: number; toPort: number }>) =>
-          Effect.flip(setRanges(ranges));
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
+  it.effect(
+    "leaves nothing of a deleted server but its name",
+    catalogTest(function* (world) {
+      const { admin, org } = world;
+      const { lobby, organisations, project, range, units } = yield* stocked(world);
+      yield* units.addPort(admin, lobby.id, {
+        containerPort: 25565,
+        protocol: "tcp",
+        hostPort: 30_005,
+      });
+      yield* TestAccess.volume(project.id, "world", [lobby.id]);
+      const file = yield* Ids.make("mfl");
+      yield* write`
+        INSERT INTO managed_file (id, unit_id, target, kind, content, created_at, updated_at)
+        VALUES (${file}, ${lobby.id}, '/etc/motd', 'text', 'hi', 0, 0)
+      `;
+      yield* write`
+        INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
+        VALUES (${lobby.id}, '/server.properties', 'properties', '{}', 0, 0)
+      `;
+      const friends = yield* organisations.create(admin, {
+        name: "friends",
+        budget: TestAccess.BUDGET,
+      });
+      const share = yield* Shares.create(admin, {
+        scope: Access.unitScope(lobby.id),
+        receivingOrgId: friends.id,
+      });
+      yield* refuses("Conflict", organisations.releasePortRange(admin, org, range.id));
 
-        const whole = yield* setRanges([{ fromPort: 30_000, toPort: 30_099 }]);
-        assert.deepStrictEqual(spans(whole), [[30_000, 30_099]]);
-        yield* units.addPort(admin, lobby.id, {
-          containerPort: 6567,
+      yield* retire(lobby.id);
+      yield* refuses("NotFound", units.get(admin, lobby.id));
+      yield* answers(
+        select`
+          SELECT name, deleted_at IS NOT NULL,
+            (SELECT count(*) FROM unit_port WHERE unit_id = u.id),
+            (SELECT count(*) FROM mount WHERE unit_id = u.id),
+            (SELECT count(*) FROM managed_file WHERE unit_id = u.id),
+            (SELECT count(*) FROM key_patch WHERE unit_id = u.id),
+            (SELECT count(*) FROM share WHERE id = ${share.id} AND revoked_at IS NULL)
+          FROM unit u WHERE id = ${lobby.id}
+        `,
+        [["lobby", 1, 0, 0, 0, 0, 0]],
+      );
+      yield* organisations.releasePortRange(admin, org, range.id);
+    }),
+  );
+
+  it.effect(
+    "publishes a port only where its organisation may and no other server does",
+    catalogTest(function* (world) {
+      const { admin, org } = world;
+      const { hub, lobby, units } = yield* stocked(world);
+      // Made while alloco listened elsewhere: `ALLOCO_PORT` moved into it since.
+      const range = yield* Ids.make("rng");
+      yield* write`
+        INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
+        VALUES (${range}, ${org}, 4000, 4200, 0)
+      `;
+      const game = { containerPort: 6567, protocol: "tcp", hostPort: 30_000 } as const;
+      const first = yield* units.addPort(admin, lobby.id, game);
+      yield* refuses(
+        "Conflict",
+        units.addPort(admin, lobby.id, { containerPort: 6567, protocol: "tcp" }),
+        units.addPort(admin, hub.id, game),
+      );
+      yield* units.removePort(admin, lobby.id, first.id);
+      const taken = yield* units.addPort(admin, hub.id, game);
+      yield* answers(
+        Effect.map(units.ports(admin, hub.id), ({ value }) => value),
+        [taken],
+      );
+
+      const web = yield* units.addPort(admin, lobby.id, {
+        containerPort: 8080,
+        protocol: "tcp",
+        http: true,
+      });
+      const publish = (hostPort: number | null) =>
+        units.updatePort(admin, lobby.id, web.id, { hostPort });
+      const refusals = {
+        32_000:
+          "Port 32000/tcp is outside the organisation's port ranges. Choose a port in an allowed range.",
+        30_000: "Port 30000/tcp is published by another server. Choose another port.",
+        443: "Port 443/tcp is reserved for the node. Choose another port.",
+        [TestAccess.ALLOCO_PORT]: "Port 4180/tcp is reserved for the node. Choose another port.",
+      };
+      for (const [hostPort, why] of Object.entries(refusals)) {
+        yield* answers(saysOf(publish(Number(hostPort))), why);
+      }
+      const domain = yield* Ids.make("dom");
+      yield* write`
+        INSERT INTO domain_claim (id, port_id, kind, hostname, verification_token,
+          acme_state, created_at, updated_at)
+        VALUES (${domain}, ${web.id}, 'http', 'map.example.org', ${"0".repeat(32)},
+          'waiting_for_dns', 0, 0)
+      `;
+      for (const hostPort of [30_001, 4181, null]) {
+        const edited = yield* publish(hostPort);
+        assert.deepInclude(edited, { id: web.id, hostPort });
+      }
+      yield* answers(select`SELECT port_id FROM domain_claim`, [[web.id]], "its domain stays");
+      const beside = yield* units.addPort(admin, lobby.id, { ...game, protocol: "udp" });
+      assert.strictEqual(beside.hostPort, 30_000, "TCP and UDP may share a host port");
+      yield* refuses("NotFound", units.updatePort(admin, hub.id, web.id, { hostPort: 30_002 }));
+    }),
+  );
+
+  it.effect(
+    "keeps a live server's public ports, and gives it none that the host already uses",
+    catalogTest(function* (world) {
+      const { admin } = world;
+      const { lobby, observe, units } = yield* stocked(world);
+      const { ports } = yield* TestNode;
+      const add = (containerPort: number, hostPort: number | null) =>
+        units.addPort(admin, lobby.id, {
+          containerPort,
           protocol: "udp",
-          hostPort: 30_010,
+          ...(hostPort === null ? {} : { hostPort }),
         });
-        yield* units.addPort(admin, lobby.id, {
-          containerPort: 25565,
-          protocol: "tcp",
-          hostPort: 30_090,
-        });
+      const move = (port: Ids.PortId, hostPort: number | null) =>
+        units.updatePort(admin, lobby.id, port, { hostPort });
+      ports.udp.add(30_000).add(30_001);
+      // A cutover: the old server still runs on the host while the stopped one is staged.
+      const game = yield* add(80, 30_000);
+      yield* move(game.id, 30_001);
+      const query = yield* add(81, null);
 
-        const split = yield* setRanges([
-          { fromPort: 30_050, toPort: 30_099 },
-          { fromPort: 30_000, toPort: 30_049 },
-        ]);
-        assert.deepStrictEqual(spans(split), [
+      const live = "Stop the server before changing or unpublishing a live public port.";
+      for (const state of ["starting", "running", "stopping"]) {
+        yield* observe(state);
+        yield* answers(saysOf(move(game.id, 30_002)), live, state);
+        yield* answers(saysOf(move(game.id, null)), live, state);
+        yield* answers(saysOf(units.removePort(admin, lobby.id, game.id)), live, state);
+      }
+      // Its next restart, or crash restart, must find a new port free.
+      const outside = "Port 30000/udp is in use by a process outside alloco. Choose another port.";
+      yield* answers(saysOf(add(82, 30_000)), outside);
+      yield* answers(saysOf(move(query.id, 30_000)), outside);
+      yield* move(query.id, 30_003);
+      yield* move(game.id, 30_001);
+      const { value: kept } = yield* units.ports(admin, lobby.id);
+      assert.deepStrictEqual(
+        kept.map(({ hostPort }) => hostPort),
+        [30_001, 30_003],
+      );
+      yield* observe("halted");
+      yield* move(game.id, null);
+      yield* observe("running");
+      yield* units.removePort(admin, lobby.id, game.id);
+    }),
+  );
+
+  it.effect(
+    "replaces an organisation's port ranges at once, and never strands a published port",
+    catalogTest(function* (world) {
+      const { admin, org } = world;
+      const { lobby, organisations, units } = yield* stocked(world);
+      type Spans = ReadonlyArray<readonly [number, number]>;
+      const revision = Effect.map(organisations.get(admin, org), ({ value }) => value.revision);
+      const setAt = (spans: Spans, at: number) =>
+        organisations.setPortRanges(admin, org, {
+          ranges: spans.map(([fromPort, toPort]) => ({ fromPort, toPort })),
+          revision: at,
+        });
+      const set = (spans: Spans) => Effect.flatMap(revision, (at) => setAt(spans, at));
+      const friends = yield* organisations.create(admin, {
+        name: "friends",
+        budget: TestAccess.BUDGET,
+      });
+      yield* organisations.addPortRange(admin, friends.id, { fromPort: 40_000, toPort: 40_010 });
+      const publish = (containerPort: number, hostPort: number) =>
+        units.addPort(admin, lobby.id, { containerPort, protocol: "udp", hostPort });
+      const low = yield* publish(1, 30_010);
+      const high = yield* publish(2, 30_090);
+
+      const accepted: ReadonlyArray<Spans> = [
+        [[30_000, 30_099]],
+        [
           [30_000, 30_049],
           [30_050, 30_099],
-        ]);
-        const merged = yield* setRanges([{ fromPort: 30_000, toPort: 30_099 }]);
-        assert.deepStrictEqual(spans(merged), [[30_000, 30_099]]);
-        const grown = yield* setRanges([
-          { fromPort: 30_000, toPort: 30_099 },
-          { fromPort: 30_200, toPort: 30_210 },
-        ]);
-        assert.strictEqual(
-          grown.portRanges[0]?.id,
-          merged.portRanges[0]?.id,
-          "a kept range keeps its id",
-        );
-        const shrunk = yield* setRanges([
-          { fromPort: 30_000, toPort: 30_020 },
-          { fromPort: 30_080, toPort: 30_099 },
-        ]);
-        assert.deepStrictEqual(spans(shrunk), [
+        ],
+        [
+          [30_000, 30_049],
+          [30_050, 30_099],
+          [30_200, 30_210],
+        ],
+        [
           [30_000, 30_020],
           [30_080, 30_099],
-        ]);
-
-        const friends = yield* organisations.create(admin, {
-          name: "friends",
-          budget: TestAccess.BUDGET,
-        });
-        yield* organisations.addPortRange(admin, friends.id, {
-          fromPort: 40_000,
-          toPort: 40_010,
-        });
-        const refusals = yield* Effect.forEach(
+        ],
+      ];
+      for (const spans of accepted) {
+        const { portRanges } = yield* set(spans);
+        assert.deepStrictEqual(
+          portRanges.map(({ fromPort, toPort }) => [fromPort, toPort]),
+          spans.map((span) => [...span]),
+        );
+      }
+      const { value: before } = yield* organisations.get(admin, org);
+      const refusals: ReadonlyArray<readonly [Spans, string]> = [
+        [[[30_000, 30_020]], "Servers still publish these ports outside the new ranges: 30090."],
+        [
           [
-            [{ fromPort: 30_000, toPort: 30_020 }],
-            [
-              { fromPort: 30_000, toPort: 30_050 },
-              { fromPort: 30_040, toPort: 30_099 },
-            ],
-            [
-              { fromPort: 30_000, toPort: 30_099 },
-              { fromPort: 40_005, toPort: 40_020 },
-            ],
-            [
-              { fromPort: 30_000, toPort: 30_099 },
-              { fromPort: 443, toPort: 443 },
-            ],
-            [{ fromPort: 30_099, toPort: 30_000 }],
+            [30_000, 30_050],
+            [30_040, 30_099],
           ],
-          conflict,
-          { concurrency: 1 },
-        );
-        assert.deepStrictEqual(
-          Arr.map(refusals, (error) => (error._tag === "Conflict" ? error.detail : error._tag)),
+          "Ports 30000-30050: overlaps another of the organisation's ranges.",
+        ],
+        [
           [
-            "Servers still publish port 30090, outside the new ranges.",
-            "Ports 30000-30050 and ports 30040-30099 overlap.",
-            "Ports 40005-40020 overlap another organisation's range.",
-            "Port 443 belongs to the node.",
-            "The range ends before it starts.",
+            [30_000, 30_099],
+            [40_005, 40_020],
           ],
-        );
-        const { value: unchanged } = yield* organisations.get(admin, org);
-        assert.deepStrictEqual(
-          unchanged.portRanges,
-          shrunk.portRanges,
-          "a refusal changes nothing",
-        );
-
-        const ports = yield* units.ports(admin, lobby.id);
-        yield* Effect.forEach(ports.value, (port) => units.removePort(admin, lobby.id, port.id), {
-          concurrency: 1,
-          discard: true,
-        });
-        const cleared = yield* setRanges([]);
-        assert.deepStrictEqual(cleared.portRanges, []);
-        const released = yield* select`
-            SELECT count(*) FROM port_range
-            WHERE organisation_id = ${org} AND released_at IS NOT NULL
-          `;
-        assert.isAbove(Number(released[0]?.[0]), 0, "unused ranges are released, not erased");
-      }),
-    );
-
-    it.effect(
-      "edits a published port in place, its domains still linked",
-      withMain(function* ({ admin, org, units, organisations, project }) {
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        const hub = yield* units.create(admin, project.id, { name: "hub", kind: "game" });
-        yield* organisations.addPortRange(admin, org, { fromPort: 31_000, toPort: 31_010 });
-        const web = yield* units.addPort(admin, lobby.id, {
-          containerPort: 8080,
-          protocol: "tcp",
-          http: true,
-        });
-        const domain = yield* Ids.make("dom");
-        yield* TestStore.write(
-          WriteSql.use(
-            (sql) => sql`
-              INSERT INTO domain_claim (id, port_id, kind, hostname, verification_token,
-                acme_state, created_at, updated_at)
-              VALUES (${domain}, ${web.id}, 'http', 'map.example.org', ${"0".repeat(32)},
-                'waiting_for_dns', 0, 0)
-            `,
-          ),
-        );
-        yield* units.addPort(admin, hub.id, {
-          containerPort: 25565,
-          protocol: "tcp",
-          hostPort: 31_005,
-        });
-
-        const published = yield* units.updatePort(admin, lobby.id, web.id, { hostPort: 31_001 });
-        assert.deepInclude(published, { id: web.id, hostPort: 31_001, http: true });
-        const moved = yield* units.updatePort(admin, lobby.id, web.id, { hostPort: 31_002 });
-        assert.strictEqual(moved.hostPort, 31_002);
-        const refusedPorts = yield* Effect.forEach(
-          [32_000, 31_005, 443],
-          (hostPort) => Effect.flip(units.updatePort(admin, lobby.id, web.id, { hostPort })),
-          { concurrency: 1 },
-        );
-        assert.deepStrictEqual(
-          Arr.map(refusedPorts, (error) => (error._tag === "Conflict" ? error.detail : error._tag)),
+          "Ports 40005-40020: assigned to another organisation. Choose a different range.",
+        ],
+        [
           [
-            "Port 32000/tcp is outside the organisation's port ranges. Choose a port in an allowed range.",
-            "Port 31005/tcp is published by another server. Choose another port.",
-            "Port 443/tcp is reserved for the node. Choose another port.",
+            [30_000, 30_099],
+            [443, 443],
           ],
+          "Port 443: the node itself uses 443.",
+        ],
+        [[[30_099, 30_000]], "The range ends before it starts."],
+      ];
+      for (const [spans, why] of refusals) yield* answers(saysOf(set(spans)), why);
+      yield* answers(conflict(setAt([[30_000, 30_099]], before.revision - 1)), "stale_revision");
+      const { value: after } = yield* organisations.get(admin, org);
+      assert.deepStrictEqual(after, before, "a refusal changes nothing");
+      const same = yield* set([
+        [30_000, 30_020],
+        [30_080, 30_099],
+      ]);
+      assert.deepStrictEqual(same, before, "nor does the same set again");
+
+      yield* units.removePort(admin, lobby.id, low.id);
+      yield* units.removePort(admin, lobby.id, high.id);
+      const cleared = yield* set([]);
+      assert.deepStrictEqual(cleared.portRanges, []);
+      const added = yield* organisations.addPortRange(admin, org, {
+        fromPort: 32_000,
+        toPort: 32_010,
+      });
+      const afterAdd = yield* revision;
+      yield* organisations.releasePortRange(admin, org, added.id);
+      const afterRelease = yield* revision;
+      assert.isTrue(cleared.revision < afterAdd && afterAdd < afterRelease);
+    }),
+  );
+
+  it.effect(
+    "refuses a recipe no server could be made from, on create and on update alike",
+    catalogTest(function* ({ admin }) {
+      const recipes = yield* Recipes;
+      const { id } = yield* recipes.create(admin, { slug: "game", name: "Game", yaml: RECIPE });
+      const variable = (yaml: string) =>
+        RECIPE.replace("volumes:", `variables:\n  ${yaml}\nvolumes:`);
+      for (const yaml of [
+        "slug: game\nname: Game\nruntime: { image: 7, user: { uid: -1 } }\n",
+        "not: [a, recipe\n",
+        variable("RCON: { secret: true, default: hunter2 }"),
+        variable('MOTD: { default: "${{ unescaped }}" }'),
+      ]) {
+        yield* refuses(
+          "Invalid",
+          recipes.create(admin, { slug: "other", name: "Other", yaml }),
+          recipes.update(admin, id, { yaml, revision: 1 }),
         );
-        const internal = yield* units.updatePort(admin, lobby.id, web.id, { hostPort: null });
-        assert.strictEqual(internal.hostPort, null);
-        const udp = yield* units.addPort(admin, lobby.id, {
-          containerPort: 6567,
-          protocol: "udp",
-        });
-        const shared = yield* units.updatePort(admin, lobby.id, udp.id, { hostPort: 31_005 });
-        assert.strictEqual(shared.hostPort, 31_005, "TCP and UDP may share a host port");
-        yield* refused(units.updatePort(admin, hub.id, web.id, { hostPort: 31_003 }), "NotFound");
+      }
+      const { value: listed } = yield* recipes.list(admin);
+      assert.deepStrictEqual(
+        listed.map((each) => [each.slug, each.latestRevision.number, each.revision]),
+        [["game", 1, 1]],
+      );
+    }),
+  );
 
-        const left = yield* select`
-            SELECT d.port_id, (SELECT count(*) FROM port_claim WHERE port_id = ${web.id})
-            FROM domain_claim d WHERE d.id = ${domain}
-          `;
-        assert.deepStrictEqual(left, [[web.id, 0]], "the domain stays on the same port");
-      }),
-    );
+  it.effect(
+    "keeps every revision of a recipe, until it is deleted once no server uses it",
+    catalogTest(function* (world) {
+      const { admin } = world;
+      const { make, project } = yield* stocked(world);
+      const recipes = yield* Recipes;
+      const recipe = yield* recipes.create(admin, { slug: "game", name: "Game", yaml: RECIPE });
+      const save = (yaml: string, revision: number) =>
+        recipes.update(admin, recipe.id, { yaml, revision });
+      const same = yield* save(RECIPE, recipe.revision);
+      assert.strictEqual(same.latestRevision.id, recipe.latestRevision.id);
+      const next = yield* save(`${RECIPE}# 2\n`, same.revision);
+      assert.notStrictEqual(next.latestRevision.hash, recipe.latestRevision.hash);
+      const last = yield* save(`${RECIPE}# 3\n`, next.revision);
 
-    it.effect(
-      "holds a running server's published ports until it stops",
-      withMain(function* ({ admin, org, units, organisations, project }) {
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        yield* organisations.addPortRange(admin, org, { fromPort: 31_000, toPort: 31_010 });
-        const game = yield* units.addPort(admin, lobby.id, {
-          containerPort: 6567,
-          protocol: "udp",
-          hostPort: 31_001,
-        });
-        const web = yield* units.addPort(admin, lobby.id, {
-          containerPort: 8080,
-          protocol: "tcp",
-        });
-        const observe = (state: string) =>
-          TestStore.write(
-            WriteSql.use(
-              (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${lobby.id}`,
-            ),
-          );
-        const live = "Stop the server before changing or unpublishing a live public port.";
-        const detailOf = (error: { readonly _tag: string; readonly detail?: string }) =>
-          error._tag === "Conflict" ? error.detail : error._tag;
+      const { value: page } = yield* recipes.revisions(admin, recipe.id, { limit: 2 });
+      assert.deepStrictEqual(
+        page.revisions.map(({ id, number }) => [id, number]),
+        [
+          [last.latestRevision.id, 3],
+          [next.latestRevision.id, 2],
+        ],
+      );
+      assert.notProperty(page.revisions[0], "yaml", "a page leaves the YAML out");
+      const before = next.latestRevision.id;
+      assert.strictEqual(page.nextBefore, before);
+      const { value: rest } = yield* recipes.revisions(admin, recipe.id, { before, limit: 2 });
+      assert.deepStrictEqual(
+        [rest.revisions.map(({ id }) => id), rest.nextBefore],
+        [[recipe.latestRevision.id], null],
+      );
+      const read = yield* recipes.revision(admin, recipe.id, before);
+      assert.deepInclude(read.value, { number: 2, yaml: `${RECIPE}# 2\n` });
 
-        for (const state of ["running", "starting", "stopping"]) {
-          yield* observe(state);
-          const refusals = yield* Effect.forEach(
-            [
-              units.updatePort(admin, lobby.id, game.id, { hostPort: 31_002 }),
-              units.updatePort(admin, lobby.id, game.id, { hostPort: null }),
-              units.removePort(admin, lobby.id, game.id),
-            ],
-            Effect.flip,
-            { concurrency: 1 },
-          );
-          assert.deepStrictEqual(Arr.map(refusals, detailOf), [live, live, live], state);
-        }
-        const kept = yield* units.ports(admin, lobby.id);
-        assert.deepStrictEqual(
-          Arr.map(kept.value, (port) => port.hostPort),
-          [31_001, null],
-          "a refusal keeps the claim",
-        );
-        const published = yield* units.updatePort(admin, lobby.id, web.id, { hostPort: 31_003 });
-        assert.strictEqual(published.hostPort, 31_003, "a new port waits for the next start");
-        yield* units.updatePort(admin, lobby.id, game.id, { hostPort: 31_001 });
+      const other = yield* recipes.create(admin, { slug: "other", name: "Other", yaml: RECIPE });
+      yield* refuses("NotFound", recipes.revision(admin, other.id, before));
+      const { value: foreign } = yield* recipes.revisions(admin, other.id, { before, limit: 2 });
+      assert.deepStrictEqual(foreign.revisions, [], "a foreign cursor reads nothing");
 
-        yield* observe("stopped");
-        const moved = yield* units.updatePort(admin, lobby.id, game.id, { hostPort: 31_002 });
-        assert.strictEqual(moved.hostPort, 31_002);
-        yield* units.removePort(admin, lobby.id, web.id);
-        yield* observe("halted");
-        const unpublished = yield* units.updatePort(admin, lobby.id, game.id, { hostPort: null });
-        assert.strictEqual(unpublished.hostPort, null);
-        yield* observe("running");
-        yield* units.removePort(admin, lobby.id, game.id);
-      }),
-    );
+      const onMain = Access.projectScope(project.id);
+      const { principal: bob } = yield* join(admin, "bob", onMain, Access.OWNER_ROLE_ID);
+      yield* refuses("Forbidden", recipes.create(bob, { slug: "x", name: "X", yaml: RECIPE }));
+      const { value: readable } = yield* recipes.list(bob);
+      assert.lengthOf(readable, 2);
 
-    it.effect(
-      "refuses a port range edit made against a stale organisation",
-      catalogTest(function* ({ admin, org }) {
-        const organisations = yield* Organisations;
-        const revisionOf = Effect.map(organisations.get(admin, org), ({ value }) => value.revision);
-        const stale = (revision: number) =>
-          Effect.flatMap(
-            Effect.flip(
-              organisations.setPortRanges(admin, org, {
-                ranges: [{ fromPort: 33_000, toPort: 33_010 }],
-                revision,
-              }),
-            ),
-            (error) =>
-              Effect.sync(() =>
-                assert.strictEqual(
-                  error._tag === "Conflict" ? error.code : error._tag,
-                  "stale_revision",
-                ),
-              ),
-          );
+      const user = yield* make("user", { recipeId: recipe.id });
+      yield* answers(saysOf(recipes.delete(admin, recipe.id)), "1 unit still uses this recipe.");
+      yield* retire(user.id);
+      yield* recipes.delete(admin, recipe.id);
+      yield* refuses(
+        "NotFound",
+        recipes.get(admin, recipe.id),
+        recipes.revisions(admin, recipe.id, { limit: 50 }),
+        recipes.revision(admin, recipe.id, before),
+      );
+    }),
+  );
 
-        const opened = yield* revisionOf;
-        const added = yield* organisations.addPortRange(admin, org, {
-          fromPort: 32_000,
-          toPort: 32_010,
-        });
-        yield* stale(opened);
-        const afterAdd = yield* revisionOf;
-        assert.isAbove(afterAdd, opened, "adding a range moves the revision");
-
-        yield* organisations.releasePortRange(admin, org, added.id);
-        yield* stale(afterAdd);
-        const afterRelease = yield* revisionOf;
-        assert.isAbove(afterRelease, afterAdd, "releasing a range moves the revision");
-
-        const replaced = yield* organisations.setPortRanges(admin, org, {
-          ranges: [{ fromPort: 32_100, toPort: 32_110 }],
-          revision: afterRelease,
-        });
-        assert.isAbove(replaced.revision, afterRelease, "replacing ranges moves the revision");
-        yield* stale(afterRelease);
-        const same = yield* organisations.setPortRanges(admin, org, {
-          ranges: [{ fromPort: 32_100, toPort: 32_110 }],
-          revision: replaced.revision,
-        });
-        assert.strictEqual(same.revision, replaced.revision, "an unchanged set moves nothing");
-        const { value: now } = yield* organisations.get(admin, org);
-        assert.deepStrictEqual(
-          Arr.map(now.portRanges, (range) => [range.fromPort, range.toPort]),
-          [[32_100, 32_110]],
-          "a stale edit changes nothing",
-        );
-      }),
-    );
-
-    it.effect(
-      "never publishes the node's own port through a range that took it earlier",
-      withMain(function* ({ admin, org, units, project }) {
-        const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
-        // Added while alloco listened elsewhere: `ALLOCO_PORT` moved into it since.
-        const range = yield* Ids.make("rng");
-        yield* TestStore.write(
-          WriteSql.use(
-            (sql) => sql`
-              INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
-              VALUES (${range}, ${org}, 4000, 4200, 0)
-            `,
-          ),
-        );
-        const node = {
-          containerPort: 25565,
-          protocol: "tcp",
-          hostPort: TestAccess.ALLOCO_PORT,
-        } as const;
-        const refusedNode = yield* Effect.flip(units.addPort(admin, lobby.id, node));
-        assert.deepInclude(refusedNode, {
-          _tag: "Conflict",
-          code: "port_unavailable",
-          detail: `Port ${TestAccess.ALLOCO_PORT}/tcp is reserved for the node. Choose another port.`,
-        });
-        const beside = yield* units.addPort(admin, lobby.id, { ...node, hostPort: 4181 });
-        assert.strictEqual(beside.hostPort, 4181);
-      }),
-    );
-  });
-
-  describe("recipes/Recipes", () => {
-    // What making a server reads (`Parser.parse`) is what every write of a recipe checks.
-    it.effect(
-      "refuses YAML no server could be made from, on create and on update alike",
-      catalogTest(function* ({ admin }) {
-        const recipe = yield* Recipes.create(admin, {
-          slug: "game",
-          name: "Game",
-          yaml: RECIPE_YAML,
-        });
-        const invalid = [
-          "slug: game\nname: Game\nruntime: { image: 7, user: { uid: -1 } }\n",
-          "not: [a, recipe\n",
-          RECIPE_YAML.replace(
-            "volumes:",
-            "variables:\n  RCON: { secret: true, default: hunter2 }\nvolumes:",
-          ),
-          RECIPE_YAML.replace(
-            "volumes:",
-            'variables:\n  MOTD: { default: "${{ unescaped }}" }\nvolumes:',
-          ),
-        ];
-        for (const yaml of invalid) {
-          yield* refused(Recipes.create(admin, { slug: "other", name: "Other", yaml }), "Invalid");
-          yield* refused(
-            Recipes.update(admin, recipe.id, { yaml, revision: recipe.revision }),
-            "Invalid",
-          );
-        }
-        const listed = yield* Recipes.list(admin);
-        assert.deepStrictEqual(
-          listed.value.map((each) => [each.slug, each.latestRevision.number, each.revision]),
-          [["game", 1, 1]],
-        );
-      }),
-    );
-
-    it.effect(
-      "appends immutable revisions and refuses a delete while units use it",
-      catalogTest(function* ({ admin, org }) {
-        const projects = yield* Projects;
-        const units = yield* Units;
-        const recipe = yield* Recipes.create(admin, {
-          slug: "mindustry",
-          name: "Mindustry",
-          yaml: RECIPE_YAML,
-        });
-        assert.strictEqual(recipe.latestRevision.number, 1);
-        const same = yield* Recipes.update(admin, recipe.id, {
-          yaml: RECIPE_YAML,
-          revision: recipe.revision,
-        });
-        assert.strictEqual(same.latestRevision.id, recipe.latestRevision.id);
-        const next = yield* Recipes.update(admin, recipe.id, {
-          yaml: `${RECIPE_YAML}# 2\n`,
-          revision: same.revision,
-        });
-        assert.strictEqual(next.latestRevision.number, 2);
-        assert.notStrictEqual(next.latestRevision.hash, recipe.latestRevision.hash);
-        const renamed = yield* Recipes.update(admin, recipe.id, {
-          name: "Mindustry v7",
-          revision: next.revision,
-        });
-        yield* Recipes.update(admin, recipe.id, {
-          yaml: `${RECIPE_YAML}# 3\n`,
-          revision: renamed.revision,
-        });
-        const first = yield* Recipes.revisions(admin, recipe.id, { limit: 2 });
-        assert.deepStrictEqual(
-          Arr.map(first.value.revisions, (revision) => revision.number),
-          [3, 2],
-        );
-        assert.notProperty(first.value.revisions[0], "yaml", "a page leaves the YAML out");
-        assert.strictEqual(first.value.nextBefore, first.value.revisions[1]?.id ?? null);
-        const rest = yield* Recipes.revisions(admin, recipe.id, {
-          before: first.value.nextBefore ?? undefined,
-          limit: 2,
-        });
-        assert.deepStrictEqual(
-          Arr.map(rest.value.revisions, (revision) => revision.id),
-          [recipe.latestRevision.id],
-        );
-        assert.strictEqual(rest.value.nextBefore, null);
-        const second = first.value.revisions[1];
-        if (second === undefined) return assert.fail("expected revision #2");
-        const read = yield* Recipes.revision(admin, recipe.id, second.id);
-        assert.deepInclude(read.value, { number: 2, yaml: `${RECIPE_YAML}# 2\n` });
-
-        const other = yield* Recipes.create(admin, {
-          slug: "other",
-          name: "Other",
-          yaml: recipeYaml("ghcr.io/example/other:1"),
-        });
-        yield* refused(Recipes.revision(admin, other.id, second.id), "NotFound");
-        const foreign = yield* Recipes.revisions(admin, other.id, {
-          before: second.id,
-          limit: 2,
-        });
-        assert.deepStrictEqual(foreign.value.revisions, [], "a foreign cursor reads nothing");
-        yield* Recipes.delete(admin, other.id);
-
-        const project = yield* projects.create(admin, org, { name: "main" });
-        const bob = yield* join(
-          admin,
-          "bob",
-          Access.projectScope(project.id),
-          Access.OWNER_ROLE_ID,
-        );
-        yield* refused(
-          Recipes.create(bob.principal, { slug: "x", name: "X", yaml: RECIPE_YAML }),
-          "Forbidden",
-        );
-        const readable = yield* Recipes.list(bob.principal);
-        assert.strictEqual(readable.value.length, 1);
-        const lobby = yield* units.create(admin, project.id, {
-          name: "lobby",
-          kind: "game",
-          recipeId: recipe.id,
-        });
-        const inUse = yield* Effect.flip(Recipes.delete(admin, recipe.id));
-        assert.strictEqual(
-          inUse._tag === "Conflict" ? inUse.detail : inUse._tag,
-          "1 unit still uses this recipe.",
-        );
-        yield* retire(lobby.id);
-        yield* Recipes.delete(admin, recipe.id);
-        yield* refused(Recipes.get(admin, recipe.id), "NotFound");
-        yield* refused(Recipes.revisions(admin, recipe.id, { limit: 50 }), "NotFound");
-        yield* refused(Recipes.revision(admin, recipe.id, second.id), "NotFound");
-      }),
-    );
-  });
-
-  describe("catalog/Variables", () => {
-    it.effect(
-      "notifies server readers about project names and built-in overrides without sending values",
-      withMain(function* ({ admin, projects, units, variables, project }) {
-        const unit = yield* units.create(admin, project.id, {
-          name: "game",
-          kind: "game",
-        });
-        const live = yield* (yield* EventBus).subscribe({});
-        yield* projects.update(admin, project.id, { name: "primary", revision: project.revision });
-        yield* variables.edit(admin, { kind: "project", id: project.id }, [
-          { op: "set", key: "ALLOCO_PROJECT", kind: "secret", value: "private" },
-        ]);
-        const signals = yield* Queue.takeAll(live);
-        const notices = Arr.flatMap(signals, (signal) =>
-          signal._tag === "event" && signal.event.scope === Access.unitScope(unit.id)
+  it.effect(
+    "tells readers of a server that its project's variables changed, without their values",
+    catalogTest(function* (world) {
+      const { admin } = world;
+      const { lobby, project, projects } = yield* stocked(world);
+      const live = yield* (yield* EventBus).subscribe({});
+      yield* projects.update(admin, project.id, { name: "primary", revision: 1 });
+      yield* (yield* Variables).edit(admin, { kind: "project", id: project.id }, [
+        secret("ALLOCO_PROJECT", "private"),
+      ]);
+      const signals = yield* Queue.takeAll(live);
+      assert.deepStrictEqual(
+        signals.flatMap((signal) =>
+          signal._tag === "event" && signal.event.scope === Access.unitScope(lobby.id)
             ? [signal.event.data]
             : [],
-        );
-        assert.deepStrictEqual(notices, [{ kind: "variables" }, { kind: "variables" }]);
-      }),
-    );
+        ),
+        [{ kind: "variables" }, { kind: "variables" }],
+      );
+    }),
+  );
 
-    it.effect(
-      "seals secrets into scv_ versions and never reads them back",
-      withMain(function* ({ admin, org, variables, project }) {
-        const secrets = yield* Secrets;
-        const owner = { kind: "project", id: project.id } as const;
-        const written = yield* variables.edit(admin, owner, [
-          { op: "set", key: "MODE", kind: "value", value: "survival" },
-          { op: "set", key: "TOKEN", kind: "secret", value: "hunter2-but-longer" },
-        ]);
-        assert.deepStrictEqual(
-          Arr.map(written, ({ key, kind, value: shown }) => [key, kind, shown]),
-          [
-            ["MODE", "value", "survival"],
-            ["TOKEN", "secret", null],
-          ],
-        );
-        const [row] =
-          yield* select`SELECT value, secret_version_id FROM variable WHERE key = 'TOKEN'`;
-        assert.strictEqual(row?.[0], null);
-        const version = String(row?.[1]);
-        assert.match(version, /^scv_/u);
-        const [sealed] =
-          yield* select`SELECT scope, envelope FROM secret_version WHERE id = ${version}`;
-        assert.strictEqual(sealed?.[0], `org:${org}`);
-        const envelope = sealed?.[1];
-        assert.instanceOf(envelope, Uint8Array);
-        assert.notInclude(new TextDecoder().decode(envelope), "hunter2");
-        const versionId = yield* decodeVersion(version);
-        const opened = yield* secrets.decryptVersion(versionId);
-        assert.strictEqual(Redacted.value(opened), "hunter2-but-longer");
+  it.effect(
+    "seals a secret, shows it to nobody, and reveals it on the record to who may manage it",
+    catalogTest(function* (world) {
+      const { admin, org } = world;
+      const { hub, lobby, project } = yield* stocked(world);
+      const variables = yield* Variables;
+      const shared: Owner = { kind: "project", id: project.id };
+      const own: Owner = { kind: "unit", id: lobby.id };
+      const written = yield* variables.edit(admin, shared, [
+        plain("MODE", "survival"),
+        secret("TOKEN", "of-the-project"),
+      ]);
+      assert.deepStrictEqual(
+        written.map(({ key, kind, value }) => [key, kind, value]),
+        [
+          ["MODE", "value", "survival"],
+          ["TOKEN", "secret", null],
+        ],
+      );
+      yield* variables.edit(admin, own, [secret("PASSWORD", "of-the-server")]);
+      const [sealed] = yield* select`
+        SELECT v.value, s.scope, s.envelope FROM variable v
+        JOIN secret_version s ON s.id = v.secret_version_id WHERE v.key = 'TOKEN'
+      `;
+      const [value, scope, envelope] = sealed ?? [];
+      assert.deepStrictEqual([value, scope], [null, `org:${org}`]);
+      assert.instanceOf(envelope, Uint8Array);
+      assert.notInclude(new TextDecoder().decode(envelope), "of-the-project");
 
-        const kept = yield* variables.edit(admin, owner, [
+      const revealed = (owner: Owner, key: string, principal: Principal = admin) =>
+        Effect.map(variables.reveal(principal, owner, key), (shown) => shown.value);
+      const onMain = Access.projectScope(project.id);
+      const { principal: operator } = yield* join(admin, "op", onMain, Access.OPERATOR_ROLE_ID);
+      const onHub = Access.unitScope(hub.id);
+      const { principal: neighbour } = yield* join(admin, "nb", onHub, Access.OWNER_ROLE_ID);
+      const token = (roleId: Ids.RoleId) => TestAccess.agent(admin, [{ scope: onMain, roleId }]);
+      const operating = yield* token(Access.OPERATOR_ROLE_ID);
+      yield* refuses(
+        "Forbidden",
+        revealed(own, "PASSWORD", operator),
+        revealed(own, "PASSWORD", operating),
+      );
+      yield* refuses(
+        "NotFound",
+        revealed(own, "PASSWORD", neighbour),
+        revealed(shared, "MODE"),
+        revealed(shared, "MISSING"),
+        revealed(own, "TOKEN"),
+      );
+      const owning = yield* token(Access.OWNER_ROLE_ID);
+      yield* answers(revealed(shared, "TOKEN"), "of-the-project");
+      yield* answers(revealed(own, "PASSWORD", owning), "of-the-server");
+      yield* answers(
+        select`
+          SELECT organisation_id, project_id, unit_id, detail_json FROM history_entry
+          WHERE verb = 'secret.revealed' ORDER BY at, seq
+        `,
+        [
+          [org, project.id, null, '{"key":"TOKEN"}'],
+          [org, project.id, lobby.id, '{"key":"PASSWORD"}'],
+        ],
+        "a refused reveal records nothing",
+      );
+
+      const kept = yield* variables.edit(admin, shared, [
+        { op: "keep", key: "TOKEN" },
+        { op: "remove", key: "MODE" },
+      ]);
+      assert.deepStrictEqual(
+        kept.map((variable) => [variable.key, variable.value]),
+        [["TOKEN", null]],
+      );
+      yield* answers(
+        Effect.map(variables.list(admin, shared), (listed) => listed.value),
+        kept,
+      );
+      yield* refuses(
+        "Invalid",
+        variables.edit(admin, shared, [{ op: "keep", key: "MODE" }]),
+        variables.edit(admin, shared, [
+          { op: "remove", key: "TOKEN" },
           { op: "keep", key: "TOKEN" },
-          { op: "remove", key: "MODE" },
-        ]);
-        assert.deepStrictEqual(
-          Arr.map(kept, (variable) => variable.key),
-          ["TOKEN"],
-        );
-        const listed = yield* variables.list(admin, owner);
-        assert.strictEqual(listed.value[0]?.value, null);
-        yield* refused(variables.edit(admin, owner, [{ op: "keep", key: "MODE" }]), "Invalid");
-        yield* refused(
-          variables.edit(admin, owner, [
-            { op: "remove", key: "TOKEN" },
-            { op: "keep", key: "TOKEN" },
-          ]),
-          "Invalid",
-        );
-      }),
-    );
-  });
+        ]),
+      );
+    }),
+  );
 
-  describe("catalog/ServerSecrets", () => {
-    it.effect(
-      "follows the secrets of a server and its project, and says which cannot be masked",
-      withMain(function* ({ admin, units, variables, project }) {
-        const unit = yield* units.create(admin, project.id, {
-          name: "game",
-          kind: "game",
-        });
-        const shared = { kind: "project", id: project.id } as const;
-        const own = { kind: "unit", id: unit.id } as const;
-        const secret = (key: string, value: string) =>
-          ({ op: "set", key, kind: "secret", value }) as const;
-        yield* variables.edit(admin, shared, [secret("TOKEN", "of-the-project")]);
-        const edited = yield* variables.edit(admin, own, [
-          secret("TOKEN", "of-the-server"),
-          secret("PIN", "1234"),
-          { op: "set", key: "MODE", kind: "value", value: "survival" },
-        ]);
-        assert.deepStrictEqual(
-          Arr.map(edited, ({ key, unmasked }) => [key, unmasked]),
-          [
-            ["MODE", undefined],
-            ["PIN", "short"],
-            ["TOKEN", undefined],
-          ],
-        );
-        const long = Array.from({ length: 12_000 }, (_, at) => `${at}+/`)
-          .join("")
-          .slice(0, 60_000);
-        const filled = yield* variables.edit(admin, shared, [secret("BUNDLE", long)]);
-        assert.deepStrictEqual(
-          Arr.map(filled, ({ key, unmasked }) => [key, unmasked]),
-          [
-            ["BUNDLE", "long"],
-            ["TOKEN", undefined],
-          ],
-        );
-        yield* variables.edit(admin, shared, [
-          { op: "remove", key: "BUNDLE", revision: filled[0]?.revision ?? 0 },
-        ]);
-        const listed = yield* variables.listUnit(admin, unit.id);
-        assert.deepStrictEqual(listed.value.variables, edited);
+  it.effect(
+    "follows the secrets of a server and its project, and says which cannot be masked",
+    catalogTest(function* (world) {
+      const { admin } = world;
+      const { lobby, project } = yield* stocked(world);
+      const variables = yield* Variables;
+      const shared: Owner = { kind: "project", id: project.id };
+      const own: Owner = { kind: "unit", id: lobby.id };
+      yield* variables.edit(admin, shared, [secret("TOKEN", "of-the-project")]);
+      const edited = yield* variables.edit(admin, own, [
+        secret("TOKEN", "of-the-server"),
+        secret("PIN", "1234"),
+        plain("MODE", "survival"),
+        secret("BUNDLE", Array.from({ length: 12_000 }, (_, at) => at).join("+/")),
+      ]);
+      assert.deepStrictEqual(
+        edited.map(({ key, unmasked }) => [key, unmasked]),
+        [
+          ["BUNDLE", "long"],
+          ["MODE", undefined],
+          ["PIN", "short"],
+          ["TOKEN", undefined],
+        ],
+      );
+      const { value: listed } = yield* variables.listUnit(admin, lobby.id);
+      assert.deepStrictEqual(listed.variables, edited);
+      yield* variables.edit(admin, own, [{ op: "remove", key: "BUNDLE" }]);
 
-        const context = yield* Layer.build(ServerSecrets.layer);
-        const current = yield* Context.get(context, KnownSecrets).of(unit.id);
-        const values = () => Arr.map(current(), Redacted.value).toSorted();
-        assert.deepStrictEqual(values(), ["1234", "of-the-project", "of-the-server"]);
-        const before = current();
+      const context = yield* Layer.build(UnitSecrets.layer);
+      const current = yield* Context.get(context, KnownSecrets).of(lobby.id);
+      const values = () => current().map(Redacted.value).toSorted();
+      assert.deepStrictEqual(values(), ["1234", "of-the-project", "of-the-server"]);
+      const settled = (expected: string) =>
+        Effect.repeat(Effect.yieldNow, { until: () => values().includes(expected) });
+      yield* variables.edit(admin, own, [secret("TOKEN", "replaced")]);
+      yield* settled("replaced");
+      yield* variables.edit(admin, shared, [secret("TOKEN", "replaced-too")]);
+      yield* settled("replaced-too");
+      assert.deepStrictEqual(values(), ["1234", "replaced", "replaced-too"]);
+    }),
+  );
 
-        const settled = (expected: string) =>
-          Effect.yieldNow.pipe(
-            Effect.repeat({ until: () => values().includes(expected) }),
-            Effect.andThen(Effect.sync(values)),
-          );
-        yield* variables.edit(admin, own, [secret("TOKEN", "replaced")]);
-        const replaced = yield* settled("replaced");
-        assert.deepStrictEqual(replaced, ["1234", "of-the-project", "replaced"]);
-        assert.notStrictEqual(current(), before);
-        yield* variables.edit(admin, shared, [secret("TOKEN", "replaced-too")]);
-        const both = yield* settled("replaced-too");
-        assert.deepStrictEqual(both, ["1234", "replaced", "replaced-too"]);
-      }),
-    );
+  it.effect(
+    "reads secrets again only when they changed or could not be read, and forgets deleted servers",
+    catalogTest(function* (world) {
+      const { admin } = world;
+      const { lobby, units } = yield* stocked(world);
+      const readDb = yield* ReadDb;
+      const secrets = yield* Secrets;
+      let reads = 0;
+      let isBroken = false;
+      const context = yield* Layer.build(UnitSecrets.layer).pipe(
+        Effect.provideService(ReadDb, {
+          ...readDb,
+          read: (...given) => {
+            reads += 1;
+            return readDb.read(...given);
+          },
+        }),
+        Effect.provideService(Secrets, {
+          ...secrets,
+          decryptVersion: (version) =>
+            isBroken
+              ? Effect.fail(SecretNotFound.make({ secretVersionId: version }))
+              : secrets.decryptVersion(version),
+        }),
+      );
+      const known = Effect.map(Context.get(context, KnownSecrets).of(lobby.id), (now) =>
+        now().map(Redacted.value),
+      );
+      const settled = Effect.repeat(Effect.yieldNow, { times: 200 });
 
-    it.effect(
-      "reads secrets again only when variables change or some could not be read, and forgets deleted servers",
-      withMain(function* ({ admin, units, variables, project }) {
-        const make = (name: string) => units.create(admin, project.id, { name, kind: "game" });
-        const readDb = yield* ReadDb;
-        const secrets = yield* Secrets;
-        let reads = 0;
-        let isBroken = false;
-        const context = yield* Layer.build(ServerSecrets.layer).pipe(
-          Effect.provideService(ReadDb, {
-            ...readDb,
-            read: (...given) => {
-              reads += 1;
-              return readDb.read(...given);
-            },
-          }),
-          Effect.provideService(Secrets, {
-            ...secrets,
-            decryptVersion: (version) =>
-              isBroken
-                ? Effect.fail(SecretNotFound.make({ secretVersionId: version }))
-                : secrets.decryptVersion(version),
-          }),
-        );
-        const known = Context.get(context, KnownSecrets);
-        const settled = Effect.repeat(Effect.yieldNow, { times: 200 });
+      yield* answers(known, []);
+      yield* units.addPort(admin, lobby.id, { containerPort: 80, protocol: "tcp" });
+      yield* settled;
+      yield* answers(known, []);
+      assert.strictEqual(reads, 1, "a server without secrets is known too");
 
-        const plain = yield* make("plain");
-        yield* known.of(plain.id);
-        yield* known.of(plain.id);
-        assert.strictEqual(reads, 1, "a server without secrets is known too");
-        yield* units.update(admin, plain.id, { revision: plain.revision, name: "renamed" });
-        yield* settled;
-        assert.strictEqual(reads, 1, "a new name changes no secret");
-
-        const own = { kind: "unit", id: plain.id } as const;
-        isBroken = true;
-        yield* variables.edit(admin, own, [
-          { op: "set", key: "TOKEN", kind: "secret", value: "s3cr3t-value" },
-        ]);
-        yield* settled;
-        isBroken = false;
-        const now = yield* known.of(plain.id);
-        assert.deepStrictEqual(Arr.map(now(), Redacted.value), ["s3cr3t-value"]);
-
-        const before = reads;
-        yield* known.of(plain.id);
-        assert.strictEqual(reads, before);
-        yield* retire(plain.id);
-        yield* settled;
-        const gone = yield* known.of(plain.id);
-        assert.deepStrictEqual(gone(), [], "a deleted server is forgotten");
-      }),
-    );
-  });
-
-  describe("catalog/Variables reveal", () => {
-    it.effect(
-      "reveals a secret to a person with secrets.manage, and records it",
-      withMain(function* ({ admin, org, units, variables, project }) {
-        const db = yield* units.create(admin, project.id, { name: "postgres", kind: "app" });
-        const shared = { kind: "project", id: project.id } as const;
-        const own = { kind: "unit", id: db.id } as const;
-        yield* variables.edit(admin, shared, [
-          { op: "set", key: "MODE", kind: "value", value: "survival" },
-          { op: "set", key: "TOKEN", kind: "secret", value: "project-secret" },
-        ]);
-        yield* variables.edit(admin, own, [
-          { op: "set", key: "POSTGRES_PASSWORD", kind: "secret", value: "hunter2-but-longer" },
-        ]);
-
-        const fromProject = yield* variables.reveal(admin, shared, "TOKEN");
-        const fromUnit = yield* variables.reveal(admin, own, "POSTGRES_PASSWORD");
-        assert.strictEqual(fromProject.value, "project-secret");
-        assert.strictEqual(fromUnit.value, "hunter2-but-longer");
-
-        const entries = yield* select`
-            SELECT organisation_id, project_id, unit_id, verb, detail_json FROM history_entry
-            WHERE verb = 'secret.revealed' ORDER BY at, unit_id
-          `;
-        assert.deepStrictEqual(
-          Arr.map(entries, ([orgId, projectId, unitId, verb, detail]) => [
-            orgId,
-            projectId,
-            unitId,
-            verb,
-            detail,
-          ]),
-          [
-            [org, project.id, null, "secret.revealed", '{"key":"TOKEN"}'],
-            [org, project.id, db.id, "secret.revealed", '{"key":"POSTGRES_PASSWORD"}'],
-          ],
-        );
-        const listed = yield* variables.list(admin, own);
-        assert.deepStrictEqual(
-          Arr.map(listed.value, ({ key, value }) => [key, value]),
-          [["POSTGRES_PASSWORD", null]],
-        );
-        yield* refused(variables.reveal(admin, shared, "MODE"), "NotFound");
-        yield* refused(variables.reveal(admin, shared, "MISSING"), "NotFound");
-        yield* refused(variables.reveal(admin, own, "TOKEN"), "NotFound");
-      }),
-    );
-
-    it.effect(
-      "reveals to a token holding secrets.manage, and to no one holding less",
-      withMain(function* ({ admin, units, variables, project }) {
-        const app = yield* units.create(admin, project.id, { name: "app", kind: "app" });
-        const db = yield* units.create(admin, project.id, { name: "postgres", kind: "app" });
-        const scope = Access.projectScope(project.id);
-        const own = { kind: "unit", id: db.id } as const;
-        yield* variables.edit(admin, own, [
-          { op: "set", key: "POSTGRES_PASSWORD", kind: "secret", value: "hunter2-but-longer" },
-        ]);
-        const viewer = yield* join(admin, "viewer", scope, Access.VIEWER_ROLE_ID);
-        const operator = yield* join(admin, "operator", scope, Access.OPERATOR_ROLE_ID);
-        const appOwner = yield* join(
-          admin,
-          "app-owner",
-          Access.unitScope(app.id),
-          Access.OWNER_ROLE_ID,
-        );
-        const operating = yield* TestAccess.agent(admin, [
-          { scope, roleId: Access.OPERATOR_ROLE_ID },
-        ]);
-        const owning = yield* TestAccess.agent(admin, [{ scope, roleId: Access.OWNER_ROLE_ID }]);
-        const reveal = (principal: Parameters<typeof variables.reveal>[0]) =>
-          variables.reveal(principal, own, "POSTGRES_PASSWORD");
-        const recorded = select`SELECT id FROM history_entry WHERE verb = 'secret.revealed'`;
-
-        yield* refused(reveal(viewer.principal), "Forbidden");
-        yield* refused(reveal(operator.principal), "Forbidden");
-        // The Owner of another server does not see this one.
-        yield* refused(reveal(appOwner.principal), "NotFound");
-        yield* refused(reveal(operating), "Forbidden");
-        const none = yield* recorded;
-        assert.deepStrictEqual(none, [], "a refused reveal records nothing");
-        const revealed = yield* reveal(owning);
-        assert.strictEqual(revealed.value, "hunter2-but-longer");
-        const one = yield* recorded;
-        assert.lengthOf(one, 1);
-      }),
-    );
-  });
+      isBroken = true;
+      yield* (yield* Variables).edit(admin, { kind: "unit", id: lobby.id }, [
+        secret("TOKEN", "s3cr3t-value"),
+      ]);
+      yield* settled;
+      isBroken = false;
+      yield* answers(known, ["s3cr3t-value"]);
+      const before = reads;
+      yield* answers(known, ["s3cr3t-value"]);
+      assert.strictEqual(reads, before);
+      yield* retire(lobby.id);
+      yield* settled;
+      yield* answers(known, []);
+    }),
+  );
 });

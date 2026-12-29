@@ -24,7 +24,7 @@
 - **Automatic HTTPS & DNS:** [Caddy](https://caddyserver.com/) with built-in [Cloudflare](https://www.cloudflare.com/) support for automatic domain management.
 - **Secure by default:** isolated containers and networks, per-org budgets and roles, and encrypted secrets.
 - **Batteries included:** Dockerfile builds from Git, scheduled local and S3 backups, and shareable file access.
-- **AI-native:** practically all functionality is available to your agents via HTTP, CLI, and [MCP](https://modelcontextprotocol.io/).
+- **AI-native:** agents can run the whole node through the CLI and HTTP. [MCP](https://modelcontextprotocol.io/) covers everyday server work.
 
 > [!WARNING]
 > `alloco` is in pre-alpha and can change in very breaking ways. Pay attention to the [release notes](https://github.com/xpdustry/alloco/releases).
@@ -57,11 +57,10 @@ To add a server, open a project and choose **New server**. Volumes inside other 
 
 ### CLI
 
-Manage your servers from a Linux x64 or arm64 machine. This installs `~/.local/bin/alloco`, without sudo.
+Manage your servers from a Linux x64 or arm64 machine. This installs `~/.local/bin/alloco`, without sudo. Update it later with `alloco update self`.
 
 ```sh
 curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | bash -s -- --cli
-alloco self-update  # Later, to update it
 ```
 
 With [Nix](https://nixos.org/), run it from a checkout: `nix run . -- --help`.
@@ -83,14 +82,6 @@ alloco unit restart unt_t9wsab
 ```
 
 Commands wait until the work is done. Add `--no-wait` to return at once. `alloco --help` lists the rest.
-
-### Connect to a private port
-
-Open a server's port 80 at [127.0.0.1:8080](http://127.0.0.1:8080), without making it public. You need the `network.forward` permission.
-
-```sh
-alloco unit forward unt_t9wsab 8080:80
-```
 
 ### Set variables and secrets
 
@@ -133,15 +124,16 @@ The [`xpdustry/alloco` action](action.yml) deploys a server and waits until it i
     unit: ${{ vars.ALLOCO_UNIT }}
 ```
 
-This pulls the server's image tag again. The action can also deploy a new image tag or build from Git. [The full guide](.agents/skills/deploy-from-github-actions/SKILL.md) has the token permissions and a complete job for each. Your agent gets the same guide over MCP.
+This pulls the server's image tag again. The action can also deploy a new image tag or build from Git. [`action.yml`](action.yml) lists its inputs and the permissions its token needs.
 
 ## Look after the node
 
-Update Alloco under **Node → System**, and see problems under **Node → Health**. When the panel does not open, run these on the host:
+Update Alloco under **Node → System** or with `alloco update node`, and see problems under **Node → Health**. When the panel does not open, run these on the host:
 
 ```sh
 sudo alloco recover doctor                # Find problems
 sudo alloco node logs                     # See why it does not start
+sudo alloco recover restore-db            # List the database backups to restore
 sudo alloco recover logs                  # Read the whole log
 sudo alloco install --reconfigure --help  # Change the install settings
 ```

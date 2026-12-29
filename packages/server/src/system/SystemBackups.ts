@@ -1,11 +1,10 @@
-/**
- * Creates, verifies, lists, and prunes online `alloco.db` backups.
- * Manifests live alongside backup copies in the backup store rather than inside `alloco.db`.
- * Secrets remain encrypted by the key ring, which backups never include.
- */
-import { type Access, FileMode, Ids, type System } from "@alloco/contract";
+/** Takes, verifies, lists and prunes copies of `alloco.db`. The key that opens their secrets is never in one. */
+import { Ids, type System } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
+import * as Spans from "@alloco/core/fibers/Spans.ts";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -16,36 +15,24 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Stream from "effect/Stream";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import { appendNodeHistory } from "#access/People.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import type { Destination } from "#backups/store/BackupDestination.ts";
-import { DiskRoom } from "#storage/DiskRoom.ts";
+import { DiskRoom, refusedFor } from "#storage/DiskRoom.ts";
 import * as Preflight from "#store/Preflight.ts";
-import { Conflict, NotFound } from "#store/StoreErrors.ts";
+import { NotFound } from "#store/StoreErrors.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
-import {
-  encode as encodeManifest,
-  isManifestKey,
-  type Manifest,
-  newestFirst,
-  SUFFIX as MANIFEST,
-  wireOf,
-} from "./BackupManifests.ts";
+import * as BackupManifests from "./BackupManifests.ts";
+import { NodeSettings } from "./NodeSettings.ts";
 import * as OffsiteBackups from "./OffsiteBackups.ts";
-import { failed, openStore, type Reader, type Writer } from "./SystemBackupStore.ts";
+import * as SystemBackupStore from "./SystemBackupStore.ts";
 import { SystemBackupFailed } from "./SystemErrors.ts";
 
 export interface Options {
-  /** Destination directory created with mode `0700`; defaults to `system-backups` beside the database. */
+  /** Created with mode `0700`; defaults to `system-backups` beside the database. */
   readonly dir?: string | undefined;
-  /** Read at each prune: the node settings change it while the node runs. */
-  readonly keepScheduled?: number | Effect.Effect<number> | undefined;
-  readonly every?: Duration.Duration | undefined;
-  readonly retryAfter?: Duration.Duration | undefined;
   /**
    * True while an update or restart has not settled: a rollback restores the store, not the
    * backups a scheduled pass pruned meanwhile, the last one from before it among them.
@@ -53,338 +40,202 @@ export interface Options {
   readonly held?: Effect.Effect<boolean> | undefined;
 }
 
-const DEFAULT_KEEP_SCHEDULED = 7;
-const DEFAULT_EVERY = Duration.days(1);
-const DEFAULT_RETRY = Duration.hours(1);
-/** How soon a held scheduled backup looks again whether the update settled. */
+const EVERY = Duration.days(1);
+const RETRY = Duration.hours(1);
 const HELD_RECHECK = Duration.minutes(1);
-const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 
-const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const writeDb = yield* WriteDb;
-  const room = yield* DiskRoom;
-  const authorizer = yield* Authorizer;
-  const logger = yield* Logger;
-  const keepScheduled = options.keepScheduled ?? DEFAULT_KEEP_SCHEDULED;
-  const keeping = Effect.map(
-    typeof keepScheduled === "number" ? Effect.succeed(keepScheduled) : keepScheduled,
-    (count) => Math.max(1, count),
-  );
-  const held = options.held ?? Effect.succeed(false);
-  const every = options.every ?? DEFAULT_EVERY;
-  const retryAfter = options.retryAfter ?? DEFAULT_RETRY;
-  const scratchDir = path.dirname(writeDb.filename);
-  const destination: Destination = {
-    kind: "local",
-    root: path.resolve(options.dir ?? path.join(scratchDir, "system-backups")),
-  };
-  const store = yield* openStore(destination);
+export class SystemBackups extends Context.Service<SystemBackups>()("alloco/system/SystemBackups", {
+  make: Effect.fn("SystemBackups.make")(function* (options: Options) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const files = yield* Spans.services<FileSystem.FileSystem | Path.Path>();
+    const writeDb = yield* WriteDb;
+    const room = yield* DiskRoom;
+    const authorizer = yield* Authorizer;
+    const logger = yield* Logger;
+    const settings = yield* NodeSettings;
+    const taking = yield* Lease.mutex(LockOrder.Locks.systemBackup);
+    const held = options.held ?? Effect.succeed(false);
+    const scratchDir = path.dirname(writeDb.filename);
+    const root = path.resolve(options.dir ?? path.join(scratchDir, "system-backups"));
+    const { destination, manifests, keep, drop } = yield* SystemBackupStore.open(root);
+    const offsite = yield* OffsiteBackups.make({ local: destination, manifests, held });
 
-  const ready = fs
-    .makeDirectory(destination.root, { recursive: true, mode: PRIVATE_DIRECTORY })
-    .pipe(Effect.mapError(failed));
-
-  const scan = Effect.fnUntraced(function* <R>(readManifest: Reader<R>) {
-    const exists = yield* fs.exists(destination.root).pipe(Effect.mapError(failed));
-    if (!exists) {
-      const empty: ReadonlyArray<Manifest> = [];
-      return empty;
-    }
-    const objects = yield* store.list.pipe(Effect.mapError(failed));
-    const present = new Set(Arr.map(objects, (object) => object.key));
-    const keys = Arr.filter([...present], isManifestKey);
-    const read = yield* Effect.forEach(keys, readManifest, { concurrency: 4 });
-    const found = Arr.getSomes(read);
-    // Omit manifests whose backing archive is missing so callers only see restorable backups.
-    const whole = Arr.filter(found, (manifest) => present.has(manifest.object));
-    const orphaned = Arr.filter(found, (manifest) => !present.has(manifest.object));
-    if (orphaned.length > 0) {
-      yield* Effect.logWarning("system backup manifests name copies that are gone").pipe(
-        Effect.annotateLogs({ backupIds: Arr.map(orphaned, (manifest) => manifest.id).join(", ") }),
+    /** Node Health shows what the check of the newest copy found. */
+    const verify = Effect.fn("SystemBackups.verify")(function* (file: string) {
+      const { problems } = yield* Preflight.vet({ file, depth: "full" }).pipe(
+        Effect.provideContext(files),
       );
-    }
-    return Arr.sort(whole, newestFirst);
-  });
-
-  const stable =
-    <S>(writer: Writer<S>) =>
-    (key: string) =>
-      Effect.asSome(writer.readManifest(key));
-  const manifests = scan(store.readManifest);
-  const find = <R>(id: Ids.SystemBackupId, read: Reader<R>) =>
-    Effect.map(scan(read), (all) => Arr.findFirst(all, (manifest) => manifest.id === id));
-
-  const offsite = yield* OffsiteBackups.make({
-    local: destination,
-    manifests,
-    keeping,
-    held,
-  });
-
-  const verify = Effect.fn("SystemBackups.verify")(function* (
-    id: Ids.SystemBackupId,
-    file: string,
-  ) {
-    const { problems } = yield* Preflight.vet({ file, depth: "full" }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provideService(Path.Path, path),
-    );
-    const checkedAt = yield* Clock.currentTimeMillis;
-    if (problems.length === 0) {
+      const unreadable = problems.find(({ code }) => code === "database-unreadable");
+      if (unreadable !== undefined) {
+        return yield* SystemBackupFailed.make({
+          detail: `The backup was not kept: ${unreadable.what}. ${unreadable.fix}`,
+        });
+      }
+      const detail = Arr.map(problems, ({ what }) => what).join("; ");
+      const sound = problems.length === 0;
       yield* writeDb.recordIntegrity({
-        sound: true,
-        detail: `SQLite's full integrity check passed during backup ${id}`,
+        sound,
+        detail: sound
+          ? "SQLite's full integrity check passed during the last system backup"
+          : `A system backup failed the integrity check. ${detail}`,
         depth: "full",
-        checkedAt,
+        checkedAt: yield* Clock.currentTimeMillis,
       });
-      return;
-    }
-    const detail = Arr.map(problems, (problem) => problem.what).join("; ");
-    const unreadable = problems.find((problem) => problem.code === "database-unreadable");
-    if (unreadable !== undefined) {
-      return yield* SystemBackupFailed.make({
-        detail: `backup ${id} was not kept: ${unreadable.what}. ${unreadable.fix}`,
-      });
-    }
-    yield* writeDb.recordIntegrity({
-      sound: false,
-      detail: `Backup ${id} failed the integrity check. ${detail}`,
-      depth: "full",
-      checkedAt,
+      if (!sound) {
+        return yield* SystemBackupFailed.make({
+          detail: `The backup was not kept: ${detail}. The live database is damaged. Older backups are kept.`,
+        });
+      }
     });
-    return yield* SystemBackupFailed.make({
-      detail: `backup ${id} was not kept: ${detail}. The live database is damaged. Older backups are kept.`,
-    });
-  });
 
-  const take = Effect.fn("SystemBackups.take")(function* <S>(
-    writer: Writer<S>,
-    kind: System.SystemBackupKind,
-  ) {
-    yield* ready;
-    const id = yield* Ids.random("sbk");
-    const createdAt = yield* Clock.currentTimeMillis;
-    const scratch = path.join(scratchDir, `.system-backup-${id}.db`);
-    const object = `${id}.db`;
-    // Account for both the scratch copy beside the database and the final copy in the destination.
-    const live = yield* Effect.forEach(
-      ["", "-wal"],
-      (suffix) =>
-        fs.stat(`${writeDb.filename}${suffix}`).pipe(
-          Effect.map((info) => Number(info.size)),
-          Effect.orElseSucceed(() => 0),
-        ),
-      { concurrency: 1 },
-    );
-    const bytes = live.reduce((sum, size) => sum + size, 0);
-    yield* room
-      .admit("this system backup", [
+    /** For the scratch copy beside the database, and the one that is kept. */
+    const claimRoom = Effect.gen(function* () {
+      const sizes = yield* Effect.forEach(
+        ["", "-wal"],
+        (suffix) =>
+          fs.stat(`${writeDb.filename}${suffix}`).pipe(
+            Effect.map(({ size }) => Number(size)),
+            Effect.orElseSucceed(() => 0),
+          ),
+        { concurrency: 1 },
+      );
+      const bytes = sizes.reduce((sum, size) => sum + size, 0);
+      yield* room.admit("this system backup", [
         { path: scratchDir, bytes },
-        { path: destination.root, bytes },
-      ])
-      .pipe(
-        Effect.catchTags({
-          // Refused like every other write the disk has no room for.
-          NoDiskRoom: (refusal) =>
-            Conflict.make({ code: "node_disk_full", detail: refusal.message }),
-          HostFsError: (error) => Effect.fail(failed(error)),
+        { path: root, bytes },
+      ]);
+    }).pipe(
+      Effect.catchTags({
+        HostFsError: (error) => SystemBackupStore.failed(error),
+      }),
+    );
+
+    const take = Effect.fn("SystemBackups.take")(
+      function* (kind: System.SystemBackupKind) {
+        const id = yield* Ids.random("sbk");
+        const scratch = path.join(scratchDir, `.system-backup-${id}.db`);
+        yield* claimRoom;
+        const manifest = yield* Effect.acquireUseRelease(
+          writeDb
+            .backup(scratch)
+            .pipe(Effect.tapErrorTag("StoreError", () => verify(writeDb.filename))),
+          () => Effect.andThen(verify(scratch), keep(id, kind, scratch)),
+          // Opening the copy to verify it can leave SQLite's own files beside it.
+          () =>
+            Effect.forEach(
+              ["", ...Preflight.SIDECARS],
+              (suffix) => Effect.ignore(fs.remove(`${scratch}${suffix}`, { force: true })),
+              { concurrency: 1, discard: true },
+            ),
+        );
+        const { sizeBytes } = manifest;
+        yield* logger.emit("system.backup", { backupId: id, kind, sizeBytes });
+        yield* offsite.wake;
+        return manifest;
+      },
+      Effect.scoped,
+      Effect.catchIf(
+        (error) => error._tag !== "SystemBackupFailed" && error._tag !== "NoDiskRoom",
+        (error) => SystemBackupStore.failed(error),
+      ),
+    );
+
+    const latest = Effect.map(manifests, (all) =>
+      Option.map(Arr.head(all), BackupManifests.wireOf),
+    );
+
+    /** Lists the backups that can be restored, newest first. */
+    const list = (principal: Principal) =>
+      authorizer
+        .read(principal, (viewer) => viewer.require("system.read", {}))
+        .pipe(Effect.andThen(manifests), Effect.map(Arr.map(BackupManifests.wireOf)));
+
+    const recordChange = (
+      proof: Parameters<typeof authorizer.record>[0],
+      verb: "system.backup.created" | "system.backup.deleted",
+      backupId: Ids.SystemBackupId,
+    ) =>
+      authorizer.record(
+        proof,
+        Effect.fn("SystemBackups.recordChange")(function* ({ actor }) {
+          const at = yield* Clock.currentTimeMillis;
+          const event = yield* appendNodeHistory({ actor, verb, detail: { backupId }, at });
+          return { result: undefined, events: [event] };
         }),
       );
-    const written = yield* Effect.acquireUseRelease(
-      writeDb
-        .backup(scratch)
-        .pipe(Effect.tapErrorTag("StoreError", () => verify(id, writeDb.filename))),
-      () =>
-        verify(id, scratch).pipe(
-          Effect.mapError((error) => (error._tag === "SystemBackupFailed" ? error : failed(error))),
-          Effect.andThen(writer.put(object, fs.stream(scratch).pipe(Stream.mapError(failed)))),
-        ),
-      // Opening the scratch copy for verification can leave SQLite WAL/SHM sidecars behind.
-      () =>
-        Effect.forEach(
-          ["", ...Preflight.SIDECARS],
-          (suffix) => Effect.ignore(fs.remove(`${scratch}${suffix}`, { force: true })),
-          { concurrency: 1, discard: true },
-        ),
-    );
-    const manifest: Manifest = {
-      id,
-      kind,
-      createdAt,
-      sizeBytes: written.bytes,
-      sha256: written.sha256,
-      object,
-    };
-    const text = yield* encodeManifest(manifest).pipe(
-      Effect.onError(() => Effect.ignore(writer.remove(object))),
-      Effect.mapError(failed),
-    );
-    yield* writer
-      .put(`${id}${MANIFEST}`, new TextEncoder().encode(text))
-      .pipe(Effect.onError(() => Effect.ignore(writer.remove(object))));
-    yield* logger.emit("system.backup", { backupId: id, kind, sizeBytes: written.bytes });
-    yield* offsite.wake;
-    return manifest;
-  }, Effect.scoped);
 
-  // Delete payload before manifest so a failed removal leaves the manifest visible for retry or pruning.
-  const drop = <S>(writer: Writer<S>, manifest: Manifest) =>
-    Effect.andThen(writer.remove(manifest.object), writer.remove(`${manifest.id}${MANIFEST}`));
-
-  const prune = Effect.fnUntraced(function* <S>(writer: Writer<S>) {
-    const all = yield* scan(stable(writer));
-    const scheduled = Arr.filter(all, (manifest) => manifest.kind === "scheduled");
-    const keep = yield* keeping;
-    yield* Effect.forEach(Arr.drop(scheduled, keep), (manifest) => drop(writer, manifest), {
-      concurrency: 1,
-      discard: true,
-    });
-  });
-
-  const list = (principal: Principal) =>
-    authorizer
-      .read(principal, (viewer) => viewer.require("system.read", {}))
-      .pipe(Effect.andThen(manifests), Effect.map(Arr.map(wireOf)));
-
-  const latest = Effect.map(manifests, (all) => Option.map(Arr.head(all), wireOf));
-
-  const create = Effect.fn("SystemBackups.create")(function* (principal: Principal) {
-    return yield* store.withLock((writer) =>
-      Effect.gen(function* () {
-        const proof = yield* authorizer.authorize(principal, "systemBackup.create", {});
-        // The scheduled loop logs its own failures; a person's would only reach their answer.
-        const manifest = yield* take(writer, "manual").pipe(
-          Effect.tapError((error) =>
-            logger.emit(
-              "system.backup.failed",
-              {
-                kind: "manual",
-                reason: error._tag,
-                detail: error.message,
-                cause:
-                  error._tag === "SystemBackupFailed" && error.cause instanceof Error
-                    ? error.cause.message
-                    : null,
-              },
-              "warn",
+    /** Kept until someone deletes it. */
+    const create = Effect.fn("SystemBackups.create")((principal: Principal) =>
+      taking.use(
+        Effect.gen(function* () {
+          const proof = yield* authorizer.authorize(principal, "systemBackup.create", {});
+          const manifest = yield* take("manual").pipe(
+            Effect.tapError((error) =>
+              logger.emit(
+                "system.backup.failed",
+                { kind: "manual", reason: error._tag, detail: error.message },
+                "warn",
+              ),
             ),
-          ),
-        );
-        return yield* authorizer.record(
-          proof,
-          Effect.fn("SystemBackups.recordCreate")(function* (proof) {
-            const appended = yield* appendNodeHistory({
-              actor: proof.actor,
-              verb: "system.backup.created",
-              detail: { backupId: manifest.id },
-              at: yield* Clock.currentTimeMillis,
-            });
-            return { result: wireOf(manifest), events: [appended] };
-          }),
-        );
-      }),
+            Effect.catchTags({ NoDiskRoom: refusedFor(authorizer, principal) }),
+          );
+          yield* recordChange(proof, "system.backup.created", manifest.id);
+          return BackupManifests.wireOf(manifest);
+        }),
+      ),
     );
-  });
 
-  const remove = Effect.fn("SystemBackups.remove")(function* (
-    principal: Principal,
-    id: Ids.SystemBackupId,
-  ) {
-    // Check authorization before lookup to avoid revealing whether a backup ID exists.
-    yield* authorizer.read(principal, (viewer) =>
-      viewer.require("systemBackup.delete", { resource: id }),
+    const remove = Effect.fn("SystemBackups.remove")(
+      (principal: Principal, id: Ids.SystemBackupId) =>
+        taking.use(
+          Effect.gen(function* () {
+            const proof = yield* authorizer.authorize(principal, "systemBackup.delete", {
+              resource: id,
+            });
+            const found = (yield* manifests).find((manifest) => manifest.id === id);
+            if (found === undefined) return yield* NotFound.make({ resource: id });
+            yield* drop(found);
+            yield* recordChange(proof, "system.backup.deleted", id);
+          }),
+        ),
     );
-    yield* store.withLock((writer) =>
+
+    const scheduledOnly = Effect.map(manifests, (all) =>
+      Arr.filter(all, ({ kind }) => kind === "scheduled"),
+    );
+
+    /** Takes a scheduled backup, then removes the scheduled ones past the count the node keeps. */
+    const runScheduled = taking.use(
       Effect.gen(function* () {
-        const found = yield* find(id, stable(writer));
-        if (Option.isNone(found)) return yield* NotFound.make({ resource: id });
-        const proof = yield* authorizer.authorize(principal, "systemBackup.delete", {
-          resource: id,
-        });
-        yield* drop(writer, found.value);
-        yield* authorizer.record(
-          proof,
-          Effect.fn("SystemBackups.recordRemove")(function* (proof) {
-            const appended = yield* appendNodeHistory({
-              actor: proof.actor,
-              verb: "system.backup.deleted",
-              detail: { backupId: proof.targets.resource },
-              at: yield* Clock.currentTimeMillis,
-            });
-            return { result: undefined, events: [appended] };
-          }),
-        );
+        const manifest = yield* take("scheduled");
+        const all = yield* scheduledOnly;
+        const count = yield* settings.keepSystemBackups;
+        yield* Effect.forEach(Arr.drop(all, count), drop, { concurrency: 1, discard: true });
+        return BackupManifests.wireOf(manifest);
       }),
     );
-  });
 
-  const runScheduled = store
-    .withLock((writer) => Effect.tap(take(writer, "scheduled"), () => prune(writer)))
-    .pipe(Effect.map(wireOf));
+    /** One a day, counted from the newest scheduled backup, and the off-site passes. */
+    const schedule = Effect.gen(function* () {
+      const [newest] = yield* scheduledOnly;
+      const now = yield* Clock.currentTimeMillis;
+      const due = newest === undefined ? now : newest.createdAt + Duration.toMillis(EVERY);
+      if (due > now) yield* Effect.sleep(Duration.millis(due - now));
+      if (yield* held) return yield* Effect.sleep(HELD_RECHECK);
+      yield* runScheduled;
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.andThen(Effect.logError("system backup failed", cause), Effect.sleep(RETRY)),
+      ),
+      Loops.forever,
+      Background.forkScoped,
+      Effect.andThen(offsite.schedule),
+    );
 
-  const waitForNext = Effect.gen(function* () {
-    const all = yield* manifests;
-    const newest = Arr.findFirst(all, (manifest) => manifest.kind === "scheduled");
-    const now = yield* Clock.currentTimeMillis;
-    const due = Option.match(newest, {
-      onNone: () => now,
-      onSome: (manifest) => manifest.createdAt + Duration.toMillis(every),
-    });
-    if (due > now) yield* Effect.sleep(Duration.millis(due - now));
-  });
+    return { list, latest, create, remove, runScheduled, schedule, offsite };
+  }),
+}) {}
 
-  const scheduled = Effect.gen(function* () {
-    if (yield* held) {
-      yield* Effect.logInfo("scheduled system backup held: an update is still settling");
-      return yield* Effect.sleep(HELD_RECHECK);
-    }
-    yield* runScheduled;
-  });
-
-  const schedule = waitForNext.pipe(
-    Effect.andThen(scheduled),
-    Effect.catchCause((cause) =>
-      Effect.andThen(Effect.logError("system backup failed", cause), Effect.sleep(retryAfter)),
-    ),
-    Loops.forever,
-    Background.forkScoped,
-    Effect.andThen(offsite.schedule),
-  );
-
-  const READ: Access.Action = "system.read";
-  const offsiteShape = {
-    status: (principal: Principal) =>
-      authorizer
-        .read(principal, (viewer) => Effect.andThen(viewer.require(READ, {}), offsite.status))
-        .pipe(Effect.map(({ value }) => value)),
-    list: (principal: Principal) =>
-      authorizer
-        .read(principal, (viewer) => viewer.require(READ, {}))
-        .pipe(Effect.andThen(offsite.list)),
-    test: (principal: Principal) =>
-      authorizer
-        .authorize(principal, "node.settings.update", {})
-        .pipe(Effect.andThen(offsite.test)),
-    syncOnce: offsite.syncOnce,
-    wake: offsite.wake,
-  };
-
-  return {
-    list,
-    latest,
-    create,
-    remove,
-    runScheduled,
-    schedule,
-    offsite: offsiteShape,
-  };
-});
-
-export class SystemBackups extends Context.Service<
-  SystemBackups,
-  Effect.Success<ReturnType<typeof make>>
->()("alloco/system/SystemBackups") {}
-
-export const layer = (options: Options = {}) => Layer.effect(SystemBackups, make(options));
+export const layer = (options: Options = {}) =>
+  Layer.effect(SystemBackups, SystemBackups.make(options));

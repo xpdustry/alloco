@@ -1,205 +1,69 @@
 import * as TxScope from "@alloco/core/locks/TxScope.ts";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
 
-import { type Body, type Destination, type ObjectInfo, type Written } from "./BackupDestination.ts";
-import {
-  BackupCorrupt,
-  type BackupDestinationInvalid,
-  BackupNotFound,
-  type BackupStoreError,
-} from "./BackupStoreErrors.ts";
+import type { Body, Destination, Written } from "./BackupDestination.ts";
 import * as LocalStore from "./LocalStore.ts";
-import type * as S3Reach from "./S3Reach.ts";
 import * as S3Store from "./S3Store.ts";
 
-type Failure = BackupStoreError | BackupDestinationInvalid;
-
-interface Shape {
-  /** Writes `body` atomically under `key`; deletes or aborts without committing if `expectedSha256` does not match. */
-  readonly put: <E = never>(
-    destination: Destination,
-    key: string,
-    body: Body<E>,
-    expectedSha256?: string,
-  ) => Effect.Effect<Written, Failure | BackupCorrupt | E>;
-  readonly get: (
-    destination: Destination,
-    key: string,
-  ) => Stream.Stream<Uint8Array, Failure | BackupNotFound>;
-  /**
-   * Streams a local file another process still appends to, or has yet to create, and ends with it
-   * once `finished` succeeds. Gives whole S3 parts until then.
-   */
-  readonly follow: (
-    destination: Extract<Destination, { readonly kind: "local" }>,
-    key: string,
-    finished: Effect.Effect<void>,
-  ) => Stream.Stream<Uint8Array, Failure | BackupNotFound>;
-  readonly head: (
-    destination: Destination,
-    key: string,
-  ) => Effect.Effect<Option.Option<ObjectInfo>, Failure>;
-  /** Idempotent: succeeds if `key` does not exist. */
-  readonly remove: (destination: Destination, key: string) => Effect.Effect<void, Failure>;
-  readonly list: (
-    destination: Destination,
-    prefix?: string,
-  ) => Effect.Effect<ReadonlyArray<ObjectInfo>, Failure>;
-  /**
-   * Cleans up interrupted local temp files and abandoned S3 multipart uploads under the
-   * destination prefix, sparing active `put`s. Aborts external S3 uploads only if `owns(key)` is
-   * true and they exceed `uploadTimeout`. Returns cleaned keys.
-   */
-  readonly sweepStaging: (
-    destination: Destination,
-    owns: (key: string) => boolean,
-  ) => Effect.Effect<ReadonlyArray<string>, Failure>;
-  /**
-   * Checks the object `put` wrote is what the destination keeps, failing with `BackupCorrupt`
-   * otherwise. A local archive is read back whole and hashed. An S3 object is not downloaded:
-   * the bucket checked every part against its `Content-MD5` as it arrived, so a
-   * `HEAD` checks the object still has the written length and the `ETag` `put` got back.
-   */
-  readonly verify: (
-    destination: Destination,
-    key: string,
-    written: Written,
-  ) => Effect.Effect<void, Failure | BackupNotFound | BackupCorrupt>;
-}
-
-/** Stores quote an ETag or not, and may mark it weak (RFC 9110 §8.8.3); the tag is what is inside. */
-const bareTag = (etag: string) =>
-  Str.trim(etag)
-    .replace(/^W\//u, "")
-    .replace(/^"(.*)"$/u, "$1");
-
-export class BackupStore extends Context.Service<BackupStore, Shape>()(
-  "alloco/backups/BackupStore",
-) {}
-
-const outside = (operation: string) => TxScope.assertOutsideWriteTx(`BackupStore.${operation}`);
-
-const make = Effect.fn("BackupStore.make")(function* (
-  limits?: Partial<S3Store.Limits>,
-  reach?: S3Reach.Reach,
-) {
-  const s3 = yield* S3Store.make(limits, reach);
-  /** Count of in-flight `put`s per `(destination, key)` spared by `sweepStaging`. */
-  const writing = new Map<string, number>();
-  const placeOf = (destination: Destination, key: string) =>
-    destination.kind === "local"
-      ? `local ${destination.root} ${key}`
-      : `s3 ${destination.endpoint} ${destination.bucket} ${destination.prefix} ${key}`;
-  const track = (place: string, delta: number) =>
-    Effect.sync(() => {
-      const count = (writing.get(place) ?? 0) + delta;
-      if (count > 0) writing.set(place, count);
-      else writing.delete(place);
-    });
-
-  const put: Shape["put"] = (destination, key, body, expectedSha256) =>
-    Effect.andThen(
-      outside("put"),
-      Effect.acquireUseRelease(
-        track(placeOf(destination, key), 1),
-        () =>
-          destination.kind === "local"
-            ? LocalStore.put(destination.root, key, body, expectedSha256)
-            : s3.put(destination, key, body, expectedSha256),
-        () => track(placeOf(destination, key), -1),
+const make = Effect.gen(function* () {
+  const local = yield* LocalStore.make;
+  const s3 = yield* S3Store.make;
+  const outsideTx = TxScope.assertOutsideWriteTx("BackupStore");
+  return {
+    /** Writes `body` whole under `key`, or nothing: not if it fails, nor if its SHA-256 is another. */
+    put: Effect.fnUntraced(function* <E = never>(
+      to: Destination,
+      key: string,
+      body: Body<E>,
+      expectedSha256?: string,
+    ) {
+      yield* outsideTx;
+      return to.kind === "local"
+        ? yield* local.put(to, key, body, expectedSha256)
+        : yield* s3.put(to, key, body, expectedSha256);
+    }),
+    get: (from: Destination, key: string) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          yield* outsideTx;
+          return from.kind === "local" ? local.get(from, key) : s3.get(from, key);
+        }),
       ),
-    );
-
-  const sweepStaging: Shape["sweepStaging"] = (destination, owns) => {
-    const busy = (key: string) => writing.has(placeOf(destination, key));
-    if (destination.kind === "local") {
-      return Effect.andThen(outside("sweepStaging"), LocalStore.sweep(destination.root, busy));
-    }
-    return Effect.andThen(outside("sweepStaging"), s3.sweepUploads(destination, { busy, owns }));
+    head: Effect.fnUntraced(function* (from: Destination, key: string) {
+      yield* outsideTx;
+      return from.kind === "local" ? yield* local.head(from, key) : yield* s3.head(from, key);
+    }),
+    /** Also removes what a put of `key` cut short left. Succeeds if there is nothing. */
+    remove: Effect.fnUntraced(function* (from: Destination, key: string) {
+      yield* outsideTx;
+      yield* from.kind === "local" ? local.remove(from, key) : s3.remove(from, key);
+    }),
+    list: Effect.fnUntraced(function* (from: Destination, prefix?: string) {
+      yield* outsideTx;
+      return from.kind === "local" ? yield* local.list(from, prefix) : yield* s3.list(from, prefix);
+    }),
+    /**
+     * Aborts uploads left in a bucket long ago whose key `owns`, and returns their keys. A local put
+     * leaves at most one file per key, which the next put or removal of it clears.
+     */
+    sweepUploads: Effect.fnUntraced(function* (at: Destination, owns: (key: string) => boolean) {
+      yield* outsideTx;
+      return at.kind === "local" ? [] : yield* s3.sweepUploads(at, owns);
+    }),
+    /** Checks that the destination keeps what `put` wrote. A local archive is read back whole. */
+    verify: Effect.fnUntraced(function* (on: Destination, key: string, written: Written) {
+      yield* outsideTx;
+      yield* on.kind === "local" ? local.verify(on, key, written) : s3.verify(on, key, written);
+    }),
   };
-
-  const get: Shape["get"] = (destination, key) =>
-    Stream.unwrap(
-      Effect.as(
-        outside("get"),
-        destination.kind === "local"
-          ? LocalStore.get(destination.root, key)
-          : s3.get(destination, key),
-      ),
-    );
-
-  const follow: Shape["follow"] = (destination, key, finished) =>
-    Stream.unwrap(
-      Effect.as(
-        outside("follow"),
-        LocalStore.follow(destination.root, key, S3Store.PART_BYTES, finished),
-      ),
-    );
-
-  const headCheck = Effect.fn("BackupStore.headCheck")(function* (
-    destination: Extract<Destination, { readonly kind: "s3" }>,
-    key: string,
-    written: Written,
-  ) {
-    const found = yield* s3.head(destination, key);
-    if (Option.isNone(found)) return yield* BackupNotFound.make({ key });
-    const { bytes, etag } = found.value;
-    const sameTag =
-      written.etag === undefined || etag === undefined || bareTag(etag) === bareTag(written.etag);
-    if (bytes !== written.bytes || !sameTag) {
-      return yield* BackupCorrupt.make({
-        key,
-        expected: `${written.bytes} bytes, ETag ${written.etag ?? "unnamed"}`,
-        actual: `${bytes} bytes, ETag ${etag ?? "unnamed"}`,
-      });
-    }
-  });
-
-  const verify: Shape["verify"] = (destination, key, written) =>
-    Effect.andThen(
-      outside("verify"),
-      destination.kind === "local"
-        ? LocalStore.verify(destination.root, key, written)
-        : headCheck(destination, key, written),
-    );
-
-  return BackupStore.of({
-    put,
-    get,
-    follow,
-    head: (destination, key) =>
-      Effect.andThen(
-        outside("head"),
-        destination.kind === "local"
-          ? LocalStore.head(destination.root, key)
-          : s3.head(destination, key),
-      ),
-    remove: (destination, key) =>
-      Effect.andThen(
-        outside("remove"),
-        destination.kind === "local"
-          ? LocalStore.remove(destination.root, key)
-          : s3.remove(destination, key),
-      ),
-    list: (destination, prefix) =>
-      Effect.andThen(
-        outside("list"),
-        destination.kind === "local"
-          ? LocalStore.list(destination.root, prefix)
-          : s3.list(destination, prefix),
-      ),
-    verify,
-    sweepStaging,
-  });
 });
 
-/** Builds `BackupStore` with custom S3 limits and reachability policy (default blocks loopback and link-local endpoints). */
-export const layerWith = (limits?: Partial<S3Store.Limits>, reach?: S3Reach.Reach) =>
-  Layer.effect(BackupStore, make(limits, reach));
+export class BackupStore extends Context.Service<BackupStore>()("alloco/backups/BackupStore", {
+  make,
+}) {}
 
-export const layer = layerWith();
+export const layer = Layer.effect(BackupStore, make).pipe(Layer.provide(BunFileSystem.layer));

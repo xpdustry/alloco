@@ -17,40 +17,34 @@ import { CommitCoordinator } from "#store/Commit.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 
 const CHECK_TIMEOUT = Duration.seconds(2);
+const SILENT = `No response within ${Duration.format(CHECK_TIMEOUT)}`;
 
-const bounded = <R>(name: ReadinessCheck["name"], check: Effect.Effect<ReadinessCheck, never, R>) =>
+type Sync = Effect.Success<CaddySync["Service"]["status"]>;
+
+/** Runs a check for its detail: ready with what it succeeds with, not with what it fails with. */
+const checked = <R>(
+  name: ReadinessCheck["name"],
+  check: Effect.Effect<string, { readonly message: string }, R>,
+) =>
   check.pipe(
+    Effect.match({
+      onSuccess: (detail): ReadinessCheck => ({ name, ready: true, detail }),
+      onFailure: ({ message }): ReadinessCheck => ({ name, ready: false, detail: message }),
+    }),
     Effect.timeoutOrElse({
       duration: CHECK_TIMEOUT,
-      orElse: () =>
-        Effect.succeed<ReadinessCheck>({
-          name,
-          ready: false,
-          detail: `No response within ${Duration.format(CHECK_TIMEOUT)}`,
-        }),
+      orElse: () => Effect.succeed<ReadinessCheck>({ name, ready: false, detail: SILENT }),
     }),
   );
 
-const failed = (name: ReadinessCheck["name"]) => (error: { readonly message: string }) =>
-  ({ name, ready: false, detail: error.message }) satisfies ReadinessCheck;
-
-const store = bounded(
+const store = checked(
   "store",
-  ReadDb.installationId.pipe(
-    Effect.andThen(Effect.flatMap(CommitCoordinator, (commits) => commits.refusing)),
-    Effect.match({
-      onFailure: failed("store"),
-      onSuccess: (refusing): ReadinessCheck =>
-        Option.match(refusing, {
-          onNone: () => ({ name: "store", ready: true, detail: "Database readable" }),
-          onSome: (why) => ({
-            name: "store",
-            ready: false,
-            detail: `Database refuses writes: ${why}`,
-          }),
-        }),
-    }),
-  ),
+  Effect.gen(function* () {
+    yield* ReadDb.installationId;
+    const why = yield* Effect.flatMap(CommitCoordinator, (commits) => commits.refusing);
+    if (Option.isNone(why)) return "Database readable";
+    return yield* Effect.fail({ message: `Database refuses writes: ${why.value}` });
+  }),
 );
 
 /** What the engine's host has to give in all, or none while the engine does not answer in time. */
@@ -61,41 +55,35 @@ export const capacity = Effect.flatMap(Engine, (live) => live.info).pipe(
   Effect.map(Option.flatten),
 );
 
-const engine = bounded(
+const engine = checked(
   "engine",
   Effect.flatMap(Engine, (live) => live.info).pipe(
-    Effect.match({
-      onFailure: failed("engine"),
-      onSuccess: (info): ReadinessCheck => ({
-        name: "engine",
-        ready: true,
-        detail: `containerd ${info.serverVersion}`,
-      }),
-    }),
+    Effect.map(({ serverVersion }) => `containerd ${serverVersion}`),
   ),
 );
 
-const behind = (sync: Effect.Success<CaddySync["Service"]["status"]>) => {
+const behind = (sync: Sync) => {
   const state = stateOf(sync);
   if (state === "synced") return "";
+  const { unreachableSince, lastError } = sync;
   const since =
-    sync.unreachableSince === null
+    unreachableSince === null
       ? ""
-      : ` since ${DateTime.formatIso(DateTime.makeUnsafe(sync.unreachableSince))}`;
-  return `, ${state}${since}${sync.lastError === null ? "" : `: ${sync.lastError.detail}`}`;
+      : ` since ${DateTime.formatIso(DateTime.makeUnsafe(unreachableSince))}`;
+  return `, ${state}${since}${lastError === null ? "" : `: ${lastError.detail}`}`;
 };
 
 const counted = (count: number, one: string, many: string) =>
   count === 0 ? [] : [`${count} ${count === 1 ? one : many}`];
 
-const fencedOf = (sync: Effect.Success<CaddySync["Service"]["status"]>) => {
+const fencedOf = ({ fenced: { addresses, hostnames } }: Sync) => {
+  if (addresses + hostnames === 0) return "";
   const waiting = [
-    ...counted(sync.fenced.addresses, "address", "addresses"),
-    ...counted(sync.fenced.hostnames, "domain", "domains"),
+    ...counted(addresses, "address", "addresses"),
+    ...counted(hostnames, "domain", "domains"),
   ];
-  if (waiting.length === 0) return "";
-  const one = sync.fenced.addresses + sync.fenced.hostnames === 1;
-  return `. ${waiting.join(" and ")} can't be reused until the gateway drops ${one ? "its old route" : "their old routes"}`;
+  const routes = addresses + hostnames === 1 ? "its old route" : "their old routes";
+  return `. ${waiting.join(" and ")} can't be reused until the gateway drops ${routes}`;
 };
 
 /**
@@ -107,7 +95,7 @@ type Reader = "admin" | "anyone";
 
 const ENGINE_ANSWERS = "containerd answers";
 
-const servingFor = (reader: Reader, sync: Effect.Success<CaddySync["Service"]["status"]>) => {
+const servingFor = (reader: Reader, sync: Sync) => {
   if (reader === "admin") {
     return `Serving configuration ${sync.appliedRevision}${behind(sync)}${fencedOf(sync)}`;
   }
@@ -124,7 +112,7 @@ const portTakenIn = (detail: string) => {
   return `Port ${port} (${Str.toUpperCase(protocol)}) is used by another process on this host. Find it with \`ss ${flags} 'sport = :${port}'\` and stop it. Alloco keeps trying.`;
 };
 
-const unappliedFor = (reader: Reader, sync: Effect.Success<CaddySync["Service"]["status"]>) => {
+const unappliedFor = (reader: Reader, sync: Sync) => {
   const unapplied = "No configuration applied yet";
   if (sync.lastError === null) return unapplied;
   const state = stateOf(sync);
@@ -144,39 +132,37 @@ const unappliedFor = (reader: Reader, sync: Effect.Success<CaddySync["Service"][
  */
 export const gatewayVerdict = (
   container: System.GatewayContainer,
-  sync: Effect.Success<CaddySync["Service"]["status"]>,
+  sync: Sync,
   reader: Reader = "admin",
   /** The running gateway is the one this node's spec describes, not an older one still serving. */
   current = true,
 ): ReadinessCheck => {
+  const gateway = (ready: boolean, detail: string): ReadinessCheck => ({
+    name: "gateway",
+    ready,
+    detail,
+  });
   const fenced = reader === "admin" ? fencedOf(sync) : "";
-  if (container.state === "unmanaged") {
-    return { name: "gateway", ready: true, detail: `No managed gateway${fenced}` };
-  }
+  if (container.state === "unmanaged") return gateway(true, `No managed gateway${fenced}`);
   if (container.state !== "running") {
-    return { name: "gateway", ready: false, detail: `Gateway container is ${container.state}` };
+    return gateway(false, `Gateway container is ${container.state}`);
   }
   // An older gateway answers the same admin socket, so it takes the config: it is not this node's.
   if (!current) {
-    return {
-      name: "gateway",
-      ready: false,
-      detail: "An older gateway container still serves; alloco is replacing it",
-    };
+    return gateway(false, "An older gateway container still serves; alloco is replacing it");
   }
-  if (sync.appliedRevision !== null) {
-    return { name: "gateway", ready: true, detail: servingFor(reader, sync) };
-  }
-  return { name: "gateway", ready: false, detail: unappliedFor(reader, sync) + fenced };
+  return sync.appliedRevision === null
+    ? gateway(false, unappliedFor(reader, sync) + fenced)
+    : gateway(true, servingFor(reader, sync));
 };
 
 /**
  * A Node › Health finding while alloco holds off restarting a gateway whose admin socket stays
  * silent: it keeps serving, so readiness holds, but nothing reaches its routes.
  */
-export const heldGatewayCheck = (
+const heldGatewayCheck = (
   container: System.GatewayContainer,
-  sync: Effect.Success<CaddySync["Service"]["status"]>,
+  sync: Sync,
   observedAt: number,
 ): ReadonlyArray<Catalog.NodeHealthCheck> => {
   if (container.restartsHeldSince === null) return [];
@@ -215,7 +201,7 @@ const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): Re
     onNone: () => ({
       name: "gateway",
       ready: false,
-      detail: `No response within ${Duration.format(CHECK_TIMEOUT)}`,
+      detail: SILENT,
     }),
     onSome: ({ container, sync, current }) => gatewayVerdict(container, sync, reader, current),
   });

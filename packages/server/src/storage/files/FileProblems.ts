@@ -1,34 +1,29 @@
-/**
- * The RFC 9457 problems Files' refusals answer with: at once from `api/ProblemMap.ts`, or recorded
- * on the operation a refused Files step failed (`Runtime.Operation.problem`).
- */
+/** What Files refuses, and the problem each refusal answers with: at once, or on its operation. */
 import { Errors, Ids, type Runtime } from "@alloco/contract";
+import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Schema from "effect/Schema";
 
-import type { Conflict } from "#store/StoreErrors.ts";
+import { StepRefused } from "#ops/OperationErrors.ts";
+import { Conflict } from "#store/StoreErrors.ts";
 
-import type {
-  CompressionStopped,
-  CompressionUnconfirmed,
+import {
   FilesExist,
   FilesHelperFailed,
   FilesNotFound,
   FilesOverDiskLimit,
   FilesPathRefused,
-  UploadRejected,
 } from "../StorageErrors.ts";
 
-export type FilesRefusal =
-  | FilesExist
-  | FilesNotFound
-  | FilesPathRefused
-  | FilesOverDiskLimit
-  | FilesHelperFailed
-  | UploadRejected
-  | CompressionStopped
-  | CompressionUnconfirmed
-  | Conflict;
+export const FilesRefusal = Schema.Union([
+  Conflict,
+  FilesExist,
+  FilesHelperFailed,
+  FilesNotFound,
+  FilesOverDiskLimit,
+  FilesPathRefused,
+]);
+export type FilesRefusal = typeof FilesRefusal.Type;
 
 const isVolumeId = Schema.is(Ids.VolumeId);
 
@@ -50,46 +45,22 @@ export const overCap = (
 
 export const problemOf = (refusal: FilesRefusal): Runtime.OperationProblem =>
   Match.valueTags(refusal, {
-    FilesNotFound: (missing) => Errors.NotFound.make({ id: missing.path }),
-    FilesExist: (there) =>
-      Errors.Conflict.make({
-        code: "already_exists",
-        detail: there.message,
-        entries: there.entries,
-      }),
-    FilesOverDiskLimit: (over) =>
+    FilesNotFound: ({ path }) => Errors.NotFound.make({ id: path }),
+    FilesExist: ({ entries, message }) =>
+      Errors.Conflict.make({ code: "already_exists", detail: message, entries }),
+    FilesOverDiskLimit: ({ cap, held, incoming, message, resource, used, volumeId, volumeName }) =>
       Errors.Conflict.make({
         code: "disk_limit_exceeded",
-        detail: over.message,
-        capacity: [
-          over.resource === "inodes"
-            ? overCap(
-                over.volumeId,
-                over.inodesUsed ?? 0,
-                over.inodesCap ?? 0,
-                over.incomingInodes ?? 0,
-                "inodes",
-                over.volumeName,
-              )
-            : overCap(
-                over.volumeId,
-                over.bytesUsed,
-                over.capBytes,
-                over.incomingBytes,
-                "disk",
-                over.volumeName,
-              ),
-        ],
+        detail: message,
+        capacity: [overCap(volumeId, used + held, cap, incoming, resource, volumeName)],
       }),
-    FilesPathRefused: (bad) =>
-      Errors.ValidationProblem.make({ code: "path_refused", detail: `${bad.path}: ${bad.reason}` }),
-    FilesHelperFailed: (failed) =>
-      Errors.ValidationProblem.make({ code: "files_command_failed", detail: failed.detail }),
-    CompressionStopped: (stopped) =>
-      Errors.Conflict.make({ code: "compression_stopped", detail: stopped.message }),
-    CompressionUnconfirmed: (unsure) =>
-      Errors.Conflict.make({ code: "compression_unconfirmed", detail: unsure.message }),
-    UploadRejected: (refused) =>
-      Errors.Conflict.make({ code: "upload_rejected", detail: refused.reason }),
-    Conflict: (clash) => Errors.Conflict.make({ code: clash.code, detail: clash.detail }),
+    FilesPathRefused: ({ message }) =>
+      Errors.ValidationProblem.make({ code: "path_refused", detail: message }),
+    FilesHelperFailed: ({ detail }) =>
+      Errors.ValidationProblem.make({ code: "files_command_failed", detail }),
+    Conflict: ({ code, detail }) => Errors.Conflict.make({ code, detail }),
   });
+
+/** Ends the operation failed, with a problem the caller can act on. */
+export const refuseStep = (refusal: FilesRefusal) =>
+  Effect.fail(StepRefused.make({ reason: refusal.message, problem: problemOf(refusal) }));

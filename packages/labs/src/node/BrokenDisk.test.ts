@@ -66,13 +66,14 @@ const flakey = Effect.fn("flakey")(function* (dir: string) {
 });
 
 // As it says how the update ended, the file is synced first, and the directory after the rename.
-// The first sync also takes with it that the copy of the database was removed just before.
+// The first sync also takes with it that the copy of the database was removed just before: a power
+// cut then brings the copy back, and the update goes back with it.
 it.effect.each([
-  { broken: "file", at: 1, next: "either" },
-  { broken: "directory", at: 2, next: "on" },
-])(
+  { broken: "file", at: 1, next: "back", ends: "rolled_back", left: TestUpdater.restored },
+  { broken: "directory", at: 2, next: "on", ends: "done", left: TestUpdater.swapped },
+] as const)(
   "takes no change when the disk breaks at the sync of the $broken, and a resume after the power cut ends it",
-  ({ at: nth, next }, ctx) =>
+  ({ at: nth, next, ends, left }, ctx) =>
     Effect.gen(function* () {
       const isMissing = yield* Effect.isFailure(
         Effect.try({
@@ -111,8 +112,8 @@ it.effect.each([
         yield* powerCut;
         const lost = yield* UpdateRecord.read(node.dataDir);
         assert.strictEqual(Option.getOrUndefined(lost)?.next, next);
-        yield* TestUpdater.finishes(TestUpdater.resumeOnce(), "done");
-        yield* TestUpdater.swapped;
+        yield* TestUpdater.finishes(TestUpdater.resumeOnce(), ends);
+        yield* left;
         const isStillHeld = yield* UpdateRecord.unsettled(node.dataDir);
         assert.isFalse(isStillHeld);
       }).pipe(Effect.provide(TestUpdater.layerFrom(undefined, { at, beforeSync })));

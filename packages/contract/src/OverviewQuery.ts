@@ -58,7 +58,7 @@ export const Overview = Schema.Struct({
       count: Schema.Int,
       critical: Schema.Int,
       more: Schema.Boolean.annotate({
-        description: "True when more open alerts exist beyond the returned `count`.",
+        description: "True if more open alerts exist beyond `count`.",
       }),
     }),
   ),

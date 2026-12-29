@@ -1,9 +1,5 @@
-/**
- * Unit container helpers: pins images to immutable digests with the organisation's registry
- * credentials, writes content-addressed desired specs, applies live resource limit updates in
- * place, and cleans up unit containers/sources on delete.
- */
-import { Ids } from "@alloco/contract";
+/** A unit's images and its container, beside what the reconciler does with it. */
+import { Errors, Ids } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as ImageReference from "@alloco/core/images/ImageReference.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
@@ -29,6 +25,8 @@ import * as BuildRows from "#builds/BuildRows.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Registries } from "#catalog/Registries.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
+import { UnitSpec } from "#catalog/UnitRows.ts";
+import { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { unitChanged } from "#storage/UnitConfigAccess.ts";
@@ -40,50 +38,91 @@ import { WriteSql } from "#store/WriteSql.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
 import * as ImageUser from "./ImageUser.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
-import { ImageUnresolved } from "./UnitErrors.ts";
 import * as UnitSources from "./UnitSources.ts";
+import type { AskedSpec } from "./UnitSpecs.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
 const IMAGE_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
-const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
+const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(UnitSpec));
 const IdRow = Schema.Struct({ id: Ids.SpecId });
 
+/** Saves the process the unit's next start runs. One it had before is the same row again. */
 export const writeDesired = Effect.fn("UnitContainers.writeDesired")(function* (input: {
   readonly unitId: Ids.UnitId;
   readonly recipeRevisionId: Ids.RecipeRevisionId | null;
   readonly imageDigest: string;
-  readonly spec: ContainerSpec.UnitSpec;
-  readonly specId: Ids.SpecId;
+  readonly spec: UnitSpec;
   readonly followsBuild?: boolean;
   readonly deploy?: Ids.OperationId;
   readonly now: number;
 }) {
   const sql = yield* WriteSql;
-  const json = yield* Effect.orDie(encodeSpec(input.spec));
+  const { unitId, recipeRevisionId, imageDigest, spec, now } = input;
+  const json = yield* Effect.orDie(encodeSpec(spec));
   const hash = `sha256:${Crypto.sha256Hex(
-    canonicalJson({ imageDigest: input.imageDigest, recipe: input.recipeRevisionId, json }),
+    canonicalJson({ imageDigest, recipe: recipeRevisionId, json }),
   )}`;
   yield* sql`
     INSERT INTO effective_spec
       (id, unit_id, recipe_revision_id, image_ref, image_digest, spec_json, hash, created_at)
-    VALUES (${input.specId}, ${input.unitId}, ${input.recipeRevisionId}, ${input.spec.image},
-      ${input.imageDigest}, ${json}, ${hash}, ${input.now})
+    VALUES (${yield* Ids.make("spc")}, ${unitId}, ${recipeRevisionId}, ${spec.image},
+      ${imageDigest}, ${json}, ${hash}, ${now})
     ON CONFLICT (unit_id, hash) DO NOTHING
   `;
   const row = yield* sql`
-    SELECT id FROM effective_spec WHERE unit_id = ${input.unitId} AND hash = ${hash}
+    SELECT id FROM effective_spec WHERE unit_id = ${unitId} AND hash = ${hash}
   `.pipe(Rows.one(IdRow));
-  yield* sql`UPDATE unit SET desired_spec_id = ${row.id} WHERE id = ${input.unitId}`;
+  yield* sql`UPDATE unit SET desired_spec_id = ${row.id} WHERE id = ${unitId}`;
   yield* UnitSources.record({
-    unitId: input.unitId,
-    recipeRevisionId: input.recipeRevisionId,
-    image: input.spec.image,
-    imageDigest: input.imageDigest,
+    unitId,
+    recipeRevisionId,
+    imageDigest,
+    now,
+    image: spec.image,
     followsBuild: input.followsBuild === true,
     deploy: input.deploy ?? null,
-    now: input.now,
   });
 });
+
+const deployableBuild = (project: Ids.ProjectId, build: Ids.BuildId) =>
+  BuildRows.deployable(project, build).pipe(
+    Effect.catchTags({
+      BuildNotDeployable: ({ detail }) => Effect.fail(StepFailed.make({ reason: detail })),
+    }),
+  );
+
+/** In the commit that saves `digest`: refuses a built image that was pruned since it was pinned. */
+export const digestIn = Effect.fn("UnitContainers.digestIn")(function* (
+  project: Ids.ProjectId,
+  image: string,
+  digest: string,
+) {
+  const build = BuildRows.builtFrom(image);
+  if (Option.isNone(build)) return digest;
+  const row = yield* deployableBuild(project, build.value);
+  if (row.imageId === digest) return digest;
+  return yield* StepFailed.make({ reason: `${build.value}'s image is not the one pinned` });
+});
+
+const unresolved = (image: string, why: string) => {
+  const reason = `Cannot resolve ${image} at its registry: ${why}. Retry once the registry answers; for a private image, add a registry integration with credentials that can pull it.`;
+  const problem = Errors.Conflict.make({ code: "image_unresolved", detail: reason });
+  return StepRefused.make({ reason, problem });
+};
+
+/** Reports the registry's refusal as such; an engine that is away stays an engine fault. */
+const atRegistry = <A>(image: string, effect: Effect.Effect<A, EngineFailure>) => {
+  const refused = (error: { readonly message: string }) =>
+    Effect.fail(unresolved(image, error.message));
+  return effect.pipe(
+    Effect.catchTags({
+      EngineNotFound: refused,
+      EngineBadRequest: refused,
+      EngineConflict: refused,
+      EngineError: refused,
+    }),
+  );
+};
 
 const make = Effect.gen(function* () {
   const engine = yield* Engine;
@@ -99,35 +138,26 @@ const make = Effect.gen(function* () {
       .inspectImage(ref)
       .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(ref, auth) }));
 
-  /** Reports the registry's refusal as such; an engine that is away stays an engine fault. */
-  const atRegistry = <A>(image: string, effect: Effect.Effect<A, EngineFailure>) => {
-    const refused = (error: { readonly message: string }) =>
-      Effect.fail(ImageUnresolved.make({ image, detail: error.message }));
-    return effect.pipe(
-      Effect.catchTags({
-        EngineNotFound: refused,
-        EngineBadRequest: refused,
-        EngineConflict: refused,
-        EngineError: refused,
-      }),
-    );
-  };
-
+  /**
+   * The immutable digest `image` names now. Its registry is asked with the credentials of the
+   * project's organisation, whatever copy the engine has, so that no organisation borrows a
+   * private image another one pulled.
+   */
   const pin = Effect.fn("UnitContainers.pin")(function* (project: Ids.ProjectId, image: string) {
-    if (IMAGE_ID.test(image)) {
-      return yield* ImageUnresolved.make({
-        image,
-        detail: "an image id names a copy on this node that no registry vouches for",
-      });
+    const build = BuildRows.builtFrom(image);
+    if (Option.isSome(build)) {
+      return (yield* readDb.read(deployableBuild(project, build.value))).imageId;
     }
-    // The engine gets the reference as parsed here, so it calls the registry the credentials are for.
-    const reference = yield* Result.match(ImageReference.parse(image), {
-      onSuccess: (parsed) => Effect.succeed(parsed),
-      onFailure: (reason) =>
-        Effect.fail(
-          ImageUnresolved.make({ image, detail: `it is not an image reference: ${reason}` }),
-        ),
-    });
+    if (IMAGE_ID.test(image)) {
+      const why = "an image id names a copy on this node that no registry vouches for";
+      return yield* unresolved(image, why);
+    }
+    const parsed = ImageReference.parse(image);
+    if (Result.isFailure(parsed)) {
+      return yield* unresolved(image, `it is not an image reference: ${parsed.failure}`);
+    }
+    // The engine gets the reference as parsed here: the credentials are for that registry.
+    const reference = parsed.success;
     const named = ImageReference.familiar(reference);
     const auth = yield* registries.authFor(project, named);
     const digest = yield* atRegistry(image, engine.resolveImage(named, auth));
@@ -136,34 +166,57 @@ const make = Effect.gen(function* () {
     return pinned;
   });
 
+  /** Pulls the image `pin` answered if this node no longer has it. A built one cannot be pulled. */
   const ensure = Effect.fn("UnitContainers.ensure")(function* (
     project: Ids.ProjectId,
+    image: string,
     digest: string,
   ) {
-    if (BuildRows.isBuiltDigest(digest)) return yield* engine.inspectImage(digest);
-    const auth = yield* registries.authFor(project, digest);
-    return yield* atRegistry(digest, present(digest, auth));
+    if (!BuildRows.isBuiltDigest(digest)) {
+      const auth = yield* registries.authFor(project, digest);
+      return yield* Effect.asVoid(atRegistry(digest, present(digest, auth)));
+    }
+    const gone = StepRefused.make({ reason: BuildRows.goneDetail(image) });
+    yield* engine
+      .inspectImage(digest)
+      .pipe(Effect.catchTags({ EngineNotFound: () => Effect.fail(gone) }));
   });
 
+  /** The spec with its user: the pinned image's own where none is asked for. */
+  const withUser = Effect.fn("UnitContainers.withUser")(function* (
+    context: StepDefinitions.StepContext,
+    project: Ids.ProjectId,
+    spec: AskedSpec,
+    imageDigest: string,
+    workerImage: string,
+  ) {
+    const { user } = spec;
+    if (user !== undefined) return { ...spec, user } satisfies UnitSpec;
+    const auth = yield* registries.authFor(project, imageDigest);
+    const found = ImageUser.resolveImageUser(context, engine, imageDigest, workerImage, auth);
+    return { ...spec, user: yield* found, userFromImage: true } satisfies UnitSpec;
+  });
+
+  /**
+   * Applies the unit's saved limits to its running container and records them as applied. One
+   * caller at a time, each with the limits saved by then, so none puts older ones back.
+   */
   const applyLimits = Effect.fn("UnitContainers.applyLimits")(
     function* (unitId: Ids.UnitId) {
       const row = yield* readDb.read(ReconcileRows.readUnit(unitId));
       if (Option.isNone(row)) return;
-      const { facts, limits } = row.value;
+      const { limits, appliedContainerId } = row.value;
       const runtime = yield* runtimeOf(unitId);
       if (runtime.state !== "stopped" && runtime.container !== null) {
         yield* engine.updateContainer(runtime.container, ContainerSpec.liveLimits(limits));
       }
       yield* commits.commit(
         Effect.gen(function* () {
-          const now = yield* ReconcileRows.readUnit(unitId);
-          const still = Option.exists(
-            now,
-            (found) =>
-              found.facts.appliedContainerId === facts.appliedContainerId &&
-              Equal.equals(found.limits, limits),
-          );
-          if (!still) return { result: undefined };
+          const found = yield* ReconcileRows.readUnit(unitId);
+          const now = Option.getOrNull(found);
+          const isSame =
+            now?.appliedContainerId === appliedContainerId && Equal.equals(now.limits, limits);
+          if (!isSame) return { result: undefined };
           // Limits that had failed to apply now have: the server's page stops saying otherwise.
           const behind = yield* UnitConfig.limitsBehind(unitId);
           yield* UnitConfig.recordAppliedLimits(unitId);
@@ -175,24 +228,24 @@ const make = Effect.gen(function* () {
     (effect, unitId) => applying.withKey(unitId, effect),
   );
 
+  /** Removes the stopped unit's container and the sources of its managed files. */
   const discard = Effect.fn("UnitContainers.discard")(function* (unitId: Ids.UnitId) {
     const labelled = yield* engine.listContainers({ [Label.unit]: unitId, [Label.kind]: "server" });
     const recorded = yield* readDb.read(AppliedContainers.of(unitId));
-    const holding = holdingOf(
-      engine.installation,
-      labelled,
-      new Map(recorded === null ? [] : [[unitId, recorded]]),
-    );
-    if (holding.strays.length > 0) {
+    const applied = new Map(recorded === null ? [] : [[unitId, recorded]]);
+    const { strays, holders } = holdingOf(engine.installation, labelled, applied);
+    if (strays.length > 0) {
+      const names = Arr.join(
+        Arr.map(strays, ({ name }) => name),
+        ", ",
+      );
+      const removal = ByHand.removal(Arr.map(strays, ({ id }) => id));
       return yield* EngineConflict.make({
         operation: "remove the server's container",
-        detail: `${Arr.join(
-          Arr.map(holding.strays, (container) => container.name),
-          ", ",
-        )} also carries server ${unitId}'s labels. Remove the copy before deleting: ${ByHand.removal(Arr.map(holding.strays, ({ id }) => id))}`,
+        detail: `${names} also carries server ${unitId}'s labels. Remove the copy before deleting: ${removal}`,
       });
     }
-    const holder = holding.holders.get(unitId);
+    const holder = holders.get(unitId);
     if (holder !== undefined) {
       yield* engine
         .removeContainer(holder.id, { force: true })
@@ -201,17 +254,7 @@ const make = Effect.gen(function* () {
     yield* managed.removeSources(unitId);
   });
 
-  const userOf = (
-    context: StepDefinitions.StepContext,
-    project: Ids.ProjectId,
-    image: string,
-    workerImage: string,
-  ) =>
-    Effect.flatMap(registries.authFor(project, image), (auth) =>
-      ImageUser.resolveImageUser(context, engine, image, workerImage, auth),
-    );
-
-  return { pin, ensure, userOf, applyLimits, discard };
+  return { pin, ensure, withUser, applyLimits, discard };
 });
 
 export class UnitContainers extends Context.Service<UnitContainers, Effect.Success<typeof make>>()(

@@ -1,8 +1,6 @@
 import { assert, describe, it } from "vitest";
 
-import { ApprovedDomains } from "./Gateway.ts";
-
-const { approves, approving, normalize } = ApprovedDomains;
+import { approves, approving, normalize } from "./ApprovedDomains.ts";
 
 describe("ApprovedDomains", () => {
   it("approves an exact hostname alone", () => {

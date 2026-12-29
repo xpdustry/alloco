@@ -81,7 +81,7 @@ const STATES: Readonly<Record<string, State>> = {
   },
   "an interrupted update": {
     path: () => "/node/system?section=updates",
-    title: "Or go back to the previous release.",
+    title: "Alloco takes no changes until you run this as root on the host.",
     arrange: (page) =>
       patchJson<Schemas["SystemUpdateStatus"]>(page, "**/v1/system/update", (status) => {
         Object.assign(status, {
@@ -96,7 +96,6 @@ const STATES: Readonly<Record<string, State>> = {
           },
           hostCommands: {
             resume: "/srv/alloco/bin/alloco update resume",
-            resumeBack: "/srv/alloco/bin/alloco update resume --back",
             updaterLog: "/srv/alloco/bin/alloco node logs alloco-updater",
           },
         });

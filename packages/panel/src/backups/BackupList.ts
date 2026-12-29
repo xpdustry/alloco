@@ -126,7 +126,7 @@ const BackupRow = <M>(
   ].filter((fact) => fact !== null);
   return h.li
     .key(id)
-    .class("flex items-center gap-3 px-4 py-2.5")
+    .class("flex items-center gap-3 px-4 py-3")
     .children(
       IconNote(h, {
         key: `kind:${id}`,

@@ -1,44 +1,35 @@
 /**
- * Operation steps for contained Files workers (renames, removals, archives).
- *
- * Workers run offline as the volume's owner under the volume write gate, beside running servers
- * via pinned `O_PATH` descriptors so concurrent swaps cannot redirect them. Refusals, quota caps,
- * and deadlines fail the operation with the problem the caller acts on (`FileWorkerVerdicts.ts`) instead of
- * pausing it for operator intervention.
+ * Renames, removals and archives, each in an offline worker that runs as the volume's owner and
+ * mounts only that volume. A server may keep running beside it: the worker follows no symlink.
  */
 import { Ids, OperationSteps, Runtime } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
-import { archiveDeadlineMs } from "@alloco/runtime/worker/WorkerSpecs.ts";
-import { EXTRACT_PREFIX, UNRESTORED_PREFIX } from "@alloco/worker/Leftovers.ts";
+import { ARCHIVE_LIMITS, archiveDeadlineMs } from "@alloco/runtime/worker/WorkerSpecs.ts";
+import { EXTRACT_PREFIX } from "@alloco/worker/Leftovers.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
 
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { Conflict } from "#store/StoreErrors.ts";
 
+import { managedPathsIn } from "../ManagedFilePlacement.ts";
 import * as QuietVolume from "../QuietVolume.ts";
-import { DEFAULT_BLOCK_BYTES, writersOf } from "../VolumeRows.ts";
+import { FilesExist, FilesHelperFailed, FilesNotFound } from "../StorageErrors.ts";
+import { DEFAULT_BLOCK_BYTES, fetchVolume, writersOf } from "../VolumeRows.ts";
 import { Volumes } from "../Volumes.ts";
 import { VolumeWrites } from "../VolumeWrites.ts";
 import { FileCompressions } from "./FileCompressions.ts";
-import { type FilesRefusal, problemOf } from "./FileProblems.ts";
+import { FilesRefusal, refuseStep } from "./FileProblems.ts";
 import * as Uploads from "./FileUploads.ts";
-import {
-  ArchiveOutcome,
-  archiveRefusal,
-  HelperResult,
-  helperRefusal,
-} from "./FileWorkerVerdicts.ts";
-import * as Managed from "./ManagedFileRules.ts";
-import { replacedFileAt } from "./PathAccess.ts";
+import * as PathAccess from "./PathAccess.ts";
 
 export const HELPER_STEP = OperationSteps.FILES.helper;
 export const ARCHIVE_STEP = OperationSteps.FILES.archive;
@@ -53,452 +44,330 @@ const Owner = {
   groupAdd: Schema.Array(Schema.Int),
 };
 
-const HelperJob = Schema.Union([
-  Schema.Struct({ job: Schema.Literal("rename"), from: Schema.String, to: Schema.String }),
-  Schema.Struct({ job: Schema.Literal("remove"), path: Schema.String }),
-]);
-
-/** The job's paths as the unit's container names them, for its refusals. */
-const HelperShown = Schema.Struct({
-  path: Schema.String,
-  target: Schema.String,
-  mount: Schema.String,
+const HelperInput = Schema.Struct({
+  ...Owner,
+  helper: Schema.Union([
+    Schema.Struct({ job: Schema.Literal("rename"), from: Schema.String, to: Schema.String }),
+    Schema.Struct({ job: Schema.Literal("remove"), path: Schema.String }),
+  ]),
+  /** The same paths as the server names them. */
+  shown: Schema.Struct({ path: Schema.String, target: Schema.String, mount: Schema.String }),
 });
-
-export const HelperInput = Schema.Struct({ ...Owner, helper: HelperJob, shown: HelperShown });
 export type HelperInput = typeof HelperInput.Type;
 
-const ArchiveJob = Schema.Union([
-  Schema.Struct({
-    job: Schema.Literal("extract"),
-    archive: Schema.String,
-    into: Schema.String,
-    shared: Schema.Boolean,
-    replace: Schema.Boolean,
+const ArchiveInput = Schema.Struct({
+  ...Owner,
+  archive: Schema.Union([
+    Schema.Struct({
+      job: Schema.Literal("extract"),
+      archive: Schema.String,
+      into: Schema.String,
+      shared: Schema.Boolean,
+      replace: Schema.Boolean,
+    }),
+    Schema.Struct({
+      job: Schema.Literal("compress"),
+      sources: Schema.Array(Schema.String),
+      archive: Schema.String,
+      format: Schema.Literals(["tar.gz", "tar.xz", "tar.zst", "zip", "tar"]),
+      replace: Schema.Boolean,
+    }),
+  ]),
+  shown: Schema.Struct({
+    refusedPath: Schema.String,
+    archivePath: Schema.String,
+    landsIn: Schema.String,
   }),
-  Schema.Struct({
-    job: Schema.Literal("compress"),
-    sources: Schema.Array(Schema.String),
-    archive: Schema.String,
-    format: Schema.Literals(["tar.gz", "tar.xz", "tar.zst", "zip", "tar"]),
-    replace: Schema.Boolean,
-  }),
-]);
-export type ArchiveJob = typeof ArchiveJob.Type;
-
-const ArchiveShown = Schema.Struct({
-  refusedPath: Schema.String,
-  archivePath: Schema.String,
-  landsIn: Schema.String,
 });
-
-export const ArchiveInput = Schema.Struct({ ...Owner, archive: ArchiveJob, shown: ArchiveShown });
 export type ArchiveInput = typeof ArchiveInput.Type;
 
+/** Saved once the worker ended, so that a node that restarts then does not run it again. */
+export const Outcome = Schema.Struct({ refusal: Schema.NullOr(FilesRefusal) });
+
 export const specs = {
-  upload: Uploads.upload,
-  helper: StepDefinitions.spec(OperationSteps.FILES.helper, HelperInput, HelperResult),
-  archive: StepDefinitions.spec(OperationSteps.FILES.archive, ArchiveInput, ArchiveOutcome),
+  upload: Uploads.spec,
+  helper: StepDefinitions.spec(OperationSteps.FILES.helper, HelperInput, Outcome),
+  archive: StepDefinitions.spec(OperationSteps.FILES.archive, ArchiveInput, Outcome),
 };
 
-interface Usage {
-  readonly bytesUsed: number;
-  readonly inodesUsed: number;
-  readonly capBytes: number;
-  readonly source: "quota" | "walk";
-}
+/** The exit code of `timeout(1)`. */
+const TIMED_OUT = 124;
 
-/** Computes remaining byte and inode room for an archive job, crediting `replaced` bytes. */
-export const roomOf = (usage: Usage, replaced: number, blockBytes: number) => ({
-  bytes: Math.max(0, usage.capBytes - (usage.bytesUsed - replaced)),
-  inodes: Math.max(0, inodeCapOf(usage.capBytes) - usage.inodesUsed),
-  blockBytes,
-});
-type Room = ReturnType<typeof roomOf>;
-
-const hasFootprint = (
-  footprint: AllocoWorker.Footprint | undefined,
-): footprint is AllocoWorker.Footprint =>
-  footprint !== undefined && (footprint.inodes > 0 || footprint.bytes > 0);
-
-const sanitizeWorkerOutput = (output: string): string => {
-  const lines = Arr.filter(
-    Str.split(AllocoWorker.withoutProgress(output), "\n"),
-    (line) => !Str.startsWith(AllocoWorker.RESULT_PREFIX)(Str.trim(line)),
-  );
-  const cleaned = Str.trim(Arr.join(lines, "\n"));
-  return cleaned === "" ? "archive worker failed" : cleaned;
-};
-
-const isInodesOver = (footprint: AllocoWorker.Footprint | undefined, room: Room): boolean => {
-  if (!hasFootprint(footprint)) return room.inodes === 0 && room.bytes > 0;
-  if (footprint.inodes > room.inodes) return footprint.bytes <= room.bytes;
-  return footprint.inodes > 0 && footprint.inodes === room.inodes && footprint.bytes < room.bytes;
-};
-
-const diskFullOutcome = (
-  footprint: AllocoWorker.Footprint | undefined,
-  usage: Usage,
-  room: Room,
-): ArchiveOutcome => {
-  const known = hasFootprint(footprint) ? footprint : undefined;
-  if (isInodesOver(footprint, room)) {
-    return {
-      outcome: "over_limit",
-      resource: "inodes",
-      bytesUsed: usage.bytesUsed,
-      incomingBytes: known?.bytes ?? 0,
-      capBytes: usage.capBytes,
-      inodesUsed: usage.inodesUsed,
-      incomingInodes: Math.max(known?.inodes ?? 0, room.inodes + 1),
-      inodesCap: inodeCapOf(usage.capBytes),
-    };
-  }
-  return {
-    outcome: "over_limit",
-    bytesUsed: usage.bytesUsed,
-    incomingBytes: Math.max(known?.bytes ?? 0, room.bytes + 1),
-    capBytes: usage.capBytes,
-  };
-};
-
-export const archiveOutcomeOf = (
-  exited: HelperResult,
-  usage: Usage,
-  room: Room,
-): ArchiveOutcome => {
-  const said = AllocoWorker.resultOf(exited.output);
-  if (Option.isNone(said)) {
-    return {
-      outcome: "failed",
-      exitCode: exited.exitCode,
-      output: sanitizeWorkerOutput(exited.output),
-    };
-  }
-  const result = said.value;
-  if (result.status === "ok" && exited.exitCode === 0) return { outcome: "ok" };
-  if (result.status === "disk_full") return diskFullOutcome(result.footprint, usage, room);
-  if (result.status === "refused" && result.exists === true) {
-    return { outcome: "exists", entries: result.entries ?? 1 };
-  }
-  return result.status === "refused"
-    ? { outcome: "refused", detail: result.detail ?? "refused" }
-    : {
-        outcome: "failed",
-        exitCode: exited.exitCode,
-        output:
-          (result.status === "failed" ? result.detail : undefined) ??
-          sanitizeWorkerOutput(exited.output),
-      };
-};
-
-/** Standard `timeout(1)` exit status when a worker exceeds its deadline. */
-const TIMED_OUT_EXIT = 124;
-
-/**
- * What became of a compression, by its worker's own word: an `ok` or `stopped` it said stands
- * however its container ended, as it says either only once that is so. Without a word the archive
- * may be there or not.
- */
-export const compressionOutcomeOf = (
-  exited: HelperResult,
-  usage: Usage,
-  room: Room,
-): ArchiveOutcome => {
-  const { exitCode, output } = exited;
-  const said = Option.getOrUndefined(AllocoWorker.resultOf(output));
-  if (said === undefined) return { outcome: "unconfirmed", output: sanitizeWorkerOutput(output) };
-  if (said.status === "ok") return { outcome: "ok" };
-  if (said.status !== "stopped") return archiveOutcomeOf(exited, usage, room);
-  // Its deadline stops a worker with the same signal a person does.
-  return exitCode === TIMED_OUT_EXIT
-    ? {
-        outcome: "failed",
-        exitCode,
-        output: `${sanitizeWorkerOutput(output)}. Nothing was created.`,
-      }
-    : { outcome: "stopped" };
-};
-
-type Contained = Omit<HelperInput, "helper" | "shown"> & {
-  readonly command: ReadonlyArray<string>;
-  readonly limits?: typeof AllocoWorker.ARCHIVE_LIMITS;
-  readonly deadlineMs?: number;
-  /** Whether what the worker said while its deadline stopped it still counts. */
-  readonly heardLate?: boolean;
-};
-
-/** The longest argument the kernel hands a process: 128 KiB, its closing NUL among them. */
+/** The kernel takes no longer argument, its closing NUL included. */
 const MAX_ARGUMENT_BYTES = 128 * 1024 - 1;
 
-const runContained = (context: StepDefinitions.StepContext, spec: Contained) =>
-  context
-    .runWorker({
-      kind: "file-helper",
-      image: spec.image,
-      entrypoint: AllocoWorker.WORKER_ENTRYPOINT,
-      command: spec.command,
-      user: { uid: spec.uid, gid: spec.gid },
-      groupAdd: spec.groupAdd.length === 0 ? undefined : spec.groupAdd,
-      mounts: [{ type: "volume", name: spec.engineVolume, target: "/v", readOnly: false }],
-      limits: spec.limits,
-      deadlineMs: spec.deadlineMs,
-      volume: spec.volumeId,
-    })
-    .pipe(
-      Effect.map((exited): HelperResult => ({ exitCode: exited.exitCode, output: exited.logs })),
-      Effect.catchTags({
-        WorkerFailed: (failed) =>
-          Effect.succeed({ exitCode: failed.exitCode, output: failed.logs }),
-        WorkerDiskCapReached: (full) =>
-          Effect.succeed({ exitCode: full.exitCode, output: full.logs }),
-        // Return timeout directly to the caller so the step releases the volume lock immediately.
-        WorkerTimedOut: (late) =>
-          Effect.succeed({
-            exitCode: TIMED_OUT_EXIT,
-            output: `the job did not finish within its ${Math.round(late.durationMs / 1000)} s deadline${spec.heardLate === true ? `\n${late.logs}` : ""}`,
-          }),
-      }),
-    );
+interface Exited {
+  readonly exitCode: number;
+  readonly output: string;
+}
 
-/** What an extraction whose worker was killed leaves, for the person who reads why it failed. */
-const interruptedExtract = (operationId: Ids.OperationId, replaces: boolean) =>
-  replaces
-    ? `The archive may be only partly unpacked. The next file change on the volume can make a folder whose name starts with ${UNRESTORED_PREFIX}${operationId} appear at the top of the volume. It can hold originals that were replaced and new files that were not moved yet. Move back what you need, then extract the archive again. If no such folder appears, either nothing or everything was replaced.`
-    : "The archive may be only partly unpacked. No existing file was replaced. Extract the archive again, with replace on.";
+const saidOf = ({ output }: Exited) => AllocoWorker.resultOf(output);
 
-const workerJobOf = (
-  input: ArchiveInput,
-  staging: string,
-  room: Room,
-  managed: ReadonlyArray<string>,
-) =>
-  input.archive.job === "extract"
-    ? AllocoWorker.commandOf("extract", {
-        volume: "/v",
-        archive: input.archive.archive,
-        into: input.archive.into,
-        staging,
-        room,
-        shared: input.archive.shared,
-        exclude: managed,
-        replace: input.archive.replace,
-      })
-    : AllocoWorker.commandOf("compress", {
-        volume: "/v",
-        sources: input.archive.sources,
-        archive: input.archive.archive,
-        format: input.archive.format,
-        maxBytes: room.bytes,
-        exclude: managed,
-        replace: input.archive.replace,
-      });
+/** What a worker printed for people. */
+const printedOf = ({ exitCode, output }: Exited) =>
+  AllocoWorker.withoutProgress(output)
+    .split("\n")
+    .filter((line) => !line.trim().startsWith(AllocoWorker.RESULT_PREFIX))
+    .join("\n")
+    .trim() || `exit ${exitCode}`;
 
-const helperJobOf = (helper: HelperInput["helper"], managed: ReadonlyArray<string>) =>
-  helper.job === "rename"
-    ? AllocoWorker.commandOf("rename", {
-        volume: "/v",
-        from: helper.from,
-        to: helper.to,
-        exclude: managed,
-      })
-    : AllocoWorker.commandOf("remove", { volume: "/v", path: helper.path, exclude: managed });
+const helperRefusal = (exited: Exited, { mount, path, target }: HelperInput["shown"]) => {
+  const said = saidOf(exited);
+  if (said?.status === "ok") return null;
+  if (said?.status === "refused") {
+    if (said.exists === true) {
+      return Conflict.make({ code: "already_exists", detail: `${target} already exists.` });
+    }
+    if (said.missing === true) return FilesNotFound.make({ path });
+    return PathAccess.refused(path, said.detail ?? "refused");
+  }
+  const detail = said !== undefined && "detail" in said ? said.detail : undefined;
+  return FilesHelperFailed.make({
+    exitCode: exited.exitCode,
+    // The worker has the volume at `/v`.
+    detail: (detail ?? printedOf(exited)).replaceAll(
+      /(?<before>^|[\s'"`(])\/v(?=[/\s'"`):]|$)/gmu,
+      (_, before: string) => `${before}${mount}`,
+    ),
+  });
+};
 
-/** Ends the operation `failed` with the problem a client acts on (replace, chmod, free space). */
-const refuse = (refusal: FilesRefusal | undefined) =>
-  refusal === undefined
-    ? Effect.void
-    : Effect.fail(StepRefused.make({ reason: refusal.message, problem: problemOf(refusal) }));
+const archiveRefusal = (exited: Exited, { archive, shown }: ArchiveInput) => {
+  const { exitCode } = exited;
+  const said = saidOf(exited);
+  if (said?.status === "ok") return null;
+  if (said?.status === "refused") {
+    return said.exists === true
+      ? FilesExist.make({ path: shown.landsIn, entries: said.entries ?? 1 })
+      : PathAccess.refused(shown.refusedPath, said.detail ?? "refused");
+  }
+  const printed = printedOf(exited);
+  if (said?.status === "stopped") {
+    return exitCode === TIMED_OUT
+      ? FilesHelperFailed.make({ exitCode, detail: `${printed}. Nothing was created.` })
+      : Conflict.make({
+          code: "compression_stopped",
+          detail: "Stopped. Nothing was created.",
+        });
+  }
+  if (said === undefined && archive.job === "compress") {
+    return Conflict.make({
+      code: "compression_unconfirmed",
+      detail: `Could not confirm whether ${shown.archivePath} was created. Check the folder before trying again. ${printed}`,
+    });
+  }
+  const detail =
+    said === undefined ? `${printed}. ${interrupted(archive)}` : (said.detail ?? printed);
+  return FilesHelperFailed.make({ exitCode, detail });
+};
 
-const targetOf = (input: HelperInput | ArchiveInput) => ({
-  volumeId: input.volumeId,
-  engineVolume: input.engineVolume,
-  directory: input.directory,
-});
+/** What a killed extraction leaves. */
+const interrupted = ({ replace }: ArchiveInput["archive"]) =>
+  `The archive may be only partly unpacked. ${replace ? "Files it replaced may be gone" : "No existing file was replaced"}. Extract the archive again, with replace on.`;
 
 export const steps = Effect.gen(function* () {
-  const writes = yield* VolumeWrites;
-  const volumes = yield* Volumes;
+  const access = yield* PathAccess.make;
   const compressions = yield* FileCompressions;
+  const engine = yield* Engine;
   const host = yield* Host;
   const readDb = yield* ReadDb;
-  const engine = yield* Engine;
+  const volumes = yield* Volumes;
+  const writes = yield* VolumeWrites;
 
-  /**
-   * Runs `work` beside the volume's own servers after verifying no external writer mounts the
-   * volume, and rechecks afterward to detect any external mount that started mid-job.
-   */
+  /** Runs `work` unless a container that is not alloco's writes to the volume, before or after. */
   const beside = Effect.fn("Files.beside")(function* <A, E, R>(
-    context: StepDefinitions.StepContext,
-    target: QuietVolume.Target,
+    { operationId, stepIdx }: StepDefinitions.StepContext,
+    input: HelperInput | ArchiveInput,
     work: Effect.Effect<A, E, R>,
   ) {
-    const writers = yield* readDb.read(writersOf(target.volumeId));
-    const policy: QuietVolume.Policy = {
-      operationId: context.operationId,
-      stepIdx: context.stepIdx,
-      allowed: new Set(Arr.map(writers, (writer) => writer.unitId)),
-    };
-    const check = readDb.read(AppliedContainers.all).pipe(
-      Effect.flatMap((recorded) => QuietVolume.liveMounters(engine, [target], recorded, policy)),
-      Effect.flatMap((mounters) =>
-        QuietVolume.refuseBlockers(QuietVolume.judge(mounters, policy).blockers),
-      ),
-    );
-    // Return pre-touch refusals directly so the step releases all locks immediately.
+    const writers = yield* readDb.read(writersOf(input.volumeId));
+    const allowed = new Set(Arr.map(writers, ({ unitId }) => unitId));
+    const policy: QuietVolume.Policy = { operationId, stepIdx, allowed };
+    const check = Effect.gen(function* () {
+      const recorded = yield* readDb.read(AppliedContainers.all);
+      const mounters = yield* QuietVolume.liveMounters(engine, [input], recorded, policy);
+      yield* QuietVolume.refuseBlockers(QuietVolume.judge(mounters, policy).blockers);
+    });
     yield* check.pipe(
       Effect.catchTags({
-        VolumeNotQuiet: (blocked) => Effect.fail(StepRefused.make({ reason: blocked.message })),
+        VolumeNotQuiet: ({ message }) => Effect.fail(StepRefused.make({ reason: message })),
       }),
     );
-    return yield* Effect.tap(work, () => check);
+    return yield* Effect.tap(work, check);
   });
 
-  /** Read under the job's locks so no unit start can render a new managed file concurrently. */
-  const managedPaths = (volume: Ids.VolumeId) =>
-    Effect.map(
-      readDb.read(Managed.managedIn(volume)),
-      Arr.map((path) => path.relPath),
+  const runContained = (
+    context: StepDefinitions.StepContext,
+    { engineVolume, gid, groupAdd, image, uid, volumeId }: HelperInput | ArchiveInput,
+    job: ReturnType<typeof AllocoWorker.job>,
+    options: Pick<StepDefinitions.StepWorkerRequest, "limits" | "deadlineMs"> = {},
+  ) =>
+    context
+      .runWorker({
+        kind: "file-helper",
+        image,
+        ...job,
+        ...options,
+        user: { uid, gid },
+        groupAdd: groupAdd.length === 0 ? undefined : groupAdd,
+        mounts: [{ type: "volume", name: engineVolume, target: "/v", readOnly: false }],
+        volume: volumeId,
+      })
+      .pipe(
+        Effect.catchTags({
+          WorkerFailed: (failed) => Effect.succeed(failed),
+          WorkerTimedOut: ({ durationMs, logs }) =>
+            Effect.succeed({
+              exitCode: TIMED_OUT,
+              logs: `the job did not finish within its ${Math.round(durationMs / 1000)} s deadline\n${logs}`,
+            }),
+        }),
+        Effect.map(({ exitCode, logs }): Exited => ({ exitCode, output: logs })),
+      );
+
+  const help = Effect.fn("Files.help")(function* (
+    context: StepDefinitions.StepContext,
+    input: HelperInput,
+  ) {
+    const { helper, shown, volumeId } = input;
+    const exclude = yield* readDb.read(managedPathsIn(volumeId));
+    const { job: _, ...paths } = helper;
+    const place = { volume: "/v", exclude };
+    const exited = yield* runContained(
+      context,
+      input,
+      "from" in paths
+        ? AllocoWorker.job("rename", { ...place, ...paths })
+        : AllocoWorker.job("remove", { ...place, ...paths }),
     );
+    return helperRefusal(exited, shown);
+  });
+
+  const roomOf = Effect.fn("Files.roomOf")(function* (
+    { directory, volumeId }: ArchiveInput,
+    replacedBytes: number,
+    held: PathAccess.Room,
+  ) {
+    yield* host.invalidateDiskUsageCache(directory);
+    const usage = yield* volumes.measureUsage(volumeId);
+    const blockBytes = yield* host.storageOf(directory).pipe(
+      Effect.map((storage) => storage.blockBytes),
+      Effect.orElseSucceed(() => DEFAULT_BLOCK_BYTES),
+    );
+    return {
+      usage,
+      room: {
+        bytes: Math.max(0, usage.capBytes - (usage.bytesUsed - replacedBytes) - held.bytes),
+        inodes: Math.max(0, inodeCapOf(usage.capBytes) - usage.inodesUsed - held.inodes),
+        blockBytes,
+      },
+    };
+  });
 
   const archive = Effect.fn("Files.archive")(function* (
     context: StepDefinitions.StepContext,
     input: ArchiveInput,
   ) {
-    return yield* beside(
-      context,
-      targetOf(input),
-      Effect.gen(function* () {
-        yield* host.invalidateDiskUsageCache(input.directory);
-        const replaced = yield* (
-          input.archive.job === "compress"
-            ? replacedFileAt(host, input.directory, input.archive.archive)
-            : Effect.succeed({ bytes: 0, inodes: 0 })
-        ).pipe(Effect.asSome, Effect.catchTags({ SymlinkRefused: () => Effect.succeedNone }));
-        if (Option.isNone(replaced)) return { outcome: "symlinked" } as const;
-        const usage = yield* volumes.measureUsage(input.volumeId);
-        if (usage.unmeasured !== undefined) {
-          return {
-            outcome: "over_limit",
-            bytesUsed: usage.bytesUsed,
-            incomingBytes: 0,
-            capBytes: usage.capBytes,
-            unmeasured: usage.unmeasured,
-          } as const;
-        }
-        const storage = yield* Effect.option(host.storageOf(input.directory));
-        const blockBytes = Option.match(storage, {
-          onNone: () => DEFAULT_BLOCK_BYTES,
-          onSome: (s) => s.blockBytes,
-        });
-        const room = roomOf(usage, replaced.value.bytes, blockBytes);
-        if (
-          input.archive.job === "compress" &&
-          replaced.value.inodes === 0 &&
-          room.inodes < 1 &&
-          room.bytes > 0
-        ) {
-          return {
-            outcome: "over_limit",
-            resource: "inodes",
-            bytesUsed: usage.bytesUsed,
-            incomingBytes: 0,
-            capBytes: usage.capBytes,
-            inodesUsed: usage.inodesUsed,
-            incomingInodes: 1,
-            inodesCap: inodeCapOf(usage.capBytes),
-          } as const;
-        }
-        const handles =
-          input.archive.job === "compress"
-            ? usage.bytesUsed
-            : (yield* replacedFileAt(host, input.directory, input.archive.archive).pipe(
-                Effect.catchTags({ SymlinkRefused: () => Effect.succeed({ bytes: 0 }) }),
-              )).bytes;
-        const managed = yield* managedPaths(input.volumeId);
-        const staging = `${EXTRACT_PREFIX}${context.operationId}`;
-        const command = workerJobOf(input, staging, room, managed);
-        if (Arr.some(command, (part) => Buffer.byteLength(part) > MAX_ARGUMENT_BYTES)) {
-          return {
-            outcome: "refused",
-            detail: "the job names too many items and managed files to start",
-          } as const;
-        }
-        const interrupted =
-          input.archive.job === "extract"
-            ? ` ${interruptedExtract(context.operationId, input.archive.replace)}`
-            : "";
-        const exited = yield* runContained(context, {
-          ...input,
-          command,
-          limits: AllocoWorker.ARCHIVE_LIMITS,
-          deadlineMs: archiveDeadlineMs(handles),
-          heardLate: input.archive.job === "compress",
-        }).pipe(
-          Effect.catchTags({
-            WorkerVanished: (gone) =>
-              Effect.fail(StepFailed.make({ reason: `${gone.message}.${interrupted}` })),
+    const { archive: job, directory, shown, volumeId } = input;
+    const volume = yield* readDb.read(fetchVolume(volumeId));
+    const packed = yield* access.replacedOf({ directory, relPath: job.archive });
+    const replaced = job.job === "compress" ? packed : { bytes: 0, inodes: 0 };
+    const archiveBytes = job.job === "compress" ? Infinity : packed.bytes;
+    const at = { directory, relPath: job.archive };
+    const held = yield* access.heldIn(volumeId, at, archiveBytes);
+    const { room, usage } = yield* roomOf(input, replaced.bytes, held);
+    yield* access.checkRoom(volume, 1, replaced.bytes, 1 - replaced.inodes, held);
+    // Read under the job's locks, so no server renders another file meanwhile.
+    const exclude = yield* readDb.read(managedPathsIn(volumeId));
+    const work =
+      job.job === "extract"
+        ? AllocoWorker.job("extract", {
+            volume: "/v",
+            archive: job.archive,
+            into: job.into,
+            staging: `${EXTRACT_PREFIX}${context.operationId}`,
+            room,
+            shared: job.shared,
+            exclude,
+            replace: job.replace,
+          })
+        : AllocoWorker.job("compress", {
+            volume: "/v",
+            sources: job.sources,
+            archive: job.archive,
+            format: job.format,
+            maxBytes: room.bytes,
+            exclude,
+            replace: job.replace,
+          });
+    if (work.command.some((argument) => Buffer.byteLength(argument) > MAX_ARGUMENT_BYTES)) {
+      return PathAccess.refused(
+        shown.refusedPath,
+        "the job names too many items and managed files to start",
+      );
+    }
+    const exited = yield* runContained(context, input, work, {
+      limits: ARCHIVE_LIMITS,
+      deadlineMs: archiveDeadlineMs(job.job === "compress" ? usage.bytesUsed : packed.bytes),
+    }).pipe(
+      Effect.catchTags({
+        WorkerVanished: ({ message }) =>
+          StepFailed.make({
+            reason: job.job === "extract" ? `${message}. ${interrupted(job)}` : `${message}.`,
           }),
-        );
-        const outcomeOf =
-          input.archive.job === "compress" ? compressionOutcomeOf : archiveOutcomeOf;
-        const said = Option.getOrUndefined(AllocoWorker.resultOf(exited.output));
-        if (said === undefined && input.archive.job === "extract") {
-          return {
-            outcome: "failed",
-            exitCode: exited.exitCode,
-            output: `${sanitizeWorkerOutput(exited.output)}.${interrupted}`,
-          } as const;
-        }
-        if (said?.status === "disk_full" && !hasFootprint(said.footprint)) {
-          yield* host.invalidateDiskUsageCache(input.directory);
-          const current = yield* volumes.measureUsage(input.volumeId);
-          return outcomeOf(exited, current, roomOf(current, replaced.value.bytes, blockBytes));
-        }
-        return outcomeOf(exited, usage, room);
       }),
     );
+    const said = saidOf(exited);
+    if (said?.status !== "disk_full") return archiveRefusal(exited, input);
+    const { bytes, inodes } = said.footprint ?? { bytes: 0, inodes: 0 };
+    // Without a footprint the kernel's quota refused a write, so what is there now says which.
+    const now = bytes + inodes > 0 ? { room, usage } : yield* roomOf(input, replaced.bytes, held);
+    const isOutOfInodes =
+      bytes + inodes > 0
+        ? inodes > room.inodes && bytes <= room.bytes
+        : now.room.inodes === 0 && now.room.bytes > 0;
+    return isOutOfInodes
+      ? PathAccess.overLimit(now.usage, bytes, Math.max(inodes, now.room.inodes + 1), held)
+      : PathAccess.overLimit(now.usage, Math.max(bytes, now.room.bytes + 1), 0, held);
+  });
+
+  /** Runs a job once, saves how it ended, and fails its operation if it was refused. */
+  const finish = Effect.fn("Files.finishJob")(function* <E, R>(
+    context: StepDefinitions.StepContext,
+    input: HelperInput | ArchiveInput,
+    checkpoint: StepDefinitions.Checkpoint<typeof Outcome.Type>,
+    job: Effect.Effect<FilesRefusal | null, E, R>,
+  ) {
+    const saved = yield* checkpoint.read;
+    const refusal = Option.isSome(saved)
+      ? saved.value.refusal
+      : yield* writes.exclusive(input.volumeId, beside(context, input, job));
+    if (Option.isNone(saved)) yield* checkpoint.write({ refusal });
+    yield* host.invalidateDiskUsageCache(input.directory);
+    if (refusal !== null) return yield* refuseStep(refusal);
   });
 
   const uploads = yield* Uploads.steps;
-  const handlers = {
+  return {
     ...uploads,
     [HELPER_STEP]: StepDefinitions.define(specs.helper, {
-      run: Effect.fn("Files.helper")(function* (context, input, checkpoint) {
-        const done = yield* checkpoint.read;
-        const result = Option.isSome(done)
-          ? done.value
-          : yield* writes.exclusive(
-              input.volumeId,
-              beside(
-                context,
-                targetOf(input),
-                Effect.flatMap(managedPaths(input.volumeId), (managed) =>
-                  runContained(context, {
-                    ...input,
-                    command: helperJobOf(input.helper, managed),
-                  }),
-                ),
-              ),
-            );
-        if (Option.isNone(done)) yield* checkpoint.write(result);
-        yield* host.invalidateDiskUsageCache(input.directory);
-        yield* refuse(helperRefusal(result, input.shown));
+      run: Effect.fn("Files.helperStep")(function* (context, input, checkpoint) {
+        yield* finish(context, input, checkpoint, help(context, input));
       }),
     }),
     [ARCHIVE_STEP]: StepDefinitions.define(specs.archive, {
       run: Effect.fn("Files.archiveStep")(function* (context, input, checkpoint) {
-        const done = yield* checkpoint.read;
-        const work = writes.exclusive(input.volumeId, archive(context, input));
-        const outcome = Option.isSome(done)
-          ? done.value
-          : // An extraction stopped halfway would leave its folder half merged.
-            yield* input.archive.job === "compress" ? compressions.during(context, work) : work;
-        if (Option.isNone(done)) yield* checkpoint.write(outcome);
-        yield* host.invalidateDiskUsageCache(input.directory);
-        yield* refuse(archiveRefusal(input.volumeId, outcome, input.shown));
+        const work = archive(context, input).pipe(
+          PathAccess.inPlace(input.shown.archivePath),
+          Effect.catchTags({
+            FilesOverDiskLimit: (over) => Effect.succeed(over),
+            FilesPathRefused: (bad) => Effect.succeed(bad),
+          }),
+        );
+        const job = finish(context, input, checkpoint, work);
+        // An extraction that stopped halfway would leave its folder half merged.
+        yield* input.archive.job === "compress" ? compressions.during(context, job) : job;
       }),
     }),
   };
-  return handlers;
 });

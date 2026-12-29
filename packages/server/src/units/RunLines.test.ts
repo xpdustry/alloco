@@ -4,9 +4,7 @@ import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
-import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { Projects } from "#catalog/Projects.ts";
@@ -16,21 +14,9 @@ import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
-import type { Activity } from "./reconciler/UnitViews.ts";
 import * as RunHistory from "./RunHistory.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
-
-const awaitActivity = (
-  subscription: PubSub.Subscription<Activity>,
-  tag: Activity["_tag"],
-): Effect.Effect<Activity> =>
-  PubSub.take(subscription).pipe(
-    Effect.filterOrElse(
-      (activity) => activity._tag === tag,
-      () => awaitActivity(subscription, tag),
-    ),
-  );
 
 /** Each run's `[generation, first_seq, last_seq]`, oldest first. */
 const spansOf = (unitId: Ids.UnitId) =>
@@ -71,14 +57,10 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
           });
           yield* TestLifecycle.desire(unit.id);
           const supervisor = yield* UnitReconciler;
-          const history = RunHistory;
-          const activity = yield* supervisor.activity;
-          const crashAndRestart = Effect.fn("crashAndRestart")(function* () {
+          const crashAndRestart = Effect.fn("crashAndRestart")(function* (delayMs: number) {
             const container = yield* TestLifecycle.containerOf(unit.id);
             yield* TestLifecycle.exits(container, { exitCode: 1 });
-            const scheduled = yield* awaitActivity(activity, "restartScheduled");
-            yield* TestClock.adjust(scheduled._tag === "restartScheduled" ? scheduled.delayMs : 0);
-            yield* awaitActivity(activity, "restarted");
+            yield* TestLifecycle.restartsAfter(unit.id, delayMs);
             yield* TestLifecycle.consoleAttached(unit.id);
           });
 
@@ -88,8 +70,8 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
           yield* printed(unit.id, "booting\nException: boom\n", "Exception: boom");
           yield* spansAre(unit.id, [[1, 1, null]]);
           // Two exits back to back, the second run silent, before any flush of the runs.
-          yield* crashAndRestart();
-          yield* crashAndRestart();
+          yield* crashAndRestart(1000);
+          yield* crashAndRestart(2000);
           yield* printed(unit.id, "third run\n", "third run");
           yield* TestLifecycle.recorded;
           yield* spansAre(unit.id, [
@@ -107,10 +89,11 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
             [3, 3, 3],
           ]);
 
-          const runs = yield* history.list(admin, unit.id, { limit: 10 });
+          const runs = yield* RunHistory.list(admin, unit.id, { limit: 10 });
           const ranges = yield* Effect.forEach(
             runs.value.runs,
-            (run) => Effect.map(history.logRange(admin, unit.id, run.id), (range) => range.value),
+            (run) =>
+              Effect.map(RunHistory.logRange(admin, unit.id, run.id), (range) => range.value),
             { concurrency: 1 },
           );
           assert.deepStrictEqual(ranges, [
@@ -132,7 +115,6 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
           limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 256 },
         });
         yield* TestLifecycle.desire(unit.id);
-        const history = RunHistory;
         yield* TestLifecycle.startNow(unit.id);
         yield* TestLifecycle.started(unit.id);
         yield* TestLifecycle.consoleAttached(unit.id);
@@ -146,35 +128,33 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
             { result: undefined },
           ),
         );
-        const [shown] = (yield* history.list(admin, unit.id, { limit: 1 })).value.runs;
+        const [shown] = (yield* RunHistory.list(admin, unit.id, { limit: 1 })).value.runs;
         assert.strictEqual(shown?.hasLogs, false);
         const live = yield* (yield* EventBus.EventBus).subscribe({});
         const [run] =
           yield* TestAccess.select`SELECT container_id FROM run WHERE unit_id = ${unit.id}`;
-        yield* (yield* CommitCoordinator).commit(
-          ReconcileRows.placeRunLines({
-            unitId: unit.id,
-            containerId: String(run?.[0]),
-            generation: 1,
-            span: { firstSeq: 1, lastSeq: null },
-          }),
-        );
+        const placed = (span: ReconcileRows.RunSpan) =>
+          Effect.map(
+            ReconcileRows.placeRunLines(
+              unit.id,
+              { containerId: String(run?.[0]), generation: 1 },
+              span,
+            ),
+            (events) => ({ result: undefined, events }),
+          );
+        yield* (yield* CommitCoordinator).commit(placed({ firstSeq: 1, lastSeq: null }));
         const signals = yield* Queue.clear(live);
         const told = Arr.flatMap(signals, (signal) =>
           signal._tag === "event" && signal.event.resourceId === unit.id ? [signal.event.type] : [],
         );
         assert.deepStrictEqual(told, ["resource.changed"]);
         // Placed again, as the stream drains: nothing new on screen, nothing told.
-        yield* (yield* CommitCoordinator).commit(
-          ReconcileRows.placeRunLines({
-            unitId: unit.id,
-            containerId: String(run?.[0]),
-            generation: 1,
-            span: { firstSeq: 1, lastSeq: 1 },
-          }),
-        );
+        yield* (yield* CommitCoordinator).commit(placed({ firstSeq: 1, lastSeq: 1 }));
         const after = yield* Queue.clear(live);
         assert.deepStrictEqual(after, []);
+        // An older answer that comes late does not take the end back.
+        yield* (yield* CommitCoordinator).commit(placed({ firstSeq: 1, lastSeq: null }));
+        yield* spansAre(unit.id, [[1, 1, 1]]);
       }),
     ),
   );
@@ -189,18 +169,13 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
           limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 256 },
         });
         yield* TestLifecycle.desire(unit.id);
-        const supervisor = yield* UnitReconciler;
-        const history = RunHistory;
-        const activity = yield* supervisor.activity;
 
         yield* TestLifecycle.startNow(unit.id);
         const container = yield* TestLifecycle.started(unit.id);
         yield* TestLifecycle.consoleAttached(unit.id);
         yield* printed(unit.id, "first\n", "first");
         yield* TestLifecycle.exits(container, { exitCode: 1 });
-        const scheduled = yield* awaitActivity(activity, "restartScheduled");
-        yield* TestClock.adjust(scheduled._tag === "restartScheduled" ? scheduled.delayMs : 0);
-        yield* awaitActivity(activity, "restarted");
+        yield* TestLifecycle.restartsAfter(unit.id, 1000);
         yield* TestLifecycle.consoleAttached(unit.id);
         yield* printed(unit.id, "second\n", "second");
         yield* TestLifecycle.recorded;
@@ -219,10 +194,10 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
             { result: undefined },
           ),
         );
-        const runs = yield* history.list(admin, unit.id, { limit: 10 });
+        const runs = yield* RunHistory.list(admin, unit.id, { limit: 10 });
         const ranges = yield* Effect.forEach(
           runs.value.runs,
-          (run) => Effect.map(history.logRange(admin, unit.id, run.id), (range) => range.value),
+          (run) => Effect.map(RunHistory.logRange(admin, unit.id, run.id), (range) => range.value),
           { concurrency: 1 },
         );
         assert.deepStrictEqual(ranges, [

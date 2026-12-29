@@ -3,7 +3,6 @@
  * Acquires `store.lock` for the boot scope before opening the store, then checks the update record.
  * Refuses to boot if `dataDir` has no database while backups of a prior installation exist.
  */
-import { FileMode } from "@alloco/contract";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,8 +15,6 @@ import * as Preflight from "#store/Preflight.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
-
-const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 
 /**
  * Why the container with `ticket` may not open the database, if so. While an update is not over,
@@ -81,7 +78,7 @@ const lostDataDir = Effect.fn("BootGuard.lostDataDir")(function* (
   );
   if (present) return undefined;
   const missing = `${dataDir} does not contain ${Preflight.DATABASE}`;
-  const { manifests, unreadable } = yield* BackupManifests.readLocal(systemBackupsDir).pipe(
+  const { manifests, broken } = yield* BackupManifests.readLocal(systemBackupsDir).pipe(
     Effect.mapError((error) =>
       BootRefused.make({
         reason: `${missing}, and alloco cannot tell whether ${systemBackupsDir} has backups from a previous installation: ${error.message}. Make that directory readable, then start alloco again.`,
@@ -89,13 +86,13 @@ const lostDataDir = Effect.fn("BootGuard.lostDataDir")(function* (
     ),
   );
   const [newest] = manifests;
-  const [damaged] = unreadable;
+  const [damaged] = broken;
   if (newest === undefined && damaged === undefined) return undefined;
   const found = [
     ...(newest === undefined ? [] : [`${manifests.length} backup(s)`]),
     ...(damaged === undefined
       ? []
-      : [`${unreadable.length} backup manifest(s) it cannot read (${unreadable.join(", ")})`]),
+      : [`${broken.length} backup manifest(s) it cannot read (${broken.join(", ")})`]),
   ].join(" and ");
   const restore =
     newest === undefined
@@ -112,10 +109,34 @@ export const layer = ({ dataDir, updateId, systemBackupsDir }: Options) =>
       const host = yield* Host;
       const lost = yield* lostDataDir(dataDir, systemBackupsDir);
       if (lost !== undefined) return yield* BootRefused.make({ reason: lost });
-      yield* fs.makeDirectory(dataDir, { recursive: true, mode: PRIVATE_DIRECTORY });
+      yield* fs.makeDirectory(dataDir, { recursive: true, mode: Preflight.PRIVATE_DIRECTORY });
       yield* host.acquireStoreLock(`${dataDir}/store.lock`);
       const record = yield* UpdateRecord.read(dataDir);
       const reason = refusal(Option.getOrUndefined(record), updateId);
       if (reason !== undefined) return yield* BootRefused.make({ reason });
     }),
   );
+
+const tagOf = (error: unknown) =>
+  typeof error === "object" && error !== null && "_tag" in error ? String(error._tag) : "";
+
+const operationOf = (error: unknown) =>
+  typeof error === "object" && error !== null && "operation" in error
+    ? String(error.operation)
+    : undefined;
+
+/** What to do about a `boot.refused` error whose own message does not say it. */
+export const fixOf = (error: unknown): string | undefined => {
+  switch (tagOf(error)) {
+    case "StoreError":
+      return operationOf(error) === "migrate"
+        ? "This build cannot migrate the database. Run the previous build or restore one of its backups with `alloco recover restore-db`. Updates roll back automatically."
+        : undefined;
+    case "StoreFull":
+      return "Free up space on the data directory's filesystem (`df -h`), then start alloco again.";
+    case "LockHeld":
+      return "Another alloco instance is using this data directory. Run `alloco node list` to find it. Run only one instance per data directory.";
+    default:
+      return undefined;
+  }
+};

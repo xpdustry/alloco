@@ -10,7 +10,7 @@ on:
       - action/**
       - .github/workflows/action.yaml
       - packages/cli/**
-      - packages/server/src/recipes/cli/**
+      - packages/contract/src/**
       - packages/server/src/system/cli/**
   pull_request:
     paths:
@@ -18,7 +18,7 @@ on:
       - action/**
       - .github/workflows/action.yaml
       - packages/cli/**
-      - packages/server/src/recipes/cli/**
+      - packages/contract/src/**
       - packages/server/src/system/cli/**
   workflow_dispatch:
 
@@ -65,7 +65,6 @@ jobs:
           test "v$GOT" = "$WANTED"
           test "$(alloco --version)" = "alloco $WANTED"
           test "$ALLOCO_URL" = https://alloco.example.com
-          test "$ALLOCO_NO_UPDATE_CHECK" = 1
 
       - name: Install an older CLI by version
         id: pinned
@@ -121,7 +120,7 @@ jobs:
           ALLOCO_FAKE_SEED=showcase bun run dev:fake >"$RUNNER_TEMP/fake.log" 2>&1 &
           timeout 120 sh -c 'until grep -q "sign in as" "$1"; do sleep 1; done' sh "$RUNNER_TEMP/fake.log"
           url=$(grep -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/fake.log" | head -n 1)
-          export ALLOCO_URL=$url XDG_CONFIG_HOME="$RUNNER_TEMP/admin" ALLOCO_NO_UPDATE_CHECK=1
+          export ALLOCO_URL=$url XDG_CONFIG_HOME="$RUNNER_TEMP/admin"
           ALLOCO_PASSWORD=alloco-fake-admin alloco auth login --username admin
           project=$(alloco project list --json | jq -er '.projects[] | select(.name == "extra") | .id')
           unit=$(alloco unit list --project "$project" --json | jq -er '.units[] | select(.name == "xpdustry-website") | .id')

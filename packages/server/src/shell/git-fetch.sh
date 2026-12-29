@@ -12,7 +12,7 @@ umask 022
 export HOME=/tmp GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 # git has no connect timeout of its own.
 answer_seconds=30
-rm -rf /work/src /work/image.tar /work/metadata.json
+rm -rf /work/src
 git init -q /work/src
 cd /work/src
 git remote add origin "$ALLOCO_REPOSITORY"

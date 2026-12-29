@@ -113,7 +113,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Credentials", (it) => 
       yield* fs.writeFileString(TestStore.keyFile(directory), V2026_12_6.key, {
         mode: FileMode.of({ owner: { r: true, w: true } }),
       });
-      const [kept, prefixed, id] = yield* TestStore.boot(
+      const [kept, prefixed, ids] = yield* TestStore.boot(
         Credentials.layer().pipe(Layer.provideMerge(TestStore.layer(directory))),
       )(
         Effect.gen(function* () {
@@ -123,14 +123,17 @@ layer(TestStore.platform, { buildPerTest: true })("access/Credentials", (it) => 
           return [
             yield* credentials.matches("token", old, V2026_12_6.digest),
             yield* credentials.matches("token", withPrefix, V2026_12_6.digest),
-            Credentials.tokenIdOf(withPrefix),
+            [old, withPrefix].map(Credentials.tokenIdOf),
           ] as const;
         }),
       );
       assert.isTrue(kept);
-      // The same row is found, and the digest refuses it like any wrong secret.
+      // Both find the same row, and the digest refuses the second like any wrong secret.
       assert.isFalse(prefixed);
-      assert.strictEqual(id, "tok_01m9y68yxjeyxr3wsweffym8kd");
+      assert.deepStrictEqual(ids, [
+        "tok_01m9y68yxjeyxr3wsweffym8kd",
+        "tok_01m9y68yxjeyxr3wsweffym8kd",
+      ]);
     }),
   );
 

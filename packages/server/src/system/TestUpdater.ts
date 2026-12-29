@@ -3,7 +3,7 @@
  * a scripted `/v1/ready` responder that enforces `BootGuard.refusal`. Every handled request is
  * queued so `driver` advances `TestClock` only after the updater is waiting on its next poll.
  */
-import { FileMode, VERSION } from "@alloco/contract";
+import { VERSION } from "@alloco/contract";
 import { silent } from "@alloco/core/observability/Logger.ts";
 import {
   EngineConflict,
@@ -30,30 +30,30 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
+import { PRIVATE_DIRECTORY } from "#store/Preflight.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BootGuard from "./BootGuard.ts";
-import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
-import { failedLogOf, UPDATE_LABEL } from "./UpdateParts.ts";
+import * as Launch from "./Launch.ts";
 import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 const OLD_VERSION = "0.0.9";
 const OLD_DIGEST = "sha256:old";
+const NEW_DIGEST = `sha256:${"d".repeat(64)}`;
 export const OLD_IMAGE = "ghcr.io/xpdustry/alloco@sha256:old";
 export const TARGET: Updater.Target = {
-  image: "ghcr.io/xpdustry/alloco@sha256:new",
+  image: `ghcr.io/xpdustry/alloco@${NEW_DIGEST}`,
   version: "0.1.0",
-  digest: "sha256:new",
+  digest: NEW_DIGEST,
 };
 const POLL = Duration.seconds(1);
 export const imageId = (hex: string) => ImageId.make(`sha256:${hex.repeat(64)}`);
-export const IMAGE_ID = imageId("a");
+const IMAGE_ID = imageId("a");
 export const OLD_IMAGE_ID = imageId("0");
 export const DEADLINE_SECONDS = 20;
 
@@ -178,15 +178,12 @@ const notReady = (request: Incoming, version: string, buildId: string) =>
     ),
   );
 
-const encodeSettings = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
-
 export const template = Effect.gen(function* () {
   const dataDir = yield* TestStore.dataDir;
   yield* TestStore.boot(TestStore.layer(dataDir))(Effect.void);
   return dataDir;
 });
 
-const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const STORE_FILES = ["alloco.db", "master.key"];
 const OLD_ID = "old-1";
 const candidateSays = (updateId: string) => `the candidate of ${updateId} cannot start`;
@@ -215,7 +212,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
   const env = { ...SETTINGS.env, ALLOCO_DATA_DIR: dataDir };
   const logDir = `${root}/logs`;
   yield* fs.makeDirectory(logDir);
-  const settings = yield* encodeSettings({ ...SETTINGS, env, logDir });
+  const settings = yield* Launch.encode({ ...SETTINGS, env, logDir });
   yield* fs.writeFileString(`${dataDir}/launch.json`, settings);
   const control = yield* FakeSelfContainers.FakeSelfContainersControl;
   const containers = yield* SelfContainers;
@@ -290,7 +287,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
     }),
   );
   const isCandidate = (labels: Readonly<Record<string, string>>) => {
-    const ticket = labels[UPDATE_LABEL];
+    const ticket = labels[Launch.UPDATE_LABEL];
     return ticket !== undefined && !ticket.endsWith(".previous");
   };
   const started = new Set<string>();
@@ -298,7 +295,10 @@ const make = Effect.fn("TestUpdater.make")(function* (
     if (!isCandidate(container.labels) || started.has(container.id)) return Effect.void;
     started.add(container.id);
     const says = Effect.orDie(
-      fs.writeFileString(container.logPath, candidateSays(container.labels[UPDATE_LABEL] ?? "")),
+      fs.writeFileString(
+        container.logPath,
+        candidateSays(container.labels[Launch.UPDATE_LABEL] ?? ""),
+      ),
     );
     if (script.crashLoop) {
       const { id, restartCount: _count, restarting: _restarting, ...rest } = container;
@@ -325,7 +325,8 @@ const make = Effect.fn("TestUpdater.make")(function* (
   }).pipe(Effect.provideService(Host, host), Effect.orDie);
 
   const asPrevious = (request: Incoming, node: SelfContainer) => {
-    if (script.oldDown && node.labels[UPDATE_LABEL] !== undefined) return unavailable(request);
+    if (script.oldDown && node.labels[Launch.UPDATE_LABEL] !== undefined)
+      return unavailable(request);
     if (!request.url.endsWith(script.oldReadyPath)) return missing(request);
     return ready(
       request,
@@ -571,7 +572,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
   return {
     world: UpdateWorld.of({
       dataDir,
-      failedLog: failedLogOf({ ...SETTINGS, logDir }),
+      failedLog: Launch.failedLogOf({ ...SETTINGS, logDir }),
       recordNow: onDisk,
       script,
       powerCut,
@@ -697,17 +698,13 @@ export const runOnce = Effect.fn("runOnce")(function* (change: Change = {}) {
 });
 
 /** `alloco update resume`, the same way. */
-export const resumeOnce = Effect.fn("resumeOnce")(function* (
-  change: Change & { readonly back?: boolean } = {},
-) {
+export const resumeOnce = Effect.fn("resumeOnce")(function* (change: Change = {}) {
   const { dataDir } = yield* UpdateWorld;
   return yield* drive(Updater.resume({ ...optionsOf(dataDir), ...change }));
 });
 
 /** What a person does after a run that broke off: resume it, or begin again if it never began. */
-export const goesOn = Effect.fn("goesOn")(function* (
-  change: Change & { readonly back?: boolean } = {},
-) {
+export const goesOn = Effect.fn("goesOn")(function* (change: Change = {}) {
   const { dataDir, recordNow } = yield* UpdateWorld;
   const options = { ...optionsOf(dataDir), ...change };
   return yield* drive(
@@ -747,27 +744,13 @@ export const finishes = Effect.fn("finishes")(function* <A, E, R>(
   return record;
 });
 
-/** The new release's binary is never on the host without its marker, not even after a crash. */
-export const marked = Effect.gen(function* () {
-  const { dataDir } = yield* UpdateWorld;
-  const fs = yield* FileSystem.FileSystem;
-  const { binary } = InstallSettings.layoutOf(dataDir.slice(0, -"/data".length));
-  if ((yield* fs.readFileString(binary)) !== TARGET.version) return;
-  const node = yield* HostBinary.nodeOf(binary);
-  assert.isTrue(Option.isSome(node));
-});
-
 /** The host's `alloco` runs, is `version`, and no copy of another is left. */
 const hostRuns = Effect.fn("hostRuns")(function* (version: string) {
   const { dataDir } = yield* UpdateWorld;
   const fs = yield* FileSystem.FileSystem;
   const binDir = InstallSettings.binDirOf(dataDir);
   const files = yield* fs.readDirectory(binDir);
-  assert.deepStrictEqual(
-    files.filter((file) => file !== "alloco.node"),
-    ["alloco"],
-  );
-  yield* marked;
+  assert.deepStrictEqual(files, ["alloco"]);
   const binary = yield* fs.readFileString(`${binDir}/alloco`);
   assert.strictEqual(binary, version);
 });
@@ -785,16 +768,12 @@ export const swapped = Effect.gen(function* () {
   // Its archive workers run from its own image, never the old node's.
   assert.strictEqual(node?.env["ALLOCO_IMAGE"], IMAGE_ID);
   assert.lengthOf(containers.all(), 1);
-  // Nothing rolls a `done` update back: its database copy is gone, the settings copy kept.
+  // Nothing rolls a `done` update back: its database copy is gone.
   const { dataDir } = yield* UpdateWorld;
   yield* hostRuns(TARGET.version);
   const fs = yield* FileSystem.FileSystem;
-  const copies = yield* Effect.forEach(
-    [UpdateRecord.DATABASE_COPY, UpdateRecord.SETTINGS_COPY],
-    (name) => fs.exists(`${dataDir}/${name}`),
-    { concurrency: 1 },
-  );
-  assert.deepStrictEqual(copies, [false, true]);
+  const isCopyLeft = yield* fs.exists(`${dataDir}/${UpdateRecord.DATABASE_COPY}`);
+  assert.isFalse(isCopyLeft);
 });
 
 /** The previous version is back, and is the one node left. The new one left nothing in the store. */
@@ -841,6 +820,8 @@ export const rollsBack = Effect.fn("rollsBack")(
       "the candidate never uses the store once its update rolls back",
     );
     yield* restored;
+    // A run that was killed may go back before it started the candidate.
+    if (dieAtCall !== undefined) return made;
     const fs = yield* FileSystem.FileSystem;
     const log = yield* fs.readFileString(node.failedLog);
     assert.include(log, candidateSays(UPDATE_ID));

@@ -1,5 +1,5 @@
 import { Access, type Gateway, Ids } from "@alloco/contract";
-import { EventBus } from "@alloco/core/events/EventBus.ts";
+import { EventBus, type Signal } from "@alloco/core/events/EventBus.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -14,7 +14,6 @@ import { join, refusal, select } from "#access/TestAccess.ts";
 import { Integrations } from "#catalog/Integrations.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/Units.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import { installationId, ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -65,7 +64,7 @@ const control = FakeCloudflareDns.FakeCloudflareDnsControl;
 const zone = Effect.flatMap(control, (fake) =>
   Effect.map(fake.records, (records) =>
     Arr.map(records, (record) => ({
-      line: `${record.type} ${record.name} ${record.content}${record.proxied ? " proxied" : ""}`,
+      line: `${record.type} ${record.name} ${record.content}${record.proxied === true ? " proxied" : ""}`,
       id: record.id,
       comment: record.comment,
     })),
@@ -81,21 +80,16 @@ const lines = Effect.map(zone, (records) =>
 
 const tracked = select`SELECT id, record_id FROM dns_record ORDER BY id`;
 
-/** The ids of committed events about `id`, by type, since `live` subscribed. */
-const announced = (
-  live: Effect.Success<ReturnType<EventBus["Service"]["subscribe"]>>,
-  id: string,
-) =>
-  Effect.map(Queue.takeAll(live), (signals) =>
-    Arr.filterMap(signals, (signal) =>
-      signal._tag === "event" && signal.event.resourceId === id
-        ? Result.succeed(
-            signal.event.type === "resource.changed"
-              ? `resource.changed ${signal.event.data.kind}`
-              : signal.event.type,
-          )
-        : Result.failVoid,
-    ),
+/** The types of the committed events about `id` among `signals`. */
+const announced = (signals: ReadonlyArray<Signal>, id: string) =>
+  Arr.filterMap(signals, (signal) =>
+    signal._tag === "event" && signal.event.resourceId === id
+      ? Result.succeed(
+          signal.event.type === "resource.changed"
+            ? `resource.changed ${signal.event.data.kind}`
+            : signal.event.type,
+        )
+      : Result.failVoid,
   );
 
 const expectLines = (expected: ReadonlyArray<string>) =>
@@ -143,6 +137,36 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
   });
 
   describe("domains/DnsRecords", () => {
+    it.effect(
+      "keeps an integration on its zone while Alloco has records there",
+      onNode(
+        function* (scene) {
+          const integrations = yield* Integrations;
+          const integration = yield* cloudflare(scene);
+          const web = yield* TestCatalog.httpUnit(scene.admin, scene.org);
+          yield* provision(scene, web, integration.id);
+          yield* reconcile;
+          const refused = yield* Effect.flip(
+            integrations.update(scene.admin, scene.org, integration.id, {
+              revision: integration.revision,
+              address: "www.example.com",
+            }),
+          );
+          assert.strictEqual(refused._tag, "Conflict");
+          assert.include(
+            refused.message,
+            "The zone cannot change while alloco keeps 2 DNS records",
+          );
+        },
+        {
+          zones: [
+            { name: "example.com", tokens: [TOKEN] },
+            { name: "www.example.com", tokens: [TOKEN] },
+          ],
+        },
+      ),
+    );
+
     it.effect(
       "keeps a provisioned domain's records by the ids it stored, until released",
       onNode(function* (scene) {
@@ -207,39 +231,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         yield* expectLines([]);
         yield* expectUntracked;
         yield* integrations.delete(scene.admin, scene.org, integration.id);
-      }),
-    );
-
-    it.effect(
-      "attaches an integration and turns provisioning on in one update, and back",
-      onNode(function* (scene) {
-        const domains = yield* Domains;
-        const integration = yield* cloudflare(scene);
-        const web = yield* TestCatalog.httpUnit(scene.admin, scene.org);
-        const domain = yield* TestCatalog.claim(scene, web, "www.example.com");
-        const on = yield* domains.update(scene.admin, web.unit.id, domain.id, {
-          dnsIntegrationId: integration.id,
-          provisionDns: true,
-          proxied: true,
-        });
-        assert.strictEqual(on.dnsIntegrationId, integration.id);
-        assert.deepStrictEqual(on.dns, { state: "pending", detail: null });
-        assert.strictEqual(TestCatalog.asHttp(on).routeRevision, domain.routeRevision + 1);
-        yield* reconcile;
-        yield* expectLines([
-          `A www.example.com ${NODE_IP} proxied`,
-          `TXT _alloco-verify.www.example.com "${domain.verification.value}"`,
-        ]);
-        const off = yield* domains.update(scene.admin, web.unit.id, domain.id, {
-          dnsIntegrationId: null,
-          provisionDns: false,
-          proxied: false,
-        });
-        assert.strictEqual(off.dnsIntegrationId, null);
-        assert.strictEqual(off.dns, null);
-        yield* reconcile;
-        yield* expectLines([]);
-        yield* expectUntracked;
       }),
     );
 
@@ -320,12 +311,14 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         yield* reconcile;
         yield* expectLines([]);
         yield* expectUntracked;
-        const events = yield* announced(live, name.id);
-        assert.deepStrictEqual(events, [
+        const signals = yield* Queue.takeAll(live);
+        assert.deepStrictEqual(announced(signals, name.id), [
           "resource.changed domain",
           "resource.changed domain",
           "resource.deleted",
         ]);
+        const server = announced(signals, game.unit.id);
+        assert.include(server, "resource.changed unit", "its next start has another ALLOCO_DOMAIN");
       }),
     );
 
@@ -346,7 +339,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         yield* reconcile;
         yield* expectLines([]);
         yield* expectUntracked;
-        const portGone = yield* announced(live, play.id);
+        const portGone = announced(yield* Queue.takeAll(live), play.id);
         assert.include(portGone, "resource.deleted");
 
         const again = yield* units.addPort(scene.admin, game.unit.id, {
@@ -364,7 +357,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         yield* expectLines([`A lobby.example.com ${NODE_IP}`]);
         yield* fake.down(true);
         yield* TestCatalog.retire(game.unit.id);
-        const unitGone = yield* announced(live, lobby.id);
+        const unitGone = announced(yield* Queue.takeAll(live), lobby.id);
         assert.include(unitGone, "resource.deleted");
         yield* reconcile;
         const outlived = yield* tracked;
@@ -410,45 +403,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
           "the foreign record was never updated or deleted",
         );
         yield* expectUntracked;
-      }),
-    );
-
-    it.effect(
-      "retries a failed direct domain at once, and syncs it",
-      onNode(function* (scene) {
-        const domains = yield* Domains;
-        const fake = yield* control;
-        const settle = TestClock.adjust("2 seconds");
-        const integration = yield* cloudflare(scene);
-        const game = yield* gameUnit(scene);
-        yield* settle;
-        yield* fake.down(true);
-        const name = yield* direct(scene, game, "play.example.com", integration.id);
-        yield* settle;
-        const [failed] = yield* listOf(scene, game.unit.id);
-        assert.strictEqual(failed?.dns?.state, "failed");
-        yield* fake.down(false);
-        const retried = yield* domains.retry(scene.admin, game.unit.id, name.id);
-        assert.deepStrictEqual(retried.dns, { state: "pending", detail: null });
-        yield* settle;
-        const [created] = yield* listOf(scene, game.unit.id);
-        assert.deepStrictEqual(created?.dns, { state: "synced", detail: null });
-
-        // A later retry asks Cloudflare even though the node still has the record's ID.
-        const [made] = yield* zone;
-        yield* fake.drop(made?.id ?? assert.fail("the record was made"));
-        yield* fake.down(true);
-        yield* domains.retry(scene.admin, game.unit.id, name.id);
-        yield* settle;
-        const [unreachable] = yield* listOf(scene, game.unit.id);
-        assert.strictEqual(unreachable?.dns?.state, "failed");
-
-        yield* fake.down(false);
-        yield* domains.retry(scene.admin, game.unit.id, name.id);
-        yield* settle;
-        const [synced] = yield* listOf(scene, game.unit.id);
-        assert.deepStrictEqual(synced?.dns, { state: "synced", detail: null });
-        yield* expectLines([`A play.example.com ${NODE_IP}`]);
       }),
     );
 
@@ -512,6 +466,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
           const name = yield* direct(scene, game, "play.example.com", first.id);
           yield* reconcile;
           const [before] = yield* zone;
+          const remove = integrations.delete(scene.admin, scene.org, first.id);
+          const used = yield* Effect.flip(remove);
+          assert.strictEqual(
+            used.message,
+            "Still in use: play.example.com is kept through it (move it to another integration, or release it).",
+          );
           const moved = yield* domains.update(scene.admin, game.unit.id, name.id, {
             dnsIntegrationId: second.id,
             provisionDns: true,
@@ -521,6 +481,13 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
           assert.deepStrictEqual(
             { integration: moved.dnsIntegrationId, dns: moved.dns },
             { integration: second.id, dns: { state: "pending", detail: null } },
+          );
+          yield* fake.failNext("deleteRecord", { status: 403 });
+          yield* reconcile;
+          const left = yield* Effect.flip(remove);
+          assert.strictEqual(
+            left.message,
+            "Still in use: 1 DNS record alloco created is still to be deleted through it (alloco retries every 10 minutes, and needs the integration to have a token with DNS:Edit on the zone).",
           );
           yield* reconcile;
           const after = yield* zone;
@@ -533,7 +500,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
           assert.include(writes, `deleteRecord ${before?.id}`);
           const rows = yield* select`SELECT integration_id FROM dns_record`;
           assert.deepStrictEqual(rows, [[second.id]]);
-          yield* integrations.delete(scene.admin, scene.org, first.id);
+          yield* remove;
         },
         {
           zones: [{ name: "example.com", tokens: [TOKEN, OTHER_TOKEN] }],
@@ -615,42 +582,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         },
         {
           zones: [{ name: "example.com", tokens: [TOKEN, OTHER_TOKEN], status: "pending" }],
-        },
-      ),
-    );
-
-    it.effect(
-      "says what to do before deleting an integration, and which records only wait for their deletion",
-      onNode(
-        function* (scene) {
-          const domains = yield* Domains;
-          const integrations = yield* Integrations;
-          const fake = yield* control;
-          const first = yield* cloudflare(scene);
-          const second = yield* alternate(scene);
-          const game = yield* gameUnit(scene);
-          const name = yield* direct(scene, game, "play.example.com", first.id);
-          yield* reconcile;
-          const remove = Effect.flip(integrations.delete(scene.admin, scene.org, first.id));
-          const live = yield* remove;
-          assert.strictEqual(
-            live.message,
-            "Still in use: play.example.com is kept through it (move it to another integration, or release it).",
-          );
-
-          yield* domains.update(scene.admin, game.unit.id, name.id, {
-            dnsIntegrationId: second.id,
-          });
-          yield* fake.failNext("deleteRecord", { status: 403 });
-          yield* reconcile;
-          const left = yield* remove;
-          assert.strictEqual(
-            left.message,
-            "Still in use: 1 DNS record alloco created is still to be deleted through it (alloco retries every 10 minutes, and needs the integration to have a token with DNS:Edit on the zone).",
-          );
-        },
-        {
-          zones: [{ name: "example.com", tokens: [TOKEN, OTHER_TOKEN] }],
         },
       ),
     );
@@ -788,78 +719,33 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     );
 
     it.effect(
-      "runs one pass per burst of wakes, and retries a refused record after a minute",
+      "runs one pass per burst of commits, asking Cloudflare once for what several records need",
       onNode(function* (scene) {
         const domains = yield* Domains;
-        const records = yield* DnsRecords;
         const fake = yield* control;
         const integration = yield* cloudflare(scene);
         const web = yield* TestCatalog.httpUnit(scene.admin, scene.org);
         const settle = TestClock.adjust("2 seconds");
-        const expectDns = (state: string) =>
-          Effect.map(domains.list(scene.admin, web.unit.id), (listed) =>
-            assert.strictEqual(listed.value[0]?.dns?.state, state),
-          );
         yield* settle;
         yield* fake.down(true);
         const before = yield* fake.calls;
         const domain = yield* provision(scene, web, integration.id);
-        yield* Effect.repeat(records.wake, { times: 3 });
         yield* settle;
         const burst = yield* fake.calls;
-        assert.strictEqual(
-          burst - before,
-          3,
-          "one pass tried each record once, and the claim's check asked for its zone",
-        );
-        yield* expectDns("failed");
+        assert.strictEqual(burst - before, 2, "the pass, and the claim's own check of its zone");
+        const [failed] = yield* listOf(scene, web.unit.id);
+        assert.strictEqual(failed?.dns?.state, "failed");
 
         yield* fake.down(false);
-        yield* domains.retry(scene.admin, web.unit.id, domain.id);
-        yield* settle;
-        yield* expectDns("synced");
-        const synced = (yield* fake.writes).length;
         for (const proxied of [true, false, true]) {
           yield* domains.update(scene.admin, web.unit.id, domain.id, { proxied });
           yield* TestClock.adjust("100 millis");
         }
         yield* settle;
-        const toggled = yield* fake.writes;
-        assert.deepStrictEqual(
-          Arr.map(toggled.slice(synced), (write) => write.split(" ")[0]),
-          ["updateRecord"],
-          "three quick commits, one pass",
-        );
-        yield* fake.down(true);
-        yield* domains.update(scene.admin, web.unit.id, domain.id, { proxied: false });
-        yield* settle;
-        const outage = yield* fake.calls;
-
-        for (const _ of Arr.range(1, 3)) {
-          yield* records.wake;
-          yield* settle;
-        }
-        const waited = yield* fake.calls;
-        assert.strictEqual(waited, outage, "unchanged records wait out the minute");
-
-        yield* fake.down(false);
-        yield* domains.update(scene.admin, web.unit.id, domain.id, { proxied: true });
-        yield* settle;
-        yield* expectDns("synced");
-
-        yield* fake.down(true);
-        yield* domains.update(scene.admin, web.unit.id, domain.id, { proxied: false });
-        yield* settle;
-        yield* fake.down(false);
-        yield* records.wake;
-        yield* settle;
-        yield* expectDns("failed");
-        yield* TestClock.adjust("1 minute");
-        yield* records.wake;
-        yield* settle;
-        yield* expectDns("synced");
+        const writes = yield* fake.writes;
+        assert.deepStrictEqual(writes, ["createRecord new", "createRecord new"]);
         yield* expectLines([
-          `A www.example.com ${NODE_IP}`,
+          `A www.example.com ${NODE_IP} proxied`,
           `TXT _alloco-verify.www.example.com "${domain.verification.value}"`,
         ]);
       }),
@@ -978,31 +864,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     );
 
     it.effect(
-      "finds a late create retried a day after reserving the row",
-      onNode(function* (scene) {
-        const domains = yield* Domains;
-        const fake = yield* control;
-        const integration = yield* cloudflare(scene);
-        const game = yield* gameUnit(scene);
-        yield* fake.failNext("createRecord");
-        const claim = yield* direct(scene, game, "play.example.com", integration.id);
-        yield* reconcile;
-        yield* fake.down(true);
-        yield* TestClock.adjust("1 day");
-        yield* fake.down(false);
-        yield* fake.failNext("createRecord", { applied: true });
-        yield* reconcile;
-        yield* expectLines([`A play.example.com ${NODE_IP}`]);
-        const rows = yield* tracked;
-        assert.isNull(rows[0]?.[1]);
-        yield* domains.release(scene.admin, game.unit.id, claim.id);
-        yield* reconcile;
-        yield* expectLines([]);
-        yield* expectUntracked;
-      }),
-    );
-
-    it.effect(
       "reports edited comments without duplicating matching content or deleting it on release",
       onNode(function* (scene) {
         const domains = yield* Domains;
@@ -1032,34 +893,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         const left = yield* zone;
         assert.deepStrictEqual(left, edited);
         yield* expectUntracked;
-      }),
-    );
-
-    it.effect(
-      "adopts the record of a create whose answer was lost, exactly once",
-      onNode(function* (scene) {
-        const fake = yield* control;
-        const integration = yield* cloudflare(scene);
-        const game = yield* gameUnit(scene);
-        yield* fake.failNext("createRecord", { applied: true });
-        yield* direct(scene, game, "play.example.com", integration.id);
-        yield* reconcile;
-        yield* reconcile;
-        const records = yield* zone;
-        assert.deepStrictEqual(
-          Arr.map(records, (record) => record.line),
-          [`A play.example.com ${NODE_IP}`],
-        );
-        const writes = yield* fake.writes;
-        const creates = writes.filter((write) => write.startsWith("createRecord"));
-        assert.strictEqual(creates.length, 1);
-        const rows = yield* tracked;
-        assert.deepStrictEqual(
-          Arr.map(rows, ([, record]) => record),
-          [records[0]?.id],
-        );
-        const [listed] = yield* listOf(scene, game.unit.id);
-        assert.strictEqual(listed?.dns?.state, "synced");
       }),
     );
 
@@ -1413,139 +1246,64 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     it.effect(
       "refuses, in the database itself, a second holder of a hostname or a wrong kind",
       onNode(function* (scene) {
-        const domains = yield* Domains;
-        const commits = yield* CommitCoordinator;
-        const integration = yield* cloudflare(scene);
-        const web = yield* TestCatalog.httpUnit(scene.admin, scene.org);
-        const game = yield* gameUnit(scene);
-        const www = yield* TestCatalog.claim(scene, web, "www.example.com");
-        TestCatalog.pointHere(scene, www);
-        const served = yield* domains.checkDns(www.id);
-        assert.strictEqual(served, "active");
-        const insert = (port: Ids.PortId, hostname: string, heldAt: number | null) =>
-          Ids.make("dom").pipe(
-            Effect.flatMap((id) =>
-              commits.commit(
-                WriteSql.use((sql) =>
-                  Effect.as(
-                    sql`
-                        INSERT INTO domain_claim
-                          (id, port_id, kind, hostname, dns_integration_id, dns_provision,
-                            dns_state, held_at, created_at, updated_at)
-                        VALUES (${id}, ${port}, 'direct', ${hostname}, ${integration.id}, 1,
-                          'pending', ${heldAt}, 0, 0)
-                      `,
-                    { result: undefined },
-                  ),
-                ),
-              ),
-            ),
-            Effect.as("inserted"),
-            Effect.catchCause(() => Effect.succeed("refused")),
-          );
-        const inserts = yield* Effect.all(
-          [
-            insert(game.port.id, "www.example.com", 1),
-            insert(web.port.id, "web.example.com", null),
-            insert(game.port.id, "www.example.com", null),
-            insert(game.port.id, "game.example.com", 1),
-          ],
-          { concurrency: 1 },
-        );
-        assert.deepStrictEqual(
-          inserts,
-          ["refused", "refused", "inserted", "inserted"],
-          "a claim that only waits shares its hostname",
-        );
-        const held = yield* commits
-          .commit(
-            WriteSql.use((sql) =>
-              Effect.as(sql`UPDATE domain_claim SET held_at = 1 WHERE id = ${www.id}`, {
-                result: undefined,
-              }),
-            ),
-          )
-          .pipe(
-            Effect.as("held"),
-            Effect.catchCause(() => Effect.succeed("refused")),
-          );
-        assert.strictEqual(held, "refused", "only a direct claim is held by its zone");
-      }),
-    );
-
-    it.effect(
-      "keeps, in the database itself, the http flag of a port with domains",
-      onNode(function* (scene) {
-        const domains = yield* Domains;
-        const commits = yield* CommitCoordinator;
         const integration = yield* cloudflare(scene);
         const game = yield* gameUnit(scene, scene.org, true);
         const http = game.http ?? assert.fail("the game unit has an HTTP port");
-        const bare = yield* (yield* Units).addPort(scene.admin, game.unit.id, {
-          containerPort: 9090,
-          protocol: "tcp",
-        });
-        yield* direct(scene, game, "play.example.com", integration.id);
-        yield* domains.claim(scene.admin, game.unit.id, {
-          portId: http.id,
-          hostname: "www.example.com",
+        const www = yield* TestCatalog.claim(scene, { ...game, port: http }, "www.example.com");
+        TestCatalog.pointHere(scene, www);
+        yield* (yield* Domains).checkDns(www.id);
+        const attempt = <E>(change: Effect.Effect<unknown, E, WriteSql>) =>
+          TestStore.write(change).pipe(
+            Effect.as("stored"),
+            Effect.catchCause(() => Effect.succeed("refused")),
+          );
+        const insert = Effect.fnUntraced(function* (
+          port: Ids.PortId,
+          hostname: string,
+          heldAt: number | null,
+        ) {
+          const id = yield* Ids.make("dom");
+          const { id: through } = integration;
+          return yield* attempt(
+            WriteSql.use(
+              (sql) => sql`
+                INSERT INTO domain_claim
+                  (id, port_id, kind, hostname, dns_integration_id, dns_provision, dns_state,
+                    held_at, created_at, updated_at)
+                VALUES (${id}, ${port}, 'direct', ${hostname}, ${through}, 1, 'pending',
+                  ${heldAt}, 0, 0)
+              `,
+            ),
+          );
         });
         const flag = (port: Ids.PortId, value: 0 | 1) =>
-          commits
-            .commit(
-              WriteSql.use((sql) =>
-                Effect.as(sql`UPDATE unit_port SET http = ${value} WHERE id = ${port}`, {
-                  result: undefined,
-                }),
-              ),
-            )
-            .pipe(
-              Effect.as("updated"),
-              Effect.catchCause(() => Effect.succeed("refused")),
-            );
-        const updates = yield* Effect.all(
-          [flag(game.port.id, 1), flag(http.id, 0), flag(bare.id, 1)],
+          attempt(
+            WriteSql.use((sql) => sql`UPDATE unit_port SET http = ${value} WHERE id = ${port}`),
+          );
+        const hold = WriteSql.use(
+          (sql) => sql`UPDATE domain_claim SET held_at = 1 WHERE id = ${www.id}`,
+        );
+        const outcomes = yield* Effect.all(
+          {
+            secondHolder: insert(game.port.id, "www.example.com", 1),
+            directOnHttp: insert(http.id, "web.example.com", null),
+            waitingBesideHolder: insert(game.port.id, "www.example.com", null),
+            free: insert(game.port.id, "game.example.com", 1),
+            httpHeldByItsZone: attempt(hold),
+            httpUnderDirect: flag(game.port.id, 1),
+            directUnderHttp: flag(http.id, 0),
+          },
           { concurrency: 1 },
         );
-        assert.deepStrictEqual(updates, ["refused", "refused", "updated"]);
-      }),
-    );
-
-    it.effect(
-      "has ALLOCO_DOMAIN on a direct domain until the server has an http one",
-      onNode(function* (scene) {
-        const domains = yield* Domains;
-        const integration = yield* cloudflare(scene);
-        const game = yield* gameUnit(scene, scene.org, true);
-        const first = yield* domains.claim(scene.admin, game.unit.id, {
-          portId: game.port.id,
-          hostname: "play.example.com",
-          dnsIntegrationId: integration.id,
+        assert.deepStrictEqual(outcomes, {
+          secondHolder: "refused",
+          directOnHttp: "refused",
+          waitingBesideHolder: "stored",
+          free: "stored",
+          httpHeldByItsZone: "refused",
+          httpUnderDirect: "refused",
+          directUnderHttp: "refused",
         });
-        assert.deepStrictEqual(first.primary, {
-          before: null,
-          after: "play.example.com",
-          changed: true,
-        });
-        assert.isTrue(first.domain.primary);
-        yield* TestClock.adjust("1 second");
-        const second = yield* domains.claim(scene.admin, game.unit.id, {
-          portId: game.http?.id ?? game.port.id,
-          hostname: "www.example.com",
-        });
-        assert.deepStrictEqual(second.primary, {
-          before: "play.example.com",
-          after: "www.example.com",
-          changed: true,
-        });
-        assert.deepStrictEqual(yield* primariesOf(scene, game.unit.id), ["www.example.com"]);
-        const released = yield* domains.release(scene.admin, game.unit.id, second.domain.id);
-        assert.deepStrictEqual(released, {
-          before: "www.example.com",
-          after: "play.example.com",
-          changed: true,
-        });
-        assert.deepStrictEqual(yield* primariesOf(scene, game.unit.id), ["play.example.com"]);
       }),
     );
 
@@ -1557,12 +1315,18 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         const game = yield* gameUnit(scene, scene.org, true);
         const unit = game.unit.id;
         const primaries = primariesOf(scene, unit);
+        const play = yield* direct(scene, game, "play.example.com", integration.id);
+        assert.isTrue(play.primary, "by default, as the server's only domain");
+        yield* TestClock.adjust("1 second");
         const www = yield* domains.claim(scene.admin, unit, {
           portId: game.http?.id ?? game.port.id,
           hostname: "www.example.com",
         });
-        yield* TestClock.adjust("1 second");
-        const play = yield* direct(scene, game, "play.example.com", integration.id);
+        assert.deepStrictEqual(www.primary, {
+          before: "play.example.com",
+          after: "www.example.com",
+          changed: true,
+        });
         yield* TestClock.adjust("1 second");
         const mc = yield* direct(scene, game, "mc.example.com", integration.id);
         assert.deepStrictEqual(yield* primaries, ["www.example.com"]);
@@ -1602,42 +1366,14 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         );
         yield* domains.release(scene.admin, unit, www.domain.id);
         assert.deepStrictEqual(yield* primaries, [play.hostname]);
-      }),
-    );
 
-    it.effect(
-      "keeps a direct domain chosen while it was primary by default over a later http one",
-      onNode(function* (scene) {
-        const domains = yield* Domains;
-        const integration = yield* cloudflare(scene);
-        const game = yield* gameUnit(scene, scene.org, true);
-        const play = yield* direct(scene, game, "play.example.com", integration.id);
-        assert.isTrue(play.primary, "by default, as the server's only domain");
-        const chosen = yield* domains.update(scene.admin, game.unit.id, play.id, {
-          primary: true,
-        });
-        assert.isTrue(chosen.primary);
-        yield* TestClock.adjust("1 second");
-        const www = yield* domains.claim(scene.admin, game.unit.id, {
+        // Chosen while it was primary by default, it stays so beside a later http one.
+        yield* domains.update(scene.admin, unit, play.id, { primary: true });
+        const later = yield* domains.claim(scene.admin, unit, {
           portId: game.http?.id ?? game.port.id,
           hostname: "www.example.com",
         });
-        assert.isFalse(www.primary.changed);
-        assert.deepStrictEqual(yield* primariesOf(scene, game.unit.id), ["play.example.com"]);
-      }),
-    );
-
-    it.effect(
-      "announces the server when its primary direct domain goes with its port's publication",
-      onNode(function* (scene) {
-        const units = yield* Units;
-        const integration = yield* cloudflare(scene);
-        const game = yield* gameUnit(scene);
-        yield* direct(scene, game, "play.example.com", integration.id);
-        const live = yield* (yield* EventBus).subscribe({});
-        yield* units.updatePort(scene.admin, game.unit.id, game.port.id, { hostPort: null });
-        assert.deepStrictEqual(yield* announced(live, game.unit.id), ["resource.changed unit"]);
-        assert.deepStrictEqual(yield* primariesOf(scene, game.unit.id), []);
+        assert.isFalse(later.primary.changed);
       }),
     );
   });

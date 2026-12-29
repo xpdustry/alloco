@@ -6,7 +6,7 @@ import type { Api } from "./Api.ts";
 import type * as Ids from "./Ids.ts";
 import type * as Runtime from "./Runtime.ts";
 
-export type LatestRunLogs = Runtime.RunLogs & {
+type LatestRunLogs = Runtime.RunLogs & {
   readonly runId: Ids.RunId | null;
   readonly note?: string;
 };

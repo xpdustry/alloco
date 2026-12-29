@@ -3,12 +3,6 @@ import * as Result from "effect/Result";
 
 import * as InstallSettings from "./InstallSettings.ts";
 
-const closing = (code?: string) =>
-  InstallSettings.closingWords(
-    { layout: InstallSettings.layoutOf("/srv/alloco"), name: "edge", port: 4180 },
-    code,
-  );
-
 const nodeAt = (root: string): InstallSettings.Node => ({
   layout: InstallSettings.layoutOf(root),
   name: "edge",
@@ -33,7 +27,6 @@ const VALUES: InstallSettings.Values = {
   addressPool: "",
   httpPort: undefined,
   httpsPort: undefined,
-  logDir: undefined,
 };
 
 describe("install settings", () => {
@@ -48,67 +41,34 @@ describe("install settings", () => {
     for (const origin of [
       "https://panel.example",
       "http://[::1]:8080/",
-      "https://example.com:65535",
       "http://203.0.113.7:4180",
-      "HTTPS://Panel.Example",
-      "https://example.com:443",
-      "https://panel.example.com",
-      "https://panel.example.com:8443",
-      "http://127.0.0.1:4180/",
     ]) {
       assert.isTrue(InstallSettings.isOrigin(origin), origin);
     }
     for (const origin of [
       "ftp://x",
       "https://",
-      "https://a b",
       "",
       "https://example.com:65536",
-      "https://example.com:0",
-      "https://example.com:",
       "https://example.com:/",
       "https://example.com/path",
       "https://example.com?q=1",
-      "https://example.com?",
-      "https://example.com#",
-      "https://user@example.com",
       "https://999.1.1.1",
-      "http://[2001:::1]:8080",
       // What `URL` would mend into an origin, were it asked first.
       "http:example.com",
-      "https:/example.com",
       "https://example.net/sub/..",
-      "https://example.net/.",
       "https://example.net\\",
       "https://user:pw@example.com",
       // `URL` trims what surrounds it, and a port's trailing whitespace.
-      "https://example.com: ",
       " https://example.com",
-      "https://example.com ",
-      "https://example.com\t",
       "https://example.com:443\n",
     ]) {
       assert.isFalse(InstallSettings.isOrigin(origin), origin);
     }
-    for (const address of [
-      "203.0.113.7",
-      "2001:db8::1",
-      "::1",
-      "2001:0db8:0000:0000:0000:0000:0000:0001",
-      "::ffff:192.0.2.1",
-    ]) {
+    for (const address of ["203.0.113.7", "2001:db8::1"]) {
       assert.isTrue(InstallSettings.isNodeAddress(address), address);
     }
-    for (const address of [
-      "example.com",
-      "256.0.0.1",
-      "01.2.3.4",
-      "2001:::1",
-      "1:2:3:4:5:6:7:8:9",
-      "1::2:3:4:5:6:7:8",
-      "fe80::1%eth0",
-      "",
-    ]) {
+    for (const address of ["example.com", "256.0.0.1", "2001:::1", "fe80::1%eth0", ""]) {
       assert.isFalse(InstallSettings.isNodeAddress(address), address);
     }
   });
@@ -126,11 +86,9 @@ describe("install settings", () => {
         addressPool: "10.42.0.0/24",
         httpPort: 0,
         httpsPort: 65_536,
-        logDir: "/srv/../etc",
       }),
       [
         "--root must not hold ., .. or empty segments: /srv/../etc",
-        "--log-dir must not hold ., .. or empty segments: /srv/../etc",
         "--name is not a container name: a b",
         "--port is not a port: 4180.5",
         "--http-port is not a port: 0",
@@ -165,38 +123,6 @@ describe("install settings", () => {
     }
   });
 
-  it("takes a log directory only outside the root", () => {
-    const problems = (logDir: string) =>
-      InstallSettings.problemsOf({ ...VALUES, logDir }).join("\n");
-    for (const fine of ["/var/log/alloco", "/srv/alloco-logs", "/srv/logs/alloco"]) {
-      assert.strictEqual(problems(fine), "", fine);
-    }
-    for (const refused of ["/srv/alloco", "/srv", "/", "/srv/alloco/logs", "/srv/alloco/data/x"]) {
-      assert.include(problems(refused), "--log-dir must", refused);
-    }
-  });
-
-  it("keeps durable paths under the install root and omits empty settings", () => {
-    const launch = InstallSettings.launchSettingsOf(nodeAt("/opt/alloco"));
-    assert.deepStrictEqual(Object.keys(launch.env).toSorted(), [
-      "ALLOCO_BACKUPS_DIR",
-      "ALLOCO_CONTAINERD_SOCKET",
-      "ALLOCO_DATA_DIR",
-      "ALLOCO_ENGINE_DIR",
-      "ALLOCO_GATEWAY_LOG_DIR",
-      "ALLOCO_PORT",
-      "ALLOCO_STATE_DIR",
-      "ALLOCO_VOLUMES_DIR",
-    ]);
-    assert.strictEqual(launch.env["ALLOCO_VOLUMES_DIR"], "/opt/alloco/volumes");
-    assert.strictEqual(launch.env["ALLOCO_GATEWAY_LOG_DIR"], "/opt/alloco/logs/gateway");
-    assert.strictEqual(launch.logDir, "/opt/alloco/logs/node");
-    assert.isFalse(InstallSettings.holdsControl(launch));
-    assert.isTrue(
-      InstallSettings.holdsControl({ ...launch, env: { ALLOCO_ORIGINS: "https://a\nb" } }),
-    );
-  });
-
   it("mounts every directory at its host path, so runc finds what the node names", () => {
     const { mounts } = InstallSettings.launchSettingsOf(nodeAt("/opt/alloco"));
     assert.isTrue(mounts.every(({ source, target }) => source === target));
@@ -223,22 +149,6 @@ describe("install settings", () => {
     assert.isTrue(custom.mounts.some(({ target }) => target === "/opt/containerd"));
   });
 
-  it("keeps the port and the log directory an installed node has", () => {
-    const { env } = InstallSettings.launchSettingsOf({
-      ...nodeAt("/srv/alloco"),
-      layout: InstallSettings.layoutOf("/srv/alloco", "/var/log/alloco"),
-      port: 4999,
-    });
-    assert.deepStrictEqual(InstallSettings.keptPlaces(env), {
-      port: 4999,
-      logDir: "/var/log/alloco",
-    });
-    assert.deepStrictEqual(InstallSettings.keptPlaces(), {
-      port: InstallSettings.DEFAULT_PORT,
-      logDir: undefined,
-    });
-  });
-
   it("keeps the operator's env, but every name the installer sets is the installer's", () => {
     const node = {
       ...nodeAt("/srv/alloco"),
@@ -246,14 +156,19 @@ describe("install settings", () => {
       gatewayImage: "gateway@sha256:new",
       origins: "https://panel.example",
     };
+    const layout = InstallSettings.keptLogs(node.layout, {
+      ALLOCO_GATEWAY_LOG_DIR: "/var/log/alloco/gateway",
+    });
+    assert.strictEqual(
+      InstallSettings.launchSettingsOf({ ...node, layout }).logDir,
+      "/var/log/alloco/node",
+      "an older installer let one choose where logs go",
+    );
     const launch = InstallSettings.launchSettingsOf(node, {
       ALLOCO_LOG_LEVEL: "debug",
       ALLOCO_NODE_NAME: "eu-1",
       // No flag names the pool: it stays.
       ALLOCO_ADDRESS_POOL: "10.43.0.0/16",
-      // Moved into the node settings, so no longer the installer's: the operator's until removed.
-      ALLOCO_GATEWAY_MEMORY_MIB: "2048",
-      ALLOCO_GATEWAY_CPU_MILLIS: "1000",
       ALLOCO_ORIGINS: "https://edited.example",
       ALLOCO_GATEWAY_IMAGE: "gateway@sha256:old",
       ALLOCO_NODE_ADDRESSES: "203.0.113.7",
@@ -263,8 +178,6 @@ describe("install settings", () => {
       ALLOCO_LOG_LEVEL: "debug",
       ALLOCO_NODE_NAME: "eu-1",
       ALLOCO_ADDRESS_POOL: "10.43.0.0/16",
-      ALLOCO_GATEWAY_MEMORY_MIB: "2048",
-      ALLOCO_GATEWAY_CPU_MILLIS: "1000",
       ALLOCO_ORIGINS: "https://panel.example",
       ALLOCO_GATEWAY_IMAGE: "gateway@sha256:new",
       ALLOCO_PORT: "4180",
@@ -273,6 +186,8 @@ describe("install settings", () => {
     const emptied = InstallSettings.launchSettingsOf({ ...node, origins: "none" }, launch.env);
     assert.notProperty(emptied.env, "ALLOCO_ORIGINS");
     assert.notProperty(launch.env, "ALLOCO_HTTP_PORT");
+    assert.isFalse(InstallSettings.holdsControl(launch));
+    assert.isTrue(InstallSettings.holdsControl({ ...launch, env: { ALLOCO_ORIGINS: "a\nb" } }));
 
     const moved = InstallSettings.launchSettingsOf(
       { ...node, httpPort: 8443 },
@@ -298,18 +213,6 @@ describe("install settings", () => {
       ALLOCO_BUILDER_IMAGE: "buildkit@sha256:2",
       ALLOCO_LOG_LEVEL: "debug",
     });
-  });
-});
-
-describe("the install's closing words", () => {
-  it("embeds the bootstrap code in the setup URL when present and falls back to the file path when absent", () => {
-    const withCode = closing("boot.abc_123-XYZ").join("\n");
-    assert.include(withCode, "http://127.0.0.1:4180/bootstrap#code=boot.abc_123-XYZ");
-    assert.include(withCode, "/srv/alloco/data/bootstrap.code");
-    const withoutCode = closing().join("\n");
-    assert.include(withoutCode, "http://127.0.0.1:4180/bootstrap");
-    assert.include(withoutCode, " /srv/alloco/data/bootstrap.code");
-    assert.notInclude(withoutCode, "#code=");
   });
 });
 

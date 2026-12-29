@@ -17,6 +17,4 @@ const server =
 
 const mcp = Command.make("mcp", {}, () => served(server));
 
-BunRuntime.runMain(Exit.run(mcp, []).pipe(Effect.provide(BunServices.layer)), {
-  teardown: Exit.teardown,
-});
+BunRuntime.runMain(Exit.run(mcp, []).pipe(Effect.provide(BunServices.layer)));

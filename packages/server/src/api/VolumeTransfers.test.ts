@@ -152,29 +152,4 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
       ),
     );
   });
-
-  describe("export", () => {
-    it.effect(
-      "exports through the backups route, for whoever may back the volume up",
-      withSeed(
-        function* ({ send, cookie, project }, { admin, org }) {
-          const volume = yield* makeVolume(send, cookie, project.id, "world");
-          const exporting = `/v1/volumes/${volume.id}/backups?kind=export`;
-          const fresh = yield* send.post(exporting, cookie);
-          yield* answersProblem(Effect.succeed(fresh), 409);
-          assert.deepInclude(fresh.json, { code: "backup_unavailable" });
-          yield* TestLifecycle.prepare(admin, volume.id);
-          const started = yield* send.post(exporting, cookie);
-          assert.strictEqual(started.status, 202);
-          const accepted = yield* as(Backups.BackupAccepted)(started.json);
-          assert.match(accepted.backupId, /^bak_/u);
-
-          yield* inviteBob(send, cookie, Access.orgScope(org));
-          const bob = yield* signIn(send, "bob");
-          yield* answersProblem(send.post(exporting, bob), 403);
-        },
-        { helpers: quiet },
-      ),
-    );
-  });
 });

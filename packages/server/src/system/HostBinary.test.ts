@@ -29,18 +29,14 @@ const settingsOf = Effect.fn("settingsOf")(function* (binary: string) {
   return yield* Effect.provideService(settings, ConfigProvider.ConfigProvider, provider);
 });
 
-const MARKER = "alloco.node";
-
 /** `<root>/bin/alloco` of a node, as `place` leaves it. */
 const installed = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-binary-" });
   yield* fs.makeDirectory(`${root}/bin`);
-  yield* fs.makeDirectory(`${root}/engine`);
   yield* fs.makeDirectory(`${root}/data`);
   yield* fs.writeFileString(`${root}/data/launch.json`, LAUNCH);
   yield* fs.writeFileString(`${root}/bin/alloco`, "alloco");
-  yield* fs.writeFileString(`${root}/bin/${MARKER}`, "");
   return root;
 });
 const ownOf = (root: string) => ({
@@ -51,44 +47,21 @@ const ownOf = (root: string) => ({
   root,
 });
 
-it.effect("takes the settings of its node, whose engine directory may be missing", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* installed;
-    yield* fs.remove(`${root}/engine`);
-    const own = yield* settingsOf(`${root}/bin/alloco`);
-    assert.deepStrictEqual(own, ownOf(root));
-  }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-);
-
-it.effect("is standalone without a marker, whatever is beside it", () =>
+it.effect("takes the settings of its node through a link, and a copy elsewhere has none", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const root = yield* installed;
     const home = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-home-" });
     yield* fs.makeDirectory(`${home}/bin`);
-    yield* fs.makeDirectory(`${home}/engine`);
+    yield* fs.symlink(`${root}/bin/alloco`, `${home}/link`);
+    const own = yield* settingsOf(`${home}/link`);
+    assert.deepStrictEqual(own, ownOf(root));
     yield* fs.copyFile(`${root}/bin/alloco`, `${home}/bin/alloco`);
-    const copy = yield* settingsOf(`${home}/bin/alloco`);
-    assert.deepStrictEqual(copy, NONE);
-  }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-);
-
-it.effect("belongs to a node when run through a link, whatever the marker is", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* installed;
-    const links = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-links-" });
-    yield* fs.symlink(`${root}/bin/alloco`, `${links}/alloco`);
-    const marker = `${root}/bin/${MARKER}`;
-    yield* fs.remove(marker);
-    yield* fs.symlink("/nowhere", marker);
-    const dangling = yield* settingsOf(`${links}/alloco`);
-    assert.deepStrictEqual(dangling, ownOf(root));
-    yield* fs.remove(marker);
-    yield* fs.makeDirectory(marker);
-    const directory = yield* settingsOf(`${links}/alloco`);
-    assert.deepStrictEqual(directory, ownOf(root));
+    yield* fs.copyFile(`${root}/bin/alloco`, `${root}/bin/alloco.old`);
+    for (const path of [`${home}/bin/alloco`, `${root}/bin/alloco.old`]) {
+      const copy = yield* settingsOf(path);
+      assert.deepStrictEqual(copy, NONE, path);
+    }
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
 );
 

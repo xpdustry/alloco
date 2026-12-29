@@ -36,7 +36,6 @@ COPY packages/runtime packages/runtime
 COPY packages/server packages/server
 COPY packages/worker packages/worker
 COPY scripts scripts
-COPY .agents/skills .agents/skills
 ARG ALLOCO_VERSION
 RUN : "${ALLOCO_VERSION:?Pass --build-arg ALLOCO_VERSION}" && \
     bun run build:binary --out-dir /out && mv "/out/alloco-linux-$(bun -p process.arch)" /out/alloco
@@ -61,7 +60,6 @@ RUN set -eux; \
     for tool in apparmor_parser catatonit conntrack ip nft setfacl zstd; do command -v "$tool"; done
 
 ENV NODE_ENV=production \
-    ALLOCO_PACKAGED=image \
     ALLOCO_PANEL_DIR=/app/panel \
     ALLOCO_RECIPES_DIR=/app/recipes
 WORKDIR /app

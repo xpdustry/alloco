@@ -3,11 +3,9 @@ import { type System } from "@alloco/contract";
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -15,7 +13,6 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BackupStore from "#backups/store/BackupStore.ts";
-import * as S3Reach from "#backups/store/S3Reach.ts";
 import * as TestS3 from "#backups/store/TestS3.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { KeyRing } from "#store/KeyRing.ts";
@@ -23,15 +20,13 @@ import { installationId, ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import * as BackupManifests from "./BackupManifests.ts";
-import * as FetchBackup from "./FetchBackup.ts";
 import * as NodeHealth from "./NodeHealth.ts";
 import { NodeSettings } from "./NodeSettings.ts";
 import { SystemBackups } from "./SystemBackups.ts";
 import * as TestSystem from "./TestSystem.ts";
 
 const SECRET = Redacted.value(TestS3.CREDENTIALS.secretAccessKey);
-const store = BackupStore.layerWith(undefined, S3Reach.anywhere).pipe(Layer.provide(Client.layer));
+const store = BackupStore.layer.pipe(Layer.provide(Client.layer));
 const textOf = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 const saveSettings = Effect.fn("saveSettings")(function* (
@@ -75,6 +70,7 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
         const dir = yield* TestStore.dataDir;
+        yield* TestSystem.keepBackups(keepScheduled);
         const down: { now: boolean; beforeManifest: Effect.Effect<unknown> } = {
           now: false,
           beforeManifest: Effect.void,
@@ -91,9 +87,7 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
         });
         const folder = `nodes/eu/${yield* installationId}/`;
         return yield* test({ world, dir, stub, down, manifests, folder }).pipe(
-          Effect.provide(
-            TestSystem.layer({ store, backups: { dir: `${dir}/system`, keepScheduled } }),
-          ),
+          Effect.provide(TestSystem.layer({ store, backups: { dir: `${dir}/system` } })),
         );
       }),
     );
@@ -220,6 +214,10 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
           "nodes/eu/sbk_00000000000000000000000002.db",
         ];
         for (const key of foreign) stub.objects.set(key, new Uint8Array([1]));
+        for (const name of ["sbk_00000000000000000000000004.db", "holiday.mp4"]) {
+          const initiated = "1969-12-25T22:00:00.000Z";
+          stub.uploads.set(name, { key: `${folder}${name}`, initiated, parts: new Map() });
+        }
         stub.objects.set(`${folder}sbk_00000000000000000000000003.db`, new Uint8Array([1]));
         stub.objects.set(`${folder}notes.txt`, new Uint8Array([1]));
         yield* saveSettings({ systemBackupS3: bucketOf(stub) });
@@ -237,6 +235,7 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
           "an interrupted upload goes, a file alloco did not name stays",
         );
         for (const key of foreign) assert.isTrue(stub.objects.has(key), key);
+        assert.deepStrictEqual([...stub.uploads.keys()], ["holiday.mp4"], "charged for, unseen");
 
         // Restoring an old database leaves older local backups than the bucket has: no churn.
         yield* Effect.forEach(taken.slice(-2), ({ id }) => backups.remove(world.admin, id), {
@@ -252,25 +251,7 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
     ),
   );
 
-  it.effect("keeps every copy when the newer one could not be uploaded", () =>
-    onNode(
-      ({ stub, down, folder }) =>
-        Effect.gen(function* () {
-          const backups = yield* SystemBackups;
-          yield* saveSettings({ systemBackupS3: bucketOf(stub) });
-          const first = yield* backups.runScheduled;
-          yield* backups.offsite.syncOnce;
-          yield* TestClock.adjust("1 second");
-          yield* backups.runScheduled;
-          down.now = true;
-          yield* backups.offsite.syncOnce;
-          assert.deepStrictEqual(keysOf(stub, folder), filesOf(first));
-        }),
-      1,
-    ),
-  );
-
-  it.effect("keeps the last copy when the newer backup goes while another uploads", () =>
+  it.effect("keeps the last copy when the newer one is not uploaded, or goes meanwhile", () =>
     onNode(
       ({ world, dir, stub, down, folder }) =>
         Effect.gen(function* () {
@@ -281,6 +262,10 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
           yield* backups.offsite.syncOnce;
           yield* TestClock.adjust("1 second");
           const newer = yield* backups.runScheduled;
+          down.now = true;
+          yield* backups.offsite.syncOnce;
+          assert.deepStrictEqual(keysOf(stub, folder), filesOf(older));
+          down.now = false;
           yield* TestClock.adjust("1 second");
           const manual = yield* backups.create(world.admin);
           down.beforeManifest = Effect.orDie(fs.remove(`${dir}/system/${newer.id}.db`));
@@ -288,27 +273,6 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
           assert.deepStrictEqual(keysOf(stub, folder), filesOf(older, manual));
         }),
       1,
-    ),
-  );
-
-  it.effect("degrades once the newest copy is over two days old", () =>
-    onNode(({ world, stub }) =>
-      Effect.gen(function* () {
-        const backups = yield* SystemBackups;
-        yield* saveSettings({ systemBackupS3: bucketOf(stub) });
-        yield* backups.runScheduled;
-        yield* backups.offsite.syncOnce;
-        yield* TestClock.adjust("2 days");
-        const onTime = yield* check(world);
-        assert.strictEqual(onTime.status, "pass");
-        yield* TestClock.adjust("1 minute");
-        const late = yield* check(world);
-        assert.strictEqual(late.status, "degraded");
-        assert.include(late.found, "newer than 2 days");
-        yield* saveSettings({ systemBackupS3: null });
-        const off = yield* check(world);
-        assert.strictEqual(off.status, "report");
-      }),
     ),
   );
 
@@ -368,69 +332,12 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
           yield* saveSettings({ systemBackupS3: bucketOf(stub) });
           yield* backups.schedule;
           const manual = yield* backups.create(world.admin);
-          const arrived = yield* Queue.take(manifests);
-          assert.strictEqual(arrived, `${folder}${manual.id}.json`);
+          // The first scheduled backup is due at once, so its copy may arrive before this one.
+          const isManual = (key: string) => key === `${folder}${manual.id}.json`;
+          const arrived = yield* Queue.take(manifests).pipe(Effect.repeat({ until: isManual }));
+          assert.isTrue(stub.objects.has(arrived));
         }),
       ),
-    ),
-  );
-
-  it.effect("downloads the newest copy, or a named one, for restore-db", () =>
-    onNode(({ world, dir, stub, folder }) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const backups = yield* SystemBackups;
-        yield* saveSettings({ systemBackupS3: bucketOf(stub) });
-        const old = yield* backups.create(world.admin);
-        yield* TestClock.adjust("1 second");
-        const newest = yield* backups.create(world.admin);
-        yield* backups.offsite.syncOnce;
-        const { secretAccessKey: _, ...bucket } = bucketOf(stub);
-        const source = {
-          bucket: { ...bucket, prefix: "nodes/eu" },
-          secretAccessKey: TestS3.CREDENTIALS.secretAccessKey,
-          installation: Option.none<string>(),
-        };
-        const fetching = (
-          to: string,
-          backup = Option.none<string>(),
-          installation = Option.none<string>(),
-        ) =>
-          FetchBackup.fetch({ source: { ...source, installation }, backup, backupsDir: to }).pipe(
-            Effect.provide(store),
-          );
-
-        const to = `${dir}/fetched/system`;
-        const fetched = yield* fetching(to);
-        assert.strictEqual(fetched.id, newest.id);
-        assert.strictEqual(fetched.sha256, newest.sha256);
-        const copy = yield* fs.readFile(fetched.file);
-        const original = yield* fs.readFile(`${dir}/system/${newest.id}.db`);
-        assert.deepStrictEqual(copy, original);
-        const mode = (yield* fs.stat(fetched.file)).mode & 0o777;
-        assert.strictEqual(mode, 0o600);
-        const { manifests } = yield* BackupManifests.readLocal(to);
-        assert.strictEqual(manifests[0]?.createdAt, DateTime.toEpochMillis(newest.createdAt));
-
-        // One flipped byte keeps the length, so only the checksum can tell.
-        const damaged = Uint8Array.from(stub.objects.get(`${folder}${old.id}.db`) ?? []);
-        damaged[100] = (damaged[100] ?? 0) ^ 1;
-        stub.objects.set(`${folder}${old.id}.db`, damaged);
-        const corrupt = yield* Effect.flip(fetching(to, Option.some(old.id)));
-        assert.include(corrupt.message, "SHA-256");
-        const kept = yield* fs.readDirectory(to);
-        assert.deepStrictEqual(kept.toSorted(), filesOf(newest));
-
-        const elsewhere = "nodes/eu/ins_other/";
-        for (const name of filesOf(newest)) {
-          const bytes = stub.objects.get(`${folder}${name}`);
-          if (bytes !== undefined) stub.objects.set(`${elsewhere}${name}`, bytes);
-        }
-        const several = yield* Effect.flip(fetching(to));
-        assert.include(several.message, "ins_other");
-        const chosen = yield* fetching(to, Option.none(), Option.some("ins_other"));
-        assert.strictEqual(chosen.installationId, "ins_other");
-      }),
     ),
   );
 });

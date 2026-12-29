@@ -27,14 +27,10 @@ describe("system/discord/Messages", () => {
   it("pings the chosen users and roles with a new problem, and nobody its names mention", () => {
     const name = `@everyone @here <@&${ROLE}> <@${USER}> <@&1188000000000000021>`;
     const named = { ...problem, unit: name, project: name, summary: name };
-    for (const message of [
-      Messages.problemMessage(named, PINGS, true),
-      Messages.summaryMessage([named, named], null, PINGS, true),
-    ]) {
-      assert.deepStrictEqual(message.allowed_mentions, { parse: [], users: [USER], roles: [ROLE] });
-      // Once each: their own line, not the names.
-      assert.deepStrictEqual(pingedBy({ ...message }), [`<@&${ROLE}>`, `<@${USER}>`]);
-    }
+    const message = Messages.problemMessage(named, PINGS, true);
+    assert.deepStrictEqual(message.allowed_mentions, { parse: [], users: [USER], roles: [ROLE] });
+    // Once each: their own line, not the names.
+    assert.deepStrictEqual(pingedBy({ ...message }), [`<@&${ROLE}>`, `<@${USER}>`]);
   });
 
   it("pings aloud for a warning too, which is silent otherwise", () => {
@@ -46,16 +42,10 @@ describe("system/discord/Messages", () => {
   });
 
   it("keeps the highlight while a problem is open, and lets go of it once seen or over", () => {
-    const named = (state: Messages.ShownState) => {
-      const shown = { ...problem, occurrences: 2, state, calmAt: state === "open" ? null : 1 };
-      return [
-        Messages.problemMessage(shown, PINGS, false),
-        Messages.summaryMessage([shown, shown], null, PINGS, false),
-      ].map((message) => pingedBy({ ...message }).length);
-    };
-    assert.deepStrictEqual(named("open"), [2, 2]);
-    assert.deepStrictEqual(named("acknowledged"), [0, 0]);
-    assert.deepStrictEqual(named("resolved"), [0, 0]);
+    const pinged = (state: Messages.Problem["state"]) =>
+      pingedBy({ ...Messages.problemMessage({ ...problem, state }, PINGS, false) });
+    assert.lengthOf(pinged("open"), 2);
+    assert.isEmpty([...pinged("acknowledged"), ...pinged("resolved")]);
   });
 
   it("pings nobody with a test, or starts and stops", () => {
@@ -85,7 +75,7 @@ describe("system/discord/Messages", () => {
     assert.notMatch(Formatter.format(message), /(?<!\\)@everyone/u);
   });
 
-  it("stays within what Discord takes, however many and however long the names", () => {
+  it("stays within what Discord takes, however long the names", () => {
     const long = {
       ...problem,
       // Every character escaped: each name takes twice its length in the message.
@@ -93,8 +83,7 @@ describe("system/discord/Messages", () => {
       project: "-".repeat(64),
       summary: "*".repeat(512),
     };
-    const many = Array.from({ length: 500 }, () => long);
-    const activity = Array.from({ length: 500 }, () => ({
+    const activity = Array.from({ length: Messages.LIST_MAX }, () => ({
       verb: "deployed" as const,
       unit: "_".repeat(64),
       project: "-".repeat(64),
@@ -107,7 +96,15 @@ describe("system/discord/Messages", () => {
     for (const [body, method] of [
       [Messages.problemMessage(long, full, true), "POST"],
       [Messages.problemMessage({ ...long, state: "resolved", calmAt: 1 }, full, false), "PATCH"],
-      [Messages.summaryMessage(many, "https://panel.example/o/x", full, true), "POST"],
+      [
+        Messages.summaryMessage(
+          Array.from({ length: 50 }, () => long),
+          null,
+          full,
+          true,
+        ),
+        "POST",
+      ],
       [Messages.activityMessage(activity), "POST"],
       [Messages.testMessage("o".repeat(64), full, 0), "POST"],
     ] as const) {

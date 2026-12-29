@@ -1,126 +1,203 @@
+/** What a call is told through the database; the rules themselves are in `PermissionRules.test.ts`. */
 import { Access, Ids, Permissions, TokenExtension } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 
-import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
-import type { ActionTargets } from "./ActionTargets.ts";
+import type { Forbidden } from "./AccessErrors.ts";
 import { Authenticator } from "./Authenticator.ts";
-import { type Authorized, Authorizer, type Check, rightsChanged } from "./Authorizer.ts";
+import { type ActionTargets, type Authorized, Authorizer, type Check } from "./Authorizer.ts";
 import { Memberships } from "./Memberships.ts";
 import { Organisations } from "./Organisations.ts";
-import { People } from "./People.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
+import type { Principal } from "./PrincipalLoader.ts";
 import * as TestAccess from "./TestAccess.ts";
-import * as Tokens from "./Tokens.ts";
+import { Tokens } from "./Tokens.ts";
 
-type Restart = Authorized<"power.restart", ActionTargets["power.restart"]>;
+const { answers, refusal, refuses } = TestAccess;
 
-/** A stand-in for a power operation: one History row per run, naming who ran it. */
-const recordRestart = Effect.fn("recordRestart")(function* (proof: Restart) {
-  const sql = yield* WriteSql;
-  const id = yield* Ids.make("aud");
-  yield* sql`
-    INSERT INTO history_entry (id, at, actor, verb, unit_id)
-    VALUES (${id}, 0, ${PrincipalLoader.actorKey(proof.actor)}, 'restarted', ${proof.targets.unit})
-  `;
-  return { result: PrincipalLoader.actorKey(proof.actor) };
+const VIEWER_ON = (org: Ids.OrgId): Access.TokenGrant => ({
+  scope: Access.orgScope(org),
+  roleId: Access.VIEWER_ROLE_ID,
 });
 
-const restart = Effect.fn("restart")(function* (
-  principal: PrincipalLoader.Principal,
-  unit: Ids.UnitId,
-) {
+/** A stand-in for a power operation: one History row for each run, naming who ran it. */
+const restart = Effect.fn("restart")(function* (principal: Principal, unit: Ids.UnitId) {
   const authorizer = yield* Authorizer;
-  return yield* authorizer.run(principal, "power.restart", { unit }, recordRestart);
-});
-
-/** Updates the node, as far as the authorizer can tell. */
-const updateNode = (principal: PrincipalLoader.Principal) =>
-  Effect.flatMap(Authorizer, (authorizer) =>
-    authorizer.run(principal, "system.update", {}, () => Effect.succeed({ result: "updated" })),
+  return yield* authorizer.run(principal, "power.restart", { unit }, (proof) =>
+    Effect.gen(function* () {
+      const sql = yield* WriteSql;
+      const id = yield* Ids.make("aud");
+      const actor = PrincipalLoader.actorKey(proof.actor);
+      yield* sql`
+        INSERT INTO history_entry (id, at, actor, verb, unit_id)
+        VALUES (${id}, 0, ${actor}, 'restarted', ${proof.targets.unit})
+      `;
+      return { result: actor };
+    }),
   );
+});
 
 const restarts = Effect.map(
-  TestAccess.select`SELECT actor FROM history_entry WHERE verb = 'restarted' ORDER BY at, seq`,
-  Arr.map(([actor]) => String(actor)),
+  TestAccess.select`SELECT actor FROM history_entry WHERE verb = 'restarted' ORDER BY seq`,
+  (rows) => rows.flat(),
 );
 
-const { refusal } = TestAccess;
+/** The right `permission` is, as a refusal and its link name it. */
+const right = (
+  permission: Permissions.PermissionId,
+  scope: Access.Scope,
+): Access.TokenPermissionGrant => ({ permission, scope });
+const missing = (rights: ReadonlyArray<Access.TokenPermissionGrant>) =>
+  rights.map((each) => ({ kind: "permission" as const, ...each }));
 
-/** Reads a grant-extension link back as the page it opens would. */
+/** Reads a link back as the page it opens does. */
 const extension = (url: string | null | undefined) => {
-  assert.isString(url);
-  const parsed = new URL(url ?? "", "http://alloco.test");
-  return TokenExtension.parse(parsed.pathname, parsed.search);
+  if (url === null || url === undefined) return undefined;
+  const { pathname, search } = new URL(url, "http://alloco.test");
+  return TokenExtension.parse(pathname, search);
 };
 
-const VIEWER_ON = (org: Ids.OrgId): ReadonlyArray<Access.TokenGrant> => [
-  { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
-];
-
-/** A token `admin` lets `holder` mint with `role` on the node, before taking that role back. */
-const outgrown = Effect.fn("outgrown")(function* (
-  admin: PrincipalLoader.Principal,
-  holder: { readonly principal: PrincipalLoader.Principal; readonly person: Ids.PersonId },
-  role: Ids.RoleId,
-) {
-  const memberships = yield* Memberships;
-  const held = yield* memberships.grant(admin, {
-    person: holder.person,
-    scope: Access.NODE_SCOPE,
-    role,
-  });
-  const agent = yield* TestAccess.agent(holder.principal, [
-    { scope: Access.NODE_SCOPE, roleId: role },
-  ]);
-  yield* memberships.remove(admin, held.id);
-  return agent;
-});
+/** What a refused call is told. */
+const told = <
+  A,
+  E extends { readonly _tag: string } & Partial<
+    Pick<Forbidden, "action" | "extendUrl" | "missing" | "reason">
+  >,
+  R,
+>(
+  call: Effect.Effect<A, E, R>,
+) =>
+  Effect.map(Effect.flip(call), ({ _tag, action, extendUrl, missing: lacking, reason }) => ({
+    _tag,
+    action,
+    reason,
+    missing: lacking,
+    link: extension(extendUrl)?.add,
+  }));
 
 /** Lena owns the organisation; her agent only views it. */
 const scene = Effect.fn("scene")(function* ({ admin, org }: TestAccess.World) {
+  const organisations = yield* Organisations;
   const games = yield* TestAccess.project(org, "games");
   const paper = yield* TestAccess.unit(games, "paper");
   const lobby = yield* TestAccess.unit(games, "lobby");
+  const beta = yield* organisations.create(admin, { name: "beta", budget: TestAccess.BUDGET });
+  const distant = yield* TestAccess.project(beta.id, "far");
+  const far = yield* TestAccess.unit(distant, "away");
   const lena = yield* TestAccess.join(admin, "lena", Access.orgScope(org), Access.OWNER_ROLE_ID);
-  const agent = yield* TestAccess.agent(lena.principal, VIEWER_ON(org));
-  return { games, paper, lobby, lena: lena.principal, lenaMembership: lena.membership, agent };
+  const agent = yield* TestAccess.agent(lena.principal, [VIEWER_ON(org)]);
+  return {
+    games,
+    paper,
+    lobby,
+    distant,
+    far,
+    lena: lena.principal,
+    lenaId: lena.person.id,
+    lenaMembership: lena.membership.id,
+    agent,
+    onPaper: Access.unitScope(paper),
+    onLobby: Access.unitScope(lobby),
+  };
 });
 
 layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
-  it.effect("refuses the whole call when an additional check is denied", () =>
+  it.effect("runs what a token holds, and refuses the rest with a link before anything runs", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
-        const { lena, paper, lobby } = yield* scene(world);
-        const agent = yield* TestAccess.agent(lena, [
-          ...VIEWER_ON(world.org),
-          { scope: Access.unitScope(paper), roleId: Access.OPERATOR_ROLE_ID },
-        ]);
         const authorizer = yield* Authorizer;
-        const primary = { action: "power.restart" as const, targets: { unit: paper } };
-        const secondary = { action: "power.restart" as const, targets: { unit: lobby } };
-        const actual = yield* authorizer.evaluate(agent, [primary, secondary]);
-        const refused = yield* Effect.flip(
-          authorizer.authorize(agent, primary.action, primary.targets, {
-            additionalChecks: [secondary],
-          }),
+        const { agent, lena, onPaper, paper } = yield* scene(world);
+        const operator = yield* TestAccess.agent(lena, [right("power.control", onPaper)]);
+        const before = yield* world.published;
+        const refused = yield* told(restart(agent, paper));
+        yield* answers(restarts, []);
+        yield* answers(world.published, before);
+        const expected = [right("power.control", onPaper)];
+        assert.deepStrictEqual(refused, {
+          _tag: "Forbidden",
+          action: "power.restart",
+          reason: "The token lacks the rights for this. Its owner can add them.",
+          missing: missing(expected),
+          link: expected,
+        });
+        const read = yield* told(
+          authorizer.read(agent, (viewer) => viewer.require("power.restart", { unit: paper })),
+        );
+        assert.deepStrictEqual(read, refused, "a read is refused as the call is");
+
+        yield* restart(operator, paper);
+        yield* answers(restarts, [`token:${operator.id}`]);
+      }),
+    ),
+  );
+
+  it.effect("refuses all of a call for one denied check, naming what every check lacks", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const { agent, games, lena, lobby, onLobby, onPaper, paper } = yield* scene(world);
+        const onlyPaper = yield* TestAccess.agent(lena, [
+          { scope: onPaper, roleId: Access.VIEWER_ROLE_ID },
+        ]);
+        const operator = yield* TestAccess.agent(lena, [
+          VIEWER_ON(world.org),
+          right("power.control", onPaper),
+        ]);
+        const shared = yield* TestAccess.volume(games, "shared", [paper, lobby]);
+        const restarting: Check = { action: "power.restart", targets: { unit: paper } };
+        let ran = 0;
+        const refused = (principal: Principal, ...more: ReadonlyArray<Check>) =>
+          told(
+            authorizer.runNeeding(
+              principal,
+              () => Effect.succeed([restarting, ...more]),
+              () => Effect.sync(() => ({ result: (ran += 1) })),
+            ),
+          );
+        const onOther: Check = { action: "power.restart", targets: { unit: lobby } };
+
+        const second = yield* refused(operator, onOther);
+        assert.deepStrictEqual(second.link, [right("power.control", onLobby)]);
+
+        const all = [
+          right("power.control", onPaper),
+          right("console.send", onPaper),
+          right("power.control", onLobby),
+        ];
+        const writing: Check = { action: "console.write", targets: { unit: paper } };
+        const every = yield* refused(agent, writing, onOther);
+        assert.deepStrictEqual([every.missing, every.link], [missing(all), all]);
+
+        const beyondOwner = yield* refused(agent, writing, {
+          action: "system.update",
+          targets: {},
+        });
+        assert.deepStrictEqual(
+          [beyondOwner.action, beyondOwner.reason, beyondOwner.link],
+          ["system.update", "The token's owner lacks the rights for this.", undefined],
+          "the check no grant would lift",
         );
 
-        assert.deepStrictEqual(
-          Arr.map(actual.decisions, (decision) => decision.status),
-          ["allow", "deny"],
+        const hidden = yield* refused(onlyPaper, {
+          action: "backup.create",
+          targets: { volume: shared },
+        });
+        assert.strictEqual(
+          hidden.reason,
+          "The token lacks the rights for this. Its owner can add them. Another server uses this volume.",
         );
-        assert.strictEqual(refused._tag, "Forbidden");
-        assert.deepStrictEqual(refused._tag === "Forbidden" ? refused.missing : [], [
-          { kind: "permission", permission: "power.control", scope: Access.unitScope(lobby) },
+        assert.deepStrictEqual(hidden.link, [
+          right("power.control", onPaper),
+          right("files.write", Access.projectScope(games)),
         ]);
+        assert.strictEqual(ran, 0);
       }),
     ),
   );
@@ -130,652 +207,239 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
       Effect.gen(function* () {
         const authorizer = yield* Authorizer;
         const { paper } = yield* scene(world);
-        const restarted = (proof: Restart) => proof.targets.unit;
-        const deleted = (proof: Authorized<"unit.delete", ActionTargets["unit.delete"]>) =>
-          proof.targets.unit;
-        const restored = (proof: Authorized<"power.restart", ActionTargets["volume.restore"]>) =>
-          proof.targets.volume;
+        type Proof<A extends Access.Action> = Authorized<A, ActionTargets[A]>;
+        const deleted = (proof: Proof<"unit.delete">) => proof.targets.unit;
 
         // @ts-expect-error -- a proof has a brand only access/Authorizer.ts can write: no literal is one.
-        const forged: Restart = {
+        const forged: Proof<"power.restart"> = {
           actor: { kind: "system", reason: "forged" },
           action: "power.restart",
           targets: { unit: paper },
         };
-        const seen = yield* authorizer.run(
-          world.admin,
-          "power.restart",
-          { unit: paper },
-          (proof) => {
-            // @ts-expect-error -- a proof for power.restart does not authorize unit.delete.
-            const crossed = deleted(proof);
-            // @ts-expect-error -- the same action on other targets is another proof.
-            const moved = restored(proof);
-            return Effect.succeed({ result: [restarted(proof), crossed, moved, proof.actor.kind] });
-          },
-        );
-        const mistargeted = authorizer.run(
-          world.admin,
-          "power.restart",
-          // @ts-expect-error -- power.restart is authorized on a unit, not on an organisation.
-          { org: world.org },
-          () => Effect.succeed({ result: undefined }),
-        );
-        const refused = yield* refusal(mistargeted);
-
-        assert.deepStrictEqual<ReadonlyArray<unknown>>(seen, [paper, paper, undefined, "person"]);
         assert.strictEqual(forged.action, "power.restart");
-        assert.strictEqual(refused, "NotFound", "a restart with no unit lands nowhere");
-      }),
-    ),
-  );
-
-  it.effect("lets a token act inside its grants", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const { lena, paper, games } = yield* scene(world);
-        const operator = yield* TestAccess.agent(lena, [
-          { scope: Access.projectScope(games), roleId: Access.OPERATOR_ROLE_ID },
-        ]);
-        const leveled = yield* TestAccess.agent(lena, [
-          { scope: Access.unitScope(paper), permission: "power.control" },
-          { scope: Access.unitScope(paper), permission: "power.update" },
-        ]);
-        const ran = yield* restart(operator, paper);
-        const alsoRan = yield* restart(leveled, paper);
-        const history = yield* restarts;
-        assert.deepStrictEqual(
-          [ran, alsoRan],
-          [`token:${operator.id}`, `token:${leveled.id}`],
-          "a role grant and a permission grant alike",
-        );
-        assert.deepStrictEqual(history, [`token:${operator.id}`, `token:${leveled.id}`]);
-      }),
-    ),
-  );
-
-  it.effect("refuses a token beyond its grants with the link its owner opens to add them", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const authorizer = yield* Authorizer;
-        const { agent, games, paper } = yield* scene(world);
-        const volume = yield* TestAccess.volume(games, "world", [paper]);
-        const before = yield* world.published;
-        const refused = yield* Effect.flip(restart(agent, paper));
-        const restoring = yield* Effect.flip(
-          authorizer.run(agent, "volume.restore", { volume }, () =>
-            Effect.succeed({ result: undefined }),
-          ),
-        );
-        const history = yield* restarts;
-        const published = yield* world.published;
-
-        assert.strictEqual(refused._tag, "Forbidden");
-        if (refused._tag !== "Forbidden") return;
-        assert.strictEqual(
-          refused.reason,
-          "The token lacks the rights for this. Its owner can add them.",
-        );
-        assert.deepStrictEqual(refused.missing, [
-          { kind: "permission", permission: "power.control", scope: Access.unitScope(paper) },
-        ]);
-        assert.deepStrictEqual(extension(refused.extendUrl), {
-          tokenId: agent.id,
-          add: [{ permission: "power.control", scope: Access.unitScope(paper) }],
-          reason: null,
+        yield* authorizer.run(world.admin, "power.restart", { unit: paper }, (proof) => {
+          // @ts-expect-error -- a proof for power.restart does not authorize unit.delete.
+          const crossed = deleted(proof);
+          return Effect.succeed({ result: crossed });
         });
-        assert.deepStrictEqual(
-          restoring._tag === "Forbidden" ? extension(restoring.extendUrl)?.add : restoring._tag,
-          [
-            { permission: "backups.manage", scope: Access.unitScope(paper) },
-            { permission: "power.control", scope: Access.unitScope(paper) },
-          ],
-        );
-        assert.deepStrictEqual(history, [], "nothing ran");
-        assert.deepStrictEqual(TestAccess.since(before, published), [], "nothing was filed");
-      }),
-    ),
-  );
-
-  it.effect("names what every denied check lacks in one link, or none when one is beyond it", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const authorizer = yield* Authorizer;
-        const { agent, paper, lobby } = yield* scene(world);
-        const call = (extra: ReadonlyArray<Check>) =>
-          Effect.flip(
-            authorizer.authorize(
-              agent,
-              "power.restart",
-              { unit: paper },
-              {
-                additionalChecks: [
-                  { action: "console.write", targets: { unit: paper } },
-                  { action: "power.restart", targets: { unit: lobby } },
-                  ...extra,
-                ],
-              },
-            ),
-          );
-        const refused = yield* call([]);
-        const beyondOwner = yield* call([{ action: "system.update", targets: {} }]);
-
-        assert.strictEqual(refused._tag, "Forbidden");
-        if (refused._tag !== "Forbidden") return;
-        assert.strictEqual(refused.action, "power.restart");
-        const lacking: ReadonlyArray<TokenExtension.Addition> = [
-          { permission: "power.control", scope: Access.unitScope(paper) },
-          { permission: "console.send", scope: Access.unitScope(paper) },
-          { permission: "power.control", scope: Access.unitScope(lobby) },
-        ];
-        assert.deepStrictEqual(
-          refused.missing,
-          Arr.map(lacking, (right) => ({ kind: "permission" as const, ...right })),
-        );
-        assert.deepStrictEqual(extension(refused.extendUrl)?.add, lacking);
-        assert.strictEqual(beyondOwner._tag, "Forbidden");
-        if (beyondOwner._tag !== "Forbidden") return;
-        assert.strictEqual(beyondOwner.action, "system.update", "the check no grant would lift");
-        assert.strictEqual(beyondOwner.reason, "The token's owner lacks the rights for this.");
-        assert.isUndefined(beyondOwner.extendUrl);
-      }),
-    ),
-  );
-
-  it.effect("says what every denied check lacks in its reason, not only the first", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const authorizer = yield* Authorizer;
-        const { games, lena, paper, lobby } = yield* scene(world);
-        // The token sees paper alone, so lobby's use of the shared volume is all it may be told.
-        const agent = yield* TestAccess.agent(lena, [
-          { scope: Access.unitScope(paper), roleId: Access.VIEWER_ROLE_ID },
-        ]);
-        const shared = yield* TestAccess.volume(games, "shared", [paper, lobby]);
-        const refused = yield* Effect.flip(
-          authorizer.authorize(
-            agent,
-            "power.restart",
-            { unit: paper },
-            { additionalChecks: [{ action: "backup.create", targets: { volume: shared } }] },
-          ),
-        );
-        assert.strictEqual(refused._tag, "Forbidden");
-        if (refused._tag !== "Forbidden") return;
-        assert.strictEqual(
-          refused.reason,
-          "The token lacks the rights for this. Its owner can add them. Another server uses this volume.",
-        );
-        assert.deepStrictEqual(extension(refused.extendUrl)?.add, [
-          { permission: "power.control", scope: Access.unitScope(paper) },
-          { permission: "files.write", scope: Access.projectScope(games) },
-        ]);
-      }),
-    ),
-  );
-
-  it.effect("refuses a token beyond its owner without a link, and hides what it cannot see", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const authorizer = yield* Authorizer;
-        const organisations = yield* Organisations;
-        const { agent, lena, lenaMembership } = yield* scene(world);
-        const beta = yield* organisations.create(world.admin, {
-          name: "beta",
-          budget: TestAccess.BUDGET,
-        });
-        const distant = yield* TestAccess.project(beta.id, "far");
-        const far = yield* TestAccess.unit(distant, "away");
-        const lenaNode = yield* outgrown(
-          world.admin,
-          { principal: lena, person: lenaMembership.person.id },
-          Access.NODE_VIEWER_ROLE_ID,
-        );
-        const adminAgent = yield* TestAccess.agent(world.admin, VIEWER_ON(world.org));
-
-        const beyondOwner = yield* refusal(restart(agent, far));
-        const budget = yield* Effect.flip(
-          organisations.setBudget(agent, world.org, { ...TestAccess.BUDGET, revision: 1 }),
-        );
-        const nodeGrant = yield* Effect.flip(updateNode(lenaNode));
-        const beyondOwn = yield* refusal(restart(adminAgent, far));
-        const nodeForAdmin = yield* Effect.flip(updateNode(adminAgent));
-        const checks = yield* authorizer.evaluate(agent, [
-          { action: "org.setBudget", targets: { org: world.org } },
-          { action: "power.restart", targets: { unit: far } },
-        ]);
-
-        assert.strictEqual(beyondOwner, "NotFound", "her owner sees nothing of it");
-        assert.deepStrictEqual(
-          budget._tag === "Forbidden"
-            ? [budget.reason, budget.missing, budget.extendUrl]
-            : budget._tag,
-          [
-            "The token's owner lacks the rights for this.",
-            [{ kind: "permission", permission: "node.orgs", scope: Access.NODE_SCOPE }],
-            undefined,
-          ],
-        );
-        assert.deepStrictEqual(
-          nodeGrant._tag === "Forbidden"
-            ? [nodeGrant.missing, nodeGrant.extendUrl]
-            : nodeGrant._tag,
-          [
-            [{ kind: "permission", permission: "node.settings", scope: Access.NODE_SCOPE }],
-            undefined,
-          ],
-          "a Node grant is worth no more than its owner holds",
-        );
-        assert.strictEqual(
-          beyondOwn,
-          "NotFound",
-          "her owner reaches it, her own grants do not: it is not there for the token",
-        );
-        assert.deepStrictEqual(
-          nodeForAdmin._tag === "Forbidden" ? extension(nodeForAdmin.extendUrl) : nodeForAdmin._tag,
-          {
-            tokenId: adminAgent.id,
-            add: [{ permission: "node.settings", scope: Access.NODE_SCOPE }],
-            reason: null,
-          },
-          "the node is never hidden: the token is told what to add",
-        );
-        assert.deepStrictEqual(checks.decisions, [
-          {
-            status: "deny",
-            reason: "The token's owner lacks the rights for this.",
-            missing: [{ kind: "permission", permission: "node.orgs", scope: Access.NODE_SCOPE }],
-            extendUrl: null,
-          },
-          {
-            status: "deny",
-            reason: "The target does not exist.",
-            missing: [],
-            extendUrl: null,
-          },
-        ]);
-      }),
-    ),
-  );
-
-  it.effect(
-    "refuses a token handing out more than it holds as beyond its ceiling, with a link",
-    () =>
-      TestAccess.world((world) =>
-        Effect.gen(function* () {
-          const users = yield* People;
-          const memberships = yield* Memberships;
-          const { lena, paper } = yield* scene(world);
-          const kim = yield* users.create(world.admin, {
-            username: "kim",
-            password: TestAccess.PASSWORD,
-          });
-          // A role inside her organisation is what lets Lena find Kim to give her another.
-          yield* memberships.grant(world.admin, {
-            person: kim.id,
-            scope: Access.unitScope(paper),
-            role: Access.VIEWER_ROLE_ID,
-          });
-          const inviter = yield* TestAccess.agent(lena, [
-            ...VIEWER_ON(world.org),
-            ...Arr.map(
-              ["members.read", "members.manage", "roles.manage", "shares.manage"] as const,
-              (permission) => ({ scope: Access.orgScope(world.org), permission }),
-            ),
-          ]);
-          const grant = (role: Ids.RoleId) =>
-            memberships.grant(inviter, {
-              person: kim.id,
-              scope: Access.orgScope(world.org),
-              role,
-            });
-          const ceiling = yield* Effect.flip(grant(Access.OPERATOR_ROLE_ID));
-          const granted = yield* grant(Access.VIEWER_ROLE_ID);
-
-          assert.strictEqual(ceiling._tag, "GrantCeilingExceeded");
-          if (ceiling._tag !== "GrantCeilingExceeded") return;
-          const scope = Access.orgScope(world.org);
-          const lacking = ["console.send", "power.control", "power.update", "files.write"] as const;
-          assert.deepStrictEqual(
-            ceiling.missing,
-            Arr.map(lacking, (permission) => ({ kind: "permission", permission, scope })),
-          );
-          assert.deepStrictEqual(
-            extension(ceiling.extendUrl)?.add,
-            Arr.map(lacking, (permission) => ({ permission, scope })),
-          );
-          assert.strictEqual(granted.roleId, Access.VIEWER_ROLE_ID);
-        }),
-      ),
-  );
-
-  it.effect("lets a token update the node when both it and its owner may", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const memberships = yield* Memberships;
-        const nora = yield* TestAccess.staff(world.admin, "nora", Access.NODE_ADMIN_ROLE_ID);
-        const delegate = yield* TestAccess.agent(nora.principal, [
-          { scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID },
-        ]);
-        const leveled = yield* TestAccess.agent(nora.principal, [
-          { scope: Access.NODE_SCOPE, permission: "node.settings" },
-        ]);
-        const before = yield* Effect.all([updateNode(delegate), updateNode(leveled)], {
-          concurrency: 1,
-        });
-        yield* memberships.update(world.admin, nora.membership.id, {
-          role: Access.NODE_VIEWER_ROLE_ID,
-        });
-        const demoted = yield* Effect.all(
-          [Effect.flip(updateNode(delegate)), Effect.flip(updateNode(leveled))],
-          { concurrency: 1 },
-        );
-        yield* memberships.update(world.admin, nora.membership.id, {
-          role: Access.NODE_ADMIN_ROLE_ID,
-        });
-        const restored = yield* updateNode(delegate);
-
-        assert.deepStrictEqual(before, ["updated", "updated"]);
-        assert.deepStrictEqual(
-          Arr.map(demoted, (error) =>
-            error._tag === "Forbidden" ? [error.reason, error.extendUrl] : error._tag,
-          ),
-          [
-            ["The token's owner lacks the rights for this.", undefined],
-            ["The token's owner lacks the rights for this.", undefined],
-          ],
-          "the token loses what its owner lost, at once",
-        );
-        assert.strictEqual(restored, "updated", "and holds it again once she does");
-      }),
-    ),
-  );
-
-  it.effect("caps a token granted more than its owner now holds by what she holds", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const memberships = yield* Memberships;
-        const { games, lena, lenaMembership, paper } = yield* scene(world);
-        const owner = yield* TestAccess.agent(lena, [
-          { scope: Access.orgScope(world.org), roleId: Access.OWNER_ROLE_ID },
-        ]);
-        yield* memberships.update(world.admin, lenaMembership.id, {
-          scope: Access.projectScope(games),
-          role: Access.OPERATOR_ROLE_ID,
-        });
-        const ran = yield* restart(owner, paper);
-        const authorizer = yield* Authorizer;
-        const { decisions } = yield* authorizer.evaluate(owner, [
-          { action: "config.write", targets: { scope: Access.unitScope(paper) } },
-          { action: "project.create", targets: { org: world.org } },
-        ]);
-
-        assert.strictEqual(ran, `token:${owner.id}`, "what she still holds, it still does");
-        assert.deepStrictEqual(
-          Arr.map(decisions, ({ extendUrl, reason, status }) => [status, reason, extendUrl]),
-          [
-            ["deny", "The token's owner lacks the rights for this.", null],
-            ["deny", "The token's owner lacks the rights for this.", null],
-          ],
-        );
-      }),
-    ),
-  );
-
-  it.effect("reads the caller's standing fresh in the transaction, never from the principal", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const authenticator = yield* Authenticator;
-        const memberships = yield* Memberships;
-        const { lena, lenaMembership, paper } = yield* scene(world);
-        const elsewhere = yield* authenticator.login("lena", TestAccess.PASSWORD);
-
-        const asOwner = yield* restart(lena, paper);
-        yield* memberships.remove(world.admin, lenaMembership.id);
-        const withoutRole = yield* refusal(restart(lena, paper));
-        yield* authenticator.logout(lena.id);
-        const signedOut = yield* refusal(restart(lena, paper));
-        const otherSession = yield* refusal(restart(elsewhere.principal, paper));
-        yield* TestClock.adjust("30 days");
-        const expired = yield* refusal(restart(elsewhere.principal, paper));
-
-        assert.match(asOwner, /^person:per_/u);
-        assert.strictEqual(withoutRole, "NotFound", "she sees nothing of it anymore");
-        assert.strictEqual(signedOut, "Unauthenticated");
-        assert.strictEqual(otherSession, "NotFound", "her other session is still signed in");
-        assert.strictEqual(expired, "Unauthenticated");
-      }),
-    ),
-  );
-
-  it.effect("evaluates checks from one snapshot with the rules run uses, and changes nothing", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const authorizer = yield* Authorizer;
-        const { agent, games, lena, paper } = yield* scene(world);
-        const volume = yield* TestAccess.volume(games, "world", [paper]);
-        const checks = [
-          { action: "power.restart", targets: { unit: paper } },
-          { action: "power.read", targets: { unit: paper } },
-          { action: "volume.restore", targets: { volume } },
-          { action: "org.setBudget", targets: { org: world.org } },
-          {
-            action: "unit.delete",
-            targets: { unit: Ids.UnitId.make(`unt_${TestAccess.NOWHERE}`) },
-          },
-        ] as const;
-        const before = yield* world.published;
-        const asAgent = yield* authorizer.evaluate(agent, checks);
-        const asOwner = yield* authorizer.evaluate(lena, checks);
-        const asAdmin = yield* authorizer.evaluate(world.admin, checks);
-        const after = yield* world.published;
-        const statuses = (result: Access.CheckResult) =>
-          Arr.map(result.decisions, (decision) => decision.status);
-
-        assert.deepStrictEqual(statuses(asAgent), ["deny", "allow", "deny", "deny", "deny"]);
-        assert.deepStrictEqual(statuses(asOwner), ["allow", "allow", "allow", "deny", "deny"]);
-        assert.deepStrictEqual(statuses(asAdmin), ["allow", "allow", "allow", "allow", "deny"]);
-        assert.deepStrictEqual(
-          Arr.map(asAgent.decisions, ({ extendUrl }) => (extendUrl === null ? null : "link")),
-          ["link", null, "link", null, null],
-          "a link only where its owner may do it",
-        );
-        assert.deepStrictEqual(asAgent.decisions[2]?.missing, [
-          { kind: "permission", permission: "backups.manage", scope: Access.unitScope(paper) },
-          { kind: "permission", permission: "power.control", scope: Access.unitScope(paper) },
-        ]);
-        assert.deepStrictEqual(
-          extension(asAgent.decisions[2]?.extendUrl)?.add,
-          [
-            { permission: "backups.manage", scope: Access.unitScope(paper) },
-            { permission: "power.control", scope: Access.unitScope(paper) },
-          ],
-          "the same link a refused call carries",
-        );
-        assert.isTrue(
-          Arr.every(
-            [...asOwner.decisions, ...asAdmin.decisions],
-            ({ extendUrl }) => extendUrl === null,
-          ),
-          "a person is never offered one",
-        );
-        assert.strictEqual(asAgent.decisions[4]?.reason, "The target does not exist.");
-        assert.match(asAgent.cursor, new RegExp(`:${before.length}$`, "u"));
-        assert.deepStrictEqual(after, before);
-      }),
-    ),
-  );
-
-  it.effect(
-    "tells the viewer what the caller holds on the node, a token's within its owner's",
-    () =>
-      TestAccess.world((world) =>
-        Effect.gen(function* () {
-          const authorizer = yield* Authorizer;
-          const { agent, lena, lenaMembership } = yield* scene(world);
-          const watcher = yield* TestAccess.agent(world.admin, [
-            { scope: Access.NODE_SCOPE, roleId: Access.NODE_VIEWER_ROLE_ID },
-          ]);
-          const overreach = yield* outgrown(
+        const nowhere = yield* refusal(
+          authorizer.run(
             world.admin,
-            { principal: lena, person: lenaMembership.person.id },
-            Access.NODE_ADMIN_ROLE_ID,
-          );
-          const viewed = (principal: PrincipalLoader.Principal) =>
-            Effect.map(
-              authorizer.read(principal, (viewer) =>
-                Effect.succeed([viewer.node, viewer.organisationsSeen] as const),
-              ),
-              ({ value }) => value,
-            );
-          const [adminNode, adminSees] = yield* viewed(world.admin);
-          const [lenaNode, lenaSees] = yield* viewed(lena);
-          const [agentNode] = yield* viewed(agent);
-          const [watcherNode, watcherSees] = yield* viewed(watcher);
-          const [overreachNode, overreachSees] = yield* viewed(overreach);
-
-          assert.deepStrictEqual(adminNode, Permissions.PERMISSION_IDS);
-          assert.strictEqual(adminSees, "all");
-          assert.deepStrictEqual([lenaNode, lenaSees], [[], new Set([world.org])]);
-          assert.deepStrictEqual(agentNode, []);
-          assert.deepStrictEqual(watcherNode, ["status.read", "node.read"]);
-          assert.strictEqual(watcherSees, "all");
-          assert.deepStrictEqual(
-            [overreachNode, overreachSees],
-            [[], new Set([world.org])],
-            "a Node Admin grant whose owner holds nothing on the node",
-          );
-        }),
-      ),
-  );
-
-  it.effect("says when the credential a stream was opened with ends", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const authorizer = yield* Authorizer;
-        const authenticator = yield* Authenticator;
-        const now = yield* Clock.currentTimeMillis;
-        const session = yield* authenticator.login(TestAccess.ADMIN.username, TestAccess.PASSWORD);
-        const brief = yield* Tokens.mint(session.principal, {
-          name: "brief",
-          grants: VIEWER_ON(world.org),
-          expiresAt: DateTime.makeUnsafe(now + 60 * 60 * 1000),
-        });
-        const forever = yield* TestAccess.agent(session.principal, VIEWER_ON(world.org));
-        const ends = (principal: PrincipalLoader.Principal) =>
-          Effect.map(
-            authorizer.watch(principal, () => Effect.succeed("watched")),
-            ({ expiresAt, value }) => [value, expiresAt] as const,
-          );
-
-        const watched = yield* Effect.forEach(
-          [session.principal, { kind: "token", id: brief.token.id } as const, forever],
-          ends,
-          { concurrency: 1 },
+            "power.restart",
+            // @ts-expect-error -- power.restart is authorized on a unit, not on an organisation.
+            { org: world.org },
+            () => Effect.succeed({ result: undefined }),
+          ),
         );
-        assert.deepStrictEqual(watched, [
-          ["watched", DateTime.toEpochMillis(session.expiresAt)],
-          ["watched", now + 60 * 60 * 1000],
-          ["watched", null],
-        ]);
-      }),
-    ),
-  );
-
-  it.effect("drafts one rights change for whoever must re-read what they may do", () =>
-    TestAccess.world(() =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const draft = yield* rightsChanged({ scope: Access.NODE_SCOPE, resourceId: "mem_1" });
-        assert.deepStrictEqual(draft, {
-          type: "rights.changed",
-          at: DateTime.makeUnsafe(now),
-          scope: Access.NODE_SCOPE,
-          resourceId: "mem_1",
-          revision: null,
-          data: {},
-        });
-      }),
-    ),
-  );
-
-  it.effect("runs alloco's own actions as the system, with the reason in the proof", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const authorizer = yield* Authorizer;
-        const { paper } = yield* scene(world);
-        const actor = yield* authorizer.runSystem(
+        assert.strictEqual(nowhere, "NotFound");
+        const system = yield* authorizer.runSystem(
           "crash halt",
           "power.stop",
           { unit: paper },
-          (proof) => Effect.succeed({ result: [proof.actor, proof.action, proof.targets] }),
+          (proof) => Effect.succeed({ result: proof.actor }),
         );
-        assert.deepStrictEqual(actor, [
-          { kind: "system", reason: "crash halt" },
-          "power.stop",
-          { unit: paper },
-        ]);
+        assert.deepStrictEqual(system, { kind: "system", reason: "crash halt" });
       }),
     ),
   );
 
-  it.effect("refuses conflicting target fields as a target that does not exist", () =>
+  it.effect("refuses a token handing out more than it holds, with a link", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const memberships = yield* Memberships;
+        const { lena, onPaper } = yield* scene(world);
+        const kim = yield* TestAccess.join(world.admin, "kim", onPaper, Access.VIEWER_ROLE_ID);
+        const scope = Access.orgScope(world.org);
+        const inviter = yield* TestAccess.agent(lena, [
+          VIEWER_ON(world.org),
+          right("members.read", scope),
+          right("members.manage", scope),
+        ]);
+        const grant = (role: Ids.RoleId) =>
+          memberships.grant(inviter, { person: kim.person.id, scope, role });
+        const ceiling = yield* told(grant(Access.OPERATOR_ROLE_ID));
+        const lacking = (
+          ["console.send", "power.control", "power.update", "files.write"] as const
+        ).map((permission) => right(permission, scope));
+        assert.strictEqual(ceiling._tag, "GrantCeilingExceeded");
+        assert.deepStrictEqual([ceiling.missing, ceiling.link], [missing(lacking), lacking]);
+        yield* grant(Access.VIEWER_ROLE_ID);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { lost: "her role", lena: "NotFound", agent: "NotFound" },
+    { lost: "part of her role", lena: "Forbidden", agent: "Forbidden" },
+    { lost: "her session", lena: "Unauthenticated", agent: "allowed" },
+    { lost: "her account", lena: "Unauthenticated", agent: "Unauthenticated" },
+    { lost: "her token", lena: "allowed", agent: "Unauthenticated" },
+    { lost: "the server", lena: "NotFound", agent: "NotFound" },
+    { lost: "the server's project", lena: "NotFound", agent: "NotFound" },
+    { lost: "a month", lena: "Unauthenticated", agent: "allowed" },
+  ] as const)("decides on what is held in the transaction, after Lena loses $lost", (expected) =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authenticator = yield* Authenticator;
+        const memberships = yield* Memberships;
+        const tokens = yield* Tokens;
+        const { distant, lena, lenaId, lenaMembership, paper } = yield* scene(world);
+        const agent = yield* TestAccess.agent(lena, [
+          { scope: Access.orgScope(world.org), roleId: Access.OWNER_ROLE_ID },
+        ]);
+        const viewer = { role: Access.VIEWER_ROLE_ID };
+        const losing = {
+          "her role": memberships.remove(world.admin, lenaMembership),
+          "part of her role": memberships.update(world.admin, lenaMembership, viewer),
+          "her session": authenticator.logout(lena.id),
+          "her account": TestStore.write(
+            WriteSql.use((sql) => sql`UPDATE person SET disabled_at = 1 WHERE id = ${lenaId}`),
+          ),
+          "her token": tokens.revoke(lena, agent.id),
+          "the server": TestStore.write(
+            WriteSql.use((sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${paper}`),
+          ),
+          "the server's project": TestStore.write(
+            WriteSql.use((sql) => sql`UPDATE unit SET project_id = ${distant} WHERE id = ${paper}`),
+          ),
+          "a month": TestClock.adjust("30 days"),
+        };
+        yield* restart(lena, paper);
+        yield* restart(agent, paper);
+        yield* losing[expected.lost];
+        yield* refuses(expected.lena, restart(lena, paper));
+        yield* refuses(expected.agent, restart(agent, paper));
+      }),
+    ),
+  );
+
+  it.effect("refuses a disabled account's credentials themselves, though none was revoked", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authenticator = yield* Authenticator;
+        const tokens = yield* Tokens;
+        const session = yield* authenticator.login(TestAccess.ADMIN.username, TestAccess.PASSWORD);
+        const { secret } = yield* tokens.mint(world.admin, {
+          expiresAt: null,
+          name: "agent",
+          grants: [VIEWER_ON(world.org)],
+        });
+        const cookie = authenticator.authenticateCookie(session.secret);
+        const bearer = authenticator.authenticateBearer(Redacted.make(secret));
+        yield* cookie;
+        yield* bearer;
+        yield* TestStore.write(WriteSql.use((sql) => sql`UPDATE person SET disabled_at = 1`));
+        yield* answers(refusal(cookie), "Unauthenticated");
+        yield* answers(refusal(bearer), "Unauthenticated");
+      }),
+    ),
+  );
+
+  it.effect("evaluates checks by the rules run uses, and changes nothing", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
         const authorizer = yield* Authorizer;
-        const { games, lobby, paper } = yield* scene(world);
-        const checked = yield* authorizer.evaluate(world.admin, [
-          { action: "power.restart", targets: { scope: Access.unitScope(paper), unit: lobby } },
+        const { agent, far, games, lena, lenaMembership, lobby, onPaper, paper } =
+          yield* scene(world);
+        const volume = yield* TestAccess.volume(games, "world", [paper]);
+        const nowhere = Ids.UnitId.make(`unt_${TestAccess.NOWHERE}`);
+        const checks: ReadonlyArray<Access.Check> = [
+          { action: "power.read", targets: { unit: paper } },
+          { action: "volume.restore", targets: { volume } },
+          { action: "org.setBudget", targets: { org: world.org } },
+          { action: "power.restart", targets: { unit: far } },
+          { action: "unit.delete", targets: { unit: nowhere } },
+          { action: "power.restart", targets: { scope: onPaper, unit: lobby } },
           { action: "power.restart", targets: { unit: paper, project: games } },
-          { action: "power.restart", targets: { scope: Access.unitScope(paper), unit: paper } },
+          { action: "member.remove", targets: { scope: onPaper, resource: lenaMembership } },
+        ];
+        const before = yield* world.published;
+        const decided = (principal: Principal) =>
+          Effect.map(authorizer.evaluate(principal, checks), ({ decisions }) => decisions);
+        const answered = (principal: Principal) => Effect.map(decided(principal), statuses);
+        const statuses = (decisions: ReadonlyArray<Access.CapabilityDecision>) =>
+          decisions.map(({ extendUrl, status }) => (extendUrl === null ? status : "link"));
+
+        const asAgent = yield* decided(agent);
+        const [deny, allow] = ["deny", "allow"];
+        assert.deepStrictEqual(statuses(asAgent), [
+          allow,
+          "link",
+          deny,
+          deny,
+          deny,
+          deny,
+          deny,
+          deny,
         ]);
         assert.deepStrictEqual(
-          Arr.map(checked.decisions, (decision) => [decision.status, decision.reason]),
-          [
-            ["deny", "The target does not exist."],
-            ["deny", "The target does not exist."],
-            ["allow", null],
-          ],
+          extension(asAgent[1]?.extendUrl)?.add,
+          [right("backups.manage", onPaper), right("power.control", onPaper)],
+          "each right where it is needed",
         );
+        assert.deepStrictEqual(
+          asAgent.slice(2).map(({ reason }) => reason),
+          [
+            "The token's owner lacks the rights for this.",
+            ...Array.from({ length: 5 }, () => "The target does not exist."),
+          ],
+          "hidden, missing and conflicting targets read the same",
+        );
+        yield* answers(answered(lena), [allow, allow, deny, deny, deny, deny, deny, deny]);
+        yield* answers(answered(world.admin), [allow, allow, allow, allow, deny, deny, deny, deny]);
+        yield* answers(world.published, before);
       }),
     ),
   );
 
-  it.effect.each(["token", "target", "place"] as const)(
-    "refuses a token's call after losing its %s",
-    (loss) =>
-      TestAccess.world((world) =>
-        Effect.gen(function* () {
-          const { lena, paper } = yield* scene(world);
-          const agent = yield* TestAccess.agent(lena, [
-            { scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID },
-          ]);
-          if (loss === "token") {
-            yield* Tokens.revoke(lena, agent.id);
-          } else {
-            const commits = yield* CommitCoordinator;
-            const organisations = yield* Organisations;
-            const other = yield* organisations.create(world.admin, {
-              name: "elsewhere",
-              budget: TestAccess.BUDGET,
-            });
-            const destination = yield* TestAccess.project(other.id, "destination");
-            yield* commits.commit(
-              WriteSql.use((sql) =>
-                Effect.as(
-                  loss === "target"
-                    ? sql`UPDATE unit SET deleted_at = 1 WHERE id = ${paper}`
-                    : sql`UPDATE unit SET project_id = ${destination} WHERE id = ${paper}`,
-                  { result: undefined },
-                ),
-              ),
-            );
-          }
-          const refused = yield* refusal(restart(agent, paper));
-          assert.strictEqual(refused, loss === "token" ? "Unauthenticated" : "NotFound");
-          const history = yield* restarts;
-          assert.deepStrictEqual(history, []);
-        }),
-      ),
+  it.effect("tells a viewer what they hold on the node, whom they see and until when", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const authenticator = yield* Authenticator;
+        const memberships = yield* Memberships;
+        const tokens = yield* Tokens;
+        const { agent, lena, lenaId } = yield* scene(world);
+        const NODE = Access.NODE_SCOPE;
+        const onNode = yield* memberships.grant(world.admin, {
+          person: lenaId,
+          scope: NODE,
+          role: Access.NODE_ADMIN_ROLE_ID,
+        });
+        const outgrown = yield* TestAccess.agent(lena, [
+          { scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID },
+        ]);
+        yield* memberships.remove(world.admin, onNode.id);
+        const soon = DateTime.makeUnsafe((yield* Clock.currentTimeMillis) + 60 * 60 * 1000);
+        const watcher = yield* tokens.mint(world.admin, {
+          name: "watcher",
+          grants: [{ scope: NODE, roleId: Access.NODE_VIEWER_ROLE_ID }],
+          expiresAt: soon,
+        });
+        const session = yield* authenticator.login("lena", TestAccess.PASSWORD);
+        const viewed = (principal: Principal) =>
+          Effect.map(
+            authorizer.read(principal, (viewer) =>
+              Effect.succeed([viewer.node, viewer.organisationsSeen, viewer.expiresAt]),
+            ),
+            ({ value }) => value,
+          );
+        const hers = new Set([world.org]);
+        const [adminHolds, adminSees] = yield* viewed(world.admin);
+        assert.deepStrictEqual([adminHolds, adminSees], [Permissions.PERMISSION_IDS, "all"]);
+        yield* answers(viewed(session.principal), [
+          [],
+          hers,
+          DateTime.toEpochMillis(session.expiresAt),
+        ]);
+        yield* answers(viewed(agent), [[], hers, null]);
+        yield* answers(viewed(outgrown), [[], hers, null], "within its owner's");
+        yield* answers(viewed({ kind: "token", id: watcher.token.id }), [
+          ["status.read", "node.read"],
+          "all",
+          DateTime.toEpochMillis(soon),
+        ]);
+      }),
+    ),
   );
 });

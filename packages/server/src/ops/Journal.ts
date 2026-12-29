@@ -44,14 +44,12 @@ const Envelope = Schema.Struct({
 const CheckpointJson = Schema.fromJsonString(StepCheckpoint);
 const WritersJson = WriterState.pipe(Schema.Array, Schema.fromJsonString);
 const EnvelopeJson = Schema.fromJsonString(Envelope);
-const encodeCheckpointJson = Schema.encodeEffect(CheckpointJson);
-const encodeWritersJson = Schema.encodeEffect(WritersJson);
-const encodeEnvelopeJson = Schema.encodeEffect(EnvelopeJson);
+const encodeCheckpoint = Schema.encodeEffect(CheckpointJson);
+const encodeWriters = Schema.encodeEffect(WritersJson);
+const encodeEnvelope = Schema.encodeEffect(EnvelopeJson);
+const encodeProblem = Schema.encodeEffect(Runtime.OperationProblem);
 
-const encodeCheckpoint = (checkpoint: StepCheckpoint) =>
-  Effect.orDie(encodeCheckpointJson(checkpoint));
-const encodeWriters = (writers: ReadonlyArray<WriterState>) =>
-  Effect.orDie(encodeWritersJson(writers));
+const Resolution = Schema.NullOr(Schema.Literals(["abandoning", "failed", "cancelled"]));
 
 const OperationRow = Schema.Struct({
   id: Ids.OperationId,
@@ -59,52 +57,31 @@ const OperationRow = Schema.Struct({
   actor: Access.Actor,
   state: Events.OperationState,
   scope: Events.EventScope,
-  volume_id: Schema.NullOr(Ids.VolumeId),
-  input_json: EnvelopeJson,
-  resolution: Schema.NullOr(Schema.Literals(["abandoning", "failed", "cancelled"])),
+  volumeId: Schema.NullOr(Ids.VolumeId),
+  envelope: EnvelopeJson,
+  resolution: Resolution,
   error: Schema.NullOr(Schema.String),
-  created_at: Schema.Int,
-  finished_at: Schema.NullOr(Schema.Int),
+  createdAt: Schema.Int,
+  finishedAt: Schema.NullOr(Schema.Int),
 });
+
 const StepRow = Schema.Struct({
   idx: Schema.Int,
   tag: Schema.String,
   state: Events.StepState,
-  checkpoint_json: CheckpointJson,
-  writer_states_json: WritersJson,
+  checkpoint: CheckpointJson,
+  writers: WritersJson,
   attempts: Schema.Int,
-  deadline_at: Schema.NullOr(Schema.Int),
-  started_at: Schema.NullOr(Schema.Int),
-  finished_at: Schema.NullOr(Schema.Int),
+  startedAt: Schema.NullOr(Schema.Int),
+  finishedAt: Schema.NullOr(Schema.Int),
 });
-const IdRow = Schema.Struct({ id: Ids.OperationId });
+export type StepRecord = typeof StepRow.Type;
 
-export interface StepRecord {
-  readonly idx: number;
-  readonly tag: string;
-  readonly state: Events.StepState;
-  readonly checkpoint: StepCheckpoint;
-  readonly writers: ReadonlyArray<WriterState>;
-  readonly attempts: number;
-  readonly deadlineAt: number | null;
-  readonly startedAt: number | null;
-  readonly finishedAt: number | null;
-}
-
-export interface OperationRecord {
+export interface OperationRecord extends Omit<typeof OperationRow.Type, "envelope" | "resolution"> {
   readonly phase: Lifecycle.State;
-  readonly id: Ids.OperationId;
-  readonly kind: string;
-  readonly actor: Access.Actor;
-  readonly state: Events.OperationState;
-  readonly scope: Events.EventScope;
-  readonly volumeId: Ids.VolumeId | null;
   readonly input: unknown;
-  /** Immutable rights persisted at submit time and re-enforced on recovery. */
+  /** The rights the submitter needed, which a recovery needs again. */
   readonly requiredChecks: ReadonlyArray<RecordedCheck>;
-  readonly error: string | null;
-  readonly createdAt: number;
-  readonly finishedAt: number | null;
   readonly steps: ReadonlyArray<StepRecord>;
 }
 
@@ -118,78 +95,84 @@ export const phaseOf = ({
   return { _tag: state === "needs_attention" ? "attention" : state };
 };
 
-const toStep = (row: typeof StepRow.Type): StepRecord => ({
-  idx: row.idx,
-  tag: row.tag,
-  state: row.state,
-  checkpoint: row.checkpoint_json,
-  writers: row.writer_states_json,
-  attempts: row.attempts,
-  deadlineAt: row.deadline_at,
-  startedAt: row.started_at,
-  finishedAt: row.finished_at,
-});
-
 export const readOperation = Effect.fn("Journal.readOperation")(function* (
   operationId: Ids.OperationId,
 ) {
   const sql = yield* ReadSql;
   const found = yield* sql`
-    SELECT id, kind, actor, state, scope, volume_id, input_json, resolution, error, created_at, finished_at
+    SELECT id, kind, actor, state, scope, volume_id AS volumeId, input_json AS envelope, resolution,
+      error, created_at AS createdAt, finished_at AS finishedAt
     FROM operation WHERE id = ${operationId}
   `.pipe(Rows.oneOption(OperationRow));
   if (Option.isNone(found)) return Option.none<OperationRecord>();
-  const row = found.value;
+  const { envelope, resolution, ...row } = found.value;
   const steps = yield* sql`
-    SELECT idx, tag, state, checkpoint_json, writer_states_json, attempts, deadline_at,
-      started_at, finished_at
+    SELECT idx, tag, state, checkpoint_json AS checkpoint, writer_states_json AS writers, attempts,
+      started_at AS startedAt, finished_at AS finishedAt
     FROM operation_step WHERE operation_id = ${operationId} ORDER BY idx
   `.pipe(Rows.all(StepRow));
   return Option.some<OperationRecord>({
-    id: row.id,
-    kind: row.kind,
-    actor: row.actor,
-    state: row.state,
-    scope: row.scope,
-    volumeId: row.volume_id,
-    phase: phaseOf(row),
-    input: row.input_json.input,
-    requiredChecks: Arr.map(row.input_json.requiredChecks ?? [], recorded),
-    error: row.error,
-    createdAt: row.created_at,
-    finishedAt: row.finished_at,
-    steps: Arr.map(steps, toStep),
+    ...row,
+    phase: phaseOf({ state: row.state, resolution }),
+    input: envelope.input,
+    requiredChecks: Arr.map(envelope.requiredChecks ?? [], recorded),
+    steps,
   });
 });
+
+export const getOperation = (operationId: Ids.OperationId) =>
+  Effect.flatMap(
+    readOperation(operationId),
+    Option.match({
+      onNone: () => Effect.die(`operation ${operationId} vanished from the journal`),
+      onSome: Effect.succeed,
+    }),
+  );
+
+const IdRow = Schema.Struct({ id: Ids.OperationId });
 
 export const listActive = ReadSql.use(
   (sql) => sql`SELECT id FROM operation WHERE finished_at IS NULL ORDER BY created_at, id`,
 ).pipe(Rows.all(IdRow), Effect.map(Arr.map((row) => row.id)));
 
-const WritersRow = Schema.Struct({ writer_states_json: WritersJson });
-
 /** The freezers of every operation that has not ended. */
 export const listFreezers = ReadSql.use(
   (sql) => sql`
-    SELECT s.writer_states_json FROM operation_step s JOIN operation o ON o.id = s.operation_id
+    SELECT s.writer_states_json AS writers FROM operation_step s
+    JOIN operation o ON o.id = s.operation_id
     WHERE o.finished_at IS NULL
   `,
 ).pipe(
-  Rows.all(WritersRow),
-  Effect.map(
-    Arr.flatMap((row) =>
-      Arr.flatMap(row.writer_states_json, ({ freezer }) =>
-        freezer === undefined ? [] : [freezer],
-      ),
-    ),
+  Rows.all(Schema.Struct({ writers: WritersJson })),
+  Effect.map((rows) =>
+    rows.flatMap(({ writers }) => writers.flatMap(({ freezer }) => freezer ?? [])),
   ),
 );
 
 export interface OperationRefs {
   readonly volumeId?: Ids.VolumeId | undefined;
   readonly sourceBackupId?: Ids.BackupId | undefined;
+  /**
+   * A hash of what was asked for. While the operation runs, the same request (a lost reply, a
+   * double click) is answered with it instead of starting another or failing busy.
+   */
   readonly requestKey?: string | undefined;
 }
+
+/** The unfinished operation a request of `key` started, if any. */
+export const runningOf = (key: string) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT id FROM operation WHERE finished_at IS NULL AND request_key = ${key}
+      ORDER BY created_at DESC LIMIT 1
+    `.pipe(Rows.oneOption(IdRow), Effect.map(Option.map((row) => row.id))),
+  );
+
+/** Lets the same request start a new operation while this one still runs. */
+export const forgetRequest = (operationId: Ids.OperationId) =>
+  WriteSql.use(
+    (sql) => sql`UPDATE operation SET request_key = NULL WHERE id = ${operationId}`,
+  ).pipe(Effect.asVoid);
 
 export const insertOperation = Effect.fn("Journal.insertOperation")(function* (operation: {
   readonly id: Ids.OperationId;
@@ -203,33 +186,27 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
   readonly now: number;
 }) {
   const sql = yield* WriteSql;
-  const envelope = yield* Effect.orDie(
-    encodeEnvelopeJson({ input: operation.input, requiredChecks: operation.requiredChecks ?? [] }),
-  );
-  const refs = operation.refs ?? {};
+  const { id, refs = {}, input, requiredChecks = [], now } = operation;
+  const envelope = yield* Effect.orDie(encodeEnvelope({ input, requiredChecks }));
   yield* sql`
     INSERT INTO operation
       (id, kind, actor, state, scope, volume_id, source_backup_id, request_key, input_json,
         created_at)
-    VALUES (${operation.id}, ${operation.kind}, ${operation.actor}, 'running', ${operation.scope}, ${refs.volumeId ?? null}, ${refs.sourceBackupId ?? null},
-      ${refs.requestKey ?? null}, ${envelope}, ${operation.now})
+    VALUES (${id}, ${operation.kind}, ${operation.actor}, 'running', ${operation.scope},
+      ${refs.volumeId ?? null}, ${refs.sourceBackupId ?? null}, ${refs.requestKey ?? null},
+      ${envelope}, ${now})
   `;
-  yield* record(operation.id, "Submitted", "running", operation.now);
-  yield* Effect.forEach(
-    operation.steps,
-    (step, idx) =>
-      Effect.flatMap(
-        encodeCheckpoint({ input: step.input }),
-        (checkpoint) => sql`
-          INSERT INTO operation_step (operation_id, idx, tag, state, checkpoint_json)
-          VALUES (${operation.id}, ${idx}, ${step.tag}, 'waiting', ${checkpoint})
-        `,
-      ),
-    { concurrency: 1, discard: true },
-  );
+  yield* recordTransition(id, "Submitted", "running", now);
+  for (const [idx, step] of operation.steps.entries()) {
+    const checkpoint = yield* Effect.orDie(encodeCheckpoint({ input: step.input }));
+    yield* sql`
+      INSERT INTO operation_step (operation_id, idx, tag, state, checkpoint_json)
+      VALUES (${id}, ${idx}, ${step.tag}, 'waiting', ${checkpoint})
+    `;
+  }
 });
 
-const isFinal = (state: Events.OperationState | Events.StepState) =>
+export const isFinal = (state: Events.OperationState | Events.StepState) =>
   state === "done" || state === "failed" || state === "cancelled";
 
 export const markStepRunning = (operationId: Ids.OperationId, idx: number, now: number) =>
@@ -254,60 +231,44 @@ export const setStepState = (
     `,
   ).pipe(Effect.asVoid);
 
-const encodeProblemJson = Schema.encodeEffect(Schema.fromJsonString(Runtime.OperationProblem));
-
 export const markStepFailed = Effect.fn("Journal.markStepFailed")(function* (
   operationId: Ids.OperationId,
-  idx: number,
+  { idx, checkpoint }: StepRecord,
   failure: string,
   now: number,
   problem?: Runtime.OperationProblem,
 ) {
-  const sql = yield* WriteSql;
-  const problemJson =
-    problem === undefined ? null : yield* Effect.orDie(encodeProblemJson(problem));
-  const checkpoint =
-    problemJson === null
-      ? sql`json_set(checkpoint_json, '$.failure', ${failure})`
-      : sql`json_set(checkpoint_json, '$.failure', ${failure}, '$.problem', json(${problemJson}))`;
-  yield* sql`
-    UPDATE operation_step SET state = 'failed', finished_at = ${now}, checkpoint_json = ${checkpoint}
-    WHERE operation_id = ${operationId} AND idx = ${idx}
-  `;
+  const encoded = problem === undefined ? undefined : yield* Effect.orDie(encodeProblem(problem));
+  yield* writeCheckpoint(operationId, idx, {
+    ...checkpoint,
+    failure,
+    ...(encoded !== undefined && { problem: encoded }),
+  });
+  yield* setStepState(operationId, idx, "failed", now);
 });
 
-const cancelOpenSteps = (operationId: Ids.OperationId, now: number) =>
-  WriteSql.use(
-    (sql) => sql`
-      UPDATE operation_step SET state = 'cancelled', finished_at = ${now}
-      WHERE operation_id = ${operationId} AND state NOT IN ('done', 'failed')
-    `,
-  ).pipe(Effect.asVoid);
-
-const storedState: Readonly<Record<Lifecycle.State["_tag"], Events.OperationState>> = {
-  running: "running",
-  attention: "needs_attention",
-  abandoning: "running",
-  ending: "running",
-  blocked: "needs_attention",
-  done: "done",
-  failed: "failed",
-  cancelled: "cancelled",
+/** What the `operation` row keeps of a phase. */
+export const storedPhase = (phase: Lifecycle.State) => {
+  switch (phase._tag) {
+    case "attention":
+      return { state: "needs_attention", resolution: null } as const;
+    case "abandoning":
+      return { state: "running", resolution: "abandoning" } as const;
+    case "ending":
+    case "blocked":
+      return {
+        state: phase._tag === "ending" ? "running" : "needs_attention",
+        resolution: phase.failed ? "failed" : "cancelled",
+      } as const;
+    case "running":
+    case "done":
+    case "failed":
+    case "cancelled":
+      return { state: phase._tag, resolution: null } as const;
+  }
 };
 
-const resolutionOf = (phase: Lifecycle.State): typeof OperationRow.Type.resolution => {
-  if (phase._tag === "abandoning") return "abandoning";
-  if (phase._tag === "blocked" || phase._tag === "ending")
-    return phase.failed ? "failed" : "cancelled";
-  return null;
-};
-
-export const storedPhase = (phase: Lifecycle.State, now: number) => {
-  const state = storedState[phase._tag];
-  return { state, resolution: resolutionOf(phase), finished_at: isFinal(state) ? now : null };
-};
-
-const record = (
+const recordTransition = (
   id: Ids.OperationId,
   event: Lifecycle.Event["_tag"] | "Submitted",
   phase: Lifecycle.State["_tag"],
@@ -316,8 +277,9 @@ const record = (
   WriteSql.use(
     (sql) => sql`INSERT INTO operation_transition (operation_id, at, event, phase)
     VALUES (${id}, ${now}, ${event}, ${phase})`,
-  ).pipe(Effect.asVoid);
+  );
 
+/** Moves the operation on. Without an `error`, it keeps the one that brought it here. */
 export const enter = Effect.fnUntraced(function* (
   current: OperationRecord,
   move: { readonly next: Lifecycle.State; readonly event: Lifecycle.Event["_tag"] },
@@ -326,25 +288,24 @@ export const enter = Effect.fnUntraced(function* (
 ) {
   const { id } = current;
   const { next, event } = move;
-  const { state, resolution, finished_at } = storedPhase(next, now);
-  if (state === "failed" || state === "cancelled") yield* cancelOpenSteps(id, now);
-  if (current.phase._tag !== next._tag || error !== undefined) {
-    const sql = yield* WriteSql;
-    const message =
-      event === "Resume" || event === "WorkersStopped" || event === "Abandon"
-        ? current.error
-        : (error ?? null);
-    const changed = yield* sql`
-      UPDATE operation
-      SET state = ${state}, error = ${message},
-          resolution = ${resolution}, finished_at = ${finished_at}
-      WHERE id = ${id} AND finished_at IS NULL AND state = ${current.state}
-        AND resolution IS ${resolutionOf(current.phase)}
-      RETURNING id
+  const sql = yield* WriteSql;
+  const { state, resolution } = storedPhase(next);
+  if (state === "failed" || state === "cancelled") {
+    yield* sql`
+      UPDATE operation_step SET state = 'cancelled', finished_at = ${now}
+      WHERE operation_id = ${id} AND state NOT IN ('done', 'failed')
     `;
-    if (changed.length !== 1) return yield* Effect.die(`operation ${id} changed during ${event}`);
   }
-  yield* record(id, event, next._tag, now);
+  if (current.phase._tag !== next._tag || error !== undefined) {
+    const kept = event === "Resume" || event === "WorkersStopped" || event === "Abandon";
+    yield* sql`
+      UPDATE operation SET state = ${state}, resolution = ${resolution},
+        error = ${kept ? current.error : (error ?? null)},
+        finished_at = ${isFinal(state) ? now : null}
+      WHERE id = ${id}
+    `;
+  }
+  yield* recordTransition(id, event, next._tag, now);
 });
 
 export const writeCheckpoint = Effect.fn("Journal.writeCheckpoint")(function* (
@@ -353,13 +314,9 @@ export const writeCheckpoint = Effect.fn("Journal.writeCheckpoint")(function* (
   checkpoint: StepCheckpoint,
 ) {
   const sql = yield* WriteSql;
-  const json = yield* encodeCheckpoint(checkpoint);
-  const deadlineAt =
-    checkpoint.worker?.phase === "started" || checkpoint.worker?.phase === "timed_out"
-      ? checkpoint.worker.deadlineAt
-      : null;
+  const json = yield* Effect.orDie(encodeCheckpoint(checkpoint));
   yield* sql`
-    UPDATE operation_step SET checkpoint_json = ${json}, deadline_at = ${deadlineAt}
+    UPDATE operation_step SET checkpoint_json = ${json}
     WHERE operation_id = ${operationId} AND idx = ${idx}
   `;
 });
@@ -370,39 +327,23 @@ export const writeWriters = Effect.fn("Journal.writeWriters")(function* (
   writers: ReadonlyArray<WriterState>,
 ) {
   const sql = yield* WriteSql;
-  const json = yield* encodeWriters(writers);
+  const json = yield* Effect.orDie(encodeWriters(writers));
   yield* sql`
     UPDATE operation_step SET writer_states_json = ${json}
     WHERE operation_id = ${operationId} AND idx = ${idx}
   `;
 });
 
-const StateRow = Schema.Struct({ checkpoint_json: CheckpointJson });
-
-/**
- * Writes `stateJson` into `checkpoint_json.state` inside the caller's transaction so domain data
- * and step progress commit atomically (making a step crash-idempotent across replays).
- */
-export const writeStepStateInTx = (operationId: Ids.OperationId, idx: number, stateJson: string) =>
-  WriteSql.use(
-    (sql) => sql`
-      UPDATE operation_step
-      SET checkpoint_json = json_set(checkpoint_json, '$.state', json(${stateJson}))
-      WHERE operation_id = ${operationId} AND idx = ${idx}
-    `,
-  ).pipe(Effect.asVoid);
-
-/** Returns the encoded `checkpoint_json.state` of the first step matching `tag` in `operationId`. */
+/** The encoded progress of the operation's first step with this tag. */
 export const stepStateByTag = (operationId: Ids.OperationId, tag: string) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT checkpoint_json FROM operation_step
-      WHERE operation_id = ${operationId} AND tag = ${tag}
-      ORDER BY idx LIMIT 1
-    `.pipe(
-      Rows.oneOption(StateRow),
-      Effect.map(Option.flatMap((row) => Option.fromNullishOr(row.checkpoint_json.state))),
-    ),
+  ReadSql.use(
+    (sql) => sql`
+      SELECT checkpoint_json AS checkpoint FROM operation_step
+      WHERE operation_id = ${operationId} AND tag = ${tag} ORDER BY idx LIMIT 1
+    `,
+  ).pipe(
+    Rows.oneOption(Schema.Struct({ checkpoint: CheckpointJson })),
+    Effect.map(Option.flatMap((row) => Option.fromNullishOr(row.checkpoint.state))),
   );
 
 export const currentStep = (operation: OperationRecord) =>

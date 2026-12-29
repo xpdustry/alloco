@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql";
 
-import type { Authorizer, Viewer } from "#access/Authorizer.ts";
+import type { Authorizer, Viewer, Need } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Environment from "#catalog/Environment.ts";
 import type { CommitBody } from "#store/Commit.ts";
@@ -32,10 +32,7 @@ export const unitChanged = (unit: Ids.UnitId, now: number) =>
     now,
   });
 
-export interface ConfigNeed {
-  readonly action: "config.read" | "secret.reveal";
-  readonly targets: { readonly scope: Access.UnitScope | Access.ProjectScope };
-}
+export type ConfigNeed = Need<"config.read" | "secret.reveal">;
 
 export const runUnitConfig = <A, E>(
   authorizer: Authorizer["Service"],

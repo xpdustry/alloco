@@ -22,21 +22,12 @@ import * as Alerts from "./Alerts.ts";
 import * as BudgetUsage from "./BudgetUsage.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
-import type { Submission } from "./OperationControl.ts";
+import type { Submission } from "./OperationRunner.ts";
 import type * as StepDefinitions from "./StepDefinitions.ts";
 import type * as TestCrash from "./TestCrash.ts";
 import * as TestOperationRunner from "./TestOperationRunner.ts";
 
 const MiB = 1024 * 1024;
-
-/** Test worker layer backed by `FakeEngine` where every started worker immediately exits 0. */
-export const workers = Layer.unwrap(
-  Effect.map(Queue.unbounded<WorkerRunner.WorkerResult["containerId"]>(), (starts) =>
-    Layer.effectDiscard(
-      Queue.take(starts).pipe(Effect.flatMap(TestWorker.finish), Effect.forever, Effect.forkScoped),
-    ).pipe(Layer.provideMerge(TestWorker.layer(starts))),
-  ),
-);
 
 export const scriptedWorkers = TestWorker.scripted;
 

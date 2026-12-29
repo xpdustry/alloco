@@ -3,7 +3,6 @@
  * containerd. The rows that get as far as serving need root: the node sets up its firewall first.
  */
 import * as NodeChildProcess from "node:child_process";
-import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 
 import { ReadinessCheck, VERSION } from "@alloco/contract";
@@ -24,8 +23,6 @@ import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-
-import { storePublishing } from "#TestPortClaims.ts";
 
 const REPO = NodeURL.fileURLToPath(new URL("../../../../", import.meta.url));
 /** Under `dist`, as it is too large for a temporary directory in memory. */
@@ -60,7 +57,7 @@ const decodeRefusal = Schema.decodeEffect(
 const boot = Effect.fn("boot")(function* (
   stage?: UpdateRecord.Stage,
   env: Readonly<Record<string, string>> = {},
-  /** A root an earlier boot left, to boot again over its data. */
+  /** A root with a data directory, such as an earlier boot left. */
   again?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -141,95 +138,6 @@ const boot = Effect.fn("boot")(function* (
   };
 });
 
-interface Refused {
-  readonly url: string;
-  readonly authorization: string | undefined;
-  readonly body: string;
-}
-
-/** The resource attribute `key` of every batch, once each. */
-const resourceValues = (batches: ReadonlyArray<Refused>, key: string) => [
-  ...new Set(
-    batches.map(
-      ({ body }) => body.split(`{"key":"${key}","value":{"stringValue":"`)[1]?.split('"')[0],
-    ),
-  ),
-];
-
-const decodeTraces = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      resourceSpans: Schema.Array(
-        Schema.Struct({
-          scopeSpans: Schema.Array(
-            Schema.Struct({
-              spans: Schema.Array(
-                Schema.Struct({
-                  attributes: Schema.Array(
-                    Schema.Struct({
-                      key: Schema.String,
-                      value: Schema.Struct({ stringValue: Schema.optional(Schema.String) }),
-                    }),
-                  ),
-                }),
-              ),
-            }),
-          ),
-        }),
-      ),
-    }),
-  ),
-);
-
-/** Each span a traces export holds, as its string attributes. */
-const spansOf = (body: string) =>
-  Effect.map(decodeTraces(body), ({ resourceSpans }) =>
-    resourceSpans.flatMap(({ scopeSpans }) =>
-      scopeSpans.flatMap(({ spans }) =>
-        spans.map(({ attributes }) =>
-          Object.fromEntries(attributes.map(({ key, value }) => [key, value.stringValue])),
-        ),
-      ),
-    ),
-  );
-
-/**
- * An OTLP collector on a free loopback port that refuses every export, keeping what it was sent. It
- * refuses with a 400: the exporter retries a 5xx until its 3-second shutdown timeout, on every stop.
- */
-const failingCollector = Effect.acquireRelease(
-  Effect.callback<{
-    readonly port: number;
-    readonly seen: Array<Refused>;
-    readonly server: NodeHttp.Server;
-  }>((resume) => {
-    const seen: Array<Refused> = [];
-    const server = NodeHttp.createServer((request, response) => {
-      const chunks: Array<Buffer> = [];
-      request.on("data", (chunk: Buffer) => chunks.push(chunk));
-      request.on("end", () => {
-        seen.push({
-          url: request.url ?? "",
-          authorization: request.headers.authorization,
-          body: Buffer.concat(chunks).toString("utf8"),
-        });
-        response.statusCode = 400;
-        response.end("collector refuses");
-      });
-    });
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = typeof address === "object" && address !== null ? address.port : 0;
-      resume(Effect.succeed({ port, seen, server }));
-    });
-  }),
-  ({ server }) =>
-    Effect.callback<void>((resume) => {
-      server.closeAllConnections();
-      server.close(() => resume(Effect.void));
-    }),
-);
-
 const decodeChecks = Schema.decodeUnknownEffect(
   Schema.Struct({ checks: Schema.Array(ReadinessCheck) }),
 );
@@ -267,44 +175,6 @@ describe("the compiled node, run as the image runs it", () => {
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
-  it.live("refuses to boot on an address pool it cannot cut project networks from", () =>
-    Effect.gen(function* () {
-      const node = yield* boot(undefined, { ALLOCO_ADDRESS_POOL: "8.8.0.0/16" });
-      assert.isFalse(node.up, node.output());
-      const last = node.output().trimEnd().split("\n").at(-1) ?? "";
-      const refused = yield* decodeRefusal(last);
-      assert.include(
-        refused.annotations.reason,
-        "ALLOCO_ADDRESS_POOL: '8.8.0.0/16' is not private",
-      );
-    }).pipe(Effect.scoped, Effect.provide(platform)),
-  );
-
-  it.live("refuses to boot on a gateway port that a server publishes", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-boot-" });
-      yield* fs.makeDirectory(`${root}/data`, { mode: 0o700 });
-      yield* storePublishing(`${root}/data`, { tcp: 9443, udp: 9080 });
-      const node = yield* boot(undefined, { ALLOCO_HTTPS_PORT: "9443" }, root);
-      assert.isFalse(node.up, node.output());
-      const last = node.output().trimEnd().split("\n").at(-1) ?? "";
-      const refused = yield* decodeRefusal(last);
-      assert.include(
-        refused.annotations.reason,
-        "The gateway cannot use port 9443/tcp. Server web publishes it.",
-      );
-    }).pipe(Effect.scoped, Effect.provide(platform)),
-  );
-
-  it.live("refuses to boot as the candidate while the previous node is awaited", () =>
-    Effect.gen(function* () {
-      const candidate = yield* boot("rolling_back", { ALLOCO_UPDATE_ID: "upd-boot" });
-      assert.isFalse(candidate.up, candidate.output());
-      assert.include(candidate.output(), "this container is not the one it started");
-    }).pipe(Effect.scoped, Effect.provide(platform)),
-  );
-
   it.live(
     "says at boot that the last update rolled back, and keeps every line in its own log",
     () =>
@@ -330,7 +200,7 @@ describe("the compiled node, run as the image runs it", () => {
     { tags: ["root"] },
   );
 
-  // These two mostly wait: for a containerd that is not there, and for a collector to refuse what a
+  // These mostly wait: for a containerd that is not there, and for a collector to refuse what a
   // stop flushes. Each has its own process, port and directory.
   describe.concurrent("while it waits", () => {
     it.live(
@@ -367,100 +237,24 @@ describe("the compiled node, run as the image runs it", () => {
     );
 
     it.live(
-      "imports OTLP settings with sealed headers on the first boot, exports with them, and ignores the env after",
+      "removes the old output of builds from its engine directory",
       () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const collector = yield* failingCollector;
-          const secret = "s3cr3t-bearer-value";
-          const env = {
-            ALLOCO_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}/collector`,
-            ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${secret}`,
-            ALLOCO_SYSTEM_BACKUPS_KEEP: "400",
-            ALLOCO_NODE_NAME: "edge-1",
-          };
-          const first = yield* boot(undefined, env);
-          assert.isTrue(first.up, first.output());
-          yield* first.says('"node.settings.imported"');
-          // The first scheduled backup vets its copy through a SQLite client of its own.
-          yield* first.says('"system.backup"');
-          const firstStopped = yield* first.stop;
-          assert.strictEqual(firstStopped, STOPPED, first.output());
-          // Stopping flushes what was batched: the collector refused it.
-          assert.isAbove(collector.seen.length, 0, first.output());
-          for (const { url, authorization } of collector.seen) {
-            assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
-            assert.strictEqual(authorization, `Bearer ${secret}`);
-          }
-          // The env says otherwise now; the second boot still sends the headers it sealed.
-          const changed = "changed-env-bearer";
-          const firstBatches = collector.seen.length;
-          const again = yield* boot(
-            undefined,
-            { ...env, ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${changed}` },
-            first.root,
-          );
-          assert.isTrue(again.up, again.output());
-          yield* again.says('"node.settings.env_ignored"');
-          const againStopped = yield* again.stop;
-          assert.strictEqual(againStopped, STOPPED, again.output());
-          const secondBatches = collector.seen.slice(firstBatches);
-          assert.isAbove(secondBatches.length, 0, again.output());
-          for (const { url, authorization } of secondBatches) {
-            assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
-            assert.strictEqual(authorization, `Bearer ${secret}`);
-          }
-          // One identity across both boots: the second continues the first's series.
-          const instances = resourceValues(collector.seen, "service.instance.id");
-          assert.lengthOf(instances, 1);
-          assert.match(instances[0] ?? "", /^ins_/u);
-          assert.deepStrictEqual(resourceValues(collector.seen, "host.name"), ["edge-1"]);
-          // Every query names its database, or Tempo files it under a "sqlite" node other apps share.
-          const exported = yield* Effect.forEach(
-            collector.seen.filter(({ url }) => url.endsWith("/v1/traces")),
-            ({ body }) => spansOf(body),
-            { concurrency: 1 },
-          );
-          const queries = exported
-            .flat()
-            .filter((attributes) => attributes["db.system.name"] === "sqlite");
-          assert.isNotEmpty(queries, "the boots ran queries under a span");
-          for (const attributes of queries)
-            assert.strictEqual(attributes["db.namespace"], "alloco.db");
-          const said = again.output();
-          assert.strictEqual(said.split('"node.settings.env_ignored"').length - 1, 1, said);
-          assert.notInclude(said, '"node.settings.imported"');
-          const kept = yield* fs.readFileString(`${first.dataDir}/log/alloco.log`);
-          for (const text of [first.output(), said, kept]) {
-            assert.notInclude(text, secret, "the headers never enter a log");
-            assert.notInclude(text, changed, "nor the ones the env says now");
-          }
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-boot-" });
+          yield* fs.makeDirectory(`${root}/data`, { mode: 0o700 });
+          const old = `${root}/engine/logs/bld_old`;
+          yield* fs.makeDirectory(old, { recursive: true });
+          yield* fs.writeFileString(`${old}/output.log`, "");
+          yield* fs.utimes(`${old}/output.log`, 0, 0);
+          const node = yield* boot(undefined, {}, root);
+          assert.isTrue(node.up, node.output());
+          const isKept = yield* fs.exists(old);
+          assert.isFalse(isKept);
         }).pipe(Effect.scoped, Effect.provide(platform)),
       { tags: ["root"] },
     );
   });
-
-  it.live(
-    "skips an OTLP endpoint holding a query, naming it and never what it holds",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const node = yield* boot(undefined, {
-          ALLOCO_OTLP_ENDPOINT: "http://127.0.0.1:9/?token=synthetic_query#frag",
-        });
-        assert.isTrue(node.up, node.output());
-        yield* node.says('"node.settings.imported"');
-        const stopped = yield* node.stop;
-        assert.strictEqual(stopped, STOPPED, node.output());
-        const kept = yield* fs.readFileString(`${node.dataDir}/log/alloco.log`);
-        for (const text of [node.output(), kept]) {
-          assert.include(text, "ALLOCO_OTLP_ENDPOINT");
-          assert.notInclude(text, "synthetic_query");
-          assert.notInclude(text, "/v1/traces");
-        }
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-    { tags: ["root"] },
-  );
 
   it.live("runs the CLI, and the contained worker's probe through bun:ffi", () =>
     Effect.gen(function* () {

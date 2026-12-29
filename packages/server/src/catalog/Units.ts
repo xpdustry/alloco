@@ -1,29 +1,31 @@
-import { Access, Catalog, Ids } from "@alloco/contract";
-import { resourceChanged, resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
+import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import { resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql";
 
 import type { Unauthenticated } from "#access/AccessErrors.ts";
-import { Authorizer, type Need, type Viewer } from "#access/Authorizer.ts";
+import { Authorizer, type Viewer } from "#access/Authorizer.ts";
 import { NodePorts } from "#access/Organisations.ts";
 import * as PermissionRules from "#access/PermissionRules.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import { endAccess } from "#access/Shares.ts";
+import * as Writes from "#access/Writes.ts";
 import * as DomainRoutes from "#domains/DomainRoutes.ts";
 import { RouteSignal } from "#domains/RouteSignal.ts";
 import * as Locks from "#ops/Locks.ts";
 import * as EndedAlerts from "#store/EndedAlerts.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { NotFound, Conflict, Invalid } from "#store/StoreErrors.ts";
+import { Conflict, Invalid, NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as HostPorts from "./HostPorts.ts";
-import { fencedAddresses, fetchProject, networkOf, waitingOnGateway } from "./Projects.ts";
-import { endScope } from "./ScopeLookup.ts";
+import { fencedAddresses, fetchProject, waitingOnGateway } from "./Projects.ts";
 import * as Deps from "./StartDependencyGraph.ts";
 import {
   edges,
@@ -31,7 +33,6 @@ import {
   type Located,
   selectPorts,
   selectUnits,
-  unitIn,
   withoutConfig,
 } from "./UnitRows.ts";
 
@@ -44,125 +45,45 @@ export interface UnitRecord {
   readonly wantedState?: Catalog.WantedState | undefined;
 }
 
-const FIRST_HOST = 2;
-const LAST_HOST = 254;
-
-const AddressRow = Schema.Struct({ bridge_ip: Schema.String });
-const TargetRow = Schema.Struct({
-  id: Ids.UnitId,
-  project_id: Ids.ProjectId,
-  organisation_id: Ids.OrgId,
-});
 const encodeLimits = Schema.encodeEffect(Schema.fromJsonString(Catalog.UnitLimits));
-
-const { cpuMillis: CPU, memoryMiB: MEMORY, pidsLimit: PIDS } = Catalog.LIMIT_BOUNDS;
-
-/** States where the engine does not hold published host port bindings (crash restarts reuse the container). */
-const QUIET_STATES: ReadonlyArray<Catalog.Unit["observedState"]> = [
-  null,
-  "new",
-  "stopped",
-  "halted",
-];
-
-const isQuiet = (located: Located) =>
-  !located.unconfirmed && QUIET_STATES.includes(located.unit.observedState);
-
-const refuseLiveHostPort = (located: Located, port: Catalog.UnitPort) =>
-  port.hostPort !== null && !isQuiet(located)
-    ? Effect.fail(
-        Conflict.make({
-          code: "port_live",
-          detail: "Stop the server before changing or unpublishing a live public port.",
-        }),
-      )
-    : Effect.void;
-
-const within = (value: number, bounds: { readonly min: number; readonly max: number }) =>
-  Number.isSafeInteger(value) && value >= bounds.min && value <= bounds.max;
-
-const checkLimits = (limits: Catalog.UnitLimits) =>
-  within(limits.cpuMillis, CPU) &&
-  within(limits.memoryMiB, MEMORY) &&
-  within(limits.pidsLimit, PIDS)
-    ? Effect.succeed(limits)
-    : Effect.fail(
-        Invalid.make({
-          code: "invalid_limits",
-          detail:
-            `CPU millis must be ${CPU.min}–${CPU.max}, memory ${MEMORY.min}–${MEMORY.max} MiB ` +
-            `and the process limit ${PIDS.min}–${PIDS.max}, each a whole number.`,
-        }),
-      );
-
 const limitsJson = (limits: Catalog.UnitLimits) =>
-  encodeLimits(limits).pipe(Effect.catchTags({ SchemaError: Effect.die }));
+  Effect.catchTags(encodeLimits(limits), {
+    SchemaError: ({ message }) => Invalid.make({ code: "invalid_limits", detail: message }),
+  });
 
-/** Allocates the lowest unused and unfenced IP in `project.subnet`. */
+const nameTaken = (name: string) =>
+  Writes.orTaken(
+    `A server named ${name} already exists in this project. Choose another name.`,
+    "name_taken",
+  );
+
+const AddressRow = Schema.Struct({ address: Schema.String });
+
+/** The lowest address of `project` no server has and no route leads to; `.1` is the bridge's. */
 const freeAddress = Effect.fn("Units.freeAddress")(function* (project: Catalog.Project) {
   const sql = yield* ReadSql;
-  const network = networkOf(project.subnet);
-  const rows = yield* sql`
-    SELECT bridge_ip FROM unit WHERE project_id = ${project.id} AND deleted_at IS NULL
+  const network = project.subnet.replace(/\.0\/24$/u, "");
+  const used = yield* sql`
+    SELECT bridge_ip AS address FROM unit WHERE project_id = ${project.id} AND deleted_at IS NULL
   `.pipe(Rows.all(AddressRow));
   const fenced = yield* fencedAddresses(network);
-  const taken = new Set([...Arr.map(rows, (row) => row.bridge_ip), ...fenced]);
-  const host = Arr.findFirst(
-    Arr.range(FIRST_HOST, LAST_HOST),
-    (n) => !taken.has(`${network}.${n}`),
-  );
-  if (host._tag === "None") {
-    return yield* Conflict.make({
-      code: "subnet_exhausted",
-      detail: `No address is free in this project.${waitingOnGateway(fenced.length)}`,
-    });
-  }
-  return `${network}.${host.value}`;
+  const taken = new Set([...used.map(({ address }) => address), ...fenced]);
+  const free = Arr.range(2, 254)
+    .map((host) => `${network}.${host}`)
+    .find((address) => !taken.has(address));
+  if (free !== undefined) return free;
+  return yield* Conflict.make({
+    code: "subnet_exhausted",
+    detail: `No address is free in this project.${waitingOnGateway(fenced.length)}`,
+  });
 });
 
-const refuseTakenName = Effect.fn("Units.refuseTakenName")(function* (
-  project: Ids.ProjectId,
-  name: string,
-  except: Ids.UnitId | null,
-) {
-  const sql = yield* ReadSql;
-  const taken = yield* sql`
-    SELECT id FROM unit
-    WHERE project_id = ${project} AND name = ${name} AND deleted_at IS NULL AND id IS NOT ${except}
-  `.pipe(Rows.ids);
-  if (taken.length > 0) {
-    return yield* Conflict.make({
-      code: "name_taken",
-      detail: `A server named ${name} already exists in this project. Choose another name.`,
-    });
-  }
-});
-
-const requireRecipe = Effect.fn("Units.requireRecipe")(function* (recipe: Ids.RecipeId | null) {
-  if (recipe === null) return;
-  const sql = yield* ReadSql;
-  const found = yield* sql`
-    SELECT id FROM recipe WHERE id = ${recipe} AND deleted_at IS NULL
-  `.pipe(Rows.ids);
-  if (found.length === 0) {
-    return yield* NotFound.make({ resource: recipe });
-  }
-});
-
-const sharedWith = (org: Ids.OrgId, target: typeof TargetRow.Type) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT id FROM share
-      WHERE revoked_at IS NULL AND receiving_organisation_id = ${org}
-        AND scope = ${Access.unitScope(target.id)}
-    `.pipe(
-      Rows.ids,
-      Effect.map((rows) => rows.length > 0),
-    ),
-  );
+export type Sees = (
+  unit: Ids.UnitId,
+) => Effect.Effect<boolean, Unauthenticated | SqlError.SqlError, ReadSql>;
 
 /** Whether `principal` holds something at, above or inside `scope`: whether it sees that place. */
-export const callerReaches = (principal: PrincipalLoader.Principal) =>
+export const callerReaches = (principal: Principal) =>
   Effect.fn("Units.callerReaches")(function* (scope: Access.Scope) {
     const now = yield* Clock.currentTimeMillis;
     const loaded = yield* PrincipalLoader.loadSubject(principal, now);
@@ -170,112 +91,26 @@ export const callerReaches = (principal: PrincipalLoader.Principal) =>
     return place !== undefined && PermissionRules.reach(loaded.subject, place) !== "none";
   });
 
-export const callerSees =
-  (principal: PrincipalLoader.Principal): Sees =>
-  (unit) =>
-    callerReaches(principal)(Access.unitScope(unit));
+export const callerSees = (principal: Principal): Sees => {
+  const reaches = callerReaches(principal);
+  return (unit) => reaches(Access.unitScope(unit));
+};
 
-const UNREACHABLE =
-  "A unit starts after units of its own organisation that you can see, or units shared with it.";
+export const seesNone: Sees = () => Effect.succeed(false);
 
-export type Sees = (
-  unit: Ids.UnitId,
-) => Effect.Effect<boolean, Unauthenticated | SqlError.SqlError, ReadSql>;
+const badDependency = (detail: string) => Invalid.make({ code: "invalid_dependency", detail });
 
-/**
- * Returns the first ID in `startsAfter` that is missing, unreachable, or unshared.
- * Missing and unreachable IDs produce the same error to prevent cross-tenant existence probing.
- * A unit of its own organisation must be one the caller sees, unless the server already starts
- * after it: keeping it reaches nothing new.
- */
-const unreachableDependency = Effect.fn("Units.unreachableDependency")(function* (
-  owner: { readonly org: Ids.OrgId },
-  startsAfter: ReadonlyArray<Ids.UnitId>,
-  kept: ReadonlyArray<Ids.UnitId>,
-  sees: Sees,
-) {
-  const sql = yield* ReadSql;
-  const found =
-    startsAfter.length === 0
-      ? []
-      : yield* sql`
-          SELECT u.id, u.project_id, p.organisation_id
-          FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
-          WHERE u.deleted_at IS NULL AND ${sql.in("u.id", startsAfter)}
-        `.pipe(Rows.all(TargetRow));
-  for (const id of startsAfter) {
-    const target = Arr.findFirst(found, (row) => row.id === id);
-    const reachable =
-      target._tag === "Some" &&
-      ((target.value.organisation_id === owner.org && (kept.includes(id) || (yield* sees(id)))) ||
-        (yield* sharedWith(owner.org, target.value)));
-    if (!reachable) return id;
-  }
-  return undefined;
-});
-
-const checkReach = Effect.fn("Units.checkReach")(function* (
-  owner: { readonly org: Ids.OrgId },
-  startsAfter: ReadonlyArray<Ids.UnitId>,
-  kept: ReadonlyArray<Ids.UnitId>,
-  sees: Sees,
-) {
-  const wanted = Arr.dedupe(startsAfter);
-  const unreachable = yield* unreachableDependency(owner, wanted, kept, sees);
-  if (unreachable !== undefined) {
-    return yield* Invalid.make({
-      code: "invalid_dependency",
-      detail: `${unreachable}: ${UNREACHABLE}`,
-    });
-  }
-  return wanted;
-});
-
-const DeletingRow = Schema.Struct({ name: Schema.String });
-
-/** Rejects dependencies on units currently locked by an in-flight `unit.delete` operation. */
-const refuseDeleting = Effect.fn("Units.refuseDeleting")(function* (
-  units: ReadonlyArray<Ids.UnitId>,
-) {
-  if (units.length === 0) return;
-  const sql = yield* ReadSql;
-  const deleting = yield* sql`
-    SELECT u.name FROM unit u
-    JOIN operation_lock l ON l.resource_key = 'unit:' || u.id
-    JOIN operation o ON o.id = l.operation_id AND o.kind = 'unit.delete'
-    WHERE ${sql.in("u.id", units)} ORDER BY u.name LIMIT 1
-  `.pipe(Rows.all(DeletingRow));
-  const [first] = deleting;
-  if (first === undefined) return;
-  return yield* Invalid.make({
-    code: "invalid_dependency",
-    detail: `${first.name} is being deleted. Pick another server to start after.`,
-  });
-});
-
-const checkDependencies = Effect.fn("Units.checkDependencies")(function* (
-  owner: { readonly unit: Ids.UnitId; readonly org: Ids.OrgId },
-  startsAfter: ReadonlyArray<Ids.UnitId>,
-  kept: ReadonlyArray<Ids.UnitId>,
-  sees: Sees,
-) {
-  const wanted = yield* checkReach(owner, startsAfter, kept, sees);
-  yield* refuseDeleting(wanted);
-  const current = yield* edges;
-  const cycle = Deps.wouldCreateCycle(current, owner.unit, wanted);
-  if (cycle !== undefined) {
-    const steps = yield* seenSteps(cycle, owner.unit, sees);
-    return yield* Invalid.make({
-      code: "dependency_cycle",
-      detail: `The start order would loop: ${Arr.join(steps, " → ")}.`,
-    });
-  }
-  return wanted;
+const TargetRow = Schema.Struct({
+  id: Ids.UnitId,
+  name: Schema.String,
+  isOwn: Schema.BooleanFromBit,
+  isShared: Schema.BooleanFromBit,
+  isDeleting: Schema.BooleanFromBit,
 });
 
 /**
- * A loop's servers as the caller is told them: the one it edits and those `sees` allows by ID, and
- * each run of the rest counted, as a loop may pass through another organisation's servers.
+ * A loop's servers as the caller is told them: the one it edits and those it sees by ID, and each
+ * run of the rest counted, as a loop may pass through another organisation's servers.
  */
 const seenSteps = Effect.fn("Units.seenSteps")(function* (
   cycle: ReadonlyArray<string>,
@@ -285,168 +120,170 @@ const seenSteps = Effect.fn("Units.seenSteps")(function* (
   const steps: Array<string> = [];
   let hidden = 0;
   for (const unit of cycle) {
-    if (unit === edited || (yield* sees(Ids.UnitId.make(unit)))) {
-      if (hidden > 0) steps.push(`${hidden} other server${hidden === 1 ? "" : "s"}`);
-      hidden = 0;
-      steps.push(unit);
-    } else {
+    if (unit !== edited && !(yield* sees(Ids.UnitId.make(unit)))) {
       hidden += 1;
+      continue;
     }
+    if (hidden > 0) steps.push(`${hidden} other server${hidden === 1 ? "" : "s"}`);
+    hidden = 0;
+    steps.push(unit);
   }
-  return steps;
+  return steps.join(" → ");
 });
 
+/**
+ * Makes `unit` start after `startsAfter`: servers of its organisation the caller sees, or shared
+ * with it. One it already starts after stays allowed, as keeping it reaches nothing new.
+ */
 const writeDependencies = Effect.fn("Units.writeDependencies")(function* (
-  unit: Ids.UnitId,
+  { org, unit }: { readonly unit: Ids.UnitId; readonly org: Ids.OrgId },
   startsAfter: ReadonlyArray<Ids.UnitId>,
+  kept: ReadonlyArray<Ids.UnitId>,
+  sees: Sees,
 ) {
   const sql = yield* WriteSql;
+  const wanted = Arr.dedupe(startsAfter);
+  const found = yield* sql`
+    SELECT u.id, u.name, p.organisation_id = ${org} AS isOwn,
+      EXISTS (SELECT 1 FROM share s WHERE s.revoked_at IS NULL
+        AND s.receiving_organisation_id = ${org} AND s.scope = 'unit:' || u.id) AS isShared,
+      EXISTS (SELECT 1 FROM operation_lock l JOIN operation o ON o.id = l.operation_id
+        WHERE l.resource_key = 'unit:' || u.id AND o.kind = 'unit.delete') AS isDeleting
+    FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
+    WHERE u.deleted_at IS NULL AND ${sql.in("u.id", wanted)}
+  `.pipe(Rows.all(TargetRow));
+  for (const id of wanted) {
+    const target = found.find((row) => row.id === id);
+    const isReached =
+      target !== undefined &&
+      (target.isShared || (target.isOwn && (kept.includes(id) || (yield* sees(id)))));
+    if (!isReached) {
+      // A missing server and an unseen one read the same, so nobody can probe for IDs.
+      return yield* badDependency(
+        `${id}: A unit starts after units of its own organisation that you can see, or units shared with it.`,
+      );
+    }
+    if (target.isDeleting) {
+      return yield* badDependency(
+        `${target.name} is being deleted. Pick another server to start after.`,
+      );
+    }
+  }
+  const current = yield* edges;
+  const cycle = Deps.wouldCreateCycle(current, unit, wanted);
+  if (cycle !== undefined) {
+    const steps = yield* seenSteps(cycle, unit, sees);
+    return yield* Invalid.make({
+      code: "dependency_cycle",
+      detail: `The start order would loop: ${steps}.`,
+    });
+  }
   yield* sql`DELETE FROM unit_dependency WHERE unit_id = ${unit}`;
-  yield* Effect.forEach(
-    startsAfter,
-    (after) => sql`
-      INSERT INTO unit_dependency (unit_id, starts_after_unit_id) VALUES (${unit}, ${after})
-    `,
-    { concurrency: 1, discard: true },
-  );
+  for (const after of wanted) {
+    yield* sql`
+      INSERT INTO unit_dependency (unit_id, starts_after_unit_id) VALUES (${unit}, ${after})`;
+  }
 });
 
 export const insertUnit = Effect.fn("Units.insertUnit")(function* (
-  principal: PrincipalLoader.Principal,
+  principal: Principal,
   id: Ids.UnitId,
   project: Catalog.Project,
-  input: UnitRecord,
+  { kind, limits = Catalog.DEFAULT_LIMITS, name, recipeId = null, ...input }: UnitRecord,
 ) {
   const sql = yield* WriteSql;
-  yield* refuseTakenName(project.id, input.name, null);
-  yield* requireRecipe(input.recipeId ?? null);
-  const limits = yield* checkLimits(input.limits ?? Catalog.DEFAULT_LIMITS);
-  const startsAfter = yield* checkDependencies(
-    { unit: id, org: project.organisationId },
-    input.startsAfter ?? [],
-    [],
-    callerSees(principal),
-  );
+  if (recipeId !== null) {
+    yield* sql`SELECT id FROM recipe WHERE id = ${recipeId} AND deleted_at IS NULL`.pipe(
+      Rows.orNotFound(recipeId),
+    );
+  }
   const now = yield* Clock.currentTimeMillis;
+  const address = yield* freeAddress(project);
+  const encoded = yield* limitsJson(limits);
   yield* sql`
     INSERT INTO unit
       (id, project_id, name, kind, recipe_id, bridge_ip, limits_json, wanted_state, created_at,
         updated_at)
-    VALUES (${id}, ${project.id}, ${input.name}, ${input.kind}, ${input.recipeId ?? null},
-      ${yield* freeAddress(project)}, ${yield* limitsJson(limits)},
+    VALUES (${id}, ${project.id}, ${name}, ${kind}, ${recipeId}, ${address}, ${encoded},
       ${input.wantedState ?? "stopped"}, ${now}, ${now})
-  `;
-  yield* writeDependencies(id, startsAfter);
+  `.pipe(nameTaken(name));
+  const owner = { unit: id, org: project.organisationId };
+  yield* writeDependencies(owner, input.startsAfter ?? [], [], callerSees(principal));
   return id;
 });
 
-const ReleasedRow = Schema.Struct({
-  id: Ids.DomainClaimId,
-  kind: Schema.Literals(["http", "direct"]),
-});
-
-/** One `resource.deleted` per domain that went with its port or unit. */
-const domainsGone = (
-  unit: Ids.UnitId,
-  released: ReadonlyArray<typeof ReleasedRow.Type>,
-  now: number,
-) =>
-  Arr.map(released, (row) =>
-    resourceDeleted({ scope: Access.unitScope(unit), resourceId: row.id, now }),
-  );
-
-/** As `domainsGone`, for a unit that lives on: its primary domain may have been among them. */
-const domainsReleased = (
-  unit: Ids.UnitId,
-  released: ReadonlyArray<typeof ReleasedRow.Type>,
-  now: number,
-) =>
-  released.length === 0
-    ? []
-    : [
-        ...domainsGone(unit, released, now),
-        resourceChanged({
-          scope: Access.unitScope(unit),
-          resourceId: unit,
-          revision: null,
-          kind: "unit",
-          now,
-        }),
-      ];
-
 const DependantRow = Schema.Struct({
-  unit_id: Ids.UnitId,
+  id: Ids.UnitId,
   name: Schema.String,
-  project_id: Ids.ProjectId,
+  projectId: Ids.ProjectId,
 });
 
-export const seesNone: Sees = () => Effect.succeed(false);
-
+/** Refuses to delete a server others start after, naming those of its project the caller sees. */
 export const refuseDependants = Effect.fn("Units.refuseDependants")(function* (
-  located: Located,
+  { unit }: Located,
   sees: Sees,
 ) {
   const sql = yield* ReadSql;
   const rows = yield* sql`
-    SELECT d.unit_id, u.name, u.project_id FROM unit_dependency d
+    SELECT u.id, u.name, u.project_id AS projectId FROM unit_dependency d
     JOIN unit u ON u.id = d.unit_id AND u.deleted_at IS NULL
-    WHERE d.starts_after_unit_id = ${located.unit.id} ORDER BY u.name
+    WHERE d.starts_after_unit_id = ${unit.id} ORDER BY u.name
   `.pipe(Rows.all(DependantRow));
   if (rows.length === 0) return;
-  const named: Array<string> = [];
-  for (const row of rows) {
-    if (row.project_id === located.unit.projectId && (yield* sees(row.unit_id))) {
-      named.push(row.name);
-    }
-  }
-  const rest = rows.length - named.length;
-  const others = `${rest} ${named.length === 0 ? "" : "other "}server${rest === 1 ? "" : "s"}`;
-  const who = [...named, ...(rest === 0 ? [] : [others])];
-  return yield* Invalid.make({
-    code: "invalid_dependency",
-    detail: `${Arr.join(who, ", ")} ${rows.length === 1 ? "starts" : "start"} after ${located.unit.name}. Change their start order first.`,
-  });
+  const seen = yield* Effect.filter(
+    rows.filter(({ projectId }) => projectId === unit.projectId),
+    ({ id }) => sees(id),
+  );
+  const rest = rows.length - seen.length;
+  const others = `${rest} ${seen.length === 0 ? "" : "other "}server${rest === 1 ? "" : "s"}`;
+  const who = [...seen.map(({ name }) => name), ...(rest === 0 ? [] : [others])];
+  return yield* badDependency(
+    `${who.join(", ")} ${rows.length === 1 ? "starts" : "start"} after ${unit.name}. Change their start order first.`,
+  );
 });
 
-/** Soft-deletes `located` (trigger `units_retire` cleans up config rows) and returns commit events and dropped route count. */
+const ReleasedRow = Schema.Struct({ id: Ids.DomainClaimId, isHttp: Schema.BooleanFromBit });
+
+/** Tells of the domains that went with their port or unit, and wakes the gateway for its own. */
+const domainsReleased = (
+  unit: Ids.UnitId,
+  released: ReadonlyArray<typeof ReleasedRow.Type>,
+  rerouted: ReadonlyArray<Events.EventDraft>,
+  now: number,
+) => ({
+  events: [
+    ...released.map(({ id }) =>
+      resourceDeleted({ scope: Access.unitScope(unit), resourceId: id, now }),
+    ),
+    ...rerouted,
+  ],
+  routed: released.filter(({ isHttp }) => isHttp).length + rerouted.length,
+});
+
+/** Deletes a unit; a trigger takes its configuration along. `routed` counts the routes dropped. */
 export const retireUnit = Effect.fn("Units.retireUnit")(function* (
-  located: Located,
+  { organisationId, unit: { id, projectId } }: Located,
   actor: Access.Actor,
   now: number,
 ) {
   const sql = yield* WriteSql;
-  const released = yield* sql`
-    SELECT d.id, d.kind FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-    WHERE p.unit_id = ${located.unit.id}
+  const scope = Access.unitScope(id);
+  const domains = yield* sql`
+    SELECT d.id, d.kind = 'http' AS isHttp FROM domain_claim d
+    JOIN unit_port p ON p.id = d.port_id WHERE p.unit_id = ${id}
   `.pipe(Rows.all(ReleasedRow));
   // Path routes of other domains to this unit's ports go with them.
-  const rerouted = yield* DomainRoutes.rerouteReferrers({ unit: located.unit.id }, now);
-  const routed = Arr.filter(released, (row) => row.kind === "http").length + rerouted.length;
-  yield* sql`DELETE FROM pin WHERE unit_id = ${located.unit.id}`;
+  const rerouted = yield* DomainRoutes.rerouteReferrers({ unit: id }, now);
+  const { events, routed } = domainsReleased(id, domains, rerouted, now);
+  yield* sql`DELETE FROM pin WHERE unit_id = ${id}`;
   const [rights, alerts] = yield* EndedAlerts.during(
     Effect.andThen(
-      sql`
-        UPDATE unit SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${located.unit.id}
-      `,
-      endScope(
-        { scope: Access.unitScope(located.unit.id), id: located.unit.id },
-        { actor, org: located.organisationId },
-        now,
-      ),
+      sql`UPDATE unit SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${id}`,
+      endAccess({ scope, id }, { actor, org: organisationId }),
     ),
   );
-  const events = [
-    ...rights,
-    ...alerts,
-    ...domainsGone(located.unit.id, released, now),
-    ...rerouted,
-    resourceDeleted({
-      scope: Access.projectScope(located.unit.projectId),
-      resourceId: located.unit.id,
-      now,
-    }),
-  ];
-  return { events, routed };
+  const deleted = resourceDeleted({ scope: Access.projectScope(projectId), resourceId: id, now });
+  return { events: [...rights, ...alerts, ...events, deleted], routed };
 });
 
 export interface RecordUpdate {
@@ -456,61 +293,36 @@ export interface RecordUpdate {
   readonly startsAfter?: ReadonlyArray<Ids.UnitId> | undefined;
 }
 
-const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
-  a.cpuMillis === b.cpuMillis && a.memoryMiB === b.memoryMiB && a.pidsLimit === b.pidsLimit;
+export const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.UnitId>) =>
+  Equal.equals(new Set(a), new Set(b));
 
-export const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.UnitId>) => {
-  const left = Arr.dedupe(a);
-  const right = Arr.dedupe(b);
-  return left.length === right.length && Arr.every(left, (unit) => right.includes(unit));
-};
+/** The answer to an edit made against a revision that is no longer the server's own. */
+export const staleUnit = (requested: number) => Writes.stale("The server", requested);
 
-const recordChanges = (unit: Catalog.Unit, input: RecordUpdate) =>
-  (input.name !== undefined && input.name !== unit.name) ||
-  (input.limits !== undefined && !sameLimits(input.limits, unit.limits)) ||
-  (input.startsAfter !== undefined && !sameUnits(input.startsAfter, unit.startsAfter));
-
-/** The answer to an edit made against a revision of `unit` that is no longer its own. */
-export const staleUnit = (unit: Catalog.Unit, requested: number) =>
-  Conflict.make({
-    code: "stale_revision",
-    detail: `The server changed (revision ${unit.revision}, requested ${requested}). Reload and retry.`,
-  });
-
-/**
- * Updates catalog fields inside the caller's transaction with optimistic revision locking.
- * Skips the write and revision bump when nothing changed and `touched` is false; callers handle
- * budget admission and live limit updates separately.
- */
+/** Writes what `input` changes, if anything or if `touched`; returns whether it wrote. */
 export const updateRecord = Effect.fn("Units.updateRecord")(function* (
   sees: Sees,
-  current: Located,
-  input: RecordUpdate,
+  { organisationId, unit }: Located,
+  { revision, ...input }: RecordUpdate,
   touched: boolean,
 ) {
   const sql = yield* WriteSql;
-  const { unit } = current;
-  if (input.revision !== unit.revision) return yield* staleUnit(unit, input.revision);
-  const changes = recordChanges(unit, input);
-  if (!changes && !touched) return false;
-  const name = input.name ?? unit.name;
-  yield* refuseTakenName(unit.projectId, name, unit.id);
-  const limits = yield* checkLimits(input.limits ?? unit.limits);
+  if (revision !== unit.revision) return yield* staleUnit(revision);
+  const { limits = unit.limits, name = unit.name, startsAfter = unit.startsAfter } = input;
+  const isReordered = !sameUnits(startsAfter, unit.startsAfter);
+  const isSame = name === unit.name && Equal.equals(limits, unit.limits) && !isReordered;
+  if (isSame && !touched) return false;
   if (input.startsAfter !== undefined) {
-    const wanted = yield* checkDependencies(
-      { unit: unit.id, org: current.organisationId },
-      input.startsAfter,
-      unit.startsAfter,
-      sees,
-    );
-    yield* writeDependencies(unit.id, wanted);
+    const owner = { unit: unit.id, org: organisationId };
+    yield* writeDependencies(owner, startsAfter, unit.startsAfter, sees);
   }
   const now = yield* Clock.currentTimeMillis;
+  const encoded = yield* limitsJson(limits);
   yield* sql`
-    UPDATE unit SET name = ${name}, limits_json = ${yield* limitsJson(limits)},
-      revision = revision + 1, updated_at = ${now}
+    UPDATE unit SET name = ${name}, limits_json = ${encoded}, revision = revision + 1,
+      updated_at = ${now}
     WHERE id = ${unit.id}
-  `;
+  `.pipe(nameTaken(name));
   return true;
 });
 
@@ -523,90 +335,92 @@ export interface PortContext {
   readonly inUse?: HostPorts.InUse | undefined;
 }
 
+const FreedomRow = Schema.Struct({
+  isAllowed: Schema.BooleanFromBit,
+  isClaimed: Schema.BooleanFromBit,
+});
+
+/** Publishes `port` on `hostPort`, one of its organisation's that nothing else holds. */
 const claimHostPort = Effect.fn("Units.claimHostPort")(function* (
   org: Ids.OrgId,
+  port: { readonly id: Ids.PortId; readonly protocol: Catalog.Protocol },
   hostPort: number,
-  protocol: Catalog.Protocol,
-  context: PortContext,
+  { inUse, nodePorts }: PortContext,
 ) {
-  const sql = yield* ReadSql;
-  const port = `Port ${hostPort}/${protocol}`;
-  const unavailable = (detail: string) => Conflict.make({ code: "port_unavailable", detail });
-  if (context.nodePorts.includes(hostPort))
-    return yield* unavailable(`${port} is reserved for the node. Choose another port.`);
-  const ranges = yield* sql`
-    SELECT id FROM port_range
-    WHERE organisation_id = ${org} AND released_at IS NULL
-      AND from_port <= ${hostPort} AND to_port >= ${hostPort}
-  `.pipe(Rows.ids);
-  if (ranges.length === 0) {
+  const sql = yield* WriteSql;
+  const { protocol } = port;
+  const unavailable = (why: string) =>
+    Conflict.make({ code: "port_unavailable", detail: `Port ${hostPort}/${protocol} ${why}` });
+  if (nodePorts.includes(hostPort)) {
+    return yield* unavailable("is reserved for the node. Choose another port.");
+  }
+  const { isAllowed, isClaimed } = yield* sql`
+    SELECT EXISTS (SELECT 1 FROM port_range WHERE organisation_id = ${org}
+        AND released_at IS NULL AND ${hostPort} BETWEEN from_port AND to_port) AS isAllowed,
+      EXISTS (SELECT 1 FROM port_claim
+        WHERE host_port = ${hostPort} AND protocol = ${protocol}) AS isClaimed
+  `.pipe(Rows.one(FreedomRow));
+  if (!isAllowed) {
     return yield* unavailable(
-      `${port} is outside the organisation's port ranges. Choose a port in an allowed range.`,
+      "is outside the organisation's port ranges. Choose a port in an allowed range.",
     );
   }
-  const claimed = yield* sql`
-    SELECT port_id AS id FROM port_claim WHERE host_port = ${hostPort} AND protocol = ${protocol}
-  `.pipe(Rows.ids);
-  if (claimed.length > 0) {
-    return yield* unavailable(`${port} is published by another server. Choose another port.`);
+  if (isClaimed) {
+    return yield* unavailable("is published by another server. Choose another port.");
   }
-  if (context.inUse !== undefined && HostPorts.holds(context.inUse, protocol, hostPort)) {
-    return yield* unavailable(
-      `${port} is in use by a process outside alloco. Choose another port.`,
-    );
+  if (inUse !== undefined && HostPorts.holds(inUse, protocol, hostPort)) {
+    return yield* unavailable("is in use by a process outside alloco. Choose another port.");
   }
+  yield* sql`
+    INSERT INTO port_claim (host_port, protocol, port_id, created_at)
+    VALUES (${hostPort}, ${protocol}, ${port.id}, ${yield* Clock.currentTimeMillis})`;
 });
 
 export const insertPort = Effect.fn("Units.insertPort")(function* (
-  located: Located,
-  input: Catalog.PortCreate,
+  { organisationId, unit }: Located,
+  { containerPort, hostPort = null, http = false, protocol }: Catalog.PortCreate,
   context: PortContext,
 ) {
   const sql = yield* WriteSql;
-  const unit = located.unit.id;
-  const existing = yield* sql`
-    SELECT id FROM unit_port
-    WHERE unit_id = ${unit} AND container_port = ${input.containerPort}
-      AND protocol = ${input.protocol}
-  `.pipe(Rows.ids);
-  if (existing.length > 0) {
-    return yield* Conflict.make({
-      code: "port_exists",
-      detail: `Port ${input.containerPort}/${input.protocol} already exists on this server.`,
-    });
-  }
-  const hostPort = input.hostPort ?? null;
-  if (hostPort !== null) {
-    yield* claimHostPort(located.organisationId, hostPort, input.protocol, context);
-  }
   const id = yield* Ids.make("prt");
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
     INSERT INTO unit_port (id, unit_id, container_port, protocol, http, created_at)
-    VALUES (${id}, ${unit}, ${input.containerPort}, ${input.protocol},
-      ${input.http === true ? 1 : 0}, ${now})
-  `;
+    VALUES (${id}, ${unit.id}, ${containerPort}, ${protocol}, ${http ? 1 : 0}, ${now})
+  `.pipe(
+    Writes.orTaken(
+      `Port ${containerPort}/${protocol} already exists on this server.`,
+      "port_exists",
+    ),
+  );
   if (hostPort !== null) {
-    yield* sql`
-      INSERT INTO port_claim (host_port, protocol, port_id, created_at)
-      VALUES (${hostPort}, ${input.protocol}, ${id}, ${now})
-    `;
+    yield* claimHostPort(organisationId, { id, protocol }, hostPort, context);
   }
   return id;
 });
 
 const portOf = (unit: Ids.UnitId, port: Ids.PortId) =>
   Effect.flatMap(selectPorts(unit), (ports) => {
-    const found = Arr.findFirst(ports, (candidate) => candidate.id === port);
-    return found._tag === "Some"
-      ? Effect.succeed(found.value)
-      : Effect.fail(NotFound.make({ resource: port }));
+    const found = ports.find(({ id }) => id === port);
+    return found === undefined ? NotFound.make({ resource: port }) : Effect.succeed(found);
   });
 
-const configGated = (viewer: Viewer, unit: Catalog.Unit) =>
-  Effect.map(
-    viewer.decide({ action: "config.read", targets: { scope: Access.unitScope(unit.id) } }),
-    (decision) => (decision.status === "allow" ? unit : withoutConfig(unit)),
+/** Whether the engine holds none of the server's ports. A crash restart reuses its container. */
+const isQuiet = ({ unconfirmed, unit: { observedState } }: Located) =>
+  !unconfirmed && [null, "new", "stopped", "halted"].includes(observedState);
+
+const refuseLive = (located: Located, port: Catalog.UnitPort) =>
+  port.hostPort === null || isQuiet(located)
+    ? Effect.void
+    : Conflict.make({
+        code: "port_live",
+        detail: "Stop the server before changing or unpublishing a live public port.",
+      });
+
+/** `unit` as the caller may read it. */
+const readableBy = (viewer: Viewer, unit: Catalog.Unit) =>
+  Effect.map(viewer.allows("config.read", { scope: Access.unitScope(unit.id) }), (allowed) =>
+    allowed ? unit : withoutConfig(unit),
   );
 
 export const Units = Effect.gen(function* () {
@@ -614,118 +428,52 @@ export const Units = Effect.gen(function* () {
   const routeSignal = yield* RouteSignal;
   const nodePorts = yield* NodePorts;
   const hostPorts = yield* HostPorts.HostPorts;
-  /** A running server's next (crash) restart must find the port free, so only a quiet one stages. */
-  const portContext = (located: Located, inUse: HostPorts.InUse): PortContext => ({
-    nodePorts,
-    inUse: isQuiet(located) ? undefined : inUse,
-  });
 
-  const wakeGatewayIf = (released: number) => (released > 0 ? [routeSignal.wake] : []);
-
-  const list = (principal: PrincipalLoader.Principal, project: Ids.ProjectId) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.gen(function* () {
+  /** The servers of `project` whose status the caller may read. */
+  const list = (principal: Principal, project: Ids.ProjectId) =>
+    authorizer.read(
+      principal,
+      Effect.fn("Units.list")(function* (viewer) {
         const sql = yield* ReadSql;
-        const scope = Access.projectScope(project);
-        yield* viewer.reached(scope);
+        yield* viewer.reached(Access.projectScope(project));
         yield* fetchProject(project);
         const units = yield* selectUnits(sql.and([sql`u.project_id = ${project}`]));
         const readable = yield* Effect.filter(units, ({ unit }) =>
-          Effect.map(
-            viewer.decide({ action: "power.read", targets: { unit: unit.id } }),
-            (decision) => decision.status === "allow",
-          ),
+          viewer.allows("power.read", { unit: unit.id }),
         );
-        return yield* Effect.forEach(readable, ({ unit }) => configGated(viewer, unit), {
+        return yield* Effect.forEach(readable, ({ unit }) => readableBy(viewer, unit), {
           concurrency: 1,
         });
       }),
     );
 
-  const get = (principal: PrincipalLoader.Principal, unit: Ids.UnitId) =>
+  const get = (principal: Principal, unit: Ids.UnitId) =>
     authorizer.read(principal, (viewer) =>
       Effect.andThen(
         viewer.require("power.read", { unit }),
-        Effect.flatMap(fetchUnit(unit), (located) => configGated(viewer, located.unit)),
+        Effect.flatMap(fetchUnit(unit), (located) => readableBy(viewer, located.unit)),
       ),
     );
 
-  const create = (
-    principal: PrincipalLoader.Principal,
-    project: Ids.ProjectId,
-    input: UnitRecord,
-  ) =>
+  const create = (principal: Principal, project: Ids.ProjectId, input: UnitRecord) =>
     authorizer.run(
       principal,
       "unit.create",
       { project },
-      Effect.fn("Units.create")(function* (proof) {
-        const owner = yield* fetchProject(proof.targets.project);
+      Effect.fn("Units.create")(function* () {
+        const owner = yield* fetchProject(project);
         const minted = yield* Ids.make("unt");
         const id = yield* insertUnit(principal, minted, owner, input);
         const { unit } = yield* fetchUnit(id);
-        const now = yield* Clock.currentTimeMillis;
+        const scope = Access.projectScope(project);
         return {
           result: unit,
-          events: [
-            resourceChanged({
-              scope: Access.projectScope(owner.id),
-              resourceId: id,
-              revision: unit.revision,
-              kind: "unit",
-              now,
-            }),
-          ],
+          events: [yield* Writes.changed("unit", scope, id, unit.revision)],
         };
       }),
     );
 
-  /** An edit, and resizing too where it changes the limits: they spend the budget. */
-  const editNeeds = (unit: Ids.UnitId, input: RecordUpdate) =>
-    Effect.map(
-      Effect.option(fetchUnit(unit)),
-      (current): Arr.NonEmptyReadonlyArray<Need<"unit.update" | "unit.resize">> => {
-        const edit = { action: "unit.update", targets: { unit } } as const;
-        const resized =
-          input.limits !== undefined &&
-          Option.isSome(current) &&
-          !sameLimits(input.limits, current.value.unit.limits);
-        return resized ? [edit, { action: "unit.resize", targets: { unit } }] : [edit];
-      },
-    );
-
-  const update = (
-    principal: PrincipalLoader.Principal,
-    unit: Ids.UnitId,
-    input: { readonly name?: string; readonly revision: number },
-  ) =>
-    authorizer.runNeeding(
-      principal,
-      () => editNeeds(unit, input),
-      Effect.fn("Units.update")(function* (proof) {
-        const current = yield* fetchUnit(proof.targets.unit);
-        yield* Locks.assertUnlocked([Locks.unitLock(current.unit.id)]);
-        const changed = yield* updateRecord(callerSees(principal), current, input, false);
-        const { unit: updated } = yield* fetchUnit(current.unit.id);
-        const now = yield* Clock.currentTimeMillis;
-        return {
-          result: updated,
-          events: changed
-            ? [
-                resourceChanged({
-                  scope: Access.unitScope(updated.id),
-                  resourceId: updated.id,
-                  revision: updated.revision,
-                  kind: "unit",
-                  now,
-                }),
-              ]
-            : [],
-        };
-      }),
-    );
-
-  const ports = (principal: PrincipalLoader.Principal, unit: Ids.UnitId) =>
+  const ports = (principal: Principal, unit: Ids.UnitId) =>
     authorizer.read(principal, (viewer) =>
       Effect.andThen(
         viewer.require("network.read", { scope: Access.unitScope(unit) }),
@@ -733,128 +481,101 @@ export const Units = Effect.gen(function* () {
       ),
     );
 
-  const addPort = (
-    principal: PrincipalLoader.Principal,
-    unit: Ids.UnitId,
-    input: Catalog.PortCreate,
-  ) =>
+  /** The server whose ports change, unless an operation holds it. */
+  const unlocked = (unit: Ids.UnitId) =>
+    Effect.tap(fetchUnit(unit), Locks.assertUnlocked([Locks.unitLock(unit)]));
+
+  /** A running server's next restart must find the port free, so only a quiet one stages. */
+  const contextOf = (located: Located, inUse: HostPorts.InUse): PortContext => ({
+    nodePorts,
+    inUse: isQuiet(located) ? undefined : inUse,
+  });
+
+  const addPort = (principal: Principal, unit: Ids.UnitId, input: Catalog.PortCreate) =>
     Effect.flatMap(hostPorts.inUse, (inUse) =>
       authorizer.run(
         principal,
         "network.write",
         { scope: Access.unitScope(unit) },
-        Effect.fn("Units.addPort")(function* (proof) {
-          const target = yield* unitIn(proof.targets.scope);
-          const located = yield* fetchUnit(target);
-          yield* Locks.assertUnlocked([Locks.unitLock(located.unit.id)]);
-          const id = yield* insertPort(located, input, portContext(located, inUse));
-          const now = yield* Clock.currentTimeMillis;
-          return {
-            result: yield* portOf(located.unit.id, id),
-            events: [
-              resourceChanged({
-                scope: Access.unitScope(located.unit.id),
-                resourceId: id,
-                revision: null,
-                kind: "port",
-                now,
-              }),
-            ],
-          };
+        Effect.fn("Units.addPort")(function* () {
+          const located = yield* unlocked(unit);
+          const id = yield* insertPort(located, input, contextOf(located, inUse));
+          const changed = yield* Writes.changed("port", Access.unitScope(unit), id);
+          return { result: yield* portOf(unit, id), events: [changed] };
         }),
       ),
     );
 
+  /** Publishes, moves or unpublishes a port, which keeps its ID and so its domains. */
   const updatePort = (
-    principal: PrincipalLoader.Principal,
+    principal: Principal,
     unit: Ids.UnitId,
     port: Ids.PortId,
-    input: Catalog.PortUpdate,
+    { hostPort }: Catalog.PortUpdate,
   ) =>
     Effect.flatMap(hostPorts.inUse, (inUse) =>
       authorizer.run(
         principal,
         "network.write",
         { scope: Access.unitScope(unit) },
-        Effect.fn("Units.updatePort")(function* (proof) {
+        Effect.fn("Units.updatePort")(function* () {
           const sql = yield* WriteSql;
-          const target = yield* unitIn(proof.targets.scope);
-          const located = yield* fetchUnit(target);
-          const found = yield* portOf(target, port);
-          yield* Locks.assertUnlocked([Locks.unitLock(target)]);
-          if (found.hostPort === input.hostPort) return { result: found, events: [] };
-          yield* refuseLiveHostPort(located, found);
+          const located = yield* unlocked(unit);
+          const found = yield* portOf(unit, port);
+          if (found.hostPort === hostPort) return { result: found, events: [] };
+          yield* refuseLive(located, found);
           const now = yield* Clock.currentTimeMillis;
-          yield* sql`DELETE FROM port_claim WHERE port_id = ${found.id}`;
-          // A direct domain names a published port: unpublishing it releases the domain.
-          const released =
-            input.hostPort === null
-              ? yield* sql`
-                  DELETE FROM domain_claim WHERE port_id = ${found.id} AND kind = 'direct'
-                  RETURNING id, kind
-                `.pipe(Rows.all(ReleasedRow))
-              : [];
-          if (input.hostPort !== null) {
-            yield* claimHostPort(
-              located.organisationId,
-              input.hostPort,
-              found.protocol,
-              portContext(located, inUse),
-            );
-            yield* sql`
-            INSERT INTO port_claim (host_port, protocol, port_id, created_at)
-            VALUES (${input.hostPort}, ${found.protocol}, ${found.id}, ${now})
-          `;
+          const scope = Access.unitScope(unit);
+          yield* sql`DELETE FROM port_claim WHERE port_id = ${port}`;
+          const changed = yield* Writes.changed("port", scope, port);
+          if (hostPort !== null) {
+            const context = contextOf(located, inUse);
+            yield* claimHostPort(located.organisationId, found, hostPort, context);
+            return { result: yield* portOf(unit, port), events: [changed] };
           }
+          // A direct domain names a published port: unpublishing it releases the domain.
+          const released = yield* sql`
+            DELETE FROM domain_claim WHERE port_id = ${port} AND kind = 'direct'
+            RETURNING id, 0 AS isHttp
+          `.pipe(Rows.all(ReleasedRow));
+          const { events } = domainsReleased(unit, released, [], now);
+          // The primary domain may have been among them.
+          const retold = released.length === 0 ? [] : [yield* Writes.changed("unit", scope, unit)];
           return {
-            result: yield* portOf(target, found.id),
-            events: [
-              resourceChanged({
-                scope: Access.unitScope(target),
-                resourceId: found.id,
-                revision: null,
-                kind: "port",
-                now,
-              }),
-              ...domainsReleased(target, released, now),
-            ],
+            result: yield* portOf(unit, port),
+            events: [changed, ...events, ...retold],
           };
         }),
       ),
     );
 
-  const removePort = (principal: PrincipalLoader.Principal, unit: Ids.UnitId, port: Ids.PortId) =>
+  const removePort = (principal: Principal, unit: Ids.UnitId, port: Ids.PortId) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.unitScope(unit) },
-      Effect.fn("Units.removePort")(function* (proof) {
+      Effect.fn("Units.removePort")(function* () {
         const sql = yield* WriteSql;
-        const target = yield* unitIn(proof.targets.scope);
-        const located = yield* fetchUnit(target);
-        const found = yield* portOf(target, port);
-        yield* Locks.assertUnlocked([Locks.unitLock(target)]);
-        yield* refuseLiveHostPort(located, found);
-        yield* sql`DELETE FROM port_claim WHERE port_id = ${found.id}`;
+        const located = yield* unlocked(unit);
+        const removed = yield* portOf(unit, port);
+        yield* refuseLive(located, removed);
         const now = yield* Clock.currentTimeMillis;
-        const rerouted = yield* DomainRoutes.rerouteReferrers({ port: found.id }, now);
+        const scope = Access.unitScope(unit);
+        yield* sql`DELETE FROM port_claim WHERE port_id = ${port}`;
+        const rerouted = yield* DomainRoutes.rerouteReferrers({ port }, now);
         const released = yield* sql`
-          DELETE FROM domain_claim WHERE port_id = ${found.id} RETURNING id, kind
+          DELETE FROM domain_claim WHERE port_id = ${port} RETURNING id, kind = 'http' AS isHttp
         `.pipe(Rows.all(ReleasedRow));
-        yield* sql`DELETE FROM unit_port WHERE id = ${found.id}`;
+        yield* sql`DELETE FROM unit_port WHERE id = ${port}`;
+        const { events, routed } = domainsReleased(unit, released, rerouted, now);
+        const retold = released.length === 0 ? [] : [yield* Writes.changed("unit", scope, unit)];
         return {
           result: undefined,
-          events: [
-            ...domainsReleased(target, released, now),
-            ...rerouted,
-            resourceDeleted({ scope: Access.unitScope(target), resourceId: found.id, now }),
-          ],
-          hotUpdates: wakeGatewayIf(
-            Arr.filter(released, (row) => row.kind === "http").length + rerouted.length,
-          ),
+          events: [...events, ...retold, resourceDeleted({ scope, resourceId: port, now })],
+          hotUpdates: routed > 0 ? [routeSignal.wake] : [],
         };
       }),
     );
 
-  return { list, get, create, update, ports, addPort, updatePort, removePort };
+  return { list, get, create, ports, addPort, updatePort, removePort };
 });

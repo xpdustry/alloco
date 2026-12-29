@@ -1,11 +1,11 @@
 /** Unit environment reader shared by container starts, recipe workers, and managed-file templates. */
-import { Access, Catalog, Ids } from "@alloco/contract";
-import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
+import { Access, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 
+import * as Writes from "#access/Writes.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -28,60 +28,45 @@ export interface Environment {
 export const MAX_SERVER_ENV_CHARS = 1024 * 1024;
 
 const Row = Schema.Struct({
-  owner: Schema.Literals(["unit", "project"]),
+  isOwn: Schema.BooleanFromBit,
   key: Schema.String,
-  kind: Catalog.VariableKind,
   value: Schema.NullOr(Schema.String),
-  secret_version_id: Schema.NullOr(Ids.SecretVersionId),
+  version: Schema.NullOr(Ids.SecretVersionId),
 });
 
-const entryOf = (row: typeof Row.Type): Entry => ({
-  key: row.key,
-  value:
-    row.kind === "secret" && row.secret_version_id !== null
-      ? { kind: "secret", version: row.secret_version_id }
-      : { kind: "value", value: row.value ?? "" },
-});
+const entriesOf = (rows: ReadonlyArray<typeof Row.Type>, own: boolean) =>
+  rows
+    .filter(({ isOwn }) => isOwn === own)
+    .map(({ key, value, version }): Entry => ({
+      key,
+      value: version === null ? { kind: "value", value: value ?? "" } : { kind: "secret", version },
+    }));
 
 export const read = (unit: Ids.UnitId) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT 'unit' AS owner, v.key, v.kind, v.value, v.secret_version_id
-      FROM unit u JOIN variable v ON v.unit_id = u.id
+      SELECT v.unit_id IS NOT NULL AS isOwn, v.key, v.value, v.secret_version_id AS version
+      FROM unit u JOIN variable v ON v.unit_id = u.id OR v.project_id = u.project_id
       WHERE u.id = ${unit} AND u.deleted_at IS NULL
-      UNION ALL
-      SELECT 'project' AS owner, v.key, v.kind, v.value, v.secret_version_id
-      FROM unit u JOIN variable v ON v.project_id = u.project_id
-      WHERE u.id = ${unit} AND u.deleted_at IS NULL
-      ORDER BY key
+      ORDER BY v.key
     `.pipe(
       Rows.all(Row),
       Effect.map((rows): Environment => ({
-        own: Arr.map(
-          Arr.filter(rows, (row) => row.owner === "unit"),
-          entryOf,
-        ),
-        project: Arr.map(
-          Arr.filter(rows, (row) => row.owner === "project"),
-          entryOf,
-        ),
+        own: entriesOf(rows, true),
+        project: entriesOf(rows, false),
       })),
     ),
   );
 
-const byKey = Order.mapInput(Order.String, (entry: Entry) => entry.key);
-
 /** Merges `own` over `project` variables, sorted by key. */
-export const effective = (environment: Environment): ReadonlyArray<Entry> => {
-  const own = new Set(Arr.map(environment.own, (entry) => entry.key));
-  return Arr.sort(
-    [...environment.own, ...Arr.filter(environment.project, (entry) => !own.has(entry.key))],
-    byKey,
-  );
+export const effective = ({ own, project }: Environment): ReadonlyArray<Entry> => {
+  const overridden = new Set(own.map(({ key }) => key));
+  const inherited = project.filter(({ key }) => !overridden.has(key));
+  return Arr.sortWith([...own, ...inherited], ({ key }) => key, Order.String);
 };
 
 export const secretsOf = (entries: ReadonlyArray<Entry>) =>
-  Arr.flatMap(entries, ({ key, value }) =>
+  entries.flatMap(({ key, value }) =>
     value.kind === "secret" ? [{ key, version: value.version }] : [],
   );
 
@@ -90,20 +75,14 @@ const UnitIdRow = Schema.Struct({ id: Ids.UnitId });
 /** A server-only reader cannot see project events. Tell them to refresh without sending any project data. */
 export const projectChanges = Effect.fn("Environment.projectChanges")(function* (
   project: Ids.ProjectId,
-  now: number,
 ) {
   const sql = yield* ReadSql;
-  const units =
-    yield* sql`SELECT id FROM unit WHERE project_id = ${project} AND deleted_at IS NULL`.pipe(
-      Rows.all(UnitIdRow),
-    );
-  return Arr.map(units, ({ id }) =>
-    resourceChanged({
-      scope: Access.unitScope(id),
-      resourceId: id,
-      revision: null,
-      kind: "variables",
-      now,
-    }),
+  const units = yield* sql`
+    SELECT id FROM unit WHERE project_id = ${project} AND deleted_at IS NULL
+  `.pipe(Rows.all(UnitIdRow));
+  return yield* Effect.forEach(
+    units,
+    ({ id }) => Writes.changed("variables", Access.unitScope(id), id),
+    { concurrency: 1 },
   );
 });

@@ -25,12 +25,7 @@ const [directory = "", point = ""] = process.argv.slice(2);
 const stopAt = (at: string) =>
   at === point ? Effect.sync(() => process.kill(process.pid, "SIGKILL")) : Effect.void;
 
-const failpoints = Layer.succeed(
-  Failpoints,
-  Failpoints.of({
-    hit: stopAt,
-  }),
-);
+const failpoints = Layer.succeed(Failpoints, stopAt);
 
 const store = Commit.layer.pipe(
   Layer.provideMerge(ReadDb.layer),
@@ -56,7 +51,5 @@ const commitOnce = Effect.gen(function* () {
 });
 
 if (import.meta.main) {
-  // No node counter here: a counter of the process's own, as tests mint with.
-  Ids.mintWith(Ids.counted(Ids.inMemory()));
   BunRuntime.runMain(commitOnce.pipe(TestStore.boot(store), Effect.provide(TestStore.platform)));
 }

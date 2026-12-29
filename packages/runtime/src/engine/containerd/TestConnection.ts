@@ -20,10 +20,7 @@ export const on = <Request, Response>(
   answer: (request: Request) => Effect.Effect<Init<Response>, EngineFailure>,
 ): Handler => ({
   path,
-  answer: (bytes) =>
-    Effect.map(answer(Result.getOrThrow(request.decode(bytes))), (message) =>
-      Result.getOrThrow(response.encode(message)),
-    ),
+  answer: (bytes) => Effect.map(answer(Result.getOrThrow(request.decode(bytes))), response.encode),
 });
 
 export const make = (
@@ -38,9 +35,8 @@ export const make = (
       if (handler === undefined) {
         return EngineError.make({ operation, detail: `${method.path} has no answer` });
       }
-      return Effect.map(
-        handler.answer(Result.getOrThrow(method.request.encode(request))),
-        (bytes) => Result.getOrThrow(method.response.decode(bytes)),
+      return Effect.map(handler.answer(method.request.encode(request)), (bytes) =>
+        Result.getOrThrow(method.response.decode(bytes)),
       );
     });
   const duplex = Effect.fnUntraced(function* <Request, Response>({

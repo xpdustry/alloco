@@ -2,32 +2,12 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { Password, PersonSummary, Username } from "./Access.ts";
-import { cursorList } from "./Events.ts";
+import { GiB } from "./Bytes.ts";
+import { Cursor } from "./Events.ts";
 import { GatewayStatus } from "./Gateway.ts";
 import * as Ids from "./Ids.ts";
-import { Bytes, Revision, listingChoices } from "./Scalars.ts";
-
-const { GiB } = Bytes;
-
-/** Bounds and defaults of the node settings, shared by the server, the CLI and the panel. */
-export const NodeSettingsDefaults = {
-  NODE_SETTINGS_BOUNDS: {
-    keepSystemBackups: { minimum: 1, maximum: 100_000 },
-    nodeName: { maxLength: 63 },
-    otlpEndpoint: { maxLength: 2048 },
-    otlpHeaders: { maxLength: 8192 },
-    gatewayCpuMillis: { minimum: 100, maximum: 64_000 },
-    gatewayMemoryMib: { minimum: 128, maximum: 65_536 },
-  },
-  DEFAULT_NODE_SETTINGS: {
-    logLevel: "info",
-    keepSystemBackups: 7,
-    gatewayCpuMillis: 2000,
-    gatewayMemoryMib: 1024,
-  },
-} as const;
-
-const { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS } = NodeSettingsDefaults;
+import { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS } from "./NodeSettings.ts";
+import { Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -36,8 +16,7 @@ export const Person = Schema.Struct({
   nodeMembership: Schema.NullOr(
     Schema.Struct({ id: Ids.MembershipId, roleId: Ids.RoleId }),
   ).annotate({
-    description:
-      "Role assigned to this person on the `node` scope (such as Node Admin), or `null` if none.",
+    description: "Role on `node`, or `null`.",
   }),
   disabled: Schema.Boolean,
   createdAt: Schema.DateTimeUtcFromString,
@@ -45,46 +24,39 @@ export const Person = Schema.Struct({
 }).annotate({
   identifier: "Person",
   description:
-    "Local user account. Disabling an account revokes all its sessions and tokens and prevents sign-in while preserving its username and memberships.",
+    "Disabling revokes sessions and tokens and blocks sign-in while keeping username and memberships.",
 });
 export type Person = typeof Person.Type;
 
-export const PersonList = cursorList(
-  "PersonList",
-  "people",
-  Person,
-  "All user accounts, ordered oldest first.",
-);
+export const PersonList = Schema.Struct({
+  cursor: Cursor,
+  people: Schema.Array(Person),
+}).annotate({ identifier: "PersonList", description: "Oldest first." });
 
 export const PersonCreate = Schema.Struct({
   username: Username,
   password: Password,
 }).annotate({
   identifier: "PersonCreate",
-  description:
-    "Creates a new user account with an initial password. New accounts have no memberships until granted.",
+  description: "New accounts have no memberships until granted.",
 });
-export type PersonCreate = typeof PersonCreate.Type;
 
 export const PersonUpdate = Schema.Struct({
   disabled: Schema.Boolean,
 }).annotate({
   identifier: "PersonUpdate",
-  description:
-    "Disables or re-enables the account. Disabling the last active node admin returns `last_node_admin`.",
+  description: "Disabling the last active node admin returns `last_node_admin`.",
 });
 export type PersonUpdate = typeof PersonUpdate.Type;
 
 export const PasswordReset = Schema.Struct({ password: Password }).annotate({
   identifier: "PasswordReset",
-  description: "Sets a new password and revokes all active sessions for the account.",
+  description: "Sets a new password and revokes active sessions.",
 });
-export type PasswordReset = typeof PasswordReset.Type;
 
 export const SystemBackupKind = Schema.Literals(["manual", "scheduled"]).annotate({
   identifier: "SystemBackupKind",
-  description:
-    "Scheduled backups are pruned by retention policy; manual backups remain until deleted.",
+  description: "`scheduled` backups follow retention; `manual` backups stay until deleted.",
 });
 export type SystemBackupKind = typeof SystemBackupKind.Type;
 
@@ -97,7 +69,7 @@ export const SystemBackup = Schema.Struct({
 }).annotate({
   identifier: "SystemBackup",
   description:
-    "Consistent snapshot of `alloco.db`. Stored secrets remain encrypted and require the node's `master.key` (never included in backups) to restore.",
+    "Snapshot of `alloco.db`. Secrets stay encrypted and need `master.key` (never included) to restore.",
 });
 export type SystemBackup = typeof SystemBackup.Type;
 
@@ -105,7 +77,7 @@ export const SystemBackupList = Schema.Struct({
   backups: Schema.Array(SystemBackup),
 }).annotate({
   identifier: "SystemBackupList",
-  description: "System backups ordered newest first.",
+  description: "Newest first.",
 });
 
 export const SystemBackupS3 = Schema.Struct({
@@ -116,13 +88,12 @@ export const SystemBackupS3 = Schema.Struct({
   bucket: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
   prefix: Schema.String.check(Schema.isMaxLength(400)).annotate({
     description:
-      "Folder inside the bucket, or an empty string for its root. Alloco adds the installation ID below it, so several nodes can share one bucket and prefix.",
+      "Bucket folder, or empty for root. Alloco appends the installation ID so nodes can share a bucket.",
   }),
   accessKeyId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
 }).annotate({
   identifier: "SystemBackupS3",
-  description:
-    "S3 bucket that receives a copy of every `alloco.db` backup. It belongs to the node and is separate from organisation S3 integrations.",
+  description: "Node S3 bucket for `alloco.db` copies (separate from org S3 integrations).",
 });
 export type SystemBackupS3 = typeof SystemBackupS3.Type;
 
@@ -130,8 +101,7 @@ export const SystemBackupS3Update = Schema.Struct({
   ...SystemBackupS3.fields,
   secretAccessKey: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)).annotate({
-      description:
-        "Encrypted at rest and never returned. Required on initial setup; omit to keep the stored key.",
+      description: "Write-only, encrypted at rest. Required on setup; omit to keep.",
     }),
   ),
 }).annotate({ identifier: "SystemBackupS3Update" });
@@ -139,29 +109,27 @@ export type SystemBackupS3Update = typeof SystemBackupS3Update.Type;
 
 export const OffsiteBackups = Schema.Struct({
   destination: Schema.NullOr(SystemBackupS3).annotate({
-    description: "`null` when off-site backups are not configured.",
+    description: "`null` when not configured.",
   }),
   folder: Schema.String.annotate({
-    description:
-      "Folder in the bucket that holds this node's copies, ending in the installation ID.",
+    description: "Bucket folder holding this node's copies.",
   }),
   checkedAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
-    description: "When alloco last compared the bucket with the local backups.",
+    description: "Last comparison with local backups.",
   }),
   newest: Schema.NullOr(SystemBackup).annotate({
-    description: "Newest complete copy found in the bucket.",
+    description: "Newest complete copy in the bucket.",
   }),
   copies: Count,
   problem: Schema.NullOr(
     Schema.Struct({ since: Schema.DateTimeUtcFromString, detail: Schema.String }),
   ).annotate({
     description:
-      "Why the last pass failed, or `null` if it succeeded. Local backups continue either way, and alloco retries every hour.",
+      "Last pass failure, or `null` on success. Local backups continue and retries run hourly.",
   }),
 }).annotate({
   identifier: "OffsiteBackups",
-  description:
-    "Status of the off-site `alloco.db` copies, as of the last pass. Reading it does not contact the bucket.",
+  description: "Last known off-site status; reading does not contact the bucket.",
 });
 export type OffsiteBackups = typeof OffsiteBackups.Type;
 
@@ -170,8 +138,7 @@ export const OffsiteTest = Schema.Struct({
   detail: Schema.NullOr(Schema.String),
 }).annotate({
   identifier: "OffsiteTest",
-  description:
-    "Result of writing, reading, listing and deleting a small test object. `detail` says what failed.",
+  description: "Write, read, list and delete test result. `detail` explains failures.",
 });
 export type OffsiteTest = typeof OffsiteTest.Type;
 
@@ -183,24 +150,23 @@ export const MasterKeyStatus = Schema.Struct({
   fingerprint: KeyFingerprint,
   installationId: Schema.String,
   masterKeyBackedUpAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
-    description: "When an admin last confirmed a saved copy, or `null` if never.",
+    description: "When an admin last confirmed a copy, or `null`.",
   }),
 }).annotate({
   identifier: "MasterKeyStatus",
   description:
-    "Whether an admin saved a copy of `master.key`. The key never changes and is never included in database backups. Without it, the secrets in a restored database cannot be decrypted.",
+    "Master key backup status. Never included in DB backups; required to decrypt secrets after restore.",
 });
 export type MasterKeyStatus = typeof MasterKeyStatus.Type;
 
 export const MasterKeyExport = Schema.Struct({
   password: Schema.String.check(Schema.isMaxLength(1024)).annotate({
-    description: "The caller's own account password.",
+    description: "Caller's account password.",
   }),
 }).annotate({ identifier: "MasterKeyExport" });
-export type MasterKeyExport = typeof MasterKeyExport.Type;
 
 export const MasterKey = Schema.Struct({
-  key: Schema.String.annotate({ description: "Contents of `master.key`: 64 hex digits." }),
+  key: Schema.String.annotate({ description: "64 hex digits." }),
   fingerprint: KeyFingerprint,
   installationId: Schema.String,
 }).annotate({ identifier: "MasterKey" });
@@ -209,13 +175,13 @@ export type MasterKey = typeof MasterKey.Type;
 export const MasterKeyConfirm = Schema.Union([
   Schema.Struct({
     key: Schema.String.check(Schema.isMaxLength(256)).annotate({
-      description: "The saved copy itself. Surrounding whitespace is ignored.",
+      description: "Saved key (surrounding whitespace ignored).",
     }),
   }),
   Schema.Struct({ fingerprint: KeyFingerprint }),
 ]).annotate({
   identifier: "MasterKeyConfirm",
-  description: "The saved key, or the fingerprint saved with it.",
+  description: "Saved key or its fingerprint.",
 });
 export type MasterKeyConfirm = typeof MasterKeyConfirm.Type;
 
@@ -230,7 +196,7 @@ export const GatewayContainerState = Schema.Literals([
 ]).annotate({
   identifier: "GatewayContainerState",
   description:
-    "Managed gateway container state. `unmanaged`: external gateway. `missing`: managed container not created yet. `paused`: container is paused (alloco unpauses it). `restarting`: exited and awaiting runtime restart.",
+    "`unmanaged`: external. `missing`: not created. `paused`: paused (auto-unpaused). `restarting`: awaiting restart.",
 });
 export type GatewayContainerState = typeof GatewayContainerState.Type;
 
@@ -239,7 +205,6 @@ export const GatewayRestart = Schema.Struct({
   reason: Schema.String,
 }).annotate({
   identifier: "GatewayRestart",
-  description: "Automatic gateway restart recorded by alloco.",
 });
 export type GatewayRestart = typeof GatewayRestart.Type;
 
@@ -252,7 +217,7 @@ export const GatewayContainer = Schema.Struct({
 }).annotate({
   identifier: "GatewayContainer",
   description:
-    "Managed gateway container status. `restartsHeldSince` is set after three consecutive automatic restarts fail to restore admin socket connectivity; route updates pause until the socket responds or `POST /v1/node/gateway/reconcile` runs.",
+    "`restartsHeldSince` is set after 3 failed automatic restarts; route updates pause until the socket responds or reconcile runs.",
 });
 export type GatewayContainer = typeof GatewayContainer.Type;
 
@@ -264,21 +229,20 @@ export const SystemStatus = Schema.Struct({
   lastBackup: Schema.NullOr(SystemBackup),
 }).annotate({
   identifier: "SystemStatus",
-  description: "Node, gateway, and system backup status.",
 });
 export type SystemStatus = typeof SystemStatus.Type;
 
 const bounded = (minimum: number, maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 
-export const MAX_BUILD_TIMEOUT_MINUTES = 120;
+const MAX_BUILD_TIMEOUT_MINUTES = 120;
 
 export const BuildSettings = Schema.Struct({
   cpuMillis: bounded(1000, 64_000),
   memoryBytes: bounded(GiB, 128 * GiB),
   diskBytes: bounded(2 * GiB, 1024 * GiB).annotate({
     description:
-      "Disk limit in bytes for both the build checkout/image and the project build cache (an active build can use up to twice this amount). Between builds, each project retains roughly one quarter as cache.",
+      "Disk limit in bytes for checkout/image and project cache (active build may use up to 2x; ~1/4 retained as cache).",
   }),
   timeoutMinutes: Schema.Int.check(
     Schema.isBetween({ minimum: 1, maximum: MAX_BUILD_TIMEOUT_MINUTES }),
@@ -286,7 +250,7 @@ export const BuildSettings = Schema.Struct({
 }).annotate({
   identifier: "BuildSettings",
   description:
-    "Per-build resource limits (one build runs at a time). Builder CPU (millicores) and memory (bytes) count against the organisation budget while running.",
+    "Per-build limits (one build at a time). CPU (millicores) and memory (bytes) count against the org budget while running.",
 });
 export type BuildSettings = typeof BuildSettings.Type;
 
@@ -295,8 +259,6 @@ export const RevisedBuildSettings = Schema.Struct({
   revision: Revision,
 }).annotate({
   identifier: "RevisedBuildSettings",
-  description:
-    "Per-build resource limits with optimistic concurrency revision. Send the last read `revision` when updating; returns `stale_revision` on concurrent edits.",
 });
 export type RevisedBuildSettings = typeof RevisedBuildSettings.Type;
 
@@ -309,16 +271,14 @@ export const DEFAULT_BUILD_SETTINGS: BuildSettings = {
 
 export const StartSettings = Schema.Struct({
   maxConcurrentStarts: bounded(1, 64).annotate({
-    description:
-      "Maximum number of automatic server starts (reboot recovery, crash restarts, reconciliation) running concurrently until ready. Manual starts bypass this queue.",
+    description: "Max concurrent automatic starts until ready (manual starts bypass).",
   }),
   readyTimeoutSeconds: bounded(5, 3600).annotate({
     description:
-      "Default seconds a server has to become ready once its start slot begins. After timeout, alloco raises an alert, the slot moves on and dependent servers start anyway.",
+      "Default readiness timeout in seconds. After timeout, an alert is raised, the slot moves on and dependents start anyway.",
   }),
 }).annotate({
   identifier: "StartSettings",
-  description: "Concurrency and readiness timeout settings for automatic server starts.",
 });
 export type StartSettings = typeof StartSettings.Type;
 
@@ -327,8 +287,6 @@ export const RevisedStartSettings = Schema.Struct({
   revision: Revision,
 }).annotate({
   identifier: "RevisedStartSettings",
-  description:
-    "Automatic start settings with optimistic concurrency revision. Send the last read `revision` when updating; returns `stale_revision` on concurrent edits.",
 });
 export type RevisedStartSettings = typeof RevisedStartSettings.Type;
 
@@ -344,7 +302,7 @@ export const DockerHubCredential = Schema.Struct({
 }).annotate({
   identifier: "DockerHubCredential",
   description:
-    "Node-wide Docker Hub fallback credential used for `docker.io` pulls when an organisation has no `registry` integration for Docker Hub. The secret is write-only; `username` is `null` when unset.",
+    "Node fallback for `docker.io` pulls when an org has no Docker Hub integration. Secret is write-only; `username` is `null` when unset.",
 });
 export type DockerHubCredential = typeof DockerHubCredential.Type;
 
@@ -353,13 +311,13 @@ export const DockerHubCredentialUpdate = Schema.Struct({
   username: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
   credential: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)).annotate({
-      description: "Docker Hub password or access token, encrypted at rest and never returned.",
+      description: "Docker Hub password or token (write-only, encrypted at rest).",
     }),
   ),
 }).annotate({
   identifier: "DockerHubCredentialUpdate",
   description:
-    "Updates or removes the node Docker Hub credential. Pass `username: null` to clear it. `credential` is required on initial setup and optional when updating only `username`.",
+    "Pass `username: null` to clear. `credential` is required on setup and optional when updating `username`.",
 });
 export type DockerHubCredentialUpdate = typeof DockerHubCredentialUpdate.Type;
 
@@ -369,8 +327,7 @@ export const MAX_SYSTEM_LOG_LIMIT = 500;
 export const SystemLogLevel = Schema.Literals(["DEBUG", "INFO", "WARN", "ERROR"])
   .annotate({
     identifier: "SystemLogLevel",
-    description:
-      "Log severity bucket. `DEBUG` includes `TRACE` and `DEBUG`; `INFO` includes `INFO` and unlabeled lines; `ERROR` includes `ERROR` and `FATAL`.",
+    description: "`DEBUG` includes TRACE; `INFO` includes unlabeled lines; `ERROR` includes FATAL.",
   })
   .pipe(listingChoices);
 export type SystemLogLevel = typeof SystemLogLevel.Type;
@@ -380,7 +337,7 @@ export const SystemLogCursor = Schema.String.check(
   Schema.isPattern(/^\d{1,16}\|[0-9a-f]{8}\|\d{1,9}$/u),
 ).annotate({
   identifier: "SystemLogCursor",
-  description: "Opaque pagination cursor from the previous system log page.",
+  description: "Pagination cursor from the previous page.",
 });
 
 export const SystemLogEntry = Schema.Struct({
@@ -392,8 +349,7 @@ export const SystemLogEntry = Schema.Struct({
   raw: Schema.String,
 }).annotate({
   identifier: "SystemLogEntry",
-  description:
-    "Single line from the node log. `raw` is the unparsed line; parsed fields are `null` when absent.",
+  description: "`raw` is unparsed; parsed fields are `null` when absent.",
 });
 export type SystemLogEntry = typeof SystemLogEntry.Type;
 
@@ -405,7 +361,7 @@ export const SystemLogCounts = Schema.Struct({
 }).annotate({
   identifier: "SystemLogCounts",
   description:
-    "Total retained log entries matching the search query per severity bucket, independent of level filters or cursor.",
+    "Total retained entries matching `search` per bucket, ignoring level filters and cursor.",
 });
 export type SystemLogCounts = typeof SystemLogCounts.Type;
 
@@ -415,8 +371,7 @@ export const SystemLogsResponse = Schema.Struct({
   nextCursor: Schema.NullOr(SystemLogCursor),
 }).annotate({
   identifier: "SystemLogsResponse",
-  description:
-    "Matching node log entries, newest first. Pass `nextCursor` as `before` to fetch older entries; `null` means there are no more.",
+  description: "Newest first. Pass `nextCursor` as `before` for older entries.",
 });
 export type SystemLogsResponse = typeof SystemLogsResponse.Type;
 
@@ -428,16 +383,15 @@ export const SystemUpdateStage = Schema.Literals([
 ]).annotate({
   identifier: "SystemUpdateStage",
   description:
-    "The updater installs and checks the candidate (`running`) or restores the previous release (`rolling_back`). The result is `done` or `rolled_back`. Cleanup can still be pending at `done`. Check `inProgress` and `needsRecovery` on the update status.",
+    "`running` installs/checks candidate; `rolling_back` restores previous. Ends in `done` or `rolled_back`. Check `inProgress` and `needsRecovery`.",
 });
 export type SystemUpdateStage = typeof SystemUpdateStage.Type;
 
-export const SystemUpdateKind = Schema.Literals(["update", "restart"]).annotate({
+const SystemUpdateKind = Schema.Literals(["update", "restart"]).annotate({
   identifier: "SystemUpdateKind",
   description:
-    "`update` upgrades to a new release; `restart` recreates the same release from `launch.json` to apply pending settings.",
+    "`update` upgrades release; `restart` recreates same release to apply pending settings.",
 });
-export type SystemUpdateKind = typeof SystemUpdateKind.Type;
 
 export const SystemUpdateRecord = Schema.Struct({
   updateId: Schema.String,
@@ -449,7 +403,6 @@ export const SystemUpdateRecord = Schema.Struct({
   updatedAt: Schema.DateTimeUtcFromString,
 }).annotate({
   identifier: "SystemUpdateRecord",
-  description: "State of the current or most recent update or restart recorded by the updater.",
 });
 export type SystemUpdateRecord = typeof SystemUpdateRecord.Type;
 
@@ -462,22 +415,16 @@ export const SystemRelease = Schema.Struct({
   upToDate: Schema.Boolean,
 }).annotate({
   identifier: "SystemRelease",
-  description:
-    "Latest checked release with digest-pinned image references. `upToDate` is true when the running node is already on this release or newer.",
+  description: "Latest checked release with digest-pinned images.",
 });
 export type SystemRelease = typeof SystemRelease.Type;
 
 export const HostCommands = Schema.Struct({
   resume: Schema.String.annotate({ description: "Resumes an interrupted update or restart." }),
-  resumeBack: Schema.String.annotate({
-    description:
-      "Goes back to how the node ran before it instead. Absent when that is not possible.",
-  }).pipe(Schema.optionalKey),
-  updaterLog: Schema.String.annotate({ description: "Prints what the last updater wrote." }),
+  updaterLog: Schema.String.annotate({ description: "Prints last updater log." }),
 }).annotate({
   identifier: "HostCommands",
-  description:
-    "Commands to run as root on the node's host. They also work while the node is down. Each names the `alloco` command by its path.",
+  description: "Commands to run as root on the host (work while node is down).",
 });
 export type HostCommands = typeof HostCommands.Type;
 
@@ -493,7 +440,7 @@ export const SystemUpdateStatus = Schema.Struct({
 }).annotate({
   identifier: "SystemUpdateStatus",
   description:
-    "Self-update status for this node: whether self-updates are supported (`unsupportedReason` explains why not), whether an updater is running (`inProgress`), whether an interrupted update needs host recovery (`needsRecovery`), the latest update record, the latest checked release (`null` until checked since boot), and the commands for its host (`null` when self-updates need an `install.sh` installation).",
+    "`available` is `null` until checked since boot. `hostCommands` is `null` without an `install.sh` install.",
 });
 export type SystemUpdateStatus = typeof SystemUpdateStatus.Type;
 
@@ -501,12 +448,11 @@ export const SystemUpdateStart = Schema.Struct({
   allocoImage: Schema.optionalKey(
     Schema.NonEmptyString.annotate({
       description:
-        "Optional digest-pinned image reference to confirm; returns `update_unavailable` if the checked release changed.",
+        "Optional digest-pinned image to confirm; returns `update_unavailable` if the checked release changed.",
     }),
   ),
 }).annotate({
   identifier: "SystemUpdateStart",
-  description: "Optional confirmation pinning which checked release image to install.",
 });
 export type SystemUpdateStart = typeof SystemUpdateStart.Type;
 
@@ -517,7 +463,7 @@ export const SystemUpdateStarted = Schema.Struct({
 }).annotate({
   identifier: "SystemUpdateStarted",
   description:
-    "Updater launched in a detached sibling container. It stops the node, starts the new release, and automatically rolls back if readiness fails.",
+    "Detached updater stops the node, starts the new release, and rolls back if readiness fails.",
 });
 export type SystemUpdateStarted = typeof SystemUpdateStarted.Type;
 
@@ -534,8 +480,7 @@ export const NodeLogLevel = Schema.Literals([
 ])
   .annotate({
     identifier: "NodeLogLevel",
-    description:
-      "Minimum log severity written to the node log and exported via OTLP. `none` disables logging.",
+    description: "Minimum log severity for node log and OTLP. `none` disables logging.",
   })
   .pipe(listingChoices);
 export type NodeLogLevel = typeof NodeLogLevel.Type;
@@ -546,28 +491,26 @@ export const NodeRestartSetting = Schema.Literals([
   "gatewayCpuMillis",
   "gatewayMemoryMib",
 ]).annotate({ identifier: "NodeRestartSetting" });
-export type NodeRestartSetting = typeof NodeRestartSetting.Type;
 
 const KeepSystemBackups = bounded(
   NODE_SETTINGS_BOUNDS.keepSystemBackups.minimum,
   NODE_SETTINGS_BOUNDS.keepSystemBackups.maximum,
 ).annotate({
   description:
-    "Number of scheduled `alloco.db` backups to retain; older scheduled backups are pruned on the next scheduled run. Manual backups are kept on the node until deleted. An off-site bucket keeps this many scheduled and this many manual copies. Applies immediately.",
+    "Scheduled `alloco.db` backups to retain (pruned on next run). Manual backups stay until deleted. Off-site keeps this many scheduled and manual copies. Applies immediately.",
 });
 const GatewayCpuMillis = bounded(
   NODE_SETTINGS_BOUNDS.gatewayCpuMillis.minimum,
   NODE_SETTINGS_BOUNDS.gatewayCpuMillis.maximum,
 ).annotate({
   description:
-    "Gateway container CPU limit in millicores. Takes effect on node restart (briefly interrupting gateway traffic while recreated).",
+    "Gateway CPU limit in millicores. Applies on node restart (briefly interrupts traffic).",
 });
 const GatewayMemoryMib = bounded(
   NODE_SETTINGS_BOUNDS.gatewayMemoryMib.minimum,
   NODE_SETTINGS_BOUNDS.gatewayMemoryMib.maximum,
 ).annotate({
-  description:
-    "Gateway container memory limit in MiB. Takes effect on node restart (briefly interrupting gateway traffic while recreated).",
+  description: "Gateway memory limit in MiB. Applies on node restart (briefly interrupts traffic).",
 });
 
 export const NodeRestart = Schema.Struct({
@@ -575,56 +518,50 @@ export const NodeRestart = Schema.Struct({
   unsupportedReason: Schema.NullOr(Schema.String),
 }).annotate({
   identifier: "NodeRestart",
-  description:
-    "Whether this node supports self-restart via the API (requires an `install.sh` installation with `launch.json`). `unsupportedReason` explains why not.",
+  description: "Whether API self-restart is supported (needs `install.sh` with `launch.json`).",
 });
 export type NodeRestart = typeof NodeRestart.Type;
 
 export const NodeSettings = Schema.Struct({
   logLevel: NodeLogLevel.annotate({
-    description: "Minimum log severity written and exported. Applies immediately.",
+    description: "Applies immediately.",
   }),
   keepSystemBackups: KeepSystemBackups,
   systemBackupS3: Schema.NullOr(SystemBackupS3).annotate({
     description:
-      "Where copies of the `alloco.db` backups are uploaded, or `null` if they stay on this node. The secret access key is never returned. Applies immediately.",
+      "Off-site `alloco.db` destination, or `null` for local only. Secret key is never returned. Applies immediately.",
   }),
   nodeName: Schema.NullOr(Schema.String).annotate({
     description:
-      "Custom node display name, or `null` to use `hostName`. Applies immediately (telemetry `host.name` updates on restart).",
+      "Custom display name, or `null` for `hostName`. Applies immediately (telemetry `host.name` updates on restart).",
   }),
   hostName: Schema.String.annotate({
-    description: "Host machine name used as the default `nodeName`.",
+    description: "Default `nodeName`.",
   }),
   otlpEndpoint: Schema.NullOr(Schema.String).annotate({
     description:
-      "Base OTLP/HTTP collector URL (`/v1/traces`, `/v1/metrics`, `/v1/logs` are appended), or `null` to disable export. Applies on restart.",
+      "Base OTLP/HTTP URL (`/v1/{traces,metrics,logs}` appended), or `null` to disable. Applies on restart.",
   }),
   hasOtlpHeaders: Schema.Boolean.annotate({
-    description:
-      "True when OTLP export headers are stored (write-only, never returned). Applies on restart.",
+    description: "True when OTLP headers are stored (write-only). Applies on restart.",
   }),
   gatewayCpuMillis: GatewayCpuMillis,
   gatewayMemoryMib: GatewayMemoryMib,
   pendingRestart: Schema.Array(NodeRestartSetting).annotate({
-    description:
-      "Saved settings that require a node restart (`POST /v1/system/restart`) to take effect.",
+    description: "Saved settings waiting for `POST /v1/system/restart`.",
   }),
   restart: NodeRestart,
   host: Schema.NullOr(
     Schema.Struct({
-      cpuMillis: Schema.Int.annotate({ description: "Total host CPU capacity in millicores." }),
-      memoryMib: Schema.Int.annotate({ description: "Total host memory capacity in MiB." }),
+      cpuMillis: Schema.Int.annotate({ description: "Host CPU capacity in millicores." }),
+      memoryMib: Schema.Int.annotate({ description: "Host memory capacity in MiB." }),
     }),
   ).annotate({
-    description:
-      "Host capacity reported by the container runtime (upper bound for gateway limits), or `null` if unavailable.",
+    description: "Host capacity (upper bound for gateway limits), or `null` if unavailable.",
   }),
   revision: Revision,
 }).annotate({
   identifier: "NodeSettings",
-  description:
-    "Node configuration. `logLevel`, `keepSystemBackups`, `systemBackupS3` and `nodeName` apply immediately; OTLP and gateway limits apply on restart (`pendingRestart`). Send the last read `revision` when updating.",
 });
 export type NodeSettings = typeof NodeSettings.Type;
 
@@ -634,33 +571,30 @@ export const NodeSettingsUpdate = Schema.Struct({
   keepSystemBackups: Schema.optionalKey(KeepSystemBackups),
   systemBackupS3: Schema.optionalKey(
     Schema.NullOr(SystemBackupS3Update).annotate({
-      description:
-        "Replaces the off-site destination. Pass `null` to stop uploading; copies already in the bucket stay there.",
+      description: "Replaces off-site destination. `null` stops uploading (existing copies stay).",
     }),
   ),
   nodeName: Schema.optionalKey(
     Schema.NullOr(Schema.String).annotate({
-      description: `Up to ${NODE_SETTINGS_BOUNDS.nodeName.maxLength} characters, or \`null\` to revert to the host name.`,
+      description: `Up to ${NODE_SETTINGS_BOUNDS.nodeName.maxLength} chars, or \`null\` for host name.`,
     }),
   ),
   otlpEndpoint: Schema.optionalKey(
     Schema.NullOr(Schema.String).annotate({
       description:
-        "`http://` or `https://` URL without embedded credentials (pass credentials in `otlpHeaders`), or `null` to disable export.",
+        "`http://` or `https://` URL without credentials (use `otlpHeaders`), or `null` to disable.",
     }),
   ),
   otlpHeaders: Schema.optionalKey(
     Schema.NullOr(Schema.String).annotate({
       description:
-        "Comma-separated `Key=Value` headers sent with OTLP exports (for example `Authorization=Bearer …`), encrypted at rest and never returned. Pass `null` to clear; omit to keep existing headers.",
+        "Comma-separated `Key=Value` headers (write-only, encrypted at rest). `null` clears; omit to keep.",
     }),
   ),
   gatewayCpuMillis: Schema.optionalKey(GatewayCpuMillis),
   gatewayMemoryMib: Schema.optionalKey(GatewayMemoryMib),
 }).annotate({
   identifier: "NodeSettingsUpdate",
-  description:
-    "Partial update for node settings. Send the last read `revision` and only the fields to change.",
 });
 export type NodeSettingsUpdate = typeof NodeSettingsUpdate.Type;
 
@@ -670,6 +604,6 @@ export const SystemRestartStarted = Schema.Struct({
 }).annotate({
   identifier: "SystemRestartStarted",
   description:
-    'Updater launched in a detached sibling container to recreate the node from `launch.json`, verify readiness, and roll back if startup fails. Poll `GET /v1/system/update` (`record.kind === "restart"`) for status.',
+    'Detached updater recreates the node from `launch.json` and rolls back on failure. Poll `GET /v1/system/update` (`record.kind === "restart"`).',
 });
 export type SystemRestartStarted = typeof SystemRestartStarted.Type;

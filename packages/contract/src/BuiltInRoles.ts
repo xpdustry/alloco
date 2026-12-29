@@ -59,16 +59,14 @@ const HOST: ReadonlyArray<PermissionId> = [
   "servers.resize",
   "servers.delete",
   "network.manage",
-  "network.forward",
 ];
 
 /**
  * Looks after servers in someone else's organisation, and who may reach them: a friend's game
  * server hosted on the owner's node. Everything Operator does, with the server's settings, secrets,
- * backups and private ports, and its members, never above what they hold themselves. What spends
- * the organisation's budget or reaches beyond the server stays the owner's: creating, deleting or
- * resizing volumes and servers, custom images, commands in the container, public ports and the
- * owner's domains.
+ * backups, and its members, never above what they hold themselves. What spends the organisation's
+ * budget or reaches beyond the server stays the owner's: creating, deleting or resizing volumes and
+ * servers, custom images, commands in the container, public ports and the owner's domains.
  *
  * Leaving out `console.exec` takes away the shell, not running code: settings (managed files,
  * environment variables) and files on a moddable server can run code in the servers it is held on,
@@ -80,7 +78,6 @@ const MAINTAINER: ReadonlyArray<PermissionId> = [
   "backups.manage",
   "settings.write",
   "secrets.manage",
-  "network.forward",
   "members.manage",
 ];
 

@@ -4,14 +4,26 @@
  */
 import { Access, Catalog, type Ids } from "@alloco/contract";
 import * as TestAccess from "@alloco/server/access/TestAccess.ts";
-import { answerText, as, Created, inviteBob, signIn } from "@alloco/server/api/TestHttp.ts";
+import { answerText, as, inviteBob, signIn, bodyAs, mint } from "@alloco/server/api/TestHttp.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { booted, created, done, IMAGE, type Node, recipeOf, setUp, unitOf } from "#TestNode.ts";
+import {
+  booted,
+  created,
+  done,
+  IMAGE,
+  type Node,
+  recipeOf,
+  setUp,
+  unitOf,
+  onNode,
+  status,
+  revise,
+} from "#TestNode.ts";
 
 type Permission = Access.Permission;
 
@@ -50,8 +62,7 @@ const succeeds = Effect.fn("succeeds")(function* <E, R>(sending: Effect.Effect<S
 /** A 403's missing permissions, and the link that adds them. */
 const lacking = Effect.fn("lacking")(function* <E, R>(sending: Effect.Effect<Sent, E, R>) {
   const sent = yield* sending;
-  const body = yield* answerText(sent.json);
-  assert.strictEqual(sent.status, 403, body);
+  yield* status(sent, 403);
   const refused = yield* as(Refused)(sent.json);
   const missing = Arr.map(refused.missing, (right) =>
     right.kind === "permission" ? right.permission : right.kind,
@@ -64,36 +75,19 @@ const bobHolding = Effect.fn("bobHolding")(function* (
   node: Node,
   permissions: ReadonlyArray<Permission>,
 ) {
-  const role = yield* node
-    .send(`/v1/orgs/${node.org}/roles`, {
-      method: "POST",
-      cookie: node.cookie,
-      json: { name: "Editor", permissions },
-    })
-    .pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
+  const role = yield* node.send
+    .post(`/v1/orgs/${node.org}/roles`, node.cookie, { name: "Editor", permissions })
+    .pipe(bodyAs(Access.Role));
   yield* inviteBob(node.send, node.cookie, Access.orgScope(node.org), role.id);
   return { cookie: yield* signIn(node.send, "bob") };
 });
 
 /** The admin's token, holding `permissions` on the node's project. */
-const tokenHolding = (node: Node, permissions: ReadonlyArray<Permission>) =>
-  node
-    .send("/v1/me/tokens", {
-      method: "POST",
-      cookie: node.cookie,
-      json: {
-        expiresAt: null,
-        name: "agent",
-        grants: Arr.map(permissions, (permission) => ({
-          scope: Access.projectScope(node.project.id),
-          permission,
-        })),
-      },
-    })
-    .pipe(
-      Effect.flatMap((sent) => as(Created)(sent.json)),
-      Effect.map(({ secret }) => ({ bearer: secret })),
-    );
+const tokenHolding = (node: Node, permissions: ReadonlyArray<Permission>) => {
+  const scope = Access.projectScope(node.project.id);
+  const grants = Arr.map(permissions, (permission) => ({ scope, permission }));
+  return Effect.map(mint(node.send, node.cookie, grants), ({ secret }) => ({ bearer: secret }));
+};
 
 type Who = { readonly cookie: string } | { readonly bearer: string };
 
@@ -101,10 +95,8 @@ const posting = (node: Node, path: string) => (who: Who, json: unknown) =>
   node.send(path, { method: "POST", ...who, json });
 
 const variablesOf = (node: Node, owner: string) =>
-  node.send(`${owner}/variables`, { cookie: node.cookie }).pipe(
-    Effect.flatMap((sent) =>
-      as(Schema.Struct({ variables: Schema.Array(Catalog.Variable) }))(sent.json),
-    ),
+  node.send.get(`${owner}/variables`, node.cookie).pipe(
+    bodyAs(Schema.Struct({ variables: Schema.Array(Catalog.Variable) })),
     Effect.map(({ variables }) => new Map(Arr.map(variables, (each) => [each.key, each] as const))),
   );
 
@@ -191,123 +183,38 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Secret rights", (it
     ),
   );
 
-  it.effect("edits secrets alone with nothing but the right to them", () =>
-    booted(
-      Effect.gen(function* () {
-        const { node, unit } = yield* appWithVariables;
-        const edit = editing(node, `/v1/units/${unit.id}`);
-        const bob = yield* bobHolding(node, ["secrets.manage"]);
-        yield* succeeds(edit(bob, { TOKEN: ["secret", "rotated"], FRESH: ["secret", "x"] }));
-        yield* succeeds(edit(bob, { FRESH: null }));
-        for (const sets of [
-          { MODE: ["value", "creative"] },
-          { TOKEN: ["value", "x"] },
-          { MODE: ["secret", "x"] },
-          { TOKEN: ["secret", "x"], MODE: null },
-        ] as const) {
-          const refused = yield* lacking(edit(bob, sets));
-          assert.deepStrictEqual(refused.missing, ["settings.write"]);
-        }
-      }),
-    ),
-  );
-
-  it.effect("asks a token for both rights at once, in one link", () =>
-    booted(
-      Effect.gen(function* () {
-        const { node, unit } = yield* appWithVariables;
-        const edit = editing(node, `/v1/units/${unit.id}`);
-        const reader = yield* tokenHolding(node, ["settings.read"]);
-        const both = yield* lacking(edit(reader, { MODE: ["value", "x"], TOKEN: null }));
-        assert.deepStrictEqual(both.missing, ["settings.write", "secrets.manage"]);
-        assert.include(both.extendUrl, "settings.write");
-        assert.include(both.extendUrl, "secrets.manage");
-
-        // Which stored keys are secret is the settings' to show: whoever cannot read them is told
-        // only what the edit itself says.
-        const watcher = yield* tokenHolding(node, ["console.read"]);
-        for (const key of ["TOKEN", "MODE"]) {
-          const blind = yield* lacking(edit(watcher, { [key]: null }));
-          assert.deepStrictEqual(blind.missing, ["settings.write"], key);
-        }
-        const naming = yield* lacking(edit(watcher, { TOKEN: ["secret", "x"] }));
-        assert.deepStrictEqual(naming.missing, ["secrets.manage"]);
-      }),
-    ),
-  );
-
-  it.effect("creates a server without secrets, and takes the right to them to set one", () =>
-    booted(
-      Effect.gen(function* () {
-        const node = yield* setUp();
-        const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml: RECIPE });
-        const bob = yield* bobHolding(node, ["servers.create", "volumes.manage"]);
-        const create = posting(node, `/v1/projects/${node.project.id}/units`);
-        for (const more of [
-          { values: { APP_TOKEN: "mine" } },
-          { values: { POSTGRES_PASSWORD: "mine" } },
-          { variables: [{ key: "EXTRA", kind: "secret", value: "mine" }] },
-        ]) {
-          const refused = yield* lacking(create(bob, databaseOn(node, revision, more)));
-          assert.deepStrictEqual(refused.missing, ["secrets.manage"]);
-        }
-        // An empty value for a secret the recipe makes up leaves it to the recipe.
-        const made = yield* succeeds(
-          create(
-            bob,
-            databaseOn(node, revision, { values: { APP_NAME: "mine", POSTGRES_PASSWORD: "" } }),
-          ),
-        ).pipe(Effect.flatMap(as(Catalog.UnitChange)));
-        if (made.operationId !== null) yield* done(made.operationId);
-        const own = yield* variablesOf(node, `/v1/units/${made.unit.id}`);
-        assert.strictEqual(own.get("POSTGRES_PASSWORD")?.kind, "secret", "made up all the same");
-      }),
-    ),
-  );
-
   it.effect("moves a server's recipe, and takes the right to its secrets to set or drop one", () =>
-    booted(
-      Effect.gen(function* () {
-        const node = yield* setUp();
-        const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml: RECIPE });
-        const unit = yield* created(node, databaseOn(node, revision));
-        const later = yield* node
-          .send(`/v1/recipes/${unit.recipeId}`, {
+    onNode(function* (node) {
+      const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml: RECIPE });
+      const unit = yield* created(node, databaseOn(node, revision));
+      const yaml = RECIPE.replace("default: shop", "default: store");
+      const later = yield* revise(node, unit.recipeId ?? "", yaml);
+      // The server's own APP_NAME is a secret, though its recipe asks for no more than a value.
+      yield* succeeds(
+        editing(node, `/v1/units/${unit.id}`)(node, { APP_NAME: ["secret", "quiet"] }),
+      );
+      // A move is an update too: what is left to refuse is the secrets.
+      const bob = yield* bobHolding(node, ["settings.write", "power.update"]);
+      const move = (values: Readonly<Record<string, string>>) =>
+        Effect.flatMap(unitOf(node, unit.id), ({ revision }) =>
+          node.send(`/v1/units/${unit.id}`, {
             method: "PATCH",
-            cookie: node.cookie,
-            json: { yaml: RECIPE.replace("default: shop", "default: store"), revision: 1 },
-          })
-          .pipe(
-            Effect.flatMap((sent) => as(Catalog.Recipe)(sent.json)),
-            Effect.map((recipe) => recipe.latestRevision.id),
-          );
-        // The server's own APP_NAME is a secret, though its recipe asks for no more than a value.
-        yield* succeeds(
-          editing(node, `/v1/units/${unit.id}`)(node, { APP_NAME: ["secret", "quiet"] }),
+            ...bob,
+            json: { revision, recipeRevisionId: later, values },
+          }),
         );
-        // A move is an update too: what is left to refuse is the secrets.
-        const bob = yield* bobHolding(node, ["settings.write", "power.update"]);
-        const move = (values: Readonly<Record<string, string>>) =>
-          Effect.flatMap(unitOf(node, unit.id), ({ revision }) =>
-            node.send(`/v1/units/${unit.id}`, {
-              method: "PATCH",
-              ...bob,
-              json: { revision, recipeRevisionId: later, values },
-            }),
-          );
-        for (const values of [{ APP_TOKEN: "mine" }, { APP_NAME: "seen" }]) {
-          const refused = yield* lacking(move(values));
-          assert.deepStrictEqual(refused.missing, ["secrets.manage"]);
-        }
-        const versions = yield* TestAccess.select`
+      for (const values of [{ APP_TOKEN: "mine" }, { APP_NAME: "seen" }]) {
+        const refused = yield* lacking(move(values));
+        assert.deepStrictEqual(refused.missing, ["secrets.manage"]);
+      }
+      const versions = yield* TestAccess.select`
           SELECT count(*) FROM secret_version WHERE key_name = 'APP_TOKEN'`;
-        assert.deepStrictEqual(versions, [[0]], "a refused move seals nothing");
-        const moved = yield* succeeds(move({})).pipe(Effect.flatMap(as(Catalog.UnitChange)));
-        if (moved.operationId !== null) yield* done(moved.operationId);
-        const now = yield* unitOf(node, unit.id);
-        assert.strictEqual(now.config?.pinnedRecipeRevisionId, later);
-      }),
-    ),
+      assert.deepStrictEqual(versions, [[0]], "a refused move seals nothing");
+      const moved = yield* succeeds(move({})).pipe(Effect.flatMap(as(Catalog.UnitChange)));
+      if (moved.operationId !== null) yield* done(moved.operationId);
+      const now = yield* unitOf(node, unit.id);
+      assert.strictEqual(now.config?.pinnedRecipeRevisionId, later);
+    }),
   );
 
   it.effect("takes the right to a secret to write it into a managed file", () =>

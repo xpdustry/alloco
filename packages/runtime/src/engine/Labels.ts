@@ -21,50 +21,24 @@ export const Label = {
   tool: "alloco.tool",
 } as const;
 
-const Kinds = [
-  "project-network",
-  "volume",
-  "server",
-  "installer",
-  "helper",
-  "gateway",
-  "gateway-volume",
-  "recipe-volume",
-  "builder",
-  "build-network",
-] as const;
+const KINDS = {
+  container: ["server", "installer", "helper", "gateway", "builder"],
+  network: ["project-network", "build-network"],
+  volume: ["volume", "gateway-volume", "recipe-volume"],
+} as const;
 
-export type Kind = (typeof Kinds)[number];
-
-export type ResourceType = "container" | "network" | "volume";
-
-const RESOURCE_KINDS: Readonly<Record<ResourceType, ReadonlySet<string>>> = {
-  container: new Set<Kind>(["server", "installer", "helper", "gateway", "builder"]),
-  network: new Set<Kind>(["project-network", "build-network"]),
-  volume: new Set<Kind>(["volume", "gateway-volume", "recipe-volume"]),
-};
+export type ResourceType = keyof typeof KINDS;
+export type Kind = (typeof KINDS)[ResourceType][number];
 
 export type Labels = Readonly<Record<string, string>>;
 
-// A server may not claim to be the worker of an operation.
-const STEP_KINDS: ReadonlySet<string> = new Set<Kind>(["installer", "helper", "builder"]);
+/** A server may not claim to be the worker of an operation. */
+export const isStepWorker = ({ labels }: { readonly labels: Labels }): boolean =>
+  ["installer", "helper", "builder"].includes(labels[Label.kind] ?? "");
 
-export const isStepWorker = (found: { readonly labels: Labels }): boolean =>
-  STEP_KINDS.has(found.labels[Label.kind] ?? "");
-
-export const isOwned = (resource: ResourceType, installation: string, found: Labels): boolean => {
-  if (found[Label.installation] !== installation) return false;
-  const kind = found[Label.kind];
-  return kind !== undefined && RESOURCE_KINDS[resource].has(kind);
-};
-
-export const isOwnedEvent = (
-  installation: string,
-  event: { readonly type: string; readonly attributes: Labels },
-): boolean =>
-  event.type === "container" || event.type === "network" || event.type === "volume"
-    ? isOwned(event.type, installation, event.attributes)
-    : event.attributes[Label.installation] === installation;
+export const isOwned = (resource: ResourceType, installation: string, found: Labels): boolean =>
+  found[Label.installation] === installation &&
+  KINDS[resource].some((kind) => kind === found[Label.kind]);
 
 /** Formats `alloco.<installation>.<id>...` using stable IDs so UI renames never recreate engine objects. */
 export const objectName = (installation: string, ...ids: ReadonlyArray<string>) =>

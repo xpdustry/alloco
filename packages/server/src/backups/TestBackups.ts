@@ -4,30 +4,29 @@ import { silent } from "@alloco/core/observability/Logger.ts";
 import * as ConsoleBrokerLayer from "@alloco/runtime/console/ConsoleBroker.ts";
 import type { Resolved } from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { archive, entry } from "@alloco/runtime/engine/TestTar.ts";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
 import * as TestWorker from "@alloco/runtime/worker/TestWorker.ts";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import { identity } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql";
-import * as Stream from "effect/Stream";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
@@ -37,16 +36,18 @@ import { Integrations } from "#catalog/Integrations.ts";
 import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/Units.ts";
+import type { OperationRecord } from "#ops/Journal.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as TestOps from "#ops/TestOps.ts";
+import { reserveOf } from "#storage/DiskRoom.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as Volumes from "#storage/Volumes.ts";
 import * as VolumeSteps from "#storage/VolumeSteps.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
-import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
@@ -54,14 +55,13 @@ import { desire } from "#units/TestLifecycle.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 import * as UnitsLayer from "#units/UnitsLayer.ts";
 
-import * as BackupPolicies from "./BackupPolicies.ts";
+import { BackupPolicies } from "./BackupPolicies.ts";
 import { Backups } from "./Backups.ts";
 import * as BackupsLayer from "./Backups.ts";
+import { scratchRootOf } from "./BackupScratch.ts";
 import * as BackupSteps from "./BackupSteps.ts";
 import * as BackupStepStates from "./BackupStepStates.ts";
-import * as BackupTargets from "./BackupTargets.ts";
 import * as BackupStore from "./store/BackupStore.ts";
-import * as S3Reach from "./store/S3Reach.ts";
 import * as TestS3 from "./store/TestS3.ts";
 
 export const MiB = 1024 * 1024;
@@ -78,7 +78,7 @@ interface Pack {
   readonly seen: ReadonlyArray<string>;
 }
 
-type Script = Effect.Success<typeof makeScript>;
+export type Script = Effect.Success<typeof makeScript>;
 
 type Cleanup = (
   context: StepDefinitions.CleanupContext,
@@ -95,7 +95,7 @@ type Remove = BackupStore.BackupStore["Service"]["remove"];
 type AroundRemove = (key: string, remove: ReturnType<Remove>) => ReturnType<Remove>;
 
 /** What the scripted workers see and do. */
-const makeScript = Effect.gen(function* () {
+export const makeScript = Effect.gen(function* () {
   return {
     archive: yield* Ref.make<Uint8Array | undefined>(VOLUME_ARCHIVE),
     copyExit: yield* Ref.make(0),
@@ -113,6 +113,7 @@ const makeScript = Effect.gen(function* () {
     checkExit: yield* Ref.make(0),
     checkResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
     restores: yield* Ref.make(0),
+    duringRestore: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     restoreExit: yield* Ref.make(0),
     // A killed worker emits no result line.
     restoreResult: yield* Ref.make<AllocoWorker.Result | undefined | null>(undefined),
@@ -122,11 +123,8 @@ const makeScript = Effect.gen(function* () {
     watched: yield* Ref.make<ReadonlyArray<Ids.UnitId>>([]),
     aroundCleanup: yield* Ref.make<AroundCleanup>((context, cleanup) => cleanup(context)),
     aroundRun: yield* Ref.make<AroundRun>((_tag, run) => run),
-    follows: yield* Ref.make(0),
     beforePut: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     aroundRemove: yield* Ref.make<AroundRemove>((_key, remove) => remove),
-    // Runs before each listing or sweep of the node's own backup folder: a dead mount never ends it.
-    intoBackupsDir: yield* Ref.make<Effect.Effect<void>>(Effect.void),
   } as const;
 });
 
@@ -148,23 +146,25 @@ const wrapped = (script: Script, steps: StepDefinitions.StepRegistry["steps"]) =
     };
   });
 
+/** The state of each unit's latest container. */
 export const statesOf = Effect.fn("statesOf")(function* (units: ReadonlyArray<Ids.UnitId>) {
-  const readDb = yield* ReadDb;
   const engine = yield* Engine;
+  const control = yield* FakeEngineControl;
+  const created = yield* control.created;
   return yield* Effect.forEach(
     units,
     (unit) =>
-      Effect.gen(function* () {
-        const rows = yield* readDb.read(
-          ReadSql.use(
-            (sql) => sql`SELECT applied_container_id FROM unit WHERE id = ${unit}`.values,
-          ),
-        );
-        const container = rows[0]?.[0];
-        if (typeof container !== "string") return "none";
-        const inspected = yield* engine.inspectContainer(ContainerId.make(container));
-        return inspected.state.status;
-      }).pipe(Effect.orDie),
+      Option.match(
+        Arr.findLast(created, ({ resolved }) => resolved.labels[Label.unit] === unit),
+        {
+          onNone: () => Effect.succeed("none"),
+          onSome: ({ id }) =>
+            engine.inspectContainer(id).pipe(
+              Effect.map((inspected) => inspected.state.status),
+              Effect.orElseSucceed(() => "none"),
+            ),
+        },
+      ),
     { concurrency: 1 },
   );
 });
@@ -198,26 +198,26 @@ const helperOf = (script: Script) => (resolved: Resolved) =>
   Effect.gen(function* () {
     const { job, input } = yield* TestWorker.jobOf(resolved);
     if (job === "backup") {
+      const watched = yield* Ref.get(script.watched);
+      const states = yield* statesOf(watched);
+      yield* Ref.set(script.seen, states);
+      yield* Effect.flatMap(Ref.get(script.duringCopy), (during) => during(input));
       const result = yield* Ref.get(script.copyResult);
       const exitCode = yield* Ref.get(script.copyExit);
       const source = yield* outOf(resolved);
       if (result?.status === "ok" && result.snapshotted === true) {
         const host = yield* FakeHostControl;
         yield* host.addFile(`${source}/snapshot/entries.jsonl`, new Uint8Array());
-        // The upload looks here for the archive before the pack writes it.
-        const fs = yield* FileSystem.FileSystem;
-        yield* Effect.orDie(fs.makeDirectory(source, { recursive: true }));
       } else {
         yield* archiveIn(script, source);
       }
-      const watched = yield* Ref.get(script.watched);
-      const states = yield* statesOf(watched);
-      yield* Ref.set(script.seen, states);
-      yield* Effect.flatMap(Ref.get(script.duringCopy), (during) => during(input));
       return { exitCode, logs: yield* resultLine(result, exitCode) };
     }
     if (job === "pack") {
       const source = yield* outOf(resolved);
+      const packing = yield* FakeHostControl;
+      const snapshot = yield* packing.entry(`${source}/snapshot/entries.jsonl`);
+      if (snapshot === undefined) return { exitCode: 1, logs: "the snapshot is gone" };
       yield* archiveIn(script, source);
       const watched = yield* Ref.get(script.watched);
       const seen = yield* statesOf(watched);
@@ -242,7 +242,9 @@ const helperOf = (script: Script) => (resolved: Resolved) =>
       const host = yield* FakeHostControl;
       const directory = yield* host.entry(source);
       const file = yield* host.entry(`${source}/restore.archive`);
-      const ownership = (found: typeof file) =>
+      if (file === undefined) return { exitCode: 1, logs: "the archive is gone" };
+      yield* Effect.flatten(Ref.get(script.duringRestore));
+      const ownership = (found: typeof directory) =>
         found?.type === "symlink" || found === undefined
           ? undefined
           : { uid: found.uid, gid: found.gid, mode: found.mode };
@@ -254,8 +256,32 @@ const helperOf = (script: Script) => (resolved: Resolved) =>
     return { exitCode: 0, logs: "" };
   });
 
-const zone = (directory: string, volumesDir: string, backupsDir: string, script: Script) =>
-  Layer.mergeAll(BackupsLayer.layer({ workerImage: WORKER, backupsDir, volumesDir })).pipe(
+interface Dirs {
+  readonly directory: string;
+  readonly volumesDir: string;
+  readonly backupsDir: string;
+}
+
+/** What a test puts around the parts of a node. */
+interface Around {
+  readonly steps?: (steps: StepDefinitions.StepRegistry["steps"]) => typeof steps;
+  readonly store: (store: BackupStore.BackupStore["Service"]) => typeof store;
+  readonly commits?: (commits: CommitCoordinator["Service"]) => typeof commits;
+}
+
+type Outside = Engine | FakeEngineControl | FakeHostControl | Host;
+
+/** The scripted workers and the host, which outlive a node. */
+export const outsideOf = (script: Script) =>
+  TestOps.scriptedWorkers(helperOf(script)).pipe(Layer.provideMerge(FakeHost.layer));
+
+/** A node over `dirs` and `outside`. */
+export const nodeOf = (
+  { directory, volumesDir, backupsDir }: Dirs,
+  { steps = identity, store, commits = identity }: Around,
+  outside: Layer.Layer<Outside, never, FileSystem.FileSystem>,
+) =>
+  BackupsLayer.layer({ workerImage: WORKER, backupsDir, volumesDir }).pipe(
     Layer.provideMerge(UnitsLayer.top({ volumesDir })),
     Layer.provideMerge(
       TestOps.operationRunner(
@@ -264,7 +290,7 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
             concurrency: 1,
           }),
           ([preparation, backups]) => ({
-            steps: wrapped(script, { ...preparation.steps, ...backups.steps }),
+            steps: steps({ ...preparation.steps, ...backups.steps }),
           }),
         ),
       ),
@@ -276,56 +302,12 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
     Layer.provideMerge(StorageLayer.layer({ volumesDir })),
     Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(
-      Layer.effect(
-        BackupStore.BackupStore,
-        Effect.map(BackupStore.BackupStore, (store) =>
-          BackupStore.BackupStore.of({
-            ...store,
-            // The archive grows in real time, whatever the test's clock says.
-            follow: (destination, key, finished) =>
-              Stream.provideService(
-                Stream.unwrap(
-                  Effect.as(
-                    Ref.update(script.follows, (count) => count + 1),
-                    store.follow(destination, key, finished),
-                  ),
-                ),
-                Clock.Clock,
-                Clock.Clock.defaultValue(),
-              ),
-            put: (destination, key, body, sha256) =>
-              Effect.andThen(
-                Effect.flatten(Ref.get(script.beforePut)),
-                store.put(destination, key, body, sha256),
-              ),
-            remove: (destination, key) =>
-              Effect.flatMap(Ref.get(script.aroundRemove), (around) =>
-                around(key, store.remove(destination, key)),
-              ),
-            list: (destination, prefix) =>
-              Effect.andThen(
-                destination.kind === "local"
-                  ? Effect.flatten(Ref.get(script.intoBackupsDir))
-                  : Effect.void,
-                store.list(destination, prefix),
-              ),
-            sweepStaging: (destination, owned) =>
-              Effect.andThen(
-                destination.kind === "local"
-                  ? Effect.flatten(Ref.get(script.intoBackupsDir))
-                  : Effect.void,
-                store.sweepStaging(destination, owned),
-              ),
-          }),
-        ),
-      ).pipe(
-        Layer.provide(
-          // The stub bucket listens on 127.0.0.1, which production keeps S3 endpoints off.
-          BackupStore.layerWith(undefined, S3Reach.anywhere).pipe(Layer.provide(Client.layer)),
-        ),
+      Layer.effect(BackupStore.BackupStore, Effect.map(BackupStore.BackupStore, store)).pipe(
+        // The stub bucket listens on 127.0.0.1, which production keeps S3 endpoints off.
+        Layer.provide(BackupStore.layer.pipe(Layer.provide(Client.layer))),
       ),
     ),
-    Layer.provideMerge(TestOps.scriptedWorkers(helperOf(script))),
+    Layer.provideMerge(TestOps.workersOn),
     Layer.provideMerge(
       TestCatalog.gateway({
         adminSocket: "/run/alloco/gateway/admin.sock",
@@ -333,9 +315,32 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
         records: new Map(),
       }),
     ),
+    Layer.provideMerge(Layer.effect(CommitCoordinator, Effect.map(CommitCoordinator, commits))),
     Layer.provideMerge(TestCatalog.zone(directory, {})),
-    Layer.provideMerge(FakeHost.layer),
+    Layer.provideMerge(outside),
     Layer.provideMerge(silent),
+  );
+
+const zone = (dirs: Dirs, script: Script) =>
+  nodeOf(
+    dirs,
+    {
+      steps: (steps) => wrapped(script, steps),
+      store: (store) =>
+        BackupStore.BackupStore.of({
+          ...store,
+          put: (destination, key, body, sha256) =>
+            Effect.andThen(
+              Effect.flatten(Ref.get(script.beforePut)),
+              store.put(destination, key, body, sha256),
+            ),
+          remove: (destination, key) =>
+            Effect.flatMap(Ref.get(script.aroundRemove), (around) =>
+              around(key, store.remove(destination, key)),
+            ),
+        }),
+    },
+    outsideOf(script),
   );
 
 export interface Scene {
@@ -352,18 +357,50 @@ const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
   fs.makeTempDirectoryScoped({ prefix: "alloco-backups-" }),
 );
 
-export const write = <E>(statement: Effect.Effect<unknown, E, Tx>) =>
-  TestStore.write(Effect.orDie(statement));
+/** One statement in a commit of its own. */
+export const write = (strings: TemplateStringsArray, ...args: ReadonlyArray<unknown>) =>
+  TestStore.write(Effect.orDie(WriteSql.use((sql) => sql(strings, ...args))));
 
 /** A write the store itself refuses, for `reason`, whatever checked it before. */
 export const refusedByStore = Effect.fn("refusedByStore")(function* (
   statement: Effect.Effect<unknown, SqlError.SqlError, Tx>,
   reason: string,
 ) {
-  const exit = yield* statement.pipe(write, Effect.exit);
+  const exit = yield* TestStore.write(Effect.orDie(statement)).pipe(Effect.exit);
   assert.isTrue(Exit.isFailure(exit));
   if (Exit.isFailure(exit)) assert.include(Cause.pretty(exit.cause), reason);
 });
+
+export const makeDirs = Effect.gen(function* () {
+  const directory = yield* TestStore.dataDir;
+  const volumesDir = yield* tempDir;
+  const backupsDir = yield* tempDir;
+  const dirs: Dirs = { directory, volumesDir, backupsDir };
+  return dirs;
+});
+
+/** One project with one prepared 64 MiB volume. */
+export const arrange = Effect.fn("arrange")(function* (dirs: Dirs, script: Script) {
+  const { admin, org } = yield* TestAccess.bootstrapped;
+  const projects = yield* Projects;
+  const project = yield* projects.create(admin, org, { name: "games" });
+  const volumes = yield* Volumes.Volumes;
+  const created = yield* volumes.create(admin, project.id, {
+    name: "world",
+    capBytes: 64 * MiB,
+    ownerUid: 1000,
+    ownerGid: 1000,
+  });
+  yield* ran(VolumeSteps.prepare(admin, created, { workerImage: WORKER }));
+  const readDb = yield* ReadDb;
+  const volume = yield* readDb.read(VolumeRows.fetchVolume(created.id));
+  const scene: Scene = { admin, org, project, volume, script, ...dirs };
+  return scene;
+});
+
+export const addImages = Effect.flatMap(FakeEngineControl, (control) =>
+  Effect.andThen(control.addImage(IMAGE), control.addImage(WORKER)),
+);
 
 /** A bootstrapped node with one project and one prepared 64 MiB volume, backups kept in a temp dir. */
 export const onNode = Effect.fn("onNode")(function* <
@@ -376,41 +413,18 @@ export const onNode = Effect.fn("onNode")(function* <
     operationRunner: OperationRunner["Service"],
   ) => Generator<Y, A, unknown>,
 ) {
-  const directory = yield* TestStore.dataDir;
-  const volumesDir = yield* tempDir;
-  const backupsDir = yield* tempDir;
+  const dirs = yield* makeDirs;
   const script = yield* makeScript;
   return yield* Effect.gen(function* () {
-    const { admin, org } = yield* TestAccess.bootstrapped;
-    const projects = yield* Projects;
-    const project = yield* projects.create(admin, org, { name: "games" });
-    const control = yield* FakeEngineControl;
-    yield* control.addImage(IMAGE);
-    yield* control.addImage(WORKER);
+    yield* addImages;
     yield* TestLifecycle.recovered;
     const supervisor = yield* UnitReconciler;
     yield* supervisor.boot;
-    const volumes = yield* Volumes.Volumes;
-    const created = yield* volumes.create(admin, project.id, {
-      name: "world",
-      capBytes: 64 * MiB,
-      ownerUid: 1000,
-      ownerGid: 1000,
-    });
-    const operationRunner = yield* OperationRunner;
-    const preparing = yield* VolumeSteps.prepare(admin, created, {
-      workerImage: WORKER,
-    });
-    yield* operationRunner.awaitOperation(preparing);
-    const readDb = yield* ReadDb;
-    const volume = yield* readDb.read(VolumeRows.fetchVolume(created.id));
+    const scene = yield* arrange(dirs, script);
     const backups = yield* Backups;
-    return yield* test(
-      { admin, org, project, volume, backupsDir, volumesDir, script },
-      backups,
-      operationRunner,
-    );
-  }).pipe(TestStore.boot(zone(directory, volumesDir, backupsDir, script)));
+    const operationRunner = yield* OperationRunner;
+    return yield* test(scene, backups, operationRunner);
+  }).pipe(TestStore.boot(zone(dirs, script)));
 });
 
 /** A running server of `kind` mounting the volume at `/data`. */
@@ -431,7 +445,7 @@ export const server = Effect.fn("server")(function* (
     limits: { cpuMillis: 500, memoryMiB: 512, pidsLimit: 256 },
   });
   yield* desire(unit.id, options.recipeRevision ?? null);
-  yield* write(
+  yield* TestStore.write(
     VolumeMounts.attachMount({
       unitId: unit.id,
       volumeId: options.volume ?? scene.volume.id,
@@ -486,46 +500,159 @@ export const recordsOf = (scene: Scene) =>
 export const firstRecord = (scene: Scene) =>
   Effect.flatMap(recordsOf(scene), (records) => present(records[0]));
 
-/** Take and verify the source backup before exercising a restore or a deletion. */
+/** Backs the volume up, and waits for the operation to end. */
+export const backUp = Effect.fn("backUp")(function* (
+  scene: Scene,
+  kind: "manual" | "export" | "scheduled" = "manual",
+  volume: Ids.VolumeId = scene.volume.id,
+) {
+  const backups = yield* Backups;
+  if (kind === "scheduled") return yield* ran(backups.scheduled(volume));
+  return yield* ran(backups.backup(scene.admin, volume, kind));
+});
+
+/** Restores `backup`, and waits for the operation to end or to need a person. */
+export const restore = (
+  scene: Scene,
+  backup: Ids.BackupId,
+  { keepStopped = true, into }: { readonly keepStopped?: boolean; into?: Ids.VolumeId } = {},
+) =>
+  Effect.flatMap(Backups, (backups) =>
+    ran(backups.restore(scene.admin, backup, { keepStopped, volumeId: into })),
+  );
+
+/** `operation` ends in `state`, saying `says` if it failed. */
+export const ends = <E, R>(
+  operation: Effect.Effect<OperationRecord, E, R>,
+  state: OperationRecord["state"],
+  says = "",
+) =>
+  Effect.map(operation, (ended) => {
+    assert.strictEqual(ended.state, state, ended.error ?? "");
+    assert.include(ended.error ?? "", says);
+    return ended;
+  });
+
+/** `call` fails with an error that has all of `fields`. */
+export const refuses = <A, E extends object, R>(
+  call: Effect.Effect<A, E, R>,
+  fields: Readonly<Record<string, unknown>>,
+) =>
+  Effect.map(Effect.flip(call), (refusal) => {
+    const found = Record.map(fields, (_, field): unknown => Reflect.get(refusal, field));
+    assert.deepStrictEqual(found, fields);
+  });
+
+/** The record of a backup that succeeded, as a restore or a deletion needs one. */
 export const takeBackup = Effect.fn("takeBackup")(function* (
   scene: Scene,
   kind: "manual" | "scheduled" = "manual",
 ) {
-  const backups = yield* Backups;
-  const operation = yield* kind === "scheduled"
-    ? ran(backups.scheduled(scene.volume.id))
-    : ran(backups.backup(scene.admin, scene.volume.id));
-  assert.strictEqual(operation.state, "done", operation.error ?? "");
+  yield* ends(backUp(scene, kind), "done");
   return yield* firstRecord(scene);
 });
 
-export const encodeDestination = Schema.encodeEffect(
-  Schema.fromJsonString(BackupTargets.StoredDestination),
-);
+/** Another prepared volume of the project's, unless `prepared` is false. */
+export const addVolume = Effect.fn("addVolume")(function* (
+  scene: Scene,
+  name: string,
+  { prepared = true, shareGroupGid }: { prepared?: boolean; shareGroupGid?: number } = {},
+) {
+  const volumes = yield* Volumes.Volumes;
+  const made = yield* volumes.create(scene.admin, scene.project.id, {
+    name,
+    capBytes: 64 * MiB,
+    ownerUid: 1000,
+    ownerGid: 1000,
+    ...(shareGroupGid === undefined ? {} : { shareGroupGid }),
+  });
+  if (prepared) yield* TestLifecycle.prepare(scene.admin, made.id);
+  return made.id;
+});
+
+/** Puts `around` around each run of `step`. */
+export const aroundStep = (
+  scene: Scene,
+  step: keyof typeof BackupStepStates.STEPS,
+  around: (
+    run: Effect.Effect<void, StepDefinitions.StepError>,
+  ) => Effect.Effect<void, StepDefinitions.StepError>,
+) =>
+  Ref.set(scene.script.aroundRun, (tag, run) =>
+    tag === BackupStepStates.STEPS[step] ? around(run) : run,
+  );
+
+export const asWritten = (scene: Scene) =>
+  Ref.set(scene.script.aroundRun, (_tag: string, run) => run);
+
+/** Holds each run of `step` from when it is `reached` until `release` is done. */
+export const holdStep = Effect.fn("holdStep")(function* (
+  scene: Scene,
+  step: keyof typeof BackupStepStates.STEPS,
+) {
+  const reached = yield* Deferred.make<void>();
+  const release = yield* Deferred.make<void>();
+  yield* aroundStep(scene, step, (run) =>
+    Deferred.succeed(reached, undefined).pipe(
+      Effect.andThen(Deferred.await(release)),
+      Effect.andThen(run),
+    ),
+  );
+  return { reached: Deferred.await(reached), release: Deferred.succeed(release, undefined) };
+});
+
+/** Leaves `bytes` usable on the disk that holds `path`, beyond what the host keeps. */
+export const setFree = (path: string, bytes: number) => {
+  const totalBytes = 200 * 1024 * MiB;
+  return Effect.flatMap(FakeHostControl, (host) =>
+    host.setStorage(
+      path,
+      Option.some({
+        availableBytes: bytes + reserveOf(totalBytes),
+        totalBytes,
+        blockBytes: 4096,
+        availableFiles: 10_000,
+        totalFiles: 13_000_000,
+      }),
+    ),
+  );
+};
+
+/** An operation that ended holds no lock and leaves nothing in scratch. */
+export const nothingHeld = Effect.fn("nothingHeld")(function* (scene: Scene) {
+  const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
+  assert.deepStrictEqual(locks, []);
+  const host = yield* Host;
+  const scratch = yield* host.listDir(scratchRootOf(scene.volumesDir), "", { limit: 100 });
+  assert.deepStrictEqual(scratch._tag === "listed" ? scratch.entries : [], []);
+});
+
+/** A game that saves on its console, which alloco has attached to. */
+export const savingGame = Effect.fn("savingGame")(function* (
+  scene: Scene,
+  { name = "paper", yaml, volume }: { name?: string; yaml?: string; volume?: Ids.VolumeId } = {},
+) {
+  const recipeRevision = yield* TestLifecycle.recipeRevision(yaml);
+  const options = volume === undefined ? { recipeRevision } : { recipeRevision, volume };
+  const game = yield* server(scene, name, "game", options);
+  const container = yield* TestLifecycle.started(game);
+  yield* TestLifecycle.consoleAttached(game);
+  return { game, container };
+});
+
+/** Lets every fiber that can go on do so. */
+export const settle = Effect.replicateEffect(Effect.yieldNow, 500);
 
 export const backupRows = TestAccess.select`SELECT kind, state, sha256 IS NOT NULL FROM backup ORDER BY seq`;
 
-/** The backup and restore workers created so far, by job. */
-export const workerJobs = Effect.flatMap(FakeEngineControl, (control) =>
-  Effect.map(control.created, (created) =>
-    Arr.filterMap(created, ({ resolved }) => {
-      const job = resolved.process.cmd?.[0];
-      return job === "backup" || job === "restore" ? Result.succeed(job) : Result.failVoid;
-    }),
-  ),
-);
-
 export const retainOne = Effect.fn("retainOne")(function* (scene: Scene) {
-  const policy = yield* BackupPolicies.create(scene.admin, scene.org, {
+  const policies = yield* BackupPolicies;
+  const policy = yield* policies.create(scene.admin, scene.org, {
     name: "latest",
     tiers: { last: 1, hourly: 1 },
     destination: { kind: "local" },
   });
-  yield* write(
-    WriteSql.use(
-      (sql) => sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
-    ),
-  );
+  yield* write`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`;
 });
 
 /** Sends the volume's scheduled backups to `stub`'s bucket, which keeps the `last` ones. */
@@ -535,6 +662,7 @@ export const keepIn = Effect.fn("keepIn")(function* (
   last = 3,
 ) {
   const integrations = yield* Integrations;
+  const policies = yield* BackupPolicies;
   const bucket = yield* integrations.create(scene.admin, scene.org, {
     name: "bucket",
     kind: "s3",
@@ -542,7 +670,7 @@ export const keepIn = Effect.fn("keepIn")(function* (
     accessKeyId: TestS3.CREDENTIALS.accessKeyId,
     credential: TestS3.CREDENTIALS.secretAccessKey,
   });
-  const policy = yield* BackupPolicies.create(scene.admin, scene.org, {
+  const policy = yield* policies.create(scene.admin, scene.org, {
     name: "offsite",
     tiers: { last, hourly: 1 },
     destination: {
@@ -553,41 +681,18 @@ export const keepIn = Effect.fn("keepIn")(function* (
       prefix: "node-a",
     },
   });
-  yield* write(
-    WriteSql.use(
-      (sql) => sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
-    ),
-  );
-});
-
-/** Holds every backup's upload from when it says `uploading` until `upload` is released. */
-export const heldUpload = Effect.fn("heldUpload")(function* (scene: Scene) {
-  const uploading = yield* Deferred.make<void>();
-  const upload = yield* Deferred.make<void>();
-  yield* Ref.set(scene.script.aroundRun, (tag, run) =>
-    tag === BackupStepStates.STEPS.store
-      ? Deferred.succeed(uploading, undefined).pipe(
-          Effect.andThen(Deferred.await(upload)),
-          Effect.andThen(run),
-        )
-      : run,
-  );
-  return { uploading, upload };
+  yield* write`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`;
 });
 
 /** A literal managed file of `unit` at `/data/eula.txt`: `eula.txt` in the volume. */
 export const managedEula = Effect.fn("managedEula")(function* (unit: Ids.UnitId) {
   const managedId = yield* Ids.make("mfl");
-  yield* write(
-    WriteSql.use(
-      (sql) => sql`
+  yield* write`
       INSERT INTO managed_file
         (id, unit_id, target, kind, content, executable, revision, created_at,
           updated_at)
       VALUES (${managedId}, ${unit}, '/data/eula.txt', 'text', 'eula=true', 0, 1, 0, 0)
-    `,
-    ),
-  );
+    `;
 });
 
 export const includeManagedFiles = (scene: Scene, include: boolean) =>
@@ -601,42 +706,28 @@ export const includeManagedFiles = (scene: Scene, include: boolean) =>
     ),
   );
 
-const decodeExclude = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ exclude: Schema.Array(Schema.String) })),
-);
-const decodeLeaveOut = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ leaveOut: Schema.Array(Schema.String) })),
-);
-
-const inputsOf = (job: "backup" | "restore") =>
+/** The containers created so far for worker `job`, in order. */
+export const workersOf = (job: "backup" | "restore" | "check") =>
   Effect.flatMap(FakeEngineControl, (control) =>
     Effect.map(control.created, (created) =>
-      Arr.flatMap(created, ({ resolved }) => {
-        const [name, input] = resolved.process.cmd ?? [];
-        return name === job && input !== undefined ? [input] : [];
-      }),
+      Arr.flatMap(created, ({ resolved }) => (resolved.process.cmd?.[0] === job ? [resolved] : [])),
     ),
   );
 
-/** What each worker of `job` created so far was told to leave out, in order. */
-export const excludedBy = (job: "backup" | "restore") =>
-  Effect.flatMap(inputsOf(job), (inputs) =>
-    Effect.forEach(inputs, (input) => Effect.map(decodeExclude(input), ({ exclude }) => exclude), {
-      concurrency: 1,
-    }),
-  );
+const LeftOut = Schema.Struct({
+  exclude: Schema.optionalKey(Schema.Array(Schema.String)),
+  leaveOut: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+const decodeLeftOut = Schema.decodeUnknownEffect(Schema.fromJsonString(LeftOut));
 
-/** The root entries each backup worker created so far was told to leave out, in order. */
-export const leftOutByBackups = Effect.flatMap(inputsOf("backup"), (inputs) =>
-  Effect.forEach(inputs, (input) => Effect.map(decodeLeaveOut(input), ({ leaveOut }) => leaveOut), {
-    concurrency: 1,
-  }),
-);
+/** What each worker of `job` created so far was told to leave out, in order. */
+export const leftOutBy = (job: "backup" | "restore") =>
+  Effect.flatMap(workersOf(job), (workers) =>
+    Effect.forEach(workers, ({ process }) => decodeLeftOut(process.cmd?.[1]), { concurrency: 1 }),
+  );
 
 /** Runs a copy step until `reached`, as a node that dies there would, then `between`, then again. */
 export const dyingAt = (scene: Scene, reached: Effect.Effect<void>, between: Effect.Effect<void>) =>
-  Ref.set(scene.script.aroundRun, (tag, run) =>
-    tag === BackupStepStates.STEPS.copy
-      ? Effect.raceFirst(run, reached).pipe(Effect.andThen(between), Effect.andThen(run))
-      : run,
+  aroundStep(scene, "copy", (run) =>
+    Effect.raceFirst(run, reached).pipe(Effect.andThen(between), Effect.andThen(run)),
   );

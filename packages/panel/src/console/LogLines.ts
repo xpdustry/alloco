@@ -77,8 +77,7 @@ const PinOnResize = Mount.makeStream(
             box.scrollTop = box.scrollHeight;
           }
         };
-        const stopSize =
-          typeof ResizeObserver === "undefined" ? () => {} : watchSize([box], holdEnd);
+        const stopSize = watchSize([box], holdEnd);
         const inputs = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
         for (const event of inputs) box.addEventListener(event, release, { passive: true });
         box.addEventListener("scroll", onScroll, { capture: true, passive: true });

@@ -1,11 +1,10 @@
 /**
- * One reconciler pass over one unit, as a pure function. Input: the unit's SQLite rows, the
- * current state of its container, and the in-memory supervision state. Output: what to
- * record, at most one engine action, and when to run the next pass.
+ * One reconciler pass over one unit, as a pure function: from its SQLite rows, its container and
+ * what the reconciler remembers, to what to record, at most one engine action and the next pass.
  *
- * The inspected container is the source of truth for what is running. A run is one start of a container,
- * identified by its start time. Engine events decide nothing, as containerd can send them late,
- * twice or never: they only wake a pass.
+ * The inspected container is the source of truth for what runs. A run is one start of a container,
+ * identified by its start time. Engine events only wake a pass: containerd can send them late,
+ * twice or never.
  */
 import type { Events, Ids } from "@alloco/contract";
 import * as Machine from "@alloco/core/machines/Machine.ts";
@@ -19,7 +18,6 @@ import {
   WAITING_CAUSE,
 } from "./Causes.ts";
 import { POLICY } from "./Restart.ts";
-import { free, ready, StartSlot, waiting } from "./StartSlot.ts";
 import * as Supervision from "./Supervision.ts";
 
 /** Why a run ended. Only `crash` and `after OOM` count toward a halt. */
@@ -31,109 +29,81 @@ export type RunCause =
   | "engine restart"
   | "unknown";
 
-const isCounted = (cause: RunCause) => cause === "crash" || cause === "after OOM";
-
-/** The run SQLite currently has open (not yet exited). */
-export interface OpenRun {
-  readonly runId: Ids.RunId;
-  readonly containerId: string;
-  readonly generation: number;
-  /** When the container started, in nanoseconds. */
-  readonly engineStartedAt: bigint;
-  /** Epoch milliseconds. */
-  readonly startedAt: number;
-  /** When the run passed its readiness check, in epoch milliseconds; `null` until it does. */
-  readonly readyAt: number | null;
-  /** The readiness check's last recorded answer. */
-  readonly probe: ProbeAnswer | null;
-  /**
-   * When its readiness wait runs out, in epoch milliseconds, as recorded when it opened; `null`
-   * for a run that was ready as it opened.
-   */
-  readonly readyBy: number | null;
-}
+export const isCrash = (cause: RunCause | null | undefined) =>
+  cause === "crash" || cause === "after OOM";
 
 export interface ProbeAnswer {
   readonly ok: boolean;
   readonly detail: string;
 }
 
-/**
- * How the unit's runs show they are ready: `running` as soon as the container runs, `docker` once
- * the image's `HEALTHCHECK` reports healthy, `probe` once a check the reconciler
- * runs after the pass answers.
- */
+/** The run SQLite has open. */
+export interface OpenRun {
+  readonly runId: Ids.RunId;
+  readonly containerId: string;
+  readonly generation: number;
+  /** In nanoseconds. */
+  readonly engineStartedAt: bigint;
+  readonly startedAt: number;
+  readonly readyAt: number | null;
+  readonly probe: ProbeAnswer | null;
+  /** When its readiness wait ends, in epoch milliseconds. */
+  readonly readyBy: number | null;
+  /** Since when alloco held it paused, until a pass sees it run again. */
+  readonly pausedAt: number | null;
+}
+
+/** `running` is ready at once, `docker` by the image's HEALTHCHECK, `probe` by a check we run. */
 export interface Readiness {
   readonly kind: "running" | "docker" | "probe";
   readonly intervalMs: number;
-  /**
-   * How long after its start gets its turn a run may take to become ready. It sets a start's
-   * deadline once, as it gets its turn: a later change does not move it.
-   */
   readonly timeoutMs: number;
 }
 
-/** A unit this one starts after that is not ready, and what its wait is timed by. */
+/**
+ * A unit this one starts after that is not ready. One that is `starting` is given up on at its own
+ * deadline, an `idle` one after our own wait, and one that is itself `queued` never.
+ */
 export type Blocker =
-  /** Its start has its turn: it is given up on at `readyBy` (monotonic ms). */
   | { readonly _tag: "starting"; readonly unitId: Ids.UnitId; readonly readyBy: number }
-  /**
-   * It waits for its own dependencies or for a start slot, or an operation holds it paused: no
-   * clock runs meanwhile.
-   */
-  | { readonly _tag: "queued"; readonly unitId: Ids.UnitId }
-  /** It is not starting at all, so this unit's own wait is timed. */
-  | { readonly _tag: "idle"; readonly unitId: Ids.UnitId };
+  | { readonly _tag: "queued" | "idle"; readonly unitId: Ids.UnitId };
 
-/** The unit's latest closed run. */
-export interface ClosedRun {
-  readonly exitedAt: number;
-  readonly cause: RunCause | null;
-}
-
-/** The unit's SQLite state, read by a pass in one transaction. */
 export interface Rows {
   readonly unitId: Ids.UnitId;
   readonly wanted: "running" | "stopped";
   readonly state: Events.UnitState;
   readonly cause: string | null;
   readonly openRun: OpenRun | null;
-  readonly lastRun: ClosedRun | null;
-  /** The highest run generation the unit has reached. */
+  readonly lastRun: { readonly exitedAt: number; readonly cause: RunCause | null } | null;
   readonly generation: number;
-  /** A stop of the open run that alloco recorded, `at` epoch milliseconds, but has not finished yet. */
+  /** A recorded stop of the open run that has not finished yet. */
   readonly intent: {
     readonly containerId: string;
     readonly reason: string;
     readonly at: number;
   } | null;
-  /** An operation holds the unit, so only that operation may start, stop or unpause it. */
+  /** Only the operation that holds the unit may start, stop or unpause it. */
   readonly held: boolean;
-  /** How the applied process's runs are checked: what a running or a reused container runs. */
+  /** Of the process the container runs. */
   readonly readiness: Readiness;
-  /**
-   * How the saved process's runs are checked: what a start that creates the container runs.
-   * `readiness` itself while nothing saved waits to be applied.
-   */
+  /** Of the saved process, which a start that creates the container runs. */
   readonly savedReadiness: Readiness;
-  /** The units this one starts after that are not ready; empty once all are. */
   readonly blockers: ReadonlyArray<Blocker>;
-  /** How long a start waits on a dependency that is not starting. */
   readonly dependencyWaitMs: number;
-  /** The saved configuration differs from the container's, so a restart is needed to apply it. */
+  /** The saved configuration differs from the container's. */
   readonly configPending: boolean;
 }
 
-/** The container that currently has the unit's name. */
+/** The container that has the unit's name. */
 export interface ObservedContainer {
+  /** It binds a managed file from a directory alloco no longer uses. */
   readonly staleManagedBind?: boolean;
   readonly containerId: string;
   /** `true` for a paused container too. */
   readonly running: boolean;
   readonly paused: boolean;
-  /** In nanoseconds; `null` before the first start or end. */
+  /** In nanoseconds. */
   readonly startedAt: bigint | null;
-  /** `null` while it runs, and when the engine no longer knows how it ended. */
   readonly finishedAt: bigint | null;
   readonly exitCode: number | null;
   readonly oomKilled: boolean;
@@ -143,12 +113,13 @@ export interface ObservedContainer {
   readonly health: string | null;
 }
 
-export interface Engine {
-  /**
-   * The engine is not ready: alloco has not finished recording its volumes again since it came
-   * back, so a volume it lacks may not be lost.
-   */
+export interface Node {
+  /** The engine came back and its volumes are not all recorded yet: a missing one may not be lost. */
   readonly recovering: boolean;
+  /** The unit has a start slot, or one is free. */
+  readonly slot: boolean;
+  /** When the next slot frees at the latest. */
+  readonly slotFreeAt: number | null;
 }
 
 export interface Now {
@@ -158,83 +129,60 @@ export interface Now {
   readonly mono: number;
 }
 
-/** The rules `judge` tries, in order. Each closed run records the rule that named its cause. */
-export type Rule = "planned" | "oom" | "crash" | "engineRestart" | "lost";
-
-/** A run that has ended and must be closed in SQLite. */
 export interface Closing {
   readonly runId: Ids.RunId;
   readonly containerId: string;
-  /** Epoch milliseconds. */
   readonly exitedAt: number;
   readonly exitCode: number | null;
-  /** The kernel killed a process of this run for memory, whatever ended the run. */
   readonly oomKilled: boolean;
   readonly cause: RunCause;
-  readonly rule: Rule;
 }
 
-/** A running container that SQLite has no open run for, to record as a new run. */
+/** A running container without an open run, to record as one. */
 interface Adopting {
   readonly containerId: string;
   readonly engineStartedAt: bigint;
   readonly generation: number;
-  /** The run is ready as adopted: its readiness asks only that it runs. */
   readonly ready: boolean;
-  /** When its readiness wait runs out, in epoch milliseconds; `null` for a ready one. */
   readonly readyBy: number | null;
 }
 
 type Action =
-  | { readonly _tag: "none" }
-  /** A normal stop: a game saves first, then SIGTERM, then SIGKILL after the grace period. */
-  | { readonly _tag: "stop"; readonly containerId: string }
-  /**
-   * `reuse`: a crash restart that reuses the existing container. Otherwise the start creates the
-   * container from the desired spec.
-   * `applies`: a crash restart that recreates the container to apply pending saved changes.
-   */
-  | { readonly _tag: "start"; readonly reuse: boolean; readonly applies: boolean }
-  | { readonly _tag: "unpause"; readonly containerId: string }
-  /** Checks whether the unready run answers yet: no engine call, and nothing recorded by the pass. */
-  | { readonly _tag: "probe" };
-
-export type Row = (typeof Reconciler.rules)[number];
-
-export interface Plan extends Changes {
-  readonly row: Row;
-}
+  | { readonly _tag: "none" | "probe" }
+  | { readonly _tag: "stop" | "unpause"; readonly containerId: string }
+  /** `reuse`: a crash restart keeps its container. `applies`: one that takes saved changes. */
+  | { readonly _tag: "start"; readonly reuse: boolean; readonly applies: boolean };
 
 interface Changes {
   readonly close: Closing | null;
   readonly adopt: Adopting | null;
-  /** The state to record; `null` if it matches what is already recorded. */
+  /** `null` if it matches what is recorded. */
   readonly state: { readonly state: Events.UnitState; readonly cause: string | null } | null;
   readonly closeIntent: boolean;
-  /** This stop is the first in a drift episode (a container alloco did not start). */
-  readonly drift: boolean;
   readonly action: Action;
-  /** A person asked to start this unit without waiting for its dependencies. */
-  readonly startAnyway: boolean;
-  /** The dependencies this start stopped waiting for: none was ready in time. */
+  /** The dependencies this start stopped waiting for. */
   readonly waitedOutFor: ReadonlyArray<Ids.UnitId>;
-  /** The run passed its readiness check as this pass saw it. */
   readonly ready: boolean;
-  /** A readiness answer the pass read itself, to keep. */
+  /** A readiness answer read by this pass. */
   readonly probe: ProbeAnswer | null;
-  /** The run's readiness wait ran out on this pass. */
   readonly readyLate: boolean;
+  /** When the readiness wait of a run that alloco had paused ends now, in epoch milliseconds. */
+  readonly resumedBy: number | null;
   /** The run has now lasted `healthyRunMs`. */
   readonly healthy: boolean;
-  /** When to run the next pass (monotonic ms), unless an event or a change wakes it sooner. */
+  /** Whether the unit takes a start slot, keeps the one it may have, or gives it back. */
+  readonly slot: "take" | "keep" | "free";
+  /** In monotonic milliseconds. */
   readonly wakeAt: number | null;
   readonly memory: Supervision.Memory;
 }
 
-/**
- * A plan that records nothing and takes no engine action, so the pass writes and logs nothing. A
- * probe is neither: what it finds is recorded after it answers.
- */
+export type Row = (typeof Reconciler.rules)[number];
+export interface Plan extends Changes {
+  readonly row: Row;
+}
+
+/** Nothing to record and no engine action. What a probe finds is recorded after it answers. */
 export const isQuiet = (plan: Plan) =>
   plan.close === null &&
   plan.adopt === null &&
@@ -243,158 +191,141 @@ export const isQuiet = (plan: Plan) =>
   !plan.ready &&
   plan.probe === null &&
   !plan.readyLate &&
+  plan.resumedBy === null &&
   plan.waitedOutFor.length === 0 &&
   (plan.action._tag === "none" || plan.action._tag === "probe");
 
 const millisOf = (nanos: bigint) => Number(nanos / 1_000_000n);
 
-type Verdict = Pick<Closing, "rule" | "cause" | "exitedAt" | "exitCode" | "oomKilled">;
-
 /**
- * Decides why a run ended, once its container no longer runs it. containerd keeps an ended task
- * until the container's next start, so how it ended is there to read whenever a pass comes. It is
- * lost when the host or containerd restarts, or when someone else deletes the task or the container.
- *
- * A run that ended before its stop was recorded ended by itself. Both times are this host's wall
- * clock. If it steps back during a stop by more than the stop has taken, the stop reads as a crash.
- * If it steps back between a crash and the stop, the crash reads as planned.
+ * Why a run ended. containerd keeps an ended task until the container's next start, unless the host
+ * or containerd restarts. A run that ended before its stop was recorded ended by itself.
  */
 const judge = (
   run: OpenRun,
   seen: ObservedContainer | null,
   intent: Rows["intent"],
   now: Now,
-): Verdict => {
+): Closing => {
   const same = seen?.containerId === run.containerId ? seen : null;
   const ended = same?.startedAt === run.engineStartedAt ? same : null;
   const finishedAt = ended?.finishedAt ?? null;
   // Started again since: this run had ended by then.
   const endedBy = finishedAt ?? (ended === null ? (same?.startedAt ?? null) : null);
-  const verdict = (rule: Rule, cause: RunCause): Verdict => ({
-    rule,
-    cause,
+  const byItself = finishedAt !== null && intent !== null && millisOf(finishedAt) < intent.at;
+  const cause = (): RunCause => {
+    if (intent?.containerId === run.containerId && !byItself) return "planned stop";
+    if (ended?.rebooted === true) return "engine restart";
+    if (ended === null || finishedAt === null) return "unknown";
+    return ended.oomKilled ? "after OOM" : "crash";
+  };
+  return {
+    runId: run.runId,
+    containerId: run.containerId,
+    cause: cause(),
     exitedAt: Math.max(run.startedAt, endedBy === null ? now.wall : millisOf(endedBy)),
     exitCode: finishedAt === null ? null : (ended?.exitCode ?? null),
     oomKilled: ended?.oomKilled ?? false,
-  });
-  const byItself = finishedAt !== null && intent !== null && millisOf(finishedAt) < intent.at;
-  if (intent?.containerId === run.containerId && !byItself) {
-    return verdict("planned", "planned stop");
-  }
-  if (ended === null) return verdict("lost", "unknown");
-  if (ended.rebooted) return verdict("engineRestart", "engine restart");
-  if (finishedAt === null) return verdict("lost", "unknown");
-  return ended.oomKilled ? verdict("oom", "after OOM") : verdict("crash", "crash");
+  };
 };
 
-interface After {
+/** The unit once a run that ended is closed. */
+interface After extends Pick<Rows, "state" | "cause" | "lastRun"> {
   readonly close: Closing | null;
-  readonly state: Events.UnitState;
-  readonly cause: string | null;
-  readonly lastRun: ClosedRun | null;
   readonly memory: Supervision.Memory;
 }
 
-/**
- * Closes an ended run. Counted crashes back off or halt the unit; any other end leaves it stopped.
- */
 const afterEnd = (
   rows: Rows,
   run: OpenRun,
-  verdict: Verdict,
+  close: Closing,
   memory: Supervision.Memory,
   now: Now,
 ): After => {
-  const close: Closing = { runId: run.runId, containerId: run.containerId, ...verdict };
-  const lastRun = { exitedAt: verdict.exitedAt, cause: verdict.cause };
-  if (!isCounted(verdict.cause)) {
-    const planned = verdict.cause === "planned stop" && rows.intent !== null;
+  if (!isCrash(close.cause)) {
+    const planned = close.cause === "planned stop" && rows.intent !== null;
     return {
       close,
-      lastRun,
+      lastRun: close,
       state: "stopped",
-      cause: planned ? rows.intent.reason : ENDED_CAUSE[verdict.cause],
-      memory: Supervision.quietlyEnded(Supervision.judged(memory), verdict.cause === "unknown"),
+      cause: planned ? rows.intent.reason : ENDED_CAUSE[close.cause],
+      memory: Supervision.quietlyEnded(memory, close.cause === "unknown"),
     };
   }
-  const lasted = { containerId: run.containerId, startedAt: run.engineStartedAt };
-  const crash = Supervision.crashed(
-    memory,
-    { ...lasted, lastedMs: verdict.exitedAt - run.startedAt },
-    now.mono,
-  );
+  const lastedMs = close.exitedAt - run.startedAt;
+  const ended = { containerId: run.containerId, startedAt: run.engineStartedAt, lastedMs };
+  const crashed = Supervision.crashed(memory, ended, now.mono);
+  const halts = crashed.restart._tag === "halt";
   const restarts = rows.wanted === "running" && !rows.held;
   return {
     close,
-    lastRun,
-    state: crash.halts ? "halted" : restarts ? "starting" : "stopped",
-    cause: crash.halts ? HALTED_CAUSE : ENDED_CAUSE[verdict.cause],
-    memory: Supervision.judged(crash.memory),
+    lastRun: close,
+    state: halts ? "halted" : restarts ? "starting" : "stopped",
+    cause: halts ? HALTED_CAUSE : ENDED_CAUSE[close.cause],
+    memory: crashed,
   };
 };
 
 interface Pass {
   readonly rows: Rows;
   readonly seen: ObservedContainer | null;
-  readonly engine: Engine;
+  readonly node: Node;
   readonly now: Now;
   readonly after: After;
-  /** The running (or paused) container with the unit's name; `null` if none. */
+  /** The running or paused container. */
   readonly running: ObservedContainer | null;
-  /** The running container is the run SQLite has open. */
-  readonly recorded: boolean;
+  /** The open run, if that is what runs. */
+  readonly run: OpenRun | null;
 }
 
 const NOTHING = { _tag: "none" } as const;
 
-const plan = (pass: Pass, row: Row, fields: Partial<Changes>): Plan => ({
-  row,
-  close: pass.after.close,
-  adopt: null,
-  state: changed(pass.rows, pass.after.state, pass.after.cause),
-  closeIntent: false,
-  drift: false,
-  action: NOTHING,
-  startAnyway: false,
-  waitedOutFor: [],
-  ready: false,
-  probe: null,
-  readyLate: false,
-  healthy: false,
-  wakeAt: null,
-  memory: pass.after.memory,
-  ...fields,
-});
+const earliest = (...times: ReadonlyArray<number | null>) => {
+  const known = Arr.filter(times, (at): at is number => at !== null);
+  return known.length === 0 ? null : Math.min(...known);
+};
 
-const earliest = (...times: ReadonlyArray<number | null>) =>
-  Arr.reduce<number | null, number | null>(times, null, (soonest, at) =>
-    at === null ? soonest : soonest === null ? at : Math.min(soonest, at),
-  );
-
-const UNHEALTHY = "The image has no HEALTHCHECK.";
+const changed = (rows: Rows, state: Events.UnitState, cause: string | null) =>
+  state === rows.state && cause === rows.cause ? null : { state, cause };
 
 const healthAnswer = (health: string | null): ProbeAnswer =>
   health === null
-    ? { ok: false, detail: UNHEALTHY }
+    ? { ok: false, detail: "The image has no HEALTHCHECK." }
     : { ok: health === "healthy", detail: `The image's HEALTHCHECK reports ${health}.` };
 
-const sameAnswer = (a: ProbeAnswer | null, b: ProbeAnswer) =>
-  a !== null && a.ok === b.ok && a.detail === b.detail;
+/** How often a run whose readiness wait ran out is still checked. */
+const LATE_PROBE_MS = 30_000;
 
-/** A healthy run ends its unit's crash-loop alert: once, `healthyRunMs` after it was first seen. */
-const thriving = (pass: Pass, memory: Supervision.Memory) => {
-  if (memory.healthy || memory.runSeen === null) return { healthy: false, memory, at: null };
-  const at = memory.runSeen.at + POLICY.healthyRunMs;
-  return at <= pass.now.mono
-    ? { healthy: true, memory: { ...memory, healthy: true }, at: null }
-    : { healthy: false, memory, at };
+/** Checks a run that is not ready yet, and gives its slot back once its wait ran out. */
+const awaitingReady = (
+  { now, rows: { readiness } }: Pass,
+  run: OpenRun,
+  memory: Supervision.Memory,
+  lastsAt: number | null,
+): Partial<Changes> => {
+  const { mono, wall } = now;
+  // A run from before this process started goes by the deadline its row recorded.
+  // One that alloco had paused goes on with what was left as the pause began.
+  const resumed = run.pausedAt !== null;
+  const left = run.readyBy === null ? readiness.timeoutMs : run.readyBy - (run.pausedAt ?? wall);
+  const readyBy = (resumed ? null : memory.readyBy) ?? mono + left;
+  const late = mono >= readyBy;
+  const every = late ? Math.max(readiness.intervalMs, LATE_PROBE_MS) : readiness.intervalMs;
+  const due = memory.probedAt === null || mono - memory.probedAt >= every;
+  const probedAt = due ? mono : (memory.probedAt ?? mono);
+  return {
+    readyLate: late && !memory.readyLate,
+    resumedBy: resumed ? wall + left : null,
+    slot: late ? "free" : "keep",
+    action: due && readiness.kind === "probe" ? { _tag: "probe" } : NOTHING,
+    wakeAt: earliest(probedAt + every, late ? null : readyBy, lastsAt),
+    memory: { ...memory, readyBy, readyLate: late, probedAt },
+  };
 };
 
 /**
- * What a pass over a running, recorded run adds for its readiness: the run counted ready, a check
- * to run, or the next time to look. An unready run keeps its start slot until its wait runs out.
- * Readiness is a latch on the run: one that was ready is never checked again, whatever its check
- * would answer now. It orders starts; it does not watch health.
+ * What a recorded run's readiness adds to a pass. It orders starts and does not watch health: a run
+ * that was ready once is never checked again.
  */
 const readying = (
   pass: Pass,
@@ -402,48 +333,24 @@ const readying = (
   running: ObservedContainer,
   seen: Supervision.Memory,
 ): Partial<Changes> => {
-  const lasting = thriving(pass, seen);
-  const memory = lasting.memory;
   const { mono } = pass.now;
-  const settled = () => ({
-    memory: { ...memory, ...ready(memory.slot) },
-    healthy: lasting.healthy,
-    wakeAt: lasting.at,
-  });
-  if (run.readyAt !== null) return settled();
-  // Its wait goes on once `whilePaused` has moved the deadline by how long the pause took.
-  if (running.paused) return { memory };
   const { readiness } = pass.rows;
-  if (readiness.kind === "running") return { ready: true, ...settled() };
+  const lastsAt =
+    seen.healthy || seen.runSeen === null ? null : seen.runSeen.at + POLICY.healthyRunMs;
+  const healthy = lastsAt !== null && lastsAt <= mono;
+  const base = { ...seen, healthy: seen.healthy || healthy };
+  const lasting = { healthy, wakeAt: healthy ? null : lastsAt };
+  const settled = { ...lasting, memory: { ...base, probedAt: null, probeSeq: null } };
+  if (run.readyAt !== null) return settled;
+  if (running.paused) return { slot: "keep", memory: base };
+  if (readiness.kind === "running") return { ready: true, ...settled };
   const answer = readiness.kind === "docker" ? healthAnswer(running.health) : null;
-  const probe = answer === null || sameAnswer(run.probe, answer) ? null : answer;
-  if (answer?.ok === true) return { ready: true, probe, ...settled() };
-  const check = waiting(memory, mono, recoveredReadyBy(pass, run), readiness.intervalMs);
-  return {
-    probe,
-    readyLate: check.justLate,
-    healthy: lasting.healthy,
-    action: check.due && readiness.kind === "probe" ? { _tag: "probe" } : NOTHING,
-    wakeAt: earliest(check.wakeAt, lasting.at),
-    memory: { ...memory, ...check.progress },
-  };
+  const probe = answer === null || answer.detail === run.probe?.detail ? null : answer;
+  if (answer?.ok === true) return { ready: true, probe, ...settled };
+  return { healthy, probe, ...awaitingReady(pass, run, base, lasting.wakeAt) };
 };
 
-/**
- * The deadline of a run this process has no memory of: the one its row recorded, on this
- * process's monotonic clock. A row without one waits from now.
- */
-const recoveredReadyBy = (pass: Pass, run: OpenRun) =>
-  pass.now.mono +
-  (run.readyBy === null ? pass.rows.readiness.timeoutMs : run.readyBy - pass.now.wall);
-
-const changed = (rows: Rows, state: Events.UnitState, cause: string | null) =>
-  state === rows.state && cause === rows.cause ? null : { state, cause };
-
-/**
- * A halted unit whose container alloco stops stays halted. One wanted running whose last crash came
- * just before the stop halts too.
- */
+/** A halted unit whose container alloco stops stays halted. */
 const stoppingAs = ({ rows, after }: Pass, state: "stopping" | "stopped", reason: string) => {
   if (rows.state === "halted") return null;
   return rows.wanted === "running" && after.state === "halted"
@@ -451,61 +358,36 @@ const stoppingAs = ({ rows, after }: Pass, state: "stopping" | "stopped", reason
     : changed(rows, state, reason);
 };
 
-/**
- * Stops a container alloco did not start, rate-limited so an outside restart loop cannot make
- * alloco spin.
- */
-const driftStop = (pass: Pass, running: ObservedContainer): Partial<Changes> => {
-  const pacing = Supervision.drifting(pass.after.memory, pass.now.mono);
-  if (pacing.stopAt > pass.now.mono) return { wakeAt: pacing.stopAt };
-  return {
-    action: { _tag: "stop", containerId: running.containerId },
-    drift: pacing.first,
-    memory: pacing.memory,
-  };
-};
+const driftStop = (running: ObservedContainer): Partial<Changes> => ({
+  action: { _tag: "stop", containerId: running.containerId },
+});
 
 const adopt = (pass: Pass, running: ObservedContainer): Partial<Changes> => {
-  const startedAt = running.startedAt ?? 0n;
+  const { mono, wall } = pass.now;
   const { kind, timeoutMs } = pass.rows.readiness;
+  const { containerId } = running;
+  const engineStartedAt = running.startedAt ?? 0n;
   const ready = kind === "running";
-  const memory = Supervision.seen(
-    Supervision.ran(pass.after.memory),
-    running.containerId,
-    startedAt,
-    pass.now.mono,
-  );
+  const ran = Supervision.idle(Supervision.ran(pass.after.memory));
   return {
     adopt: {
-      containerId: running.containerId,
-      engineStartedAt: startedAt,
+      containerId,
+      engineStartedAt,
       generation: pass.rows.generation + 1,
       ready,
-      readyBy: ready ? null : pass.now.wall + timeoutMs,
+      readyBy: ready ? null : wall + timeoutMs,
     },
     state: changed(pass.rows, "running", null),
-    // A container found running takes no start slot; an unready one is checked by the next pass.
-    wakeAt: ready ? null : pass.now.mono,
-    memory: { ...Supervision.idle(memory), slot: free(ready ? null : pass.now.mono + timeoutMs) },
+    wakeAt: ready ? null : mono,
+    memory: {
+      ...Supervision.seen(ran, containerId, engineStartedAt, mono),
+      readyBy: ready ? null : mono + timeoutMs,
+    },
   };
 };
 
-interface Wait {
-  /** A dependency may still become ready in time. */
-  readonly blocked: boolean;
-  /** When the next dependency is given up on; `null` if none is timed. */
-  readonly wakeAt: number | null;
-  /** Since when this unit's own wait is timed; `null` while no dependency is idle. */
-  readonly since: number | null;
-  readonly gaveUpOn: ReadonlyArray<Ids.UnitId>;
-}
-
-/**
- * Where a start stands with the units it starts after. A dependency that has its turn is timed
- * from that moment, one that is not starting from when this unit began to wait, and one that is
- * itself queued is not timed at all.
- */
-const waitOf = (pass: Pass): Wait => {
+/** Where a start stands with the units it starts after. */
+const waitOf = (pass: Pass) => {
   const { blockers, dependencyWaitMs } = pass.rows;
   const { mono } = pass.now;
   const idle = Arr.some(blockers, (blocker) => blocker._tag === "idle");
@@ -514,54 +396,28 @@ const waitOf = (pass: Pass): Wait => {
     if (blocker._tag === "starting") return blocker.readyBy;
     return blocker._tag === "idle" && since !== null ? since + dependencyWaitMs : null;
   };
-  const pending = Arr.filter(blockers, (blocker) => {
-    const deadline = deadlineOf(blocker);
-    return deadline === null || mono < deadline;
-  });
+  const isLate = (blocker: Blocker) => (deadlineOf(blocker) ?? Infinity) <= mono;
+  const pending = Arr.filter(blockers, (blocker) => !isLate(blocker));
   return {
     blocked: pending.length > 0,
     wakeAt: earliest(...Arr.map(pending, deadlineOf)),
     since,
-    gaveUpOn: Arr.map(
-      Arr.filter(blockers, (blocker) => !pending.includes(blocker)),
-      (blocker) => blocker.unitId,
-    ),
+    gaveUpOn: Arr.map(Arr.filter(blockers, isLate), (blocker) => blocker.unitId),
   };
 };
 
-/**
- * How the next start gets its container. A crash restart reuses the existing one, unless its
- * configuration changed. Every other start creates the container
- * from the desired spec.
- */
-const restartOf = (pass: Pass) => {
-  const { after } = pass;
-  const crashed = after.lastRun?.cause === "crash" || after.lastRun?.cause === "after OOM";
-  const again = crashed && after.memory.restart.streak > 0;
-  // A container bound to the old managed directory must be recreated even on a crash.
-  const reuse = again && !pass.rows.configPending && pass.seen?.staleManagedBind !== true;
-  return { reuse, applies: again && !reuse && pass.rows.configPending };
-};
-
-/**
- * How long the next start's run may take to become ready: by the process its container runs, the
- * applied one for a container reused and the saved one for a container created.
- */
-const startWaitMs = (pass: Pass) =>
-  (restartOf(pass).reuse ? pass.rows.readiness : pass.rows.savedReadiness).timeoutMs;
-
 const start = (pass: Pass): Partial<Changes> => {
-  const { after } = pass;
+  const { after, rows, now, seen } = pass;
+  const { startAnyway, manual, restart } = after.memory;
+  const again = isCrash(after.lastRun?.cause) && restart.streak > 0;
+  const reuse = again && !rows.configPending && seen?.staleManagedBind !== true;
+  const { timeoutMs } = reuse ? rows.readiness : rows.savedReadiness;
   return {
-    state: changed(pass.rows, "starting", after.state === "starting" ? after.cause : null),
-    action: { _tag: "start", ...restartOf(pass) },
-    startAnyway: pass.rows.blockers.length > 0 && after.memory.startAnyway !== null,
-    waitedOutFor: after.memory.startAnyway === null ? waitOf(pass).gaveUpOn : [],
-    memory: {
-      ...Supervision.slotted(after.memory, pass.now.mono, startWaitMs(pass)),
-      waitingSince: null,
-      startAnyway: null,
-    },
+    state: changed(rows, "starting", after.state === "starting" ? after.cause : null),
+    action: { _tag: "start", reuse, applies: again && !reuse && rows.configPending },
+    waitedOutFor: startAnyway ? [] : waitOf(pass).gaveUpOn,
+    slot: manual !== null || startAnyway ? "free" : "take",
+    memory: Supervision.starting(after.memory, now.mono, timeoutMs),
   };
 };
 
@@ -570,18 +426,17 @@ export const Reconciler = Machine.reconcile({
   rules: [
     [
       "stopIntent",
-      (pass) =>
-        pass.rows.intent === null || pass.running === null
+      ({ rows, running, ...pass }: Pass) =>
+        rows.intent === null || running === null
           ? null
           : {
-              state: stoppingAs(pass, "stopping", pass.rows.intent.reason),
-              action: pass.rows.held
+              state: stoppingAs({ rows, running, ...pass }, "stopping", rows.intent.reason),
+              action: rows.held
                 ? NOTHING
-                : { _tag: "stop" as const, containerId: pass.running.containerId },
+                : { _tag: "stop" as const, containerId: running.containerId },
             },
     ],
-    // A unit still wanted running (a restart the node died in) starts on the next pass, not the
-    // next sweep.
+    // A unit still wanted running (a restart the node died in) starts on the next pass.
     [
       "stopEnded",
       (pass) =>
@@ -597,120 +452,99 @@ export const Reconciler = Machine.reconcile({
       "held",
       (pass) => {
         if (!pass.rows.held) return null;
-        if (pass.running === null) {
-          return { memory: Supervision.idle(pass.after.memory) };
-        }
-        if (!pass.recorded || pass.rows.openRun === null) return adopt(pass, pass.running);
+        if (pass.running === null) return {};
+        if (pass.run === null) return adopt(pass, pass.running);
         return {
           state: changed(pass.rows, "running", null),
-          ...readying(pass, pass.rows.openRun, pass.running, pass.after.memory),
+          ...readying(pass, pass.run, pass.running, pass.after.memory),
         };
       },
     ],
     [
       "runningWhileStopped",
       (pass) =>
-        pass.rows.wanted === "stopped" && pass.running !== null
-          ? driftStop(pass, pass.running)
-          : null,
+        pass.rows.wanted === "stopped" && pass.running !== null ? driftStop(pass.running) : null,
     ],
     [
       "stopped",
-      (pass) => {
-        if (pass.rows.wanted !== "stopped") return null;
-        // Never started, so there is no end to record.
-        if (pass.after.state === "new") return {};
-        const cause =
-          pass.after.state === "stopped" ? pass.after.cause : ENDED_CAUSE["planned stop"];
-        return { state: changed(pass.rows, "stopped", cause) };
+      ({ rows, after }) => {
+        if (rows.wanted !== "stopped") return null;
+        if (after.state === "new") return {};
+        const cause = after.state === "stopped" ? after.cause : ENDED_CAUSE["planned stop"];
+        return { state: changed(rows, "stopped", cause) };
       },
     ],
     [
       "halted",
       (pass) => {
         if (pass.after.state !== "halted") return null;
-        return pass.running === null ? {} : driftStop(pass, pass.running);
+        return pass.running === null ? {} : driftStop(pass.running);
       },
     ],
-    // Paused outside an operation (by hand, or a host suspend that left the cgroup frozen):
-    // unpause it. alloco's own pauses happen under an operation and match `held` first.
+    // By hand, or a host suspend. An operation's own pause matches `held` first.
     [
       "paused",
-      (pass) =>
-        pass.running?.paused === true
+      ({ running }) =>
+        running?.paused === true
           ? {
-              action: { _tag: "unpause" as const, containerId: pass.running.containerId },
+              slot: "keep" as const,
+              action: { _tag: "unpause" as const, containerId: running.containerId },
             }
           : null,
     ],
-    // Wanted running, and the running container is not the recorded run: adopt it as the next run.
     [
       "adopt",
-      (pass) => (pass.running === null || pass.recorded ? null : adopt(pass, pass.running)),
+      (pass) => (pass.running === null || pass.run !== null ? null : adopt(pass, pass.running)),
     ],
     [
       "steady",
       (pass) => {
-        const run = pass.rows.openRun;
-        if (pass.running === null || run === null) return null;
-        const seen = Supervision.seen(
-          pass.after.memory,
-          run.containerId,
-          run.engineStartedAt,
-          pass.now.mono,
-        );
+        const { run, running, after, now } = pass;
+        if (running === null || run === null) return null;
+        const { containerId, engineStartedAt } = run;
+        const seen = Supervision.seen(after.memory, containerId, engineStartedAt, now.mono);
         return {
           state: changed(pass.rows, "running", null),
-          ...readying(pass, run, pass.running, seen),
+          ...readying(pass, run, running, seen),
         };
       },
     ],
     [
       "backingOff",
-      (pass) => {
-        const { restart } = pass.after.memory;
-        return restart._tag === "waiting" && restart.due > pass.now.mono
-          ? { wakeAt: restart.due }
-          : null;
+      ({ after, now }) => {
+        const { due } = after.memory.restart;
+        return due !== null && due > now.mono ? { wakeAt: due } : null;
       },
     ],
     // The engine watcher wakes every unit once the engine is ready.
     [
       "recovering",
-      (pass) =>
-        pass.engine.recovering ? { state: changed(pass.rows, "waiting", RECOVERING_CAUSE) } : null,
+      ({ node, rows }) =>
+        node.recovering ? { state: changed(rows, "waiting", RECOVERING_CAUSE) } : null,
     ],
     [
       "waitingOnDependencies",
       (pass) => {
-        if (pass.after.memory.startAnyway !== null) return null;
-        const wait = waitOf(pass);
-        if (!wait.blocked) return null;
+        if (pass.after.memory.startAnyway) return null;
+        const { blocked, since, wakeAt } = waitOf(pass);
+        if (!blocked) return null;
         return {
           state: changed(pass.rows, "waiting", WAITING_CAUSE),
-          memory: { ...pass.after.memory, waitingSince: wait.since },
-          wakeAt: wait.wakeAt,
+          memory: { ...pass.after.memory, waitingSince: since },
+          wakeAt,
         };
       },
     ],
-    // An automatic start waits for one of the node's start slots; one that somebody asked for does
-    // not. The reconciler grants slots, then wakes the unit.
+    // An automatic start needs one of the node's start slots; one somebody asked for does not.
     [
       "queued",
       (pass) => {
-        const memory = pass.after.memory;
-        const asked = memory.manual || memory.startAnyway !== null;
-        if (asked || Supervision.holdsSlot(memory, pass.now.mono)) return null;
+        const { memory } = pass.after;
+        if (memory.manual !== null || memory.startAnyway || pass.node.slot) return null;
         return {
           state: changed(pass.rows, "waiting", QUEUED_CAUSE),
-          memory: {
-            ...memory,
-            waitingSince: waitOf(pass).since,
-            slot: StartSlot.transition(memory.slot, {
-              _tag: "Queue",
-              withinMs: startWaitMs(pass),
-            }),
-          },
+          memory: { ...memory, waitingSince: waitOf(pass).since },
+          wakeAt: pass.node.slotFreeAt,
         };
       },
     ],
@@ -718,93 +552,56 @@ export const Reconciler = Machine.reconcile({
   otherwise: ["start", start],
 });
 
-/** The rows under which a unit has a start under way or a run: the others drop both. */
-const STARTED: ReadonlySet<Row> = new Set(["held", "paused", "adopt", "steady", "start"]);
-
-/** The states of a unit that counts against its organisation's budget without having to ask. */
-const isAdmitted = (state: Events.UnitState) => state === "running" || state === "stopping";
-
-/**
- * Normalises what a row leaves of a start in the memory. A unit with neither a start under way
- * nor a run holds no slot and runs no readiness clock; one waiting to start keeps its place in
- * the queue and remembers whether it ran before, which every other row forgets.
- */
-const settled = (decided: Plan, rows: Rows): Plan => {
-  if (STARTED.has(decided.row)) return decided;
-  const waits = awaitsStart(decided);
-  const idle = Supervision.idle(decided.memory);
-  const slot = decided.row === "queued" ? decided.memory.slot : idle.slot;
-  const admitted = waits && (idle.admitted || isAdmitted(rows.state));
-  const memory =
-    idle.slot === slot && idle.admitted === admitted ? idle : { ...idle, slot, admitted };
-  return memory === decided.memory ? decided : { ...decided, memory };
-};
-
-/**
- * A start somebody asked for is used up by a pass that finds the unit running: there is nothing
- * left for it to start, and the unit's next automatic start queues like any other.
- */
-const asked = (decided: Plan, pass: Pass): Plan =>
-  pass.running !== null && decided.memory.manual
-    ? { ...decided, memory: { ...decided.memory, manual: false } }
-    : decided;
-
-/**
- * Whether the plan leaves a unit wanted running short of its start: it waits for the engine to
- * recover, for the units it starts after or for a start slot.
- */
+/** The plan leaves a unit wanted running short of its start. */
 export const awaitsStart = (plan: Plan) =>
   plan.row === "recovering" || plan.row === "waitingOnDependencies" || plan.row === "queued";
 
-const rowNumber = (row: Row) => Reconciler.rules.indexOf(row) + 1;
-
-export const described = (plan: Plan) => {
-  const action = plan.action;
-  const startedAs =
-    action._tag !== "start"
-      ? null
-      : action.reuse
-        ? "reuse"
-        : action.applies
-          ? "applying saved changes"
-          : "fresh";
-  const waitedOut = plan.waitedOutFor.length > 0 ? "waitTimedOut" : null;
-  const rule = plan.startAnyway ? "startAnyway" : waitedOut;
-  return {
-    row: `${rowNumber(plan.row)} ${plan.row}`,
-    rule: plan.close?.rule ?? rule,
-    action: startedAs === null ? action._tag : `start:${startedAs}`,
-  };
-};
-
-const unchanged = (rows: Rows, memory: Supervision.Memory): After => ({
-  close: null,
-  state: rows.state,
-  cause: rows.cause,
-  lastRun: rows.lastRun,
-  memory,
-});
-
-/** Runs one pass: closes the run that ended, if any, then the first matching table row decides. */
+/** Runs one pass: closes the run that ended, if any, then the first matching rule decides. */
 export const decide = (
   rows: Rows,
   seen: ObservedContainer | null,
-  engine: Engine,
+  node: Node,
   memory: Supervision.Memory,
   now: Now,
 ): Plan => {
   const running = seen?.running === true ? seen : null;
   const open = rows.openRun;
-  const recorded =
-    open !== null &&
-    running !== null &&
-    running.containerId === open.containerId &&
-    running.startedAt === open.engineStartedAt;
-  let after = unchanged(rows, memory);
-  if (open !== null && !recorded) {
-    after = afterEnd(rows, open, judge(open, seen, rows.intent, now), memory, now);
-  }
-  const pass: Pass = { rows, seen, engine, now, after, running, recorded };
-  const { rule, value } = Reconciler.decide(pass);
-  return settled(asked(plan(pass, rule, value), pass), rows);
+  const run =
+    running?.containerId === open?.containerId && running?.startedAt === open?.engineStartedAt
+      ? open
+      : null;
+  const after =
+    open === null || run !== null
+      ? { close: null, state: rows.state, cause: rows.cause, lastRun: rows.lastRun, memory }
+      : afterEnd(rows, open, judge(open, seen, rows.intent, now), memory, now);
+  const kept = running === null ? Supervision.idle(after.memory) : after.memory;
+  const { rule, value } = Reconciler.decide({
+    rows,
+    seen,
+    node,
+    now,
+    after: { ...after, memory: kept },
+    running,
+    run,
+  });
+  const plan: Plan = {
+    row: rule,
+    close: after.close,
+    adopt: null,
+    state: changed(rows, after.state, after.cause),
+    closeIntent: false,
+    action: NOTHING,
+    waitedOutFor: [],
+    ready: false,
+    probe: null,
+    readyLate: false,
+    resumedBy: null,
+    healthy: false,
+    slot: "free",
+    wakeAt: null,
+    memory: kept,
+    ...value,
+  };
+  // A start somebody asked for is used up once the unit runs.
+  return running === null ? plan : { ...plan, memory: { ...plan.memory, manual: null } };
 };

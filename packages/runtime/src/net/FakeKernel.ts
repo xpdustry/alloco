@@ -2,88 +2,46 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { DnsServer, type Listener } from "./DnsServer.ts";
+import { DnsServer } from "./DnsServer.ts";
 import { Kernel } from "./Kernel.ts";
-import { DnsListenFailed, NetworkCommandFailed } from "./NetworkErrors.ts";
-import { PortRelay, type Route } from "./PortRelay.ts";
+import { NetworkFailed } from "./NetworkErrors.ts";
+import { PortRelay } from "./PortRelay.ts";
 import * as Topology from "./Topology.ts";
 
-type Operation =
-  | "save"
-  | "removeLinks"
-  | "openBridge"
-  | "closeBridge"
-  | "connect"
-  | "raise"
-  | "enforce"
-  | "forgetAddress"
-  | "serve";
+type Step = "enforce" | "removeLinks" | "openBridge" | "connect" | "raise" | "forgetAddress";
 
-type Enforced = Pick<Topology.Topology, "networks" | "endpoints">;
-
-interface Shape {
-  /** Every change, oldest first: `connect av-…`, `enforce`, `forgetAddress 10.42.1.2`. */
-  readonly journal: Effect.Effect<ReadonlyArray<string>>;
-  readonly links: Effect.Effect<ReadonlySet<string>>;
-  readonly enforced: Effect.Effect<Enforced | undefined>;
-  readonly listeners: Effect.Effect<ReadonlyArray<Listener>>;
-  readonly relayed: Effect.Effect<ReadonlyArray<Route>>;
-  readonly endContainer: (container: string) => Effect.Effect<void>;
-  readonly endOnRaise: (container: string) => Effect.Effect<void>;
-  readonly addLink: (name: string) => Effect.Effect<void>;
-  readonly flush: Effect.Effect<void>;
-  readonly failNext: (operation: Operation, onAttempt?: number) => Effect.Effect<void>;
-  /** Kills alloco just before the operation. Nothing changes until a new process loads the state. */
-  readonly crashOn: (operation: Operation) => Effect.Effect<void>;
-}
-
-export class FakeKernelControl extends Context.Service<FakeKernelControl, Shape>()(
-  "alloco/net/FakeKernelControl",
-) {}
+export class FakeKernelControl extends Context.Service<
+  FakeKernelControl,
+  {
+    /** Every change since the last call, oldest first. */
+    readonly changes: Effect.Effect<ReadonlyArray<string>>;
+    readonly links: Set<string>;
+    readonly failNext: (step: Step) => Effect.Effect<void>;
+    /** Forgets the rules, as `nft flush ruleset` does. */
+    readonly flush: Effect.Effect<void>;
+  }
+>()("alloco/net/FakeKernelControl") {}
 
 const make = Effect.sync(() => {
-  const journal: Array<string> = [];
   const links = new Set<string>();
-  const failing = new Map<Operation, number>();
-  const crashing = new Set<Operation>();
-  let crashed = false;
-  const ending = new Set<string>();
-  const listeners = new Map<string, Listener>();
+  const failing = new Set<Step>();
+  let journal: Array<string> = [];
   let saved = Topology.empty;
-  let enforced: Enforced | undefined;
+  let enforced: Topology.Topology | undefined;
   let forwarding = false;
-  let relayed: ReadonlyArray<Route> = [];
 
-  const attempt = (operation: Operation, detail: string, apply: () => void) =>
+  const change = (step: Step, detail: string, apply: () => void) =>
     Effect.suspend(() => {
-      if (crashing.delete(operation)) crashed = true;
-      if (crashed) return Effect.die("alloco was killed");
-      const remaining = failing.get(operation);
-      if (remaining !== undefined) {
-        if (remaining <= 1) {
-          failing.delete(operation);
-          const command = `${operation} ${detail}`;
-          return NetworkCommandFailed.make({ command, exitCode: 1, detail: "injected" });
-        }
-        failing.set(operation, remaining - 1);
-      }
+      if (failing.delete(step)) return NetworkFailed.make({ step, detail: "injected" });
       apply();
+      journal.push(`${step} ${detail}`.trim());
       return Effect.void;
     });
 
-  const recorded = (operation: Operation, detail: string, apply: () => void) =>
-    attempt(operation, detail, () => {
-      apply();
-      journal.push(detail === "" ? operation : `${operation} ${detail}`);
-    });
-
   const kernel = Kernel.of({
-    load: Effect.sync(() => {
-      crashed = false;
-      return saved;
-    }),
+    load: Effect.sync(() => saved),
     save: (topology) =>
-      attempt("save", "", () => {
+      Effect.sync(() => {
         saved = topology;
       }),
     startForwarding: Effect.sync(() => {
@@ -93,98 +51,47 @@ const make = Effect.sync(() => {
     }),
     links: Effect.sync(() => new Set(links)),
     removeLinks: (names) =>
-      attempt("removeLinks", names.join(" "), () => {
-        for (const name of names) if (links.delete(name)) journal.push(`removeLink ${name}`);
+      change("removeLinks", names.join(" "), () => {
+        for (const name of names) links.delete(name);
       }),
-    openBridge: ({ bridge, subnet }) =>
+    openBridge: ({ bridge }) =>
       Effect.as(
-        recorded("openBridge", `${bridge} ${subnet.ipv4}`, () => links.add(bridge)),
+        change("openBridge", bridge, () => links.add(bridge)),
         `/run/alloco-fake/${bridge}/resolv.conf`,
       ),
-    closeBridge: ({ bridge }) => recorded("closeBridge", bridge, () => links.delete(bridge)),
-    connect: ({ veth }) => recorded("connect", veth, () => links.add(veth)),
-    raise: (names) =>
-      Effect.suspend(() => {
-        for (const name of names) if (ending.delete(name)) links.delete(name);
-        const gone = names.find((name) => !links.has(name));
-        return gone === undefined
-          ? recorded("raise", names.join(" "), () => undefined)
-          : NetworkCommandFailed.make({ command: `raise ${gone}`, exitCode: 1, detail: "missing" });
+    connect: ({ veth }) => change("connect", veth, () => links.add(veth)),
+    raise: (link) => change("raise", link, () => undefined),
+    enforce: (topology) =>
+      change("enforce", "", () => {
+        enforced = topology;
       }),
-    enforce: ({ networks, endpoints }) =>
-      recorded("enforce", "", () => {
-        enforced = { networks, endpoints };
-      }),
-    intact: ({ networks, endpoints }) =>
-      Effect.sync(() => enforced?.networks === networks && enforced.endpoints === endpoints),
+    intact: (topology) => Effect.sync(() => enforced === topology),
     forwardingRefused: Effect.succeed([]),
-    forgetAddress: (address) => recorded("forgetAddress", address, () => undefined),
-  });
-
-  const dns = DnsServer.of({
-    serve: (listener) =>
-      attempt("serve", listener.address, () => {
-        if (!listeners.has(listener.network)) listeners.set(listener.network, listener);
-      }).pipe(
-        Effect.mapError(({ detail }) =>
-          DnsListenFailed.make({ address: listener.address, detail }),
-        ),
+    forgetAddress: (address) =>
+      Effect.as(
+        change("forgetAddress", address, () => undefined),
+        undefined,
       ),
-    stop: (network) =>
-      Effect.sync(() => {
-        listeners.delete(network);
-      }),
-  });
-
-  const relay = PortRelay.of({
-    settle: (routes) =>
-      Effect.sync(() => {
-        relayed = routes;
-      }),
   });
 
   const control = FakeKernelControl.of({
-    journal: Effect.sync(() => [...journal]),
-    links: Effect.sync(() => new Set(links)),
-    enforced: Effect.sync(() => enforced),
-    listeners: Effect.sync(() => [...listeners.values()]),
-    relayed: Effect.sync(() => relayed),
-    endContainer: (container) =>
-      Effect.sync(() => {
-        const endpoint = Topology.endpointOf(saved, container);
-        if (endpoint !== undefined) links.delete(endpoint.veth);
-      }),
-    endOnRaise: (container) =>
-      Effect.sync(() => {
-        const endpoint = Topology.endpointOf(saved, container);
-        if (endpoint !== undefined) ending.add(endpoint.veth);
-      }),
-    addLink: (name) =>
-      Effect.sync(() => {
-        links.add(name);
-      }),
+    changes: Effect.sync(() => {
+      const made = journal;
+      journal = [];
+      return made;
+    }),
+    links,
+    failNext: (step) => Effect.sync(() => void failing.add(step)),
     flush: Effect.sync(() => {
       enforced = undefined;
     }),
-    failNext: (operation, onAttempt = 1) =>
-      Effect.sync(() => {
-        failing.set(operation, onAttempt);
-      }),
-    crashOn: (operation) =>
-      Effect.sync(() => {
-        crashing.add(operation);
-      }),
   });
 
-  return { kernel, dns, relay, control };
+  return Context.make(Kernel, kernel).pipe(
+    Context.add(DnsServer, DnsServer.of({ settle: () => Effect.succeed(new Map()) })),
+    Context.add(PortRelay, PortRelay.of({ settle: () => Effect.succeed(new Map()) })),
+    Context.add(FakeKernelControl, control),
+  );
 });
 
-export const layer = Layer.effectContext(
-  Effect.map(make, ({ kernel, dns, relay, control }) =>
-    Context.make(Kernel, kernel).pipe(
-      Context.add(DnsServer, dns),
-      Context.add(PortRelay, relay),
-      Context.add(FakeKernelControl, control),
-    ),
-  ),
-);
+export const layer = Layer.effectContext(make);

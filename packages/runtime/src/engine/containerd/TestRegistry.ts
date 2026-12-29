@@ -183,15 +183,3 @@ export const make = Effect.gen(function* () {
   );
   return { host, publish, layer, requests };
 });
-
-export const probedBy = (command: string | null): Oci.ContainerConfig => {
-  const second = 1_000_000_000;
-  return {
-    Healthcheck: {
-      Test: command === null ? ["NONE"] : ["CMD-SHELL", command],
-      Interval: second / 4,
-      Timeout: second,
-      Retries: 2,
-    },
-  };
-};

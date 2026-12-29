@@ -6,30 +6,13 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import * as Environment from "#catalog/Environment.ts";
+import { UnitSpec } from "#catalog/UnitRows.ts";
 
-import { UnitSpec, envValueOf, openEnv } from "./ContainerSpec.ts";
+import { openEnv } from "./ContainerSpec.ts";
 
 const decode = Schema.decodeUnknownExit(UnitSpec);
 
-const withTmpfsMode = (mode: number) => ({
-  image: "mariadb:11",
-  user: { uid: 999, gid: 999 },
-  tmpfs: [{ path: "/run/mysqld", sizeBytes: 16_777_216, mode }],
-});
-
-describe("units/ContainerSpec.UnitSpec", () => {
-  it("takes a tmpfs mode up to the sticky bit", () => {
-    for (const mode of [0, 0o700, 0o755, 0o1777]) {
-      assert.isTrue(decode(withTmpfsMode(mode))._tag === "Success", mode.toString(8));
-    }
-  });
-
-  it("refuses setgid, setuid and anything past them", () => {
-    for (const mode of [0o2000, 0o2775, 0o4755, 4096, -1, 0.5]) {
-      assert.isTrue(decode(withTmpfsMode(mode))._tag === "Failure", String(mode));
-    }
-  });
-
+describe("units/UnitSpec", () => {
   it("adds back only the allowlisted capabilities, never one that reaches past the container", () => {
     const withCaps = (capAdd: ReadonlyArray<string>) => ({
       image: "itzg/minecraft-server:java21",
@@ -57,27 +40,20 @@ describe("units/ContainerSpec.UnitSpec", () => {
 
 describe("units/ContainerSpec.envValueOf", () => {
   const first = Ids.SecretVersionId.make("scv_00000000000000000000000001");
-  const second = Ids.SecretVersionId.make("scv_00000000000000000000000002");
   const opened = (password: string, version = first) =>
     new Map([[version, Redacted.make(password)]]);
   const secret = (version = first): Environment.Value => ({ kind: "secret", version });
-  const secretOf = (value: ReturnType<typeof envValueOf>) =>
-    typeof value === "object" ? value : assert.fail("expected a secret");
-
-  it("keeps a value as written and a secret under its own version", () => {
-    assert.strictEqual(
-      envValueOf({ kind: "value", value: "pg://${{db.PORT}}" }, new Map()),
-      "pg://${{db.PORT}}",
-    );
-    const lone = secretOf(envValueOf(secret(), opened("hunter2")));
-    assert.strictEqual(Redacted.value(lone.secret), "hunter2");
-    assert.strictEqual(lone.version, first);
-    assert.strictEqual(secretOf(envValueOf(secret(second), opened("x", second))).version, second);
-  });
 
   it("leaves out a secret that was not opened", () => {
-    assert.isUndefined(envValueOf(secret(), new Map()));
-    assert.isUndefined(envValueOf(secret(second), opened("hunter2")));
+    const env = [
+      { key: "PLAIN", value: { kind: "value", value: "a" } as const },
+      { key: "PASSWORD", value: secret() },
+    ];
+    const result = openEnv(env, new Map());
+    assert.deepStrictEqual(
+      Result.map(result, (opened) => Object.keys(opened)),
+      Result.succeed(["PLAIN"]),
+    );
   });
 
   it("refuses the variables once they are too long together with their secrets opened", () => {
@@ -90,15 +66,5 @@ describe("units/ContainerSpec.envValueOf", () => {
       ),
     );
     assert.isTrue(Result.isSuccess(openEnv(many.slice(0, 2), long)));
-  });
-
-  it("counts the environment the container gets: fixed values in, the variables they hide out", () => {
-    const long = opened("p".repeat(40 * 1024));
-    const many = Arr.makeBy(30, (index) => ({ key: `K${index}`, value: secret() }));
-    const hiding = Object.fromEntries(Arr.makeBy(30, (index) => [`K${index}`, "fixed"]));
-    const fits = openEnv(many, long, hiding);
-    assert.deepStrictEqual(fits, Result.succeed(hiding), "hidden values count for nothing");
-    const big = { BIG: "f".repeat(Environment.MAX_SERVER_ENV_CHARS) };
-    assert.isTrue(Result.isFailure(openEnv(many.slice(0, 1), long, big)), "fixed values count");
   });
 });

@@ -11,20 +11,3 @@ export const isNormalizedTarget = (path: string) => {
 };
 
 export const isBelow = (child: string, parent: string) => Str.startsWith(`${parent}/`)(child);
-
-export const relativeTo = (child: string, parent: string) => Str.slice(parent.length + 1)(child);
-
-export const longestPrefix = <A>(
-  candidates: ReadonlyArray<A>,
-  path: string,
-  targetOf: (candidate: A) => string,
-): A | undefined => {
-  let best: A | undefined;
-  for (const candidate of candidates) {
-    const target = targetOf(candidate);
-    if (isBelow(path, target) && (best === undefined || target.length > targetOf(best).length)) {
-      best = candidate;
-    }
-  }
-  return best;
-};

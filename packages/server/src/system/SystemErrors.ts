@@ -13,6 +13,17 @@ export class SystemBackupFailed extends Schema.TaggedError<SystemBackupFailed>()
   }
 }
 
+/** Why an offline command (`alloco install`, `update`, `recover`, `node`) did not do what it was asked. */
+export class OfflineFailed extends Schema.TaggedError<OfflineFailed>()("OfflineFailed", {
+  detail: Schema.String,
+  /** For a person to run on the host. `alloco` prints it on a line of its own. */
+  command: Schema.String.pipe(Schema.optionalKey),
+}) {
+  override get message() {
+    return this.detail;
+  }
+}
+
 /** What stopped an update check or start: the release feed, the image pull, or the engine. */
 export class UpdaterUnavailable extends Schema.TaggedError<UpdaterUnavailable>()(
   "UpdaterUnavailable",

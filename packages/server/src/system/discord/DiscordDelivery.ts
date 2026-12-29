@@ -3,11 +3,9 @@
  * activity. Compare alert rows with `discord_message` at boot, shortly after an alert or
  * history change and every 30 seconds. Alert creation never waits for Discord.
  *
- * - Post new messages only for open, unacknowledged problems. Edit the same message on
- *   repeats, acknowledgement and resolution. A message deleted in Discord stays deleted
- *   until the problem recurs.
- * - Only a new problem message can ping users or roles. Group more than `SUMMARY_AT` new
- *   problems in a single summary when possible.
+ * - Post new messages only for open, unacknowledged problems, and one for all of them when there
+ *   are more than five. Edit the same message on repeats, acknowledgement and resolution. A message
+ *   deleted in Discord stays deleted until the problem recurs.
  * - Record delivery after Discord responds. A crash in between can cause a duplicate.
  * - Serialise sends and tests per webhook. Discard results if the webhook URL changed.
  * - Respect Discord's 429 delay. Back off other failures for up to an hour between attempts.
@@ -27,7 +25,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Queue from "effect/Queue";
+import * as Predicate from "effect/Predicate";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -38,6 +36,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { parse } from "#catalog/DiscordUrls.ts";
 import { fetchIntegration, StoredPings } from "#catalog/Integrations.ts";
 import * as GatewaySettings from "#domains/GatewaySettings.ts";
+import * as Wakes from "#domains/Wakes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
@@ -47,20 +46,10 @@ import { Invalid, NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as Messages from "./DiscordMessages.ts";
-import {
-  Discord,
-  type DiscordError,
-  MAX_WAIT,
-  type Payload,
-  type Webhook,
-} from "./DiscordWebhook.ts";
+import { Discord, type DiscordError, MAX_WAIT, type Webhook } from "./DiscordWebhook.ts";
 
-/**
- * More new problems than this in one pass become one summary. Five is what a person reads as
- * separate cards before a channel turns into a wall, and about what Discord lets one webhook send
- * in a couple of seconds before it answers 429.
- */
-const SUMMARY_AT = 5;
+/** More new problems than this go out as one summary, with one ping. */
+const ALONE_AT_MOST = 5;
 /** Sends per webhook per pass: a long backlog goes out over passes, never in one burst. */
 const PER_PASS = 10;
 const DAY = 24 * 60 * 60 * 1000;
@@ -123,9 +112,7 @@ const ProblemRow = Schema.Struct({
   unit: Schema.NullOr(Schema.String),
   project_id: Schema.NullOr(Ids.ProjectId),
   project: Schema.NullOr(Schema.String),
-  known: Schema.Literals([0, 1]),
   message_id: Schema.NullOr(Schema.String),
-  sharing: Schema.Int,
 });
 type ProblemRow = typeof ProblemRow.Type;
 
@@ -165,10 +152,10 @@ const STATE_OF = `CASE WHEN a.resolved_at IS NOT NULL THEN 'resolved'
   WHEN a.acknowledged_at IS NOT NULL THEN 'acknowledged' ELSE 'open' END`;
 
 /**
- * The organisation's alerts, with what `hook` last sent of each: the new open ones and those its
- * message no longer shows as they are, or those the message `sharing` shows.
+ * The organisation's alerts, with what `hook` last sent of each: the new open ones, and those its
+ * message no longer shows as they are, or all that the message `shownBy` shows.
  */
-const problems = (hook: HookRow, sharing?: string) =>
+const problems = (hook: HookRow, shownBy?: string) =>
   ReadSql.use((sql) =>
     sql`
       SELECT a.id, a.kind, a.severity, a.summary, a.occurrences, a.raised_at,
@@ -177,9 +164,7 @@ const problems = (hook: HookRow, sharing?: string) =>
           AS changed_at,
         coalesce(a.resolved_at, a.acknowledged_at) AS calm_at,
         u.id AS unit_id, u.name AS unit, p.id AS project_id, p.name AS project,
-        m.alert_id IS NOT NULL AS known, m.message_id,
-        (SELECT count(*) FROM discord_message s
-          WHERE s.integration_id = ${hook.id} AND s.message_id = m.message_id) AS sharing
+        m.message_id
       FROM alert a
       LEFT JOIN unit u ON u.id = CASE WHEN a.scope GLOB 'unit:*' THEN substr(a.scope, 6) END
       LEFT JOIN project p ON p.id = coalesce(
@@ -189,13 +174,11 @@ const problems = (hook: HookRow, sharing?: string) =>
       WHERE (a.scope = ${Access.orgScope(hook.organisation_id)}
           OR p.organisation_id = ${hook.organisation_id})
         AND ${
-          sharing === undefined
-            ? sql`(
-              (m.alert_id IS NULL AND a.resolved_at IS NULL AND a.acknowledged_at IS NULL)
-              OR (m.alert_id IS NOT NULL AND (m.sent_occurrences <> a.occurrences
-                OR m.sent_state <> ${sql.literal(STATE_OF)}))
-            )`
-            : sql`m.message_id = ${sharing}`
+          shownBy === undefined
+            ? sql`CASE WHEN m.alert_id IS NULL THEN ${sql.literal(STATE_OF)} = 'open'
+                ELSE m.sent_occurrences <> a.occurrences OR m.sent_state <> ${sql.literal(STATE_OF)}
+              END`
+            : sql`m.message_id = ${shownBy}`
         }
       ORDER BY a.raised_at, a.id
     `.pipe(Rows.all(ProblemRow)),
@@ -215,85 +198,43 @@ const activity = (hook: HookRow, verbs: ReadonlyArray<string>, top: number, now:
     `.pipe(Rows.all(ActivityRow)),
   );
 
-/** What a pass does about some problems: post them, edit their message, or only remember them. */
-type Step =
-  | { readonly _tag: "post"; readonly rows: ReadonlyArray<ProblemRow> }
-  | { readonly _tag: "edit"; readonly messageId: string; readonly rows: ReadonlyArray<ProblemRow> }
-  | { readonly _tag: "settle"; readonly rows: ReadonlyArray<ProblemRow> };
-
-/**
- * What to do about `rows`, the pending problems of a webhook whose URL was saved at `since`.
- * `oneByOne` after Discord refused a summary: its problems are then posted alone.
- */
-const plan = (
-  rows: ReadonlyArray<ProblemRow>,
-  now: number,
-  since: number,
-  oneByOne: boolean,
-): ReadonlyArray<Step> => {
-  const late = Arr.filter(rows, (row) => Math.max(row.changed_at, since) < now - DAY);
-  const timely = Arr.filter(rows, (row) => !late.includes(row));
-  // A row is pending once its problem changed. Without a message (deleted in Discord, or given
-  // up), only a problem raised again, still open, gets a new one.
-  const fresh = Arr.filter(timely, (row) => row.message_id === null && row.state === "open");
-  const settled = [
-    ...late,
-    ...Arr.filter(
-      timely,
-      (row) => row.known === 1 && row.message_id === null && row.state !== "open",
-    ),
-  ];
-  const edits = Arr.groupBy(
-    Arr.filter(timely, (row) => row.message_id !== null),
-    (row) => row.message_id ?? "",
-  );
-  const posts: ReadonlyArray<Step> =
-    fresh.length > SUMMARY_AT && !oneByOne
-      ? [{ _tag: "post", rows: fresh }]
-      : Arr.map(fresh, (row) => ({ _tag: "post", rows: [row] }));
-  return [
-    ...(settled.length === 0 ? [] : [{ _tag: "settle", rows: settled } as const]),
-    ...posts,
-    ...Object.entries(edits).map(([messageId, group]): Step => ({
-      _tag: "edit",
-      messageId,
-      rows: group,
-    })),
-  ];
-};
-
 const pingsOf = (hook: HookRow): Messages.Pings => ({
   users: hook.discord_ping_users,
   roles: hook.discord_ping_roles,
 });
 
-/** How `hook`'s messages show problems, linked to the panel at `panel` when it has a name. */
-const renderer = (panel: string | null, hook: HookRow) => {
-  const linkOf = (path: string) => (panel === null ? null : `https://${panel}${path}`);
-  const orgLink = linkOf(`/o/${IdSuffix.linkCodeOf(hook.organisation_id)}`);
-  const problemOf = (row: ProblemRow): Messages.Problem => ({
-    kind: row.kind,
-    severity: row.severity,
-    state: row.state,
-    summary: row.summary,
-    occurrences: row.occurrences,
-    raisedAt: row.raised_at,
-    calmAt: row.calm_at,
-    unit: row.unit,
-    project: row.project,
-    link:
-      row.unit_id !== null
-        ? linkOf(`/servers/${IdSuffix.linkCodeOf(row.unit_id)}`)
-        : row.project_id !== null
-          ? linkOf(`/projects/${IdSuffix.linkCodeOf(row.project_id)}`)
-          : orgLink,
+/** The message that shows `rows`, linked to the panel at `panel` once that has a name. */
+const messageOf = (
+  hook: HookRow,
+  rows: ReadonlyArray<ProblemRow>,
+  panel: string | null,
+  first: boolean,
+) => {
+  const linkTo = (page: string) => (panel === null ? null : `https://${panel}${page}`);
+  const orgLink = linkTo(`/o/${IdSuffix.linkCodeOf(hook.organisation_id)}`);
+  const shown = Arr.map(rows, (row): Messages.Problem => {
+    let link = orgLink;
+    if (row.unit_id !== null) link = linkTo(`/servers/${IdSuffix.linkCodeOf(row.unit_id)}`);
+    else if (row.project_id !== null) {
+      link = linkTo(`/projects/${IdSuffix.linkCodeOf(row.project_id)}`);
+    }
+    return {
+      kind: row.kind,
+      severity: row.severity,
+      state: row.state,
+      summary: row.summary,
+      occurrences: row.occurrences,
+      raisedAt: row.raised_at,
+      calmAt: row.calm_at,
+      unit: row.unit,
+      project: row.project,
+      link,
+    };
   });
-  return (rows: ReadonlyArray<ProblemRow>, first: boolean): Payload => {
-    const [only] = rows;
-    return rows.length === 1 && only !== undefined
-      ? Messages.problemMessage(problemOf(only), pingsOf(hook), first)
-      : Messages.summaryMessage(rows.map(problemOf), orgLink, pingsOf(hook), first);
-  };
+  const [only, ...others] = shown;
+  return only !== undefined && others.length === 0
+    ? Messages.problemMessage(only, pingsOf(hook), first)
+    : Messages.summaryMessage(shown, orgLink, pingsOf(hook), first);
 };
 
 const make = Effect.gen(function* () {
@@ -308,8 +249,6 @@ const make = Effect.gen(function* () {
     Ids.SecretVersionId,
     { readonly until: number; readonly failures: number }
   >();
-  /** URLs whose last summary Discord refused: their new problems go out one by one. */
-  const oneByOne = new Set<Ids.SecretVersionId>();
   /** One send at a time per webhook, passes and tests alike. */
   const webhooks = Lease.keyed(LockOrder.Locks.discordWebhook);
 
@@ -367,26 +306,27 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  /** Remembers what the message `messageId` now shows of each of `rows`. */
-  const remember =
-    (hook: HookRow, rows: ReadonlyArray<ProblemRow>) =>
-    (messageId: string | null): Saving =>
+  /** Remembers what the message `messageId` now shows of `rows`. */
+  const remember = (
+    hook: HookRow,
+    rows: ReadonlyArray<ProblemRow>,
+    messageId: string | null,
+  ): Saving =>
+    WriteSql.use((sql) =>
       Effect.forEach(
         rows,
-        (row) =>
-          WriteSql.use(
-            (sql) => sql`
-              INSERT INTO discord_message
-                (integration_id, alert_id, message_id, sent_state, sent_occurrences)
-              SELECT i.id, a.id, ${messageId}, ${row.state}, ${row.occurrences}
-              FROM alert a JOIN integration i ON i.id = ${hook.id} WHERE a.id = ${row.id}
-              ON CONFLICT (integration_id, alert_id) DO UPDATE SET
-                message_id = excluded.message_id, sent_state = excluded.sent_state,
-                sent_occurrences = excluded.sent_occurrences
-            `,
-          ),
+        (row) => sql`
+          INSERT INTO discord_message
+            (integration_id, alert_id, message_id, sent_state, sent_occurrences)
+          SELECT i.id, a.id, ${messageId}, ${row.state}, ${row.occurrences}
+          FROM alert a JOIN integration i ON i.id = ${hook.id} WHERE a.id = ${row.id}
+          ON CONFLICT (integration_id, alert_id) DO UPDATE SET
+            message_id = excluded.message_id, sent_state = excluded.sent_state,
+            sent_occurrences = excluded.sent_occurrences
+        `,
         { concurrency: 1, discard: true },
-      );
+      ),
+    );
 
   const waiting = (hook: HookRow, now: number) => (backoff.get(hook.credential)?.until ?? 0) > now;
 
@@ -437,43 +377,51 @@ const make = Effect.gen(function* () {
     rows: ReadonlyArray<ProblemRow>,
     now: number,
     open: Effect.Effect<Webhook>,
-    render: (rows: ReadonlyArray<ProblemRow>, first: boolean) => Payload,
+    panel: string | null,
   ) {
-    const split = oneByOne.has(hook.credential);
-    const steps = plan(rows, now, hook.since, split);
+    const isLate = (row: ProblemRow) => Math.max(row.changed_at, hook.since) < now - DAY;
+    // Without a message (deleted in Discord, or given up), only an open problem gets a new one.
+    const isSettled = (row: ProblemRow) =>
+      isLate(row) || (row.message_id === null && row.state !== "open");
+    const settled = Arr.filter(rows, isSettled);
+    const current = Arr.filter(rows, (row) => !isSettled(row));
+    // An overdue one stays in its message, which the next change there edits whole.
+    const settle = Effect.forEach(settled, (row) => remember(hook, [row], row.message_id), {
+      concurrency: 1,
+      discard: true,
+    });
+    if (settled.length > 0 && !(yield* record(hook, null, settle))) return false;
     let sends = 0;
-    for (const step of steps) {
-      if (step._tag === "settle") {
-        if (!(yield* record(hook, null, remember(hook, step.rows)(null)))) return false;
-        continue;
-      }
+    const post = Effect.fnUntraced(function* (shown: ReadonlyArray<ProblemRow>, given: Saving) {
       if (sends++ >= PER_PASS) return false;
-      // A summary is edited whole: it shows the problems that did not change too.
-      const shown =
-        step._tag === "edit" && Arr.some(step.rows, (row) => row.sharing > 1)
-          ? yield* readDb.read(problems(hook, step.messageId))
-          : step.rows;
-      if (shown.length === 0) continue;
-      const save = remember(hook, shown);
       const target = yield* open;
-      // A refused summary loses nothing: its problems go out one by one on the next pass.
-      const refusedSummary =
-        step._tag === "post" && shown.length > 1
-          ? Effect.sync(() => void oneByOne.add(hook.credential))
-          : save(null);
-      const go =
-        step._tag === "post"
-          ? yield* deliver(hook, discord.post(target, render(shown, true)), save, refusedSummary)
-          : yield* deliver(
-              hook,
-              discord.edit(target, step.messageId, render(shown, false)),
-              () => save(step.messageId),
-              save(null),
-            );
-      if (!go) return false;
+      const send = discord.post(target, messageOf(hook, shown, panel, true));
+      return yield* deliver(hook, send, (id) => remember(hook, shown, id), given);
+    });
+    const edit = Effect.fnUntraced(function* (messageId: string) {
+      if (sends++ >= PER_PASS) return false;
+      const target = yield* open;
+      // A summary shows the problems that did not change too.
+      const shown = yield* readDb.read(problems(hook, messageId));
+      const send = discord.edit(target, messageId, messageOf(hook, shown, panel, false));
+      const save = (id: string | null) => remember(hook, shown, id);
+      return yield* deliver(hook, send, () => save(messageId), save(null));
+    });
+    const fresh = Arr.filter(current, (row) => row.message_id === null);
+    let alone = fresh.length <= ALONE_AT_MOST;
+    if (!alone) {
+      const refused = Effect.sync(() => {
+        alone = true;
+      });
+      if (!(yield* post(fresh, refused))) return false;
     }
-    // Only once they all went out: a full pass or a 429 before that leaves the rest one by one.
-    if (split) oneByOne.delete(hook.credential);
+    for (const row of alone ? fresh : []) {
+      if (!(yield* post([row], remember(hook, [row], null)))) return false;
+    }
+    const messageIds = Arr.map(current, (row) => row.message_id);
+    for (const messageId of Arr.dedupe(Arr.filter(messageIds, Predicate.isNotNull))) {
+      if (!(yield* edit(messageId))) return false;
+    }
     return true;
   });
 
@@ -534,13 +482,8 @@ const make = Effect.gen(function* () {
         }),
       );
       // The URL is opened only once there is something to send.
-      let webhook: Webhook | undefined;
-      const open = Effect.suspend(() =>
-        webhook === undefined
-          ? Effect.map(webhookOf(hook.credential), (opened) => (webhook = opened))
-          : Effect.succeed(webhook),
-      );
-      const sent = yield* sendProblems(hook, rows, now, open, renderer(panel, hook));
+      const open = yield* Effect.cached(webhookOf(hook.credential));
+      const sent = yield* sendProblems(hook, rows, now, open, panel);
       if (sent && verbs.length > 0) yield* sendActivity(hook, entries, top, open);
     });
 
@@ -548,7 +491,6 @@ const make = Effect.gen(function* () {
     const all = yield* readDb.read(hooksWhere((sql) => sql`i.kind = 'discord'`));
     const live = new Set(all.map((hook) => hook.credential));
     for (const key of backoff.keys()) if (!live.has(key)) backoff.delete(key);
-    for (const key of oneByOne) if (!live.has(key)) oneByOne.delete(key);
     const active = Arr.filter(all, (hook) => hook.delivery_stopped === 0);
     if (active.length === 0) return;
     const { settings } = yield* readDb.read(GatewaySettings.read);
@@ -576,34 +518,16 @@ const make = Effect.gen(function* () {
     Effect.withSpan("DiscordDelivery.pass"),
   );
 
-  const wakes = yield* Queue.sliding<void>(1);
-  const wake = Effect.asVoid(Queue.offer(wakes, undefined));
+  const { wake, settled } = yield* Wakes.make;
 
-  /** Until the next pass: a wake, a webhook's wait running out, or the tick. */
-  const untilNext = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    const waits = [...backoff.values()].flatMap(({ until }) => (until > now ? [until - now] : []));
-    const sleep = Math.max(1000, Math.min(Duration.toMillis(TICK), ...waits));
-    yield* Effect.raceFirst(
-      Effect.andThen(Queue.take(wakes), Effect.sleep(QUIET)),
-      Effect.sleep(Duration.millis(sleep)),
-    );
-    yield* Queue.clear(wakes);
-  });
-
-  /** Runs passes until the scope closes. */
+  /** Runs passes until the scope closes: on each tick, and shortly after a wake. */
   const start = Effect.gen(function* () {
-    yield* pass.pipe(Effect.andThen(untilNext), Loops.forever, Background.forkScoped);
-    // An overflowing subscription ends; waking covers what it dropped, and it subscribes again.
-    const listen = Effect.scoped(
-      Effect.flatMap(bus.subscribe({}), (signals) =>
-        Queue.take(signals).pipe(
-          Effect.flatMap((signal) => (stirs(signal) ? wake : Effect.void)),
-          Loops.forever,
-        ),
-      ),
-    ).pipe(Effect.ignoreCause);
-    yield* listen.pipe(Loops.forever, Background.forkScoped);
+    yield* pass.pipe(
+      Effect.andThen(Effect.timeoutOption(settled(QUIET), TICK)),
+      Loops.forever,
+      Background.forkScoped,
+    );
+    yield* Wakes.onSignals(bus, stirs, wake);
   });
 
   /** Sends a test message; one that goes through uses a stopped webhook again. */
@@ -638,17 +562,12 @@ const make = Effect.gen(function* () {
     return yield* readDb.read(fetchIntegration(org, id));
   });
 
-  return {
-    start,
-    /** One pass, now. */
-    pass,
-    test,
-  };
+  return { start, pass, test };
 });
 
-export class DiscordDelivery extends Context.Service<
-  DiscordDelivery,
-  Effect.Success<typeof make>
->()("alloco/system/DiscordDelivery") {}
+export class DiscordDelivery extends Context.Service<DiscordDelivery>()(
+  "alloco/system/DiscordDelivery",
+  { make },
+) {}
 
-export const layer = Layer.effect(DiscordDelivery, make);
+export const layer = Layer.effect(DiscordDelivery, DiscordDelivery.make);

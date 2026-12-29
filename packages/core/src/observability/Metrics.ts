@@ -6,6 +6,7 @@
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Metric from "effect/Metric";
+import * as Struct from "effect/Struct";
 
 const LATENCY_MS = Metric.boundariesFromIterable([
   1, 2.5, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000, 30_000,
@@ -64,54 +65,6 @@ const operationDuration = Metric.histogram("alloco_operation_duration_ms", {
   boundaries: LONG_MS,
 });
 
-const serverCpu = Metric.counter("alloco_server_cpu_seconds_total", {
-  description: "CPU time a running server used, by organisation, project and server.",
-  incremental: true,
-});
-
-const serverCpuLimit = Metric.gauge("alloco_server_cpu_limit_cores", {
-  description: "The CPU limit of a running server, in cores.",
-});
-
-const serverMemory = Metric.gauge("alloco_server_memory_bytes", {
-  description: "Memory a running server uses, page cache included, as its cgroup counts it.",
-});
-
-const serverMemoryLimit = Metric.gauge("alloco_server_memory_limit_bytes", {
-  description: "The memory limit of a running server.",
-});
-
-const serverReceived = Metric.counter("alloco_server_network_receive_bytes_total", {
-  description: "Bytes a running server received over the network.",
-  incremental: true,
-});
-
-const serverTransmitted = Metric.counter("alloco_server_network_transmit_bytes_total", {
-  description: "Bytes a running server sent over the network.",
-  incremental: true,
-});
-
-const serverRead = Metric.counter("alloco_server_disk_read_bytes_total", {
-  description: "Bytes a running server read from disk.",
-  incremental: true,
-});
-
-const serverWritten = Metric.counter("alloco_server_disk_written_bytes_total", {
-  description: "Bytes a running server wrote to disk.",
-  incremental: true,
-});
-
-const SERVER_METRICS: ReadonlyArray<Metric.Metric<number, unknown>> = [
-  serverCpu,
-  serverCpuLimit,
-  serverMemory,
-  serverMemoryLimit,
-  serverReceived,
-  serverTransmitted,
-  serverRead,
-  serverWritten,
-];
-
 /** Server identity in OTLP. The virtual alloco project uses the reserved @system organisation. */
 export interface Server {
   readonly organisation: string;
@@ -119,48 +72,54 @@ export interface Server {
   readonly server: string;
 }
 
-/** What a server used since its previous sample, and where it stands now. Null drops unavailable readings. */
-export interface ServerSample {
-  readonly cpuSeconds: number | null;
-  readonly cpuLimitCores: number | null;
-  readonly memoryBytes: number | null;
-  readonly memoryLimitBytes: number | null;
-  readonly receivedBytes: number | null;
-  readonly transmittedBytes: number | null;
-  readonly readBytes: number | null;
-  readonly writtenBytes: number | null;
-}
+const total = (name: string, description: string) =>
+  Metric.counter(`alloco_server_${name}`, { description, incremental: true });
+const reading = (name: string, description: string) =>
+  Metric.gauge(`alloco_server_${name}`, { description });
 
-export const serverSampled = (server: Server, sample: ServerSample) => {
-  const attributes = { ...server };
-  const at = <S>(metric: Metric.Metric<number, S>, value: number | null) => {
-    const series = Metric.withAttributes(metric, attributes);
-    return value === null ? Metric.remove(series) : Metric.update(series, value);
-  };
-  return Effect.all(
-    [
-      at(serverCpu, sample.cpuSeconds),
-      at(serverCpuLimit, sample.cpuLimitCores),
-      at(serverMemory, sample.memoryBytes),
-      at(serverMemoryLimit, sample.memoryLimitBytes),
-      at(serverReceived, sample.receivedBytes),
-      at(serverTransmitted, sample.transmittedBytes),
-      at(serverRead, sample.readBytes),
-      at(serverWritten, sample.writtenBytes),
-    ],
+const serverMetrics = {
+  cpuSeconds: total(
+    "cpu_seconds_total",
+    "CPU time a running server used, by organisation, project and server.",
+  ),
+  cpuLimitCores: reading("cpu_limit_cores", "The CPU limit of a running server, in cores."),
+  memoryBytes: reading(
+    "memory_bytes",
+    "Memory a running server uses, page cache included, as its cgroup counts it.",
+  ),
+  memoryLimitBytes: reading("memory_limit_bytes", "The memory limit of a running server."),
+  receivedBytes: total(
+    "network_receive_bytes_total",
+    "Bytes a running server received over the network.",
+  ),
+  transmittedBytes: total(
+    "network_transmit_bytes_total",
+    "Bytes a running server sent over the network.",
+  ),
+  readBytes: total("disk_read_bytes_total", "Bytes a running server read from disk."),
+  writtenBytes: total("disk_written_bytes_total", "Bytes a running server wrote to disk."),
+};
+
+/** What a server used since its previous sample, and where it stands now: `null` if unknown. */
+export type ServerSample = Readonly<Record<keyof typeof serverMetrics, number | null>>;
+
+const update = <S>(metric: Metric.Metric<number, S>, server: Server, value: number | null) => {
+  const series = Metric.withAttributes(metric, { ...server });
+  return value === null ? Metric.remove(series) : Metric.update(series, value);
+};
+
+const updateServer = (server: Server, valueOf: (name: keyof ServerSample) => number | null) =>
+  Effect.forEach(
+    Struct.keys(serverMetrics),
+    (name) => update<unknown>(serverMetrics[name], server, valueOf(name)),
     { concurrency: 1, discard: true },
   );
-};
+
+export const serverSampled = (server: Server, sample: ServerSample) =>
+  updateServer(server, (name) => sample[name]);
 
 /** Drops a server's series once it stops or is renamed, so no stale line outlives it. */
-export const serverGone = (server: Server) => {
-  const attributes = { ...server };
-  return Effect.forEach(
-    SERVER_METRICS,
-    (metric) => Metric.remove(Metric.withAttributes(metric, attributes)),
-    { concurrency: 1, discard: true },
-  );
-};
+export const serverGone = (server: Server) => updateServer(server, () => null);
 
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 

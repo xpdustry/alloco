@@ -9,19 +9,23 @@ import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
 import { hostGid, hostUid } from "@alloco/runtime/host/Ownership.ts";
 import * as TestAccess from "@alloco/server/access/TestAccess.ts";
-import { as } from "@alloco/server/api/TestHttp.ts";
-import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
-import * as TestOps from "@alloco/server/ops/TestOps.ts";
+import { as, bodyAs } from "@alloco/server/api/TestHttp.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
-import * as FakeHelpers from "@alloco/server/units/FakeHelpers.ts";
 import { assert, layer } from "@effect/vitest";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Formatter from "effect/Formatter";
-import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 
-import { booted, created, directoryOf, fileAt, IMAGE, setUp, volumeIn } from "#TestNode.ts";
+import {
+  booted,
+  created,
+  directoryOf,
+  fileAt,
+  IMAGE,
+  volumeIn,
+  onNode,
+  mortal,
+  expectFile,
+} from "#TestNode.ts";
 
 const KEPT = `
 slug: kept
@@ -67,120 +71,67 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes across a crash
         let crashed = 0;
         let reachedEnd = false;
         for (let cut = 2; cut <= MAX_CUT; cut += 1) {
-          const directory = yield* TestStore.dataDir;
-          // One engine and one host for both boots: the second finds what the first left.
-          const workers = yield* Layer.build(
-            TestOps.scriptedWorkers((body) =>
-              Effect.succeed(
-                Option.getOrElse(FakeHelpers.succeeded(body), () => ({ exitCode: 0, logs: "" })),
-              ),
-            ),
-          );
-          const engine = Layer.succeedContext(workers);
-          const hosts = yield* Layer.build(FakeHost.layer);
-          const host = Layer.succeedContext(hosts);
-          const stalled = yield* Deferred.make<void>();
-          let armed = false;
-          let seen = 0;
-          const first = yield* booted(
-            Effect.gen(function* () {
-              const node = yield* setUp();
-              const control = yield* FakeHost.FakeHostControl;
-              const recipe = yield* node
-                .send("/v1/recipes", {
-                  method: "POST",
-                  cookie: node.cookie,
-                  json: { slug: "kept", name: "Kept", yaml: KEPT },
-                })
-                .pipe(Effect.flatMap((sent) => as(Catalog.Recipe)(sent.json)));
-              const game = yield* created(node, {
-                name: "game",
-                kind: "game",
-                recipeRevisionId: recipe.latestRevision.id,
-                mounts: [{ volumeId: node.volume.id, target: "/data" }],
-                variables: [{ key: "EULA", kind: "secret", value: "true" }],
-                start: true,
-              });
-              const world = yield* directoryOf(node.volume.id);
-              const replacement = yield* volumeIn(node, node.project.id, "replacement");
-              const theirs = yield* directoryOf(replacement.id);
-              yield* control.addFile(`${theirs}/eula.txt`, new TextEncoder().encode("theirs"), {
-                uid: hostUid(1000),
-                gid: hostGid(1000),
-              });
-              const next = yield* node
-                .send(`/v1/recipes/${recipe.id}`, {
-                  method: "PATCH",
-                  cookie: node.cookie,
-                  json: {
-                    yaml: move === "unpinned" ? DROPPED.replace(IMAGE, MISSING) : DROPPED,
-                    revision: recipe.revision,
-                  },
-                })
-                .pipe(Effect.flatMap((sent) => as(Catalog.Recipe)(sent.json)));
-              const kept = yield* fileAt(`${world}/eula.txt`);
-              assert.strictEqual(kept, "eula=true");
-              // Whichever boot asks the engine for the limits, the engine refuses them.
-              if (move === "limitsRefused") {
-                const engine = yield* FakeEngine.FakeEngineControl;
-                yield* engine.failNext("update container", 100, "server");
-              }
-              armed = true;
-              const sent = yield* node.send(`/v1/units/${game.id}`, {
-                method: "PATCH",
-                cookie: node.cookie,
-                json: {
-                  revision: game.revision,
-                  recipeRevisionId: next.latestRevision.id,
-                  mounts: [{ volumeId: replacement.id, target: "/data" }],
-                  ...(move === "limitsRefused"
-                    ? { limits: { ...game.limits, cpuMillis: game.limits.cpuMillis + 250 } }
-                    : {}),
-                },
-              });
-              assert.strictEqual(sent.status, 200, Formatter.format(sent.json));
-              const change = yield* as(Catalog.UnitChange)(sent.json);
-              if (change.operationId === null)
-                return yield* Effect.die("the move runs an operation");
-              const operationRunner = yield* OperationRunner;
-              // The node dies at the cut, or the operation ended before it.
-              const died = yield* Effect.raceFirst(
-                Effect.as(Deferred.await(stalled), true),
-                Effect.as(operationRunner.awaitOperation(change.operationId), false),
-              );
-              return {
-                died,
-                operationId: change.operationId,
-                unit: game.id,
-                old: `${world}/eula.txt`,
-                theirs: `${theirs}/eula.txt`,
-                first: recipe.latestRevision.id,
-                next: next.latestRevision.id,
-                world: node.volume.id,
-                replacement: replacement.id,
-              };
-            }),
-            {
-              directory,
-              engine,
-              host,
-              onEvents: (events) => {
-                if (!armed) return Effect.void;
-                seen += events.filter(({ draft }) => draft.type === "operation.changed").length;
-                return seen >= cut
-                  ? Effect.interruptible(
-                      Deferred.succeed(stalled, undefined).pipe(Effect.andThen(Effect.never)),
-                    )
-                  : Effect.void;
-              },
-            },
-          );
-          armed = false;
+          const { arm, diedDuring, first: dying, kept, resumed } = yield* mortal(cut);
+          const first = yield* onNode(function* (node) {
+            const control = yield* FakeHost.FakeHostControl;
+            const recipe = yield* node.send
+              .post("/v1/recipes", node.cookie, { slug: "kept", name: "Kept", yaml: KEPT })
+              .pipe(bodyAs(Catalog.Recipe));
+            const game = yield* created(node, {
+              name: "game",
+              kind: "game",
+              recipeRevisionId: recipe.latestRevision.id,
+              mounts: [{ volumeId: node.volume.id, target: "/data" }],
+              variables: [{ key: "EULA", kind: "secret", value: "true" }],
+              start: true,
+            });
+            const world = yield* directoryOf(node.volume.id);
+            const replacement = yield* volumeIn(node, node.project.id, "replacement");
+            const theirs = yield* directoryOf(replacement.id);
+            yield* control.addFile(`${theirs}/eula.txt`, new TextEncoder().encode("theirs"), {
+              uid: hostUid(1000),
+              gid: hostGid(1000),
+            });
+            const next = yield* node.send
+              .patch(`/v1/recipes/${recipe.id}`, node.cookie, {
+                yaml: move === "unpinned" ? DROPPED.replace(IMAGE, MISSING) : DROPPED,
+                revision: recipe.revision,
+              })
+              .pipe(bodyAs(Catalog.Recipe));
+            yield* expectFile(`${world}/eula.txt`, "eula=true");
+            // Whichever boot asks the engine for the limits, the engine refuses them.
+            if (move === "limitsRefused") {
+              const engine = yield* FakeEngine.FakeEngineControl;
+              yield* engine.failNext("update container", 100, "server");
+            }
+            yield* arm;
+            const sent = yield* node.send.patch(`/v1/units/${game.id}`, node.cookie, {
+              revision: game.revision,
+              recipeRevisionId: next.latestRevision.id,
+              mounts: [{ volumeId: replacement.id, target: "/data" }],
+              ...(move === "limitsRefused"
+                ? { limits: { ...game.limits, cpuMillis: game.limits.cpuMillis + 250 } }
+                : {}),
+            });
+            assert.strictEqual(sent.status, 200, Formatter.format(sent.json));
+            const change = yield* as(Catalog.UnitChange)(sent.json);
+            if (change.operationId === null) return yield* Effect.die("the move runs an operation");
+            const died = yield* diedDuring(change.operationId);
+            return {
+              died,
+              operationId: change.operationId,
+              unit: game.id,
+              old: `${world}/eula.txt`,
+              theirs: `${theirs}/eula.txt`,
+              first: recipe.latestRevision.id,
+              next: next.latestRevision.id,
+              world: node.volume.id,
+              replacement: replacement.id,
+            };
+          }, dying);
           yield* booted(
             Effect.gen(function* () {
-              const operationRunner = yield* OperationRunner;
-              yield* operationRunner.resumeAll;
-              const ended = yield* operationRunner.awaitOperation(first.operationId);
+              const ended = yield* resumed(first.operationId);
               const label = `cut ${cut} (died ${String(first.died)}): operation ${ended.state} ${ended.error ?? ""}`;
               const old = yield* fileAt(first.old);
               const theirs = yield* fileAt(first.theirs);
@@ -208,7 +159,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes across a crash
               assert.deepStrictEqual(removals, [], label);
               assert.deepStrictEqual(locks, [], label);
             }),
-            { directory, engine, host },
+            kept,
           );
           if (!first.died) {
             reachedEnd = true;

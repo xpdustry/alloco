@@ -1,103 +1,97 @@
+/** What happened on the node: operations, history and alerts. */
 import { Api, OperationSteps } from "@alloco/contract";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as AlertQueries from "#ops/AlertQueries.ts";
+import * as HistoryQueries from "#ops/HistoryQueries.ts";
 import * as OperationQueries from "#ops/OperationQueries.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { FileCompressions, shownOutput } from "#storage/files/FileCompressions.ts";
 import { UnitChanges } from "#units/UnitChanges.ts";
 
-import * as EngineGate from "./EngineGate.ts";
-import * as HandlerContext from "./HandlerContext.ts";
-import { asCaller } from "./HandlerContext.ts";
-import { concealed, problems } from "./ProblemMap.ts";
+import { by, DEFAULT_PAGE_LIMIT, engineGate, flat, pageAs, valueOf } from "./HandlerContext.ts";
 
-export const DEFAULT_PAGE_LIMIT = 50;
-
-export const layer = HttpApiBuilder.group(
+const operations = HttpApiBuilder.group(
   Api,
   "operations",
   Effect.fn("Operations.handlers")(function* (handlers) {
     const operationRunner = yield* OperationRunner;
     const compressions = yield* FileCompressions;
-    const gate = yield* EngineGate.make;
+    const engine = yield* engineGate;
     const changes = yield* UnitChanges;
-    const { call, page, snapshot, provide } = yield* HandlerContext.make;
 
-    return handlers
-      .handle("listOperations", ({ query }) =>
-        page("operations", OperationQueries.list, {
-          scope: query.scope,
-          state: query.state,
-          before: query.before,
-          limit: query.limit ?? DEFAULT_PAGE_LIMIT,
-        }),
-      )
-      .handle("getOperation", ({ params }) =>
+    return handlers.handleAll({
+      listOperations: by((who, { query: { limit = DEFAULT_PAGE_LIMIT, ...query } }) =>
+        OperationQueries.list(who, { ...query, limit }).pipe(pageAs("operations")),
+      ),
+      getOperation: by((who, { params }) =>
         Effect.zipWith(
-          snapshot("operation", OperationQueries.get, params.operationId),
+          OperationQueries.get(who, params.operationId),
           compressions.progressOf(params.operationId),
-          (read, progress) =>
-            Option.isNone(progress) || read.operation.state !== "running"
-              ? read
-              : { ...read, operation: { ...read.operation, progress: progress.value } },
-        ).pipe(concealed(params.operationId)),
-      )
-      .handle("readOperationLog", ({ params, query }) =>
-        call(OperationQueries.log, params.operationId, query.after).pipe(
-          Effect.map(({ cursor, value }) => ({
+          ({ cursor, value }, progress) => ({
             cursor,
-            ...value,
-            entries: Arr.map(value.entries, (entry) => ({
-              ...entry,
-              output: shownOutput(entry.output),
-            })),
-          })),
-          concealed(params.operationId),
+            operation:
+              Option.isNone(progress) || value.state !== "running"
+                ? value
+                : { ...value, progress: progress.value },
+          }),
         ),
-      )
-      .handle("recoverOperation", ({ params, payload }) =>
-        // Check visibility first so an invisible operation returns 404 rather than leaking required permissions.
-        asCaller((principal) =>
-          provide(
-            problems(OperationQueries.get(principal, params.operationId)).pipe(
-              Effect.andThen(
-                problems(
-                  operationRunner.recover(
-                    principal,
-                    params.operationId,
-                    payload.decision,
-                    payload.decision === "retry" ? gate.ready : Effect.void,
-                  ),
-                ),
-              ),
-              Effect.flatMap((recovered) =>
-                Effect.map(
-                  problems(OperationQueries.get(principal, recovered.id)),
-                  (seen) => seen.value,
-                ),
-              ),
-              concealed(params.operationId),
+      ),
+      readOperationLog: by((who, { params, query }) =>
+        Effect.map(flat(OperationQueries.log(who, params.operationId, query.after)), (log) => ({
+          ...log,
+          entries: log.entries.map((entry) => ({ ...entry, output: shownOutput(entry.output) })),
+        })),
+      ),
+      // Both read it first: one the caller cannot see is missing, whatever it may do elsewhere.
+      recoverOperation: by((who, { params, payload: { decision } }) =>
+        OperationQueries.get(who, params.operationId).pipe(
+          Effect.andThen(
+            operationRunner.recover(
+              who,
+              params.operationId,
+              decision,
+              decision === "retry" ? engine.ready : Effect.void,
             ),
           ),
+          Effect.flatMap(({ id }) => valueOf(OperationQueries.get(who, id))),
         ),
-      )
-      .handle("cancelOperation", ({ params }) =>
-        asCaller((principal) =>
-          provide(
-            problems(OperationQueries.get(principal, params.operationId)).pipe(
-              Effect.tap(({ value }) =>
-                value.kind === OperationSteps.DEPLOY_KIND
-                  ? problems(changes.cancelDeploy(principal, value))
-                  : problems(compressions.stop(principal, value)),
-              ),
-              Effect.map(({ value }) => value),
-              concealed(params.operationId),
-            ),
-          ),
-        ),
-      );
+      ),
+      cancelOperation: by((who, { params }) =>
+        Effect.gen(function* () {
+          const operation = yield* valueOf(OperationQueries.get(who, params.operationId));
+          if (operation.kind === OperationSteps.DEPLOY_KIND) {
+            yield* changes.cancelDeploy(who, operation);
+          } else {
+            yield* compressions.stop(who, operation);
+          }
+          return operation;
+        }),
+      ),
+    });
   }),
 );
+
+const history = HttpApiBuilder.group(Api, "history", (handlers) =>
+  handlers.handleAll({
+    listHistory: by((who, { query: { limit = DEFAULT_PAGE_LIMIT, ...query } }) =>
+      HistoryQueries.list(who, { ...query, limit }).pipe(pageAs("entries")),
+    ),
+  }),
+);
+
+const alerts = HttpApiBuilder.group(Api, "alerts", (handlers) =>
+  handlers.handleAll({
+    getNotifications: by((who, { query }) => flat(AlertQueries.notifications(who, query.orgId))),
+    listAlerts: by((who, { query: { limit = DEFAULT_PAGE_LIMIT, ...query } }) =>
+      AlertQueries.list(who, { ...query, limit }).pipe(pageAs("alerts")),
+    ),
+    acknowledgeAlert: by((who, { params }) => AlertQueries.acknowledge(who, params.alertId)),
+    resolveAlert: by((who, { params }) => AlertQueries.resolve(who, params.alertId)),
+  }),
+);
+
+export const layer = Layer.mergeAll(operations, history, alerts);

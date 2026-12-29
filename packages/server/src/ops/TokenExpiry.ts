@@ -1,206 +1,70 @@
 /**
- * Warns a token's owner before it expires, and once it has: an API token stops working at its
- * expiry with nothing said, and whatever used it fails then.
- *
- * - `token_expiring` is raised within `WARN_WITHIN` of the expiry, and ends once the token is
- *   extended past that, revoked, or expired.
- * - `token_expired` is raised as the token expires, and stays until its owner resolves it or
- *   revokes the token.
- * - Either is raised once per expiry, as the token row records: one resolved by hand comes back
- *   only for a new expiry, and a new expiry ends the old warning and warns afresh. A token that expired before this was first checked, longer ago than
- *   `WARN_WITHIN`, is left alone: whatever used it has long been told.
- * - A token minted to live no longer than `WARN_WITHIN` warns of nothing: whoever minted it knew.
- *
- * Both are filed on the owner's own account, which only they read. Revoking a token ends its
- * alerts in a trigger (migration 0032), by whichever path.
+ * Warns a token's owner a week before it expires, and again once it has. The token row records the
+ * expiry each was raised for, so one resolved by hand stays so. A token made to live no longer than
+ * the warning warns of nothing. Changing the expiry ends the first in `Tokens.update`. Revoking the
+ * token ends both in a trigger.
  */
 import { Ids } from "@alloco/contract";
-import * as Background from "@alloco/core/fibers/Background.ts";
-import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { type Statement } from "effect/sql";
 
 import { CommitCoordinator } from "#store/Commit.ts";
-import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as Alerts from "./Alerts.ts";
 
-const EVERY = Duration.minutes(10);
-const WARN_WITHIN = Duration.toMillis(Duration.days(7));
+const WEEK = Duration.toMillis(Duration.weeks(1));
 
-const EXPIRING = "token_expiring";
-const EXPIRED = "token_expired";
-
-const WatchedRow = Schema.Struct({
+const DueRow = Schema.Struct({
   id: Ids.TokenId,
-  person_id: Ids.PersonId,
+  owner: Ids.PersonId,
   name: Schema.String,
-  expires_at: Schema.Int,
-  /**
-   * The expiry its owner was last warned of, and told had passed, whatever became of those alerts:
-   * each is raised once per expiry, kept on the token so retention cannot bring one back.
-   */
-  expiry_warned_for: Schema.NullOr(Schema.Int),
-  expiry_lapsed_for: Schema.NullOr(Schema.Int),
-});
-type Watched = typeof WatchedRow.Type;
-
-const day = (millis: number) => DateTime.formatIsoDateUtc(DateTime.makeUnsafe(millis));
-
-/** What an alert keeps of the token: its name and expiry as they were when it was raised. */
-const detailOf = (token: Watched) => ({
-  token: token.name,
-  tokenId: token.id,
-  expiresAt: DateTime.formatIso(DateTime.makeUnsafe(token.expires_at)),
+  expiresAt: Schema.DateTimeUtcFromMillis,
+  isExpired: Schema.BooleanFromBit,
 });
 
-const summaryOf = (token: Watched, now: number) =>
-  token.expires_at > now
-    ? `Your API token ${token.name} expires on ${day(token.expires_at)}. Extend it, or mint another and revoke it.`
-    : `Your API token ${token.name} expired on ${day(token.expires_at)}. Whatever used it can no longer sign in: mint another, and revoke this one to clear this.`;
-
-/**
- * Live tokens of active people that expire within the warning, or expired within as long, and
- * lived longer than it, among those `which` picks (over `token t`).
- */
-const watched = (now: number, which: Statement.Fragment) =>
-  ReadSql.use(
-    (sql) => sql`
-      SELECT t.id, t.person_id, t.name, t.expires_at, t.expiry_warned_for, t.expiry_lapsed_for
-      FROM token t
-      JOIN person p ON p.id = t.person_id
-        AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
-      WHERE ${which} AND t.revoked_at IS NULL AND t.expires_at IS NOT NULL
-        AND t.expires_at - t.created_at > ${WARN_WITHIN}
-        AND t.expires_at > ${now - WARN_WITHIN} AND t.expires_at <= ${now + WARN_WITHIN}
-      ORDER BY t.id
-    `,
-  ).pipe(Rows.all(WatchedRow));
-
-/**
- * Raises what `token` is due, once per expiry. A new expiry ends the warning of the old one, read
- * or not, and warns afresh: its owner is told of the date that now stands.
- */
-const raiseFor = Effect.fn("TokenExpiry.raiseFor")(function* (token: Watched, now: number) {
+const warn = Effect.fnUntraced(function* (token: typeof DueRow.Type, now: number) {
   const sql = yield* WriteSql;
-  const scope = `person:${token.person_id}` as const;
-  const subject = `token:${token.id}`;
-  const detail = detailOf(token);
-  if (token.expires_at > now) {
-    if (token.expiry_warned_for === token.expires_at) return [];
-    const ended = yield* Alerts.resolve(EXPIRING, subject, now);
-    yield* sql`UPDATE token SET expiry_warned_for = expires_at WHERE id = ${token.id}`;
-    const raised = yield* Alerts.raise({
-      kind: EXPIRING,
-      severity: "warning",
-      scope,
-      subject,
-      summary: summaryOf(token, now),
-      detail,
-      at: now,
-    });
-    return [...ended, raised];
-  }
-  const ended = yield* Alerts.resolve(EXPIRING, subject, now);
-  if (token.expiry_lapsed_for === token.expires_at) return ended;
-  yield* sql`UPDATE token SET expiry_lapsed_for = expires_at WHERE id = ${token.id}`;
+  const { id, name, expiresAt, isExpired } = token;
+  const column = sql(isExpired ? "expiry_lapsed_for" : "expiry_warned_for");
+  yield* sql`UPDATE token SET ${column} = expires_at WHERE id = ${id}`;
+  const subject = `token:${id}`;
+  const day = DateTime.formatIsoDateUtc(expiresAt);
+  const ended = isExpired ? yield* Alerts.resolve("token_expiring", subject, now) : [];
   const raised = yield* Alerts.raise({
-    kind: EXPIRED,
-    severity: "critical",
-    scope,
+    kind: isExpired ? "token_expired" : "token_expiring",
+    severity: isExpired ? "critical" : "warning",
+    scope: `person:${token.owner}`,
     subject,
-    summary: summaryOf(token, now),
-    detail,
+    summary: isExpired
+      ? `Your API token ${name} expired on ${day}. Whatever used it can no longer sign in. Create another, and revoke this one to clear this alert.`
+      : `Your API token ${name} expires on ${day}. Extend it, or revoke it and create another.`,
+    detail: { token: name, tokenId: id, expiresAt: DateTime.formatIso(expiresAt) },
     at: now,
   });
   return [...ended, raised];
 });
 
-const SubjectRow = Schema.Struct({ subject: Schema.String });
-
-/**
- * Ends each open expiry warning among `which` (over `alert a`) that its token no longer earns: it
- * was extended, revoked or expired, or its owner is gone.
- */
-const settleWarnings = Effect.fn("TokenExpiry.settleWarnings")(function* (
-  now: number,
-  which: Statement.Fragment,
-) {
-  const sql = yield* ReadSql;
-  const stale = yield* sql`
-      SELECT a.subject FROM alert a
-      WHERE a.kind = ${EXPIRING} AND a.resolved_at IS NULL AND ${which} AND NOT EXISTS (
-        SELECT 1 FROM token t
-        JOIN person p ON p.id = t.person_id
-          AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
-        WHERE a.subject = 'token:' || t.id AND t.revoked_at IS NULL
-          AND t.expires_at > ${now} AND t.expires_at <= ${now + WARN_WITHIN}
-      )
-    `.pipe(Rows.all(SubjectRow));
-  const ended = yield* Effect.forEach(
-    stale,
-    ({ subject }) => Alerts.resolve(EXPIRING, subject, now),
-    { concurrency: 1 },
-  );
-  return Arr.flatten(ended);
-});
-
-/** Brings the alerts of the tokens `tokens` and `alerts` pick up to date: the events to publish. */
-const settle = Effect.fn("TokenExpiry.settle")(function* (
-  now: number,
-  tokens: Statement.Fragment,
-  alerts: Statement.Fragment,
-) {
-  const ended = yield* settleWarnings(now, alerts);
-  const due = yield* watched(now, tokens);
-  const raised = yield* Effect.forEach(due, (token) => raiseFor(token, now), {
-    concurrency: 1,
-  });
-  return [...ended, ...Arr.flatten(raised)];
-});
-
-/** Checks every token once, raising and ending alerts. */
-export const pass = CommitCoordinator.use((commits) =>
-  commits.commit(
-    Effect.gen(function* () {
-      const sql = yield* ReadSql;
-      const now = yield* Clock.currentTimeMillis;
-      return { result: undefined, events: yield* settle(now, sql`1 = 1`, sql`1 = 1`) };
-    }),
-  ),
-).pipe(Effect.withSpan("TokenExpiry.pass"));
-
-/**
- * Checks `token` at once, as one whose expiry just changed: extended past the warning, its
- * warning ends; brought into it, one is raised.
- */
-export const settleToken = (token: Ids.TokenId) =>
-  CommitCoordinator.use((commits) =>
-    commits.commit(
-      Effect.gen(function* () {
-        const sql = yield* ReadSql;
-        const now = yield* Clock.currentTimeMillis;
-        const events = yield* settle(
-          now,
-          sql`t.id = ${token}`,
-          sql`a.subject = ${`token:${token}`}`,
-        );
-        return { result: undefined, events };
-      }),
-    ),
-  );
-
-export const start = pass.pipe(
-  Effect.catchCause((cause) => Effect.logWarning("token expiry pass failed", cause)),
-  Effect.andThen(Effect.sleep(EVERY)),
-  Loops.forever,
-  Background.forkScoped,
-  Effect.asVoid,
+/** Raises the warnings that are due. */
+export const pass = Effect.gen(function* () {
+  const sql = yield* WriteSql;
+  const now = yield* Clock.currentTimeMillis;
+  const due = yield* sql`
+    SELECT id, person_id AS owner, name, expires_at AS expiresAt, expires_at <= ${now} AS isExpired
+    FROM token
+    WHERE revoked_at IS NULL AND expires_at - created_at > ${WEEK}
+      AND (expires_at BETWEEN ${now - WEEK} AND ${now + WEEK}
+        OR (expires_at <= ${now} AND expiry_warned_for = expires_at))
+      AND expires_at IS NOT iif(expires_at <= ${now}, expiry_lapsed_for, expiry_warned_for)
+  `.pipe(Rows.all(DueRow));
+  const events = yield* Effect.forEach(due, (token) => warn(token, now), { concurrency: 1 });
+  return { result: undefined, events: Arr.flatten(events) };
+}).pipe(
+  (settle) => CommitCoordinator.use((commits) => commits.commit(settle)),
+  Effect.withSpan("TokenExpiry.pass"),
 );

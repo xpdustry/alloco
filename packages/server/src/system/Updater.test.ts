@@ -1,3 +1,5 @@
+import * as BunSqlite from "bun:sqlite";
+
 import { VERSION } from "@alloco/contract";
 import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -17,20 +19,19 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import { Reactivity } from "effect/reactivity";
-import * as Result from "effect/Result";
 import type { SqlError } from "effect/sql";
 
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as BootGuard from "./BootGuard.ts";
-import { lastUpdateCheck } from "./NodeContainer.ts";
+import * as HealthChecks from "./HealthChecks.ts";
+import { UPDATE_LABEL } from "./Launch.ts";
 import {
   crashes,
   DEADLINE_SECONDS,
   finishes,
   imageId,
   layer as world,
-  OLD_IMAGE,
   OLD_IMAGE_ID,
   PREVIOUS,
   type Recorded,
@@ -43,7 +44,7 @@ import {
   UPDATE_ID,
   UpdateWorld,
 } from "./TestUpdater.ts";
-import { sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
+import { sha256Of } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 /** The run stopped on a failure it reported, not a crash. */
@@ -143,12 +144,10 @@ describe("Updater", () => {
       yield* swapped;
       assert.isNull(record.failure);
       assert.deepStrictEqual(node.lockReleases(), ["running"]);
-      // The same ID again answers with how it ended.
-      const containers = yield* FakeSelfContainersControl;
-      const calls = containers.calls();
-      yield* finishes(runOnce(), "done");
-      assert.deepStrictEqual(containers.calls(), calls);
       yield* stops(resumeOnce(), "Nothing to resume");
+      // The answer was lost, and whoever asked asks again.
+      const again = yield* finishes(runOnce(), "done");
+      assert.strictEqual(again.updatedAt, record.updatedAt);
     }).pipe(Effect.provide(world)),
   );
 
@@ -169,31 +168,32 @@ describe("Updater", () => {
         yield* stops(runOnce().pipe(Effect.provideService(Host, failing)), says);
         const isTaken = yield* node.takesChange;
         assert.isFalse(isTaken);
-        const record = yield* UpdateRecord.read(node.dataDir);
-        const check = lastUpdateCheck(Result.succeed(record), "alloco");
-        assert.strictEqual(Option.getOrThrow(check).status, "report");
-        yield* stops(resumeOnce().pipe(Effect.provideService(Host, failing)), says);
-        yield* finishes(resumeOnce(), "done");
-        yield* swapped;
+        const record = yield* Effect.flatMap(UpdateRecord.read(node.dataDir), Effect.fromOption);
+        assert.strictEqual(HealthChecks.lastUpdate(record, "alloco").status, "report");
+        const isAccepted = stuck === "update.running.json";
+        if (isAccepted) yield* stops(resumeOnce().pipe(Effect.provideService(Host, failing)), says);
+        yield* finishes(resumeOnce(), isAccepted ? "done" : "rolled_back");
+        yield* isAccepted ? swapped : restored;
         const isTakenNow = yield* node.takesChange;
         assert.isTrue(isTakenNow);
       }).pipe(Effect.provide(world)),
   );
 
-  /** A restart: the node recreated with the image it runs, as `alloco system restart` asks. */
-  const RESTART = {
-    image: OLD_IMAGE,
-    version: VERSION,
-    digest: "sha256:old",
-    restart: true,
-  };
-
-  it.effect("restarts the node with the image it runs, and with no other", () =>
+  it.effect("puts no alloco on a host that had none", () =>
     Effect.gen(function* () {
-      const other = { ...TARGET, restart: true };
-      yield* stops(runOnce({ target: other }), "with the image it runs");
-      yield* untouched;
-      const record = yield* finishes(runOnce({ target: RESTART }), "done");
+      const { dataDir } = yield* UpdateWorld;
+      const fs = yield* FileSystem.FileSystem;
+      const binDir = `${dataDir.slice(0, -"/data".length)}/bin`;
+      yield* fs.remove(`${binDir}/alloco`);
+      yield* finishes(runOnce(), "done");
+      const placed = yield* fs.readDirectory(binDir);
+      assert.deepStrictEqual(placed, []);
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("restarts the node with the image it runs", () =>
+    Effect.gen(function* () {
+      const record = yield* finishes(runOnce({ target: undefined }), "done");
       assert.strictEqual(record.kind, "restart");
       const containers = yield* FakeSelfContainersControl;
       const node = containers.byName("alloco");
@@ -201,29 +201,6 @@ describe("Updater", () => {
       assert.notStrictEqual(node?.id, "old-1");
       assert.strictEqual(node?.env["ALLOCO_IMAGE_DIGEST"], "sha256:old");
     }).pipe(Effect.provide(world)),
-  );
-
-  it.effect(
-    "points an older updater to the bridge release without asking to remove its record",
-    () =>
-      Effect.gen(function* () {
-        const { dataDir } = yield* UpdateWorld;
-        const fs = yield* FileSystem.FileSystem;
-        const file = `${dataDir}/update.json`;
-        const record = (stage: "running" | "done") =>
-          `{"updateId":"${UPDATE_ID}","stage":"${stage}","to":{"version":"2026.12.15"},"failure":null,"updatedAt":1}`;
-        yield* fs.writeFileString(file, record("running"));
-        const boot = BootGuard.layer({ dataDir, updateId: UPDATE_ID });
-        const refused = yield* Effect.flip(Effect.scoped(Layer.build(boot)));
-        assert.include(refused.message, "Update to v2026.12.15");
-        assert.notInclude(refused.message, "remove");
-        yield* stops(resumeOnce(), "alloco.before-update update resume --data-dir");
-        const unchanged = yield* fs.readFileString(file);
-        assert.strictEqual(unchanged, record("running"));
-        yield* fs.writeFileString(file, record("done"));
-        const completed = yield* recordedAt("done");
-        assert.strictEqual(completed.next, "none");
-      }).pipe(Effect.provide(world)),
   );
 
   it.effect("counts an update that it cannot read as one that is not over", () =>
@@ -261,9 +238,78 @@ describe("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
-  it.effect("waits out the health deadline on the monotonic clock, not the wall clock", () =>
+  it.effect("times how long a node stays ready on the monotonic clock, not the wall clock", () =>
     Effect.gen(function* () {
-      yield* finishes(leapingWallClock(runOnce()), "done");
+      const { script } = yield* UpdateWorld;
+      script.flipAfter = 3;
+      yield* finishes(leapingWallClock(runOnce()), "rolled_back");
+      yield* restored;
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("goes back with what a killed node had written only to its log", () =>
+    Effect.gen(function* () {
+      const { dataDir, script } = yield* UpdateWorld;
+      const fs = yield* FileSystem.FileSystem;
+      const file = `${dataDir}/alloco.db`;
+      const db = new BunSqlite.Database(file);
+      db.exec("PRAGMA wal_autocheckpoint = 0");
+      db.exec("UPDATE installation SET build_settings_revision = 4242");
+      const [main, wal] = [yield* fs.readFile(file), yield* fs.readFile(`${file}-wal`)];
+      db.close();
+      yield* fs.writeFile(file, main);
+      yield* fs.writeFile(`${file}-wal`, wal);
+      script.crashLoop = true;
+      yield* finishes(runOnce(), "rolled_back");
+      yield* restored;
+      const back = new BunSqlite.Database(file);
+      const row = back.query("SELECT build_settings_revision AS revision FROM installation").get();
+      back.close();
+      assert.deepStrictEqual(row, { revision: 4242 });
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("goes back when the new node exits right after its last answer", () =>
+    Effect.gen(function* () {
+      const containers = yield* SelfContainers;
+      let last = -1;
+      const falling = SelfContainers.of({
+        ...containers,
+        inspect: Effect.fnUntraced(function* (ref) {
+          const found = yield* containers.inspect(ref);
+          const at = yield* Clock.currentTimeMillis;
+          if (!Option.exists(found, ({ image }) => image === imageId("a"))) return found;
+          const isSecond = at === last;
+          last = at;
+          return Option.map(found, (node) => ({ ...node, running: node.running && !isSecond }));
+        }),
+      });
+      const record = yield* finishes(
+        runOnce().pipe(Effect.provideService(SelfContainers, falling)),
+        "rolled_back",
+      );
+      assert.include(record.failure, "the container exited");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("starts the new node it made when containerd's answer is lost", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const containers = yield* SelfContainers;
+      let isLost = false;
+      const flaky = SelfContainers.of({
+        ...containers,
+        start: (id) =>
+          Effect.suspend(() => {
+            if (isLost) return containers.start(id);
+            isLost = true;
+            return Effect.andThen(
+              Queue.offer(node.answered, { url: "start", pending: new Set() }),
+              EngineOffline.make({ operation: "start", cause: "no answer" }),
+            );
+          }),
+      });
+      yield* finishes(runOnce().pipe(Effect.provideService(SelfContainers, flaky)), "done");
       yield* swapped;
     }).pipe(Effect.provide(world)),
   );
@@ -278,14 +324,8 @@ describe("Updater", () => {
     ],
     ["is another build", { newNode: "other-build" }, "runs 0.1.0 (sha256:other)"],
     ["cannot reach the engine", { newNode: "no-engine" }, "The container engine is not answering."],
-    ["restarts between two looks", { crashLoop: true }, "restarted 2 time(s)"],
     ["exits after its last answer", { exitsAfter: 4 }, "the container exited"],
     ["is not ready for long", { flipAfter: 2 }, "The container engine is not answering."],
-    [
-      "serves readiness elsewhere, as the old one does",
-      { newNode: "down", oldReadyPath: "/v1/ready" },
-      "it does not answer",
-    ],
   ])("goes back when the new node %s", ([, script, says]) =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
@@ -367,7 +407,7 @@ describe("Updater", () => {
           containers.addImage(TARGET.image, { id: imageId("b"), repoDigests: [] }),
         ),
         {},
-        "is not sha256:new",
+        `is not ${TARGET.digest}`,
       ],
       [
         "an image of another release than it is said to be",
@@ -379,7 +419,7 @@ describe("Updater", () => {
         "a node of another release, naming the command for the host",
         Effect.void,
         { version: "2027.1.1", manifest: "/m.json" },
-        "/bin/alloco update run --container alloco --manifest /m.json",
+        "/bin/alloco update node --container alloco --manifest /m.json",
       ],
       [
         "an older release",
@@ -418,7 +458,6 @@ describe("Updater", () => {
         assert.deepEqual([spared?.id, spared?.running], ["other", true]);
 
         // Not even one that took this node's name while the update was interrupted.
-        node.script.newNode = "ready";
         node.script.dieAfterRecording = ({ updateId, isCopied }) => updateId === "u2" && isCopied;
         yield* crashes(runOnce({ updateId: "u2" }));
         node.script.dieAfterRecording = undefined;
@@ -432,30 +471,20 @@ describe("Updater", () => {
       }).pipe(Effect.provide(world)),
   );
 
-  it.effect("keeps checking a starting candidate when its shim misses one inspection", () =>
+  it.effect("removes no other container that has the name of the way back", () =>
     Effect.gen(function* () {
-      const node = yield* UpdateWorld;
-      const containers = yield* SelfContainers;
-      node.script.newNode = "no-engine";
-      const slow = SelfContainers.of({
-        ...containers,
-        inspect: (id) =>
-          Effect.flatMap(containers.inspect(id), (found) => {
-            if (
-              node.script.newNode === "no-engine" &&
-              Option.exists(
-                found,
-                (node) => node.env["ALLOCO_UPDATE_ID"] === UPDATE_ID && node.running,
-              )
-            ) {
-              node.script.newNode = "ready";
-              return EngineOffline.make({ operation: "inspect", cause: "slow shim" });
-            }
-            return Effect.succeed(found);
-          }),
+      const containers = yield* FakeSelfContainersControl;
+      containers.seed({
+        id: "other",
+        name: "alloco-previous",
+        image: "other",
+        running: true,
+        restartPolicy: "always",
+        labels: { [UPDATE_LABEL]: UPDATE_ID },
+        env: { ALLOCO_DATA_DIR: "/srv/other/data" },
       });
-      yield* finishes(runOnce().pipe(Effect.provideService(SelfContainers, slow)), "done");
-      assert.strictEqual(node.script.newNode, "ready");
+      yield* stops(runOnce(), "The container name alloco-previous is taken");
+      yield* untouched;
     }).pipe(Effect.provide(world)),
   );
 
@@ -468,7 +497,27 @@ describe("Updater", () => {
       node.script.oldBuild = undefined;
       node.script.oldDown = true;
       const says = "not ready: after 3s, it does not answer. Run `alloco node logs alloco`";
-      yield* stops(resumeOnce({ deadlineSeconds: 3 }), says);
+      const host = yield* Host;
+      const containers = yield* FakeSelfContainersControl;
+      const running: Array<ReadonlyArray<string>> = [];
+      const watched = Host.of({
+        ...host,
+        acquireStoreLock: (path) =>
+          Effect.suspend(() => {
+            if (path.endsWith("/store.lock")) {
+              running.push(
+                containers
+                  .all()
+                  .filter((container) => container.running)
+                  .map(({ name }) => name),
+              );
+            }
+            return host.acquireStoreLock(path);
+          }),
+      });
+      const again = resumeOnce({ deadlineSeconds: 3 }).pipe(Effect.provideService(Host, watched));
+      yield* stops(again, says);
+      assert.deepStrictEqual(running, [[]], "nothing uses the database while it is put back");
       const left = yield* recordedAt("rolling_back");
       assert.include(left.failure, "check: 0.1.0 failed to start");
       const boots = (record: UpdateRecord.UpdateRecord) =>
@@ -506,7 +555,7 @@ describe("Updater", () => {
     it.effect("for the candidate, pulling one it lacks first", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const { file, old } = yield* withOldImages;
+        const { file } = yield* withOldImages;
         yield* finishes(runOnce({ target: RELEASE }), "done");
         const containers = yield* FakeSelfContainersControl;
         assert.include(containers.calls(), `pull:${BUILDER}`);
@@ -517,9 +566,6 @@ describe("Updater", () => {
         });
         const launch = yield* fs.readFileString(file);
         assert.include(launch, GATEWAY);
-        const { dataDir } = yield* UpdateWorld;
-        const copy = yield* fs.readFileString(`${dataDir}/${UpdateRecord.SETTINGS_COPY}`);
-        assert.strictEqual(copy, old);
       }).pipe(Effect.provide(world)),
     );
 
@@ -600,7 +646,9 @@ describe("Updater", () => {
         const { dataDir } = yield* UpdateWorld;
         const host = yield* Host;
         yield* host.acquireStoreLock(`${dataDir}/updater.lock`);
-        yield* stops(runOnce(), "another updater or installer is running");
+        for (const call of [runOnce(), resumeOnce()]) {
+          yield* stops(call, "Another update, install or recovery is using");
+        }
         yield* untouched;
       }).pipe(Effect.scoped, Effect.provide(world)),
     );
@@ -625,19 +673,31 @@ describe("Updater", () => {
       script.dieAfterRecording = undefined;
     });
 
-    it.effect.each(["on", "back"] as const)("goes %s by a command, and no other update", (way) =>
+    it.effect("goes back by a command, and no other update", () =>
       Effect.gen(function* () {
         yield* breaksOff(({ isCopied }) => isCopied);
         const left = yield* recordedAt("running");
-        assert.strictEqual(left.next, "either");
-        yield* stops(runOnce({ updateId: "u2" }), "Run `alloco update resume` first");
-        const record = yield* finishes(
-          resumeOnce({ back: way === "back" }),
-          way === "on" ? "done" : "rolled_back",
-        );
-        if (way === "on") return yield* swapped;
-        assert.strictEqual(record.failure, "Someone went back by hand.");
+        assert.strictEqual(left.next, "back");
+        yield* stops(runOnce({ updateId: "u2" }), "Run `alloco update resume` to finish it first");
+        const record = yield* finishes(resumeOnce(), "rolled_back");
+        assert.include(record.failure, "The updater stopped before");
         yield* restored;
+      }).pipe(Effect.provide(world)),
+    );
+
+    it.effect("leaves an update that another release began to that release", () =>
+      Effect.gen(function* () {
+        const node = yield* UpdateWorld;
+        const fs = yield* FileSystem.FileSystem;
+        yield* breaksOff(({ isCopied }) => isCopied);
+        const file = `${node.dataDir}/update.running.json`;
+        const text = yield* fs.readFileString(file);
+        const theirs = text.replace(/"release":"[^"]+"/u, '"release":"2020.1.0"');
+        assert.notStrictEqual(theirs, text);
+        yield* fs.writeFileString(file, theirs);
+        yield* stops(resumeOnce(), "Alloco 2020.1.0 began this update");
+        const left = yield* fs.readFileString(file);
+        assert.strictEqual(left, theirs);
       }).pipe(Effect.provide(world)),
     );
 
@@ -663,7 +723,6 @@ describe("Updater", () => {
         const left = yield* recordedAt("done");
         assert.strictEqual(left.next, "on");
         node.script.newNode = "down";
-        yield* stops(resumeOnce({ back: true }), "was accepted, so nothing can go back");
         yield* finishes(resumeOnce(), "done");
         yield* swapped;
       }).pipe(Effect.provide(world)),
@@ -684,31 +743,30 @@ describe("Updater", () => {
               ? HostFsError.make({ operation: "stat", path: relPath, detail: "EIO" })
               : host.statPath(root, relPath),
         });
-        for (const back of [true, false]) {
-          yield* stops(resumeOnce({ back }).pipe(Effect.provideService(Host, flaky)), "EIO");
-        }
+        yield* stops(resumeOnce().pipe(Effect.provideService(Host, flaky)), "EIO");
         assert.deepStrictEqual(containers.calls(), calls);
         yield* finishes(resumeOnce(), "done");
         yield* swapped;
       }).pipe(Effect.provide(world)),
     );
 
-    it.effect.each([UpdateRecord.DATABASE_COPY, UpdateRecord.SETTINGS_COPY])(
-      "puts nothing back when %s is not what was copied",
-      (copy) =>
-        Effect.gen(function* () {
-          const node = yield* UpdateWorld;
-          const fs = yield* FileSystem.FileSystem;
-          yield* breaksOff(({ isCopied }) => isCopied);
-          yield* fs.writeFileString(`${node.dataDir}/${copy}`, "changed since it was copied");
-          const files = ["alloco.db", "launch.json"].map((file) => `${node.dataDir}/${file}`);
-          const hashes = Effect.forEach(files, sha256Of, { concurrency: 1 });
-          const before = yield* hashes;
-          yield* stops(resumeOnce({ back: true }), "recorded when it was copied");
-          const after = yield* hashes;
-          assert.deepStrictEqual(after, before);
-          yield* recordedAt("rolling_back");
-        }).pipe(Effect.provide(world)),
+    it.effect("puts nothing back when a copy is not what was copied", () =>
+      Effect.gen(function* () {
+        const node = yield* UpdateWorld;
+        const fs = yield* FileSystem.FileSystem;
+        yield* breaksOff(({ isCopied }) => isCopied);
+        yield* fs.writeFileString(
+          `${node.dataDir}/${UpdateRecord.DATABASE_COPY}`,
+          "changed since it was copied",
+        );
+        const files = ["alloco.db", "launch.json"].map((file) => `${node.dataDir}/${file}`);
+        const hashes = Effect.forEach(files, sha256Of, { concurrency: 1 });
+        const before = yield* hashes;
+        yield* stops(resumeOnce(), "recorded when it was copied");
+        const after = yield* hashes;
+        assert.deepStrictEqual(after, before);
+        yield* recordedAt("rolling_back");
+      }).pipe(Effect.provide(world)),
     );
   });
 

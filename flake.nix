@@ -55,13 +55,11 @@
                 ./packages/worker/package.json
                 ./packages/worker/src
                 ./scripts
-                ./.agents/skills
               ];
             };
 
             nativeBuildInputs = [
               bun
-              pkgs.makeWrapper
             ];
 
             buildPhase = ''
@@ -73,8 +71,7 @@
 
             installPhase = ''
               runHook preInstall
-              install -Dm755 "dist/alloco-linux-$(bun -p process.arch)" "$out/libexec/alloco"
-              makeWrapper "$out/libexec/alloco" "$out/bin/alloco" --set ALLOCO_PACKAGED nix
+              install -Dm755 "dist/alloco-linux-$(bun -p process.arch)" "$out/bin/alloco"
               runHook postInstall
             '';
 

@@ -3,6 +3,7 @@ import * as EventBus from "@alloco/core/events/EventBus.ts";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -14,7 +15,6 @@ import { Authorizer } from "#access/Authorizer.ts";
 import { Organisations } from "#access/Organisations.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ALLOCO_PORT, BUDGET, CHEAP_PASSWORD_HASH, bootstrapped } from "#access/TestAccess.ts";
-import type * as CaddySync from "#domains/CaddySync.ts";
 import * as DnsCheck from "#domains/DnsCheck.ts";
 import { Domains } from "#domains/Domains.ts";
 import * as DomainsLayer from "#domains/DomainsLayer.ts";
@@ -29,9 +29,8 @@ import * as TestStore from "#store/TestStore.ts";
 
 import * as HostPorts from "./HostPorts.ts";
 import { Integrations } from "./Integrations.ts";
+import * as ProjectNetworks from "./ProjectNetworks.ts";
 import { Projects } from "./Projects.ts";
-import * as TestHostPorts from "./TestHostPorts.ts";
-import * as TestProjectNetworks from "./TestProjectNetworks.ts";
 import { fetchUnit } from "./UnitRows.ts";
 import { retireUnit, Units } from "./Units.ts";
 
@@ -106,7 +105,6 @@ export const gateway = (options: {
   readonly lookEvery?: Duration.Duration | null;
   /** Off unless a test needs the periodic pass: every `TestClock` jump would replay it otherwise. */
   readonly checkEvery?: Duration.Duration | null;
-  readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
 }) =>
   DomainsLayer.layer({
     adminSocket: options.adminSocket,
@@ -116,7 +114,6 @@ export const gateway = (options: {
     lookEvery: options.lookEvery ?? null,
     checkEvery: options.checkEvery ?? null,
     ...(options.panelHostnames === undefined ? {} : { panelHostnames: options.panelHostnames }),
-    ...(options.readOverlay === undefined ? {} : { readOverlay: options.readOverlay }),
   }).pipe(
     Layer.provideMerge(
       DnsCheck.layer({
@@ -135,9 +132,34 @@ export const gateway = (options: {
     Layer.provideMerge(TestCloudflare.layer()),
   );
 
-export const hostPorts = Layer.unwrap(
-  Effect.map(TestHostPorts.TestHostPorts, (held) => HostPorts.layer(held.inUse)),
-).pipe(Layer.provideMerge(TestHostPorts.layer), Layer.provideMerge(TestProjectNetworks.layer));
+/** What a test changes about the node that projects and ports are made on. */
+export class TestNode extends Context.Service<TestNode>()("alloco/catalog/TestNode", {
+  make: Effect.sync(() => ({
+    /** Host ports that processes outside alloco listen on. */
+    ports: { tcp: new Set<number>(), udp: new Set<number>() },
+    bridges: new Map<string, ProjectNetworks.Bridge>(),
+    /** Bridges the engine keeps, as containers still use them. */
+    attached: new Set<string>(),
+    isOffline: false,
+  })),
+}) {}
+
+const hostPorts = Layer.unwrap(
+  Effect.map(TestNode, (node) =>
+    Layer.merge(
+      HostPorts.layer(Effect.sync(() => node.ports)),
+      Layer.succeed(ProjectNetworks.ProjectNetworks, {
+        list: Effect.sync(() =>
+          node.isOffline ? Option.none() : Option.some([...node.bridges.values()]),
+        ),
+        remove: (bridge) =>
+          Effect.sync(
+            () => !node.isOffline && !node.attached.has(bridge) && node.bridges.delete(bridge),
+          ),
+      }),
+    ),
+  ),
+).pipe(Layer.provideMerge(Layer.effect(TestNode, TestNode.make)));
 
 export const zone = (
   directory: string,
@@ -181,7 +203,6 @@ interface Dns {
   readonly txt: TxtRecords;
   readonly failing: Set<string>;
   readonly hanging: Set<string>;
-  readonly overlay: { current: Option.Option<string> | { readonly unreadable: string } };
 }
 
 export type Scene = World & Dns;
@@ -191,7 +212,6 @@ export const emptyDns = (): Dns => ({
   txt: new Map(),
   failing: new Set(),
   hanging: new Set(),
-  overlay: { current: Option.none() },
 });
 
 type GatewayOptions = Pick<Parameters<typeof gateway>[0], "checkEvery" | "panelHostnames">;
@@ -210,12 +230,6 @@ export const stack = (
     panelPort: PANEL_PORT,
     ...dns,
     ...options,
-    readOverlay: Effect.suspend(() => {
-      const { current } = dns.overlay;
-      return "unreadable" in current
-        ? Effect.fail({ message: current.unreadable })
-        : Effect.succeed(Option.map(current, (text) => new TextEncoder().encode(text)));
-    }),
   }).pipe(Layer.provideMerge(zone(directory, {}, options.cloudflare)));
 
 /** Fresh database and DNS per test, after Caddy has accepted the boot config. */

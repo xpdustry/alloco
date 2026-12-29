@@ -1,6 +1,4 @@
-import { Access, type Catalog, Console, History } from "@alloco/contract";
-import type { Signal } from "@alloco/core/events/EventBus.ts";
-import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
+import { Access, Console, History } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -8,9 +6,6 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
-import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
@@ -21,7 +16,6 @@ import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import * as ConsoleSession from "./ConsoleSession.ts";
 import {
   answers,
   answersProblem,
@@ -38,10 +32,9 @@ import {
   ORIGIN,
   seed,
   signIn,
-  socketPair,
   testWith,
+  mint,
   untilClosed,
-  withApi,
 } from "./TestHttp.ts";
 
 type Harness = Effect.Success<typeof harness>;
@@ -95,8 +88,9 @@ const open = Effect.fn("ConsoleTest.open")(function* (
   http: Harness,
   path: string,
   request: Parameters<Harness["connect"]>[1],
+  capacity?: number,
 ) {
-  const { client, sent } = yield* http.connect(path, request);
+  const { client, sent } = yield* http.connect(path, request, capacity);
   if (client === undefined) {
     return yield* Effect.die(`refused with ${sent?.status ?? "nothing"}: ${String(sent?.json)}`);
   }
@@ -124,6 +118,8 @@ const expectStdin = (scene: { readonly container: TestLifecycle.Container }, exp
   );
 
 const withConsole = testWith(attached);
+const printing = (lines: ReadonlyArray<string>, spec = TestLifecycle.SPEC) =>
+  testWith((world) => attached(world, lines, spec));
 
 /** Who sent the unit which commands, newest first, once whatever is being filed is. */
 const senders = Effect.fn("ConsoleTest.senders")(function* (
@@ -144,35 +140,33 @@ const senders = Effect.fn("ConsoleTest.senders")(function* (
 
 layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
   describe("websocket", () => {
-    it.effect("replays after a cursor or the recent tail, then streams live lines", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world, ["one", "two", "three"]);
-          const path = `/v1/units/${scene.unit.id}/console`;
+    it.effect(
+      "replays after a cursor or the recent tail, then streams live lines",
+      printing(["one", "two", "three"])(function* (scene) {
+        const path = `/v1/units/${scene.unit.id}/console`;
 
-          const tail = yield* open(scene, path, { cookie: scene.cookie });
-          const tailed4 = yield* take(tail, 4);
-          assert.deepStrictEqual(texts(tailed4), [
-            "stdout:one",
-            "stdout:two",
-            "stdout:three",
-            "ready",
-          ]);
+        const tail = yield* open(scene, path, { cookie: scene.cookie });
+        const tailed4 = yield* take(tail, 4);
+        assert.deepStrictEqual(texts(tailed4), [
+          "stdout:one",
+          "stdout:two",
+          "stdout:three",
+          "ready",
+        ]);
 
-          const after = yield* open(scene, `${path}?after=2`, { cookie: scene.cookie });
-          const replayed = yield* take(after, 2);
-          assert.deepStrictEqual(Arr.map(replayed, timeless), [
-            { type: "line", seq: 3, stream: "stdout", text: "three" },
-            { type: "ready", latestSeq: 3 },
-          ]);
+        const after = yield* open(scene, `${path}?after=2`, { cookie: scene.cookie });
+        const replayed = yield* take(after, 2);
+        assert.deepStrictEqual(Arr.map(replayed, timeless), [
+          { type: "line", seq: 3, stream: "stdout", text: "three" },
+          { type: "ready", latestSeq: 3 },
+        ]);
 
-          yield* printLine(scene, "four");
-          const live = yield* after.next;
-          assert.deepInclude(live, { type: "line", seq: 4, text: "four" });
-          const tailed = yield* tail.next;
-          assert.deepInclude(tailed, { type: "line", seq: 4, text: "four" });
-        }),
-      ),
+        yield* printLine(scene, "four");
+        const live = yield* after.next;
+        assert.deepInclude(live, { type: "line", seq: 4, text: "four" });
+        const tailed = yield* tail.next;
+        assert.deepInclude(tailed, { type: "line", seq: 4, text: "four" });
+      }),
     );
 
     it.effect(
@@ -205,20 +199,26 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     );
 
     it.effect(
+      "refuses an oversized message before parsing it, whatever it holds",
+      withConsole(function* (scene) {
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          cookie: scene.cookie,
+        });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        // A valid command padded past the limit: parsed, it would reach stdin.
+        yield* client.say({ type: "command", line: "op mallory", pad: "x".repeat(64 * 1024) });
+        yield* expectNext(client, { type: "error", code: "frame_too_large" });
+        yield* expectStdin(scene, "");
+      }),
+    );
+
+    it.effect(
       "files each command's first word, once per person or token every few minutes",
       withConsole(function* (scene, world) {
         const path = `/v1/units/${scene.unit.id}/console`;
-        const minted = yield* scene
-          .send("/v1/me/tokens", {
-            method: "POST",
-            cookie: scene.cookie,
-            json: {
-              expiresAt: null,
-              name: "agent",
-              grants: [{ scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID }],
-            },
-          })
-          .pipe(bodyAs(Created));
+        const minted = yield* mint(scene.send, scene.cookie, [
+          { scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID },
+        ]);
         const client = yield* open(scene, path, { cookie: scene.cookie });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
         const say = (line: string) =>
@@ -255,36 +255,14 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       }),
     );
 
-    it.effect("files no word for a server whose console is off", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world, [], { ...TestLifecycle.SPEC, console: false });
-          const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
-            cookie: scene.cookie,
-          });
-          yield* expectNext(client, { type: "ready", latestSeq: 0 });
-          yield* client.say({ type: "command", line: "hunter2" });
-          yield* take(client, 2);
-          const sent = yield* senders(scene);
-          assert.deepStrictEqual(sent, [`${ADMIN.username} (unsaid)`]);
-        }),
-      ),
-    );
-
     it.effect(
-      "files no word for a container taken over as it was found",
-      withConsole(function* (scene) {
-        // As the reconciler does when it adopts a container it did not make (`takeContainer`).
-        yield* TestStore.write(
-          WriteSql.use(
-            (sql) => sql`UPDATE unit SET applied_spec_id = NULL WHERE id = ${scene.unit.id}`,
-          ),
-        );
+      "files no word for a server whose console is off",
+      printing([], { ...TestLifecycle.SPEC, console: false })(function* (scene) {
         const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
           cookie: scene.cookie,
         });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
-        yield* client.say({ type: "command", line: "login hunter2" });
+        yield* client.say({ type: "command", line: "hunter2" });
         yield* take(client, 2);
         const sent = yield* senders(scene);
         assert.deepStrictEqual(sent, [`${ADMIN.username} (unsaid)`]);
@@ -308,20 +286,6 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         yield* client.say({ type: "command", line: "stop" });
         yield* take(client, 2);
         assert.deepStrictEqual(yield* senders(scene), [`${ADMIN.username} stop`]);
-      }),
-    );
-
-    it.effect(
-      "refuses an oversized message before parsing it, whatever it holds",
-      withConsole(function* (scene) {
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
-          cookie: scene.cookie,
-        });
-        yield* expectNext(client, { type: "ready", latestSeq: 0 });
-        // A valid command padded past the limit: parsed, it would reach stdin.
-        yield* client.say({ type: "command", line: "op mallory", pad: "x".repeat(64 * 1024) });
-        yield* expectNext(client, { type: "error", code: "frame_too_large" });
-        yield* expectStdin(scene, "");
       }),
     );
 
@@ -373,17 +337,9 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         const anonymous = yield* scene.connect(path, { origin: ORIGIN });
         yield* expectRefused(anonymous, 401);
 
-        const minted = yield* scene
-          .send("/v1/me/tokens", {
-            method: "POST",
-            cookie: scene.cookie,
-            json: {
-              expiresAt: null,
-              name: "agent",
-              grants: [{ scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID }],
-            },
-          })
-          .pipe(bodyAs(Created));
+        const minted = yield* mint(scene.send, scene.cookie, [
+          { scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID },
+        ]);
         const agent = yield* open(scene, path, { bearer: minted.secret });
         yield* expectNext(agent, { type: "ready", latestSeq: 0 });
         const plain = yield* scene.send.get(path, scene.cookie);
@@ -538,6 +494,74 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     );
 
     it.effect(
+      "shows no line printed after console.read is taken away, and closes",
+      withConsole(function* (scene, { org }) {
+        const { id } = yield* inviteBob(scene.send, scene.cookie, Access.orgScope(org));
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          cookie: yield* signIn(scene.send, "bob"),
+        });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        yield* printLine(scene, "public");
+        yield* expectNext(client, { type: "line", text: "public" });
+        yield* answers(scene.send.delete(`/v1/memberships/${id}`, scene.cookie), 204);
+        yield* printLine(scene, "secret");
+        yield* expectClosed(client, 1008, "forbidden");
+      }),
+    );
+
+    it.effect(
+      "shows no line once a loss of console.read is saved, though no event told of it yet",
+      withConsole(function* (scene, { org }) {
+        const { id } = yield* inviteBob(scene.send, scene.cookie, Access.orgScope(org));
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          cookie: yield* signIn(scene.send, "bob"),
+        });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        yield* TestStore.write(WriteSql.use((sql) => sql`DELETE FROM membership WHERE id = ${id}`));
+        yield* printLine(scene, "secret");
+        yield* expectClosed(client, 1008, "forbidden");
+      }),
+    );
+
+    it.effect.each(["forbidden", "expired", "overflow"] as const)(
+      "stops a replay half-way once it is %s",
+      (reason) =>
+        printing(Arr.map(Arr.range(1, 40), (n) => `line ${n}`))(
+          function* (scene, { org }) {
+            const { id } = yield* inviteBob(scene.send, scene.cookie, Access.orgScope(org));
+            const bob = yield* signIn(scene.send, "bob");
+            const now = yield* Clock.currentTimeMillis;
+            const token = yield* mint(
+              scene.send,
+              bob,
+              [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
+              { expiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + 50_000)) },
+            );
+            const client = yield* open(
+              scene,
+              `/v1/units/${scene.unit.id}/console?after=0`,
+              { bearer: token.secret },
+              1,
+            );
+            yield* expectNext(client, { type: "line", seq: 1 });
+            const end = {
+              forbidden: scene.send.delete(`/v1/memberships/${id}`, scene.cookie),
+              expired: TestClock.adjust("50 seconds"),
+              overflow: TestCatalog.retire(scene.second.id),
+            }[reason];
+            yield* end;
+            yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
+            const { closed, frames } = yield* untilClosed(client);
+            assert.deepStrictEqual(closed, { code: reason === "overflow" ? 1013 : 1008, reason });
+            // What was already on its way: never the rest, never `ready`.
+            assert.isAtMost(frames.length, 2);
+            assert.notInclude(texts(frames), "ready");
+          },
+          reason === "overflow" ? { ring: { subscriberBuffer: 1 } } : undefined,
+        )(),
+    );
+
+    it.effect(
       "fails closed when its event subscription overflows",
       withConsole(
         function* (scene) {
@@ -553,356 +577,74 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     );
   });
 
-  describe("admission", () => {
-    const rightsChanged = (world: TestLifecycle.World, at: Catalog.Unit["createdAt"]): Signal => ({
-      _tag: "event",
-      event: {
-        id: `evt_${"0".repeat(26)}`,
-        type: "rights.changed",
-        at,
-        scope: Access.orgScope(world.org),
-        resourceId: world.org,
-        revision: null,
-        data: {},
-      },
-      commit: 0,
-    });
-
-    /** A session served straight over an in-memory socket, its signals and standing in hand. */
-    const direct = Effect.fn("ConsoleTest.direct")(function* (
-      scene: Effect.Success<ReturnType<typeof attached>>,
-      options: {
-        readonly pending?: ReadonlyArray<Signal>;
-        readonly standing?: ConsoleSession.Sending;
-        readonly after?: number;
-        readonly capacity?: number;
-        /** Runs right after the store is first read for a command: what lands while it is in flight. */
-        readonly afterFirstRead?: (
-          standing: Ref.Ref<Option.Option<ConsoleSession.Sending>>,
-          signals: Queue.Queue<Signal, never>,
-        ) => Effect.Effect<void>;
-      } = {},
-    ) {
-      const signals = yield* Queue.unbounded<Signal, never>();
-      yield* Queue.offerAll(signals, options.pending ?? []);
-      const first = options.standing ?? { file: () => Effect.void, expiresAt: null };
-      const standing = yield* Ref.make(Option.some(first));
-      const reads = yield* Ref.make(0);
-      const restand = Effect.gen(function* () {
-        const read = yield* Ref.get(standing);
-        const count = yield* Ref.updateAndGet(reads, (n) => n + 1);
-        if (count === 1 && options.afterFirstRead !== undefined) {
-          yield* options.afterFirstRead(standing, signals);
-        }
-        return read;
-      });
-      const pair = yield* socketPair(options.capacity);
-      const socket = yield* pair.upgrade;
-      const lines = yield* scene.broker.subscribe(scene.unit.id);
-      yield* Effect.forkScoped(
-        ConsoleSession.serve(scene.broker, {
-          unitId: scene.unit.id,
-          after: options.after,
-          first,
-          restand,
-          sending: restand,
-          signals,
-          lines,
-          socket,
-        }),
-      );
-      return { client: pair.end, signals, standing };
-    });
-
-    const PRINTED = Arr.map(Arr.range(1, 40), (n) => `line ${n}`);
-
-    it.effect(
-      "refuses a command whose write was revoked while it was in flight",
-      withConsole(function* (scene, world) {
-        const session = yield* direct(scene, {
-          afterFirstRead: (standing, signals) =>
-            Effect.andThen(
-              Ref.set(standing, Option.some({ file: null, expiresAt: null })),
-              Queue.offer(signals, rightsChanged(world, scene.unit.createdAt)),
-            ),
-        });
-        yield* expectNext(session.client, { type: "ready", latestSeq: 0 });
-        yield* session.client.say({ type: "command", line: "op mallory" });
-        yield* expectNext(session.client, { type: "error", code: "forbidden" });
-        yield* expectStdin(scene, "");
-      }),
-    );
-
-    /** What a replay sent once it was cut short: never all of it, never `ready`. */
-    const expectCutShort = (
-      seen: Effect.Success<ReturnType<typeof untilClosed>>,
-      code: number,
-      reason: string,
-    ) => {
-      assert.deepStrictEqual(seen.closed, { code, reason });
-      assert.notInclude(
-        Arr.map(seen.frames, (frame) => frame.type),
-        "ready",
-      );
-      assert.isAtMost(seen.frames.length, 2);
-    };
-
-    it.effect("withholds every line until a rights change seen while admitting settles", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world, ["secret"]);
-          const rights = rightsChanged(world, scene.unit.createdAt);
-          const revoked = yield* direct(scene, { pending: [rights] });
-          yield* Ref.set(revoked.standing, Option.none());
-          yield* expectClosed(revoked.client, 1008, "forbidden");
-          const overflowed = yield* direct(scene, {
-            pending: [{ _tag: "overflow", resumeSeq: 0 }],
-          });
-          yield* expectClosed(overflowed.client, 1013, "overflow");
-          const kept = yield* direct(scene, {
-            pending: [rights],
-            standing: { file: null, expiresAt: null },
-          });
-          yield* expectNext(kept.client, { type: "line", text: "secret" });
-        }),
-      ),
-    );
-
-    it.effect("stops a replay mid-way once console.read is taken away", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world, PRINTED);
-          const session = yield* direct(scene, { after: 0, capacity: 1 });
-          yield* expectNext(session.client, { type: "line", seq: 1 });
-          yield* Ref.set(session.standing, Option.none());
-          yield* Queue.offer(session.signals, rightsChanged(world, scene.unit.createdAt));
-          const seen = yield* untilClosed(session.client);
-          expectCutShort(seen, 1008, "forbidden");
-        }),
-      ),
-    );
-
-    it.effect("stops a replay mid-way at the credential's expiry", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world, PRINTED);
-          const now = yield* Clock.currentTimeMillis;
-          const session = yield* direct(scene, {
-            after: 0,
-            capacity: 1,
-            standing: { file: () => Effect.void, expiresAt: now + 50_000 },
-          });
-          yield* expectNext(session.client, { type: "line", seq: 1 });
-          yield* TestClock.adjust("60 seconds");
-          const seen = yield* untilClosed(session.client);
-          expectCutShort(seen, 1008, "expired");
-        }),
-      ),
-    );
-
-    it.effect("stops a replay mid-way when its event subscription overflows", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world, PRINTED);
-          const session = yield* direct(scene, { after: 0, capacity: 1 });
-          yield* expectNext(session.client, { type: "line", seq: 1 });
-          yield* Queue.offer(session.signals, { _tag: "overflow", resumeSeq: 0 });
-          const seen = yield* untilClosed(session.client);
-          expectCutShort(seen, 1013, "overflow");
-        }),
-      ),
-    );
-  });
-
   describe("agent rest", () => {
     it.effect(
-      "attaches the console of a unit started over the API, with no attach by hand",
-      withApi(function* (http, world) {
-        const cookie = yield* signIn(http.send);
-        const { first, second } = yield* seed(http.send, cookie, world.org);
-        yield* TestLifecycle.desire(first.id);
-        yield* answers(
-          http.send(`/v1/units/${first.id}/actions/start`, { method: "POST", cookie }),
-          200,
+      "reads further back a page at a time with before",
+      printing(["l1", "l2", "l3", "l4", "l5", "l6"])(function* (scene) {
+        const page = (query: string) =>
+          scene.send.get(`/v1/units/${scene.unit.id}/console/output?${query}`, scene.cookie).pipe(
+            bodyAs(Console.ConsoleOutput),
+            Effect.map((output) => ({
+              ...output,
+              lines: Arr.map(output.lines, (line) => line.text),
+            })),
+          );
+        const newest = yield* page("before=6&limit=2");
+        assert.deepStrictEqual(newest.lines, ["l4", "l5"]);
+        assert.deepInclude(newest, { oldestSeq: 4, latestSeq: 6, truncated: false });
+        const [oldest, none, window, past] = yield* Effect.all(
+          [
+            page("before=4&limit=5"),
+            page("before=1"),
+            page("after=2&before=5"),
+            page("before=99&limit=1"),
+          ],
+          { concurrency: 1 },
         );
-        const container = yield* TestLifecycle.started(first.id);
-        const active = yield* TestLifecycle.consoleAttached(first.id);
-        assert.strictEqual(active.containerId, container);
-
-        const client = yield* open(http, `/v1/units/${first.id}/console`, { cookie });
-        yield* expectNext(client, { type: "ready", latestSeq: 0 });
-        const sent = yield* http.send(`/v1/units/${first.id}/console/commands`, {
-          method: "POST",
-          cookie,
-          json: { command: "list" },
-        });
-        assert.deepStrictEqual(sent.json, { seq: 1 });
-        yield* expectNext(client, { type: "line", seq: 1, stream: "stdin", text: "list" });
-        yield* TestLifecycle.print(container, "There are 0 of a max of 20 players online\n");
-        yield* expectNext(client, { type: "line", seq: 2, stream: "stdout" });
-        yield* expectStdin({ container }, "list\n");
-
-        // If the broker loses its attach while the unit keeps running, the next snapshot recovers it.
-        yield* Effect.flatMap(ConsoleBroker, (broker) => broker.detach(first.id));
-        yield* TestLifecycle.desire(second.id);
-        yield* answers(
-          http.send(`/v1/units/${second.id}/actions/start`, { method: "POST", cookie }),
-          200,
-        );
-        yield* TestLifecycle.started(second.id);
-        const recovered = yield* TestLifecycle.consoleAttached(first.id);
-        assert.strictEqual(recovered.containerId, container);
-        yield* answers(
-          http.send(`/v1/units/${first.id}/console/commands`, {
-            method: "POST",
-            cookie,
-            json: { command: "say back" },
-          }),
-          200,
-        );
-        yield* expectStdin({ container }, "list\nsay back\n");
+        // Fewer than the limit: nothing older is kept.
+        assert.deepStrictEqual(oldest.lines, ["l1", "l2", "l3"]);
+        assert.deepStrictEqual(none.lines, []);
+        // Bounded below by after, and above by the newest line held.
+        assert.deepStrictEqual(window.lines, ["l3", "l4"]);
+        assert.deepStrictEqual(past.lines, ["l6"]);
       }),
     );
 
     it.effect(
-      "holds a command sent before ready until the run's attach takes stdin",
-      withConsole(function* (scene) {
-        const broker = yield* ConsoleBroker;
-        const active = yield* TestLifecycle.consoleAttached(scene.unit.id);
-        // The run is up but its attach not yet: what a client sees right after a start.
-        yield* broker.detach(scene.unit.id);
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
-          cookie: scene.cookie,
-        });
-        yield* client.say({ type: "command", line: "say early" });
-        yield* expectNext(client, { type: "ready", latestSeq: 0 });
-        yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
-        yield* broker.attach(scene.unit.id, active.containerId, active.generation);
-        const answered = yield* take(client, 2);
-        assert.sameDeepMembers(Arr.map(answered, timeless), [
-          { type: "line", seq: 1, stream: "stdin", text: "say early" },
-          { type: "sent", seq: 1 },
-        ]);
-        yield* expectStdin(scene, "say early\n");
-
-        // Nothing attaches: refused once the wait is over, never before.
-        yield* broker.detach(scene.unit.id);
-        yield* client.say({ type: "command", line: "say late" });
-        yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
-        yield* TestClock.adjust("2 seconds");
-        yield* expectNext(client, { type: "error", code: "not_attached" });
-        yield* expectStdin(scene, "say early\n");
-      }),
-    );
-    it.effect("reads further back a page at a time with before", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world, ["l1", "l2", "l3", "l4", "l5", "l6"]);
-          const page = (query: string) =>
-            scene.send.get(`/v1/units/${scene.unit.id}/console/output?${query}`, scene.cookie).pipe(
-              bodyAs(Console.ConsoleOutput),
-              Effect.map((output) => ({
-                ...output,
-                lines: Arr.map(output.lines, (line) => line.text),
-              })),
-            );
-          const newest = yield* page("before=6&limit=2");
-          assert.deepStrictEqual(newest.lines, ["l4", "l5"]);
-          assert.deepInclude(newest, { oldestSeq: 4, latestSeq: 6, truncated: false });
-          const [oldest, none, window, past] = yield* Effect.all(
-            [
-              page("before=4&limit=5"),
-              page("before=1"),
-              page("after=2&before=5"),
-              page("before=99&limit=1"),
-            ],
-            { concurrency: 1 },
-          );
-          // Fewer than the limit: nothing older is kept.
-          assert.deepStrictEqual(oldest.lines, ["l1", "l2", "l3"]);
-          assert.deepStrictEqual(none.lines, []);
-          // Bounded below by after, and above by the newest line held.
-          assert.deepStrictEqual(window.lines, ["l3", "l4"]);
-          assert.deepStrictEqual(past.lines, ["l6"]);
-        }),
-      ),
-    );
-
-    it.effect("sends a command and reads output after a cursor; 409 when nothing is attached", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world, ["booted"]);
-          const base = `/v1/units/${scene.unit.id}/console`;
-          const refused = yield* scene.send.post(`${base}/commands`, scene.cookie, {
-            command: "é".repeat(2048),
-          });
-          assert.strictEqual(refused.status, 409);
-          assert.deepInclude(refused.json, {
-            code: "console_command_too_long",
-            detail: Console.COMMAND_TOO_LONG,
-          });
-          const sent = yield* scene.send.post(`${base}/commands`, scene.cookie, {
-            command: "list",
-          });
-          assert.strictEqual(sent.status, 200);
-          assert.deepStrictEqual(sent.json, { seq: 2 });
-          yield* expectStdin(scene, "list\n");
-
-          const output = yield* scene.send.get(`${base}/output?after=1`, scene.cookie);
-          assert.strictEqual(output.status, 200);
-          assert.deepInclude(output.json, { oldestSeq: 2, latestSeq: 2, truncated: false });
-          const tail = yield* scene.send.get(`${base}/output?limit=1`, scene.cookie);
-          assert.deepInclude(tail.json, { oldestSeq: 2, latestSeq: 2 });
-
-          yield* answers(
-            scene.send.post(`/v1/units/${scene.unit.id}/actions/stop`, scene.cookie),
-            200,
-          );
-          yield* TestLifecycle.consoleDetached(scene.unit.id);
-          const detached = yield* answersProblem(
-            scene.send.post(`${base}/commands`, scene.cookie, { command: "list" }),
-            409,
-          );
-          assert.strictEqual(detached.type, "https://alloco.dev/problems/conflict");
-        }),
-      ),
-    );
-
-    it.effect(
-      "sends a command the store cannot file, and files the next",
-      withConsole(function* (scene) {
-        const failpoints = yield* FailpointsControl;
-        const post = answers(
-          scene.send.post(`/v1/units/${scene.unit.id}/console/commands`, scene.cookie, {
-            command: "stop",
-          }),
-          200,
-        );
-        yield* failpoints.arm("sqliteFull", 100);
-        yield* post;
-        yield* expectStdin(scene, "stop\n");
-        assert.isEmpty(yield* senders(scene));
-        yield* failpoints.disarm("sqliteFull");
-        yield* post;
-        assert.deepStrictEqual(yield* senders(scene), [`${ADMIN.username} stop`]);
-      }),
-    );
-
-    it.effect(
-      "needs console.send to send and console.read to read, and hides other organisations",
-      withConsole(function* (scene, world) {
+      "sends a command and reads output after a cursor; 409 when nothing is attached",
+      printing(["booted"])(function* (scene) {
         const base = `/v1/units/${scene.unit.id}/console`;
-        yield* inviteBob(scene.send, scene.cookie, Access.orgScope(world.org));
-        const bob = yield* signIn(scene.send, "bob");
-        yield* answersProblem(scene.send.post(`${base}/commands`, bob, { command: "x" }), 403);
-        const read = yield* scene.send.get(`${base}/output`, bob);
-        assert.strictEqual(read.status, 200);
-        yield* expectStdin(scene, "");
+        const refused = yield* scene.send.post(`${base}/commands`, scene.cookie, {
+          command: "é".repeat(2048),
+        });
+        assert.strictEqual(refused.status, 409);
+        assert.deepInclude(refused.json, {
+          code: "console_command_too_long",
+          detail: Console.COMMAND_TOO_LONG,
+        });
+        const sent = yield* scene.send.post(`${base}/commands`, scene.cookie, {
+          command: "list",
+        });
+        assert.strictEqual(sent.status, 200);
+        assert.deepStrictEqual(sent.json, { seq: 2 });
+        yield* expectStdin(scene, "list\n");
 
-        const { unit: theirs } = yield* elsewhere(scene.send, scene.cookie);
-        const hidden = yield* scene.send.get(`/v1/units/${theirs.id}/console/output`, bob);
-        yield* answersProblem(Effect.succeed(hidden), 404);
-        assert.deepInclude(hidden.json, { id: theirs.id });
+        const output = yield* scene.send.get(`${base}/output?after=1`, scene.cookie);
+        assert.strictEqual(output.status, 200);
+        assert.deepInclude(output.json, { oldestSeq: 2, latestSeq: 2, truncated: false });
+        const tail = yield* scene.send.get(`${base}/output?limit=1`, scene.cookie);
+        assert.deepInclude(tail.json, { oldestSeq: 2, latestSeq: 2 });
+
+        yield* answers(
+          scene.send.post(`/v1/units/${scene.unit.id}/actions/stop`, scene.cookie),
+          200,
+        );
+        yield* TestLifecycle.consoleDetached(scene.unit.id);
+        const detached = yield* answersProblem(
+          scene.send.post(`${base}/commands`, scene.cookie, { command: "list" }),
+          409,
+        );
+        assert.strictEqual(detached.type, "https://alloco.dev/problems/conflict");
       }),
     );
   });

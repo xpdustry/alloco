@@ -2,7 +2,7 @@
 import { Ownership, Access, Ids, type System } from "@alloco/contract";
 import type * as EventBus from "@alloco/core/events/EventBus.ts";
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
-import { silent } from "@alloco/core/observability/Logger.ts";
+import { type Logger, silent } from "@alloco/core/observability/Logger.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as ConsoleBrokerLayer from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as BuildOutput from "@alloco/runtime/engine/BuildOutput.ts";
@@ -26,6 +26,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { bootstrapped } from "#access/TestAccess.ts";
@@ -36,8 +37,8 @@ import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import * as RegistryAuths from "#builds/RegistryAuths.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
+import { UnitSpec } from "#catalog/UnitRows.ts";
 import type * as CaddySync from "#domains/CaddySync.ts";
 import { writeCheckpoint } from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -61,16 +62,14 @@ import * as DiscordDelivery from "#system/discord/DiscordDelivery.ts";
 import * as FakeDiscord from "#system/discord/FakeDiscord.ts";
 
 import * as ConsoleAttach from "./ConsoleAttach.ts";
-import * as ContainerSpec from "./ContainerSpec.ts";
 import { EngineAvailability } from "./EngineAvailability.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
-import type { UnitView } from "./reconciler/UnitViews.ts";
 import * as RunLines from "./RunLines.ts";
 import * as StartSettings from "./StartSettings.ts";
 import * as UnitProbes from "./UnitProbes.ts";
-import { UnitReconciler } from "./UnitReconciler.ts";
+import { UnitReconciler, type UnitView } from "./UnitReconciler.ts";
 import * as UnitsLayer from "./UnitsLayer.ts";
-import * as UnitSteps from "./UnitSteps.ts";
+import { UnitSteps } from "./UnitSteps.ts";
 
 const VOLUMES = "/srv/alloco/volumes";
 export const MANAGED = "/srv/alloco/managed";
@@ -85,7 +84,17 @@ export type Helpers = (
   resolved: Resolved,
 ) => Effect.Effect<{ readonly exitCode: number; readonly logs: string }>;
 
+/** The engine and host a node runs on. */
+export const machine = Layer.merge(FakeEngine.layer(), FakeHost.layer);
+
 export interface Options {
+  /** The machine the node boots on, its own unless given. */
+  readonly outside?: Layer.Layer<Layer.Success<typeof machine>>;
+  /** Stands between the node and its engine. */
+  readonly gate?: Layer.Layer<Engine, never, Engine>;
+  readonly logger?: Layer.Layer<Logger>;
+  /** Where the node keeps its backups, beside its store unless given. */
+  readonly backupsDir?: string;
   readonly ring?: EventBus.Options;
   /** Scripts helper container exits; if omitted, helpers stay running until stopped. */
   readonly helpers?: Helpers;
@@ -93,27 +102,26 @@ export interface Options {
   readonly probes?: boolean;
   /** What `tcp` and `http` readiness checks answer; every port accepts unless given. */
   readonly readiness?: UnitProbes.Probe;
-  readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
   /** The gateway's periodic pass, off unless a test watches for it. */
   readonly checkEvery?: CaddySync.CaddySyncOptions["checkEvery"];
 }
 
-const workersOf = (helpers: Helpers | undefined) =>
+const workersOf = ({ gate, helpers, outside = machine }: Options) =>
   helpers === undefined
-    ? TestOps.workersOn.pipe(Layer.provideMerge(FakeEngine.layer()))
-    : TestOps.scriptedWorkers(helpers);
+    ? TestOps.workersOn.pipe(Layer.provideMerge(gate ?? Layer.empty), Layer.provideMerge(outside))
+    : TestOps.scriptedWorkers(helpers).pipe(Layer.provideMerge(FakeHost.layer));
 
 const backupsDirOf = (directory: string) => `${directory}/backups`;
 
-const zone = (directory: string, options: Options) => {
+export const zone = (directory: string, options: Options) => {
+  const backupsDir = options.backupsDir ?? backupsDirOf(directory);
   const lifecycle = {
     managedDir: MANAGED,
     volumesDir: VOLUMES,
-    backupsDir: backupsDirOf(directory),
+    backupsDir,
     ...(options.probes === true ? { workerImage: WORKER } : {}),
     probe: options.readiness ?? UnitProbes.accepting,
   };
-  const backupsDir = backupsDirOf(directory);
   return Layer.mergeAll(
     UnitsLayer.top(lifecycle),
     UnitFiles.layer({ volumesDir: VOLUMES, workerImage: WORKER }),
@@ -125,14 +133,14 @@ const zone = (directory: string, options: Options) => {
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.gen(function* () {
-          const provisioner = yield* VolumeSteps.VolumeSteps;
+          const volumes = yield* VolumeSteps.VolumeSteps;
           const files = yield* FileSteps.steps;
           const backups = yield* BackupSteps.BackupSteps;
           const builds = yield* BuildSteps.BuildSteps;
-          const units = yield* UnitSteps.UnitSteps;
+          const units = yield* UnitSteps;
           return {
             steps: {
-              ...provisioner.steps,
+              ...volumes.steps,
               ...files,
               ...backups.steps,
               ...builds.steps,
@@ -147,11 +155,7 @@ const zone = (directory: string, options: Options) => {
       ),
     ),
     Layer.provideMerge(BackupSteps.layer({ volumesDir: VOLUMES, backupsDir })),
-    Layer.provideMerge(
-      BuildSteps.layer({ workerImage: WORKER, checkHealth: Effect.void }).pipe(
-        Layer.provide(RegistryAuths.layer),
-      ),
-    ),
+    Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER, checkHealth: Effect.void })),
     Layer.provideMerge(UnitsLayer.core(lifecycle)),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
@@ -163,16 +167,14 @@ const zone = (directory: string, options: Options) => {
         adminSocket: ADMIN_SOCKET,
         panelPort: PANEL_PORT,
         records: options.records ?? new Map(),
-        ...(options.readOverlay === undefined ? {} : { readOverlay: options.readOverlay }),
         ...(options.checkEvery === undefined ? {} : { checkEvery: options.checkEvery }),
       }),
     ),
     Layer.provideMerge(TestCatalog.zone(directory, options.ring ?? {})),
     Layer.provideMerge(Layer.mergeAll(FakeBuildKit.layer, BuildLogs.layer, BuildOutput.layerNone)),
-    Layer.provideMerge(workersOf(options.helpers)),
-    Layer.provideMerge(FakeHost.layer),
+    Layer.provideMerge(workersOf(options)),
     Layer.provideMerge(FakeDiscord.layer),
-    Layer.provideMerge(silent),
+    Layer.provideMerge(options.logger ?? silent),
   );
 };
 
@@ -192,13 +194,18 @@ export const recovered = Effect.flatMap(EngineAvailability, (phase) =>
   Effect.andThen(phase.tell("full"), phase.tell("recovered")),
 );
 
+/** A data directory for one node, with its place for backups. */
+export const dataDir = Effect.gen(function* () {
+  const directory = yield* TestStore.dataDir;
+  yield* (yield* FileSystem.FileSystem).makeDirectory(backupsDirOf(directory));
+  return directory;
+});
+
 export const bare = Effect.fn("TestLifecycle.bare")(function* <A, E, R>(
   test: Effect.Effect<A, E, R>,
   options: Options = {},
 ) {
-  const directory = yield* TestStore.dataDir;
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.makeDirectory(backupsDirOf(directory));
+  const directory = yield* dataDir;
   return yield* Effect.gen(function* () {
     const control = yield* FakeEngineControl;
     yield* control.addImage(IMAGE);
@@ -228,9 +235,9 @@ export const engineHost = (cpus: number, memoryMiB: number) =>
     control.setCapacity({ ncpu: cpus, memTotalBytes: memoryMiB * 1024 * 1024 }),
   );
 
-const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
+const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(UnitSpec));
 
-export const SPEC: ContainerSpec.UnitSpec = {
+export const SPEC: UnitSpec = {
   image: "registry.example/paper:1.21",
   user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
   cmd: ["java", "-jar", "paper.jar"],
@@ -264,7 +271,7 @@ export const desireSpec = Effect.fn("TestLifecycle.desireSpec")(function* (
 export const desire = (
   unitId: Ids.UnitId,
   recipeRevision: Ids.RecipeRevisionId | null = null,
-  readiness?: ContainerSpec.UnitSpec["readiness"],
+  readiness?: UnitSpec["readiness"],
 ) => desireSpec(unitId, readiness === undefined ? SPEC : { ...SPEC, readiness }, recipeRevision);
 
 export const expectValue = <A, E, R>(
@@ -287,8 +294,6 @@ const startSettings = Effect.fn("TestLifecycle.startSettings")(function* (
 });
 
 export const limitStarts = (maxConcurrentStarts: number) => startSettings({ maxConcurrentStarts });
-
-export const readyWithin = (readyTimeoutSeconds: number) => startSettings({ readyTimeoutSeconds });
 
 /** Starts a legacy-named duplicate container for `unitId`, then removes the recorded container. */
 export const replaceWithStray = Effect.fn("TestLifecycle.replaceWithStray")(function* (
@@ -529,6 +534,19 @@ export const startNow = (unitId: Ids.UnitId) =>
 export const stopNow = (principal: Principal, unitId: Ids.UnitId) =>
   Effect.flatMap(UnitReconciler, (reconciler) => reconciler.stop(principal, unitId));
 
+/** Waits out the back-off of a server that just crashed, `delayMs` to the millisecond. */
+export const restartsAfter = Effect.fn("TestLifecycle.restartsAfter")(function* (
+  unitId: Ids.UnitId,
+  delayMs: number,
+) {
+  yield* unitIs(unitId, (unit) => unit.run === null && unit.state === "starting");
+  yield* TestClock.adjust(delayMs - 1);
+  yield* recorded;
+  yield* unitIs(unitId, (unit) => unit.run === null);
+  yield* TestClock.adjust(1);
+  return yield* started(unitId);
+});
+
 const RECORDED_ROUNDS = 12;
 
 /**
@@ -539,7 +557,7 @@ export const recorded = Effect.gen(function* () {
   const reconciler = yield* UnitReconciler;
   let before = "";
   for (let round = 0; round < RECORDED_ROUNDS; round += 1) {
-    yield* reconciler.reconcileAll;
+    yield* reconciler.boot;
     const views = yield* reconciler.views;
     yield* Effect.forEach(views.keys(), (unitId) => reconciler.reconcile(unitId), {
       concurrency: 1,
@@ -556,8 +574,6 @@ export const recorded = Effect.gen(function* () {
     before = after;
   }
 });
-
-export const straysNow = Effect.flatMap(UnitReconciler, (reconciler) => reconciler.strays);
 
 /** Decides what each later command run in a container prints and how it ends. */
 export const scriptExec = (script: (spec: ExecSpec) => FakeExec) =>

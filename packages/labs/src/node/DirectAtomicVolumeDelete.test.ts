@@ -20,20 +20,19 @@ import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import {
-  booted,
   created,
   directoryOf,
   edited,
   IMAGE,
   type Node,
   powered,
-  setUp,
   status,
   volumeIn,
+  onNode,
 } from "#TestNode.ts";
 
 const deleteVolume = (node: Node, volume: Ids.VolumeId) =>
-  node.send(`/v1/volumes/${volume}`, { method: "DELETE", cookie: node.cookie });
+  node.send.delete(`/v1/volumes/${volume}`, node.cookie);
 
 /** A volume holding `world.dat`, as a server that played on it left it. */
 const played = Effect.fn("played")(function* (node: Node, name: string) {
@@ -62,7 +61,7 @@ const expectDeleted = Effect.fn("expectDeleted")(function* (
 ) {
   const [row] =
     yield* TestAccess.select`SELECT deleted_at IS NOT NULL FROM volume WHERE id = ${volume}`;
-  const read = yield* node.send(`/v1/volumes/${volume}`, { cookie: node.cookie });
+  const read = yield* node.send.get(`/v1/volumes/${volume}`, node.cookie);
   assert.deepStrictEqual(
     { catalog: row?.[0] === 1, status: read.status },
     { catalog: expected, status: expected ? 404 : 200 },
@@ -88,91 +87,82 @@ const keptMounted = Effect.fn("keptMounted")(function* (node: Node, volume: Ids.
 
 layer(TestStore.platform, { buildPerTest: true })("deleting a volume", (it) => {
   it.effect("refuses while a server still runs with it mounted, naming it, then deletes", () =>
-    booted(
-      Effect.gen(function* () {
-        const node = yield* setUp();
-        const { volume, path } = yield* played(node, "data");
-        const unit = yield* keptMounted(node, volume.id);
+    onNode(function* (node) {
+      const { volume, path } = yield* played(node, "data");
+      const unit = yield* keptMounted(node, volume.id);
 
-        const problem = yield* refused(deleteVolume(node, volume.id), 409);
-        assert.strictEqual(problem.code, "volume_in_use");
-        assert.include(problem.detail ?? "", "web");
-        assert.include(problem.detail ?? "", "Restart");
-        yield* expectDeleted(node, volume.id, false);
-        yield* expectOnDisk(path, true);
+      const problem = yield* refused(deleteVolume(node, volume.id), 409);
+      assert.strictEqual(problem.code, "volume_in_use");
+      assert.include(problem.detail ?? "", "web");
+      assert.include(problem.detail ?? "", "Restart");
+      yield* expectDeleted(node, volume.id, false);
+      yield* expectOnDisk(path, true);
 
-        yield* powered(node, unit.id, "restart");
-        const gone = yield* deleteVolume(node, volume.id);
-        yield* status(gone, 204);
-        yield* expectDeleted(node, volume.id, true);
-        yield* expectOnDisk(path, false);
-      }),
-    ),
+      yield* powered(node, unit.id, "restart");
+      const gone = yield* deleteVolume(node, volume.id);
+      yield* status(gone, 204);
+      yield* expectDeleted(node, volume.id, true);
+      yield* expectOnDisk(path, false);
+    }),
   );
 
   it.effect("refuses while a container alloco does not own runs with it, naming it", () =>
-    booted(
-      Effect.gen(function* () {
-        const node = yield* setUp();
-        const { volume, path } = yield* played(node, "data");
-        const engine = yield* Engine;
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.plantForeignContainer(
-          "backup-agent",
-          {},
-          {
-            mounts: [
-              {
-                type: "volume",
-                name: objectName(engine.installation, volume.id),
-                target: "/data",
-                readOnly: true,
-              },
-            ],
-          },
-        );
-        const problem = yield* refused(deleteVolume(node, volume.id), 409);
-        assert.strictEqual(problem.code, "volume_in_use");
-        assert.include(problem.detail ?? "", "backup-agent");
-        yield* expectDeleted(node, volume.id, false);
-        yield* expectOnDisk(path, true);
-      }),
-    ),
+    onNode(function* (node) {
+      const { volume, path } = yield* played(node, "data");
+      const engine = yield* Engine;
+      const control = yield* FakeEngine.FakeEngineControl;
+      yield* control.plantForeignContainer(
+        "backup-agent",
+        {},
+        {
+          mounts: [
+            {
+              type: "volume",
+              name: objectName(engine.installation, volume.id),
+              target: "/data",
+              readOnly: true,
+            },
+          ],
+        },
+      );
+      const problem = yield* refused(deleteVolume(node, volume.id), 409);
+      assert.strictEqual(problem.code, "volume_in_use");
+      assert.include(problem.detail ?? "", "backup-agent");
+      yield* expectDeleted(node, volume.id, false);
+      yield* expectOnDisk(path, true);
+    }),
   );
 
   it.effect("answers a committed delete, and the next pass finishes what the engine kept", () =>
-    booted(
-      Effect.gen(function* () {
-        const node = yield* setUp();
-        const held = yield* played(node, "held");
-        const free = yield* played(node, "free");
-        // Stopped, its container still names the volume: the engine will not remove it yet.
-        const unit = yield* keptMounted(node, held.volume.id);
-        yield* powered(node, unit.id, "stop");
-        const control = yield* FakeEngine.FakeEngineControl;
+    onNode(function* (node) {
+      const held = yield* played(node, "held");
+      const free = yield* played(node, "free");
+      // Stopped, its container still names the volume: the engine will not remove it yet.
+      const unit = yield* keptMounted(node, held.volume.id);
+      yield* powered(node, unit.id, "stop");
+      const control = yield* FakeEngine.FakeEngineControl;
 
-        const answered = yield* deleteVolume(node, held.volume.id);
-        yield* status(answered, 204);
-        yield* expectDeleted(node, held.volume.id, true);
-        yield* expectOnDisk(held.path, true);
+      const answered = yield* deleteVolume(node, held.volume.id);
+      yield* status(answered, 204);
+      yield* expectDeleted(node, held.volume.id, true);
+      yield* expectOnDisk(held.path, true);
 
-        // A delete the engine could not finish holds up no other.
-        yield* control.failNext("remove volume");
-        const freed = yield* deleteVolume(node, free.volume.id);
-        yield* status(freed, 204);
-        yield* expectOnDisk(free.path, true);
-        // The refusal read as a lost engine: it answers again.
-        yield* TestLifecycle.engineUp;
-        const watcher = yield* EngineWatcher;
-        yield* watcher.reconcile;
-        yield* expectOnDisk(held.path, true);
-        yield* expectOnDisk(free.path, false);
+      // A delete the engine could not finish holds up no other.
+      yield* control.failNext("remove volume");
+      const freed = yield* deleteVolume(node, free.volume.id);
+      yield* status(freed, 204);
+      yield* expectOnDisk(free.path, true);
+      // The refusal read as a lost engine: it answers again.
+      yield* TestLifecycle.engineUp;
+      const watcher = yield* EngineWatcher;
+      yield* watcher.reconcile;
+      yield* expectOnDisk(held.path, true);
+      yield* expectOnDisk(free.path, false);
 
-        // Started, the server gets a container without it: the next pass finishes.
-        yield* powered(node, unit.id, "start");
-        yield* watcher.reconcile;
-        yield* expectOnDisk(held.path, false);
-      }),
-    ),
+      // Started, the server gets a container without it: the next pass finishes.
+      yield* powered(node, unit.id, "start");
+      yield* watcher.reconcile;
+      yield* expectOnDisk(held.path, false);
+    }),
   );
 });

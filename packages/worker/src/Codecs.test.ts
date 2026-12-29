@@ -1,35 +1,21 @@
 import * as NodeCrypto from "node:crypto";
 
-import { assert, describe, it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 
-import { bytesOf, compressed, zstdBound } from "./Codecs.ts";
+import { compressed, zstdBound } from "./Codecs.ts";
 
 const KiB = 1024;
 
-const compressedSize = async (input: Uint8Array) => {
-  let bytes = 0;
-  const source = (async function* () {
-    // Fed in pieces, as the backup's tar arrives.
-    for (let offset = 0; offset < input.byteLength; offset += 64 * KiB) {
-      yield input.subarray(offset, offset + 64 * KiB);
-    }
-  })();
-  for await (const chunk of bytesOf(compressed(source, "zstd"))) bytes += chunk.byteLength;
-  return bytes;
-};
-
-describe("zstdBound", () => {
-  it("is ZSTD_COMPRESSBOUND", () => {
-    assert.strictEqual(zstdBound(0), 64);
-    assert.strictEqual(zstdBound(1000), 1000 + 3 + 63);
-    assert.strictEqual(zstdBound(128 * KiB), 128 * KiB + 512);
-    assert.strictEqual(zstdBound(1024 * KiB), 1024 * KiB + 4096);
-  });
-
-  it("holds what node:zlib's zstd stream makes of data it cannot compress", async () => {
-    for (const size of [0, 1, 511, 128 * KiB, 128 * KiB + 1, 3 * 1024 * KiB + 7]) {
-      const random = new Uint8Array(NodeCrypto.randomBytes(size));
-      assert.isAtMost(await compressedSize(random), zstdBound(size), `${size} bytes`);
-    }
-  });
-});
+it.each([0, 1, 511, 128 * KiB, 128 * KiB + 1, 3 * 1024 * KiB + 7])(
+  "bounds what zstd makes of %i bytes it cannot compress",
+  async (size) => {
+    const random = NodeCrypto.randomBytes(size);
+    const source = async function* () {
+      for (let at = 0; at < size; at += 64 * KiB) yield random.subarray(at, at + 64 * KiB);
+    };
+    let bytes = 0;
+    for await (const chunk of compressed("zstd", source())) bytes += chunk.byteLength;
+    assert.isAtMost(bytes, zstdBound(size));
+    assert.isAtMost(zstdBound(size), size + size / 256 + 64, "close enough to reserve room by");
+  },
+);

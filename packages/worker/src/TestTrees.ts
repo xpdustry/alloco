@@ -11,7 +11,7 @@ import * as Yazl from "yazl";
 import { bytesOf } from "./Codecs.ts";
 import { type Output, run } from "./WorkerCli.ts";
 
-/** One test leaves 66,000 folders. */
+/** A tree of many folders takes a while to go. */
 const CLEANUP_MS = 120_000;
 
 export const scratch = (): string => {
@@ -30,6 +30,51 @@ const makeRemovable = (dir: string) => {
     const path = NodePath.join(dir, entry.name);
     NodeFS.chmodSync(path, 0o700);
     makeRemovable(path);
+  }
+};
+
+const sh = (command: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.execFileSync(command, args, { encoding: "utf8" });
+
+export const HAS_XFS = ["mkfs.xfs", "xfs_quota"].every(
+  (tool) => NodeChildProcess.spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0,
+);
+
+/** A fresh XFS with project quotas, mounted until the test ends. */
+export const xfs = () => {
+  const dir = scratch();
+  const image = NodePath.join(dir, "xfs.img");
+  const mount = NodePath.join(dir, "mnt");
+  NodeFS.mkdirSync(mount);
+  sh("truncate", "-s", "320M", image);
+  sh("mkfs.xfs", "-q", image);
+  sh("mount", "-o", "loop,prjquota", image, mount);
+  onTestFinished(() => {
+    sh("umount", mount);
+  });
+  return {
+    mount,
+    /** Makes `dir` project `id`'s, everything below it charged to it. */
+    project: (path: string, id: number) =>
+      sh("xfs_quota", "-x", "-c", `project -s -p ${path} ${id}`, mount),
+    limit: (id: number, kib: number) =>
+      sh("xfs_quota", "-x", "-c", `limit -p bhard=${kib}k ${id}`, mount),
+    /** Project `id`'s usage, in KiB, everything written so far allocated. */
+    used: (id: number) => {
+      sh("sync", "-f", mount);
+      const report = sh("xfs_quota", "-x", "-c", "report -p -N -b", mount);
+      const line = report.split("\n").find((row) => row.trim().startsWith(`#${id} `));
+      return Number(line?.trim().split(/\s+/u)[1] ?? "0");
+    },
+  };
+};
+
+export const failureOf = async (run: () => unknown): Promise<unknown> => {
+  try {
+    await run();
+    return undefined;
+  } catch (error) {
+    return error;
   }
 };
 
@@ -172,3 +217,36 @@ export const runWorker = async (...args: ReadonlyArray<string>): Promise<Ran> =>
 };
 
 export const runJob = (job: string, input: unknown) => runWorker(job, JSON.stringify(input));
+
+/** A seeded random source: the same seed makes the same case again. */
+export class Rng {
+  #state: number;
+  constructor(seed: number) {
+    // xorshift's first draws barely move between neighbouring seeds: hash the seed (lowbias32) first.
+    let x = seed >>> 0;
+    x = Math.imul(x ^ (x >>> 16), 0x7feb_352d);
+    x = Math.imul(x ^ (x >>> 15), 0x846c_a68b);
+    this.#state = (x ^ (x >>> 16)) >>> 0 || 1;
+  }
+  next() {
+    let x = this.#state;
+    x ^= x << 13;
+    x >>>= 0;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    x >>>= 0;
+    this.#state = x;
+    return x / 0x1_0000_0000;
+  }
+  int(n: number) {
+    return Math.floor(this.next() * n);
+  }
+  chance(p: number) {
+    return this.next() < p;
+  }
+  pick<A>(items: ReadonlyArray<A>): A {
+    const picked = items[this.int(items.length)];
+    if (picked === undefined) throw new Error("nothing to pick from");
+    return picked;
+  }
+}

@@ -1,9 +1,7 @@
 import * as FastCheck from "fast-check";
 import { describe, expect, it } from "vitest";
 
-import { VariableValues } from "./Scalars.ts";
-
-const { escape, isReserved, unescape } = VariableValues;
+import { isReserved, unescape } from "./VariableValues.ts";
 
 /** Strings dense in what the syntax is made of: dollars, braces, dots and names. */
 const value = FastCheck.array(
@@ -33,15 +31,6 @@ describe("VariableValues", () => {
     ]) {
       expect(unescape(untouched), untouched).toBe(untouched);
     }
-  });
-
-  it("writes a stored value so it reads back as itself", () => {
-    expect(escape("${{a.B}}")).toBe("$${{a.B}}");
-    expect(escape("$HOME and {{x}}")).toBe("$HOME and {{x}}");
-    FastCheck.assert(
-      FastCheck.property(anyValue, (stored) => unescape(escape(stored)) === stored),
-      { numRuns: 2000 },
-    );
   });
 
   it("refuses exactly the values holding ${{ unescaped", () => {

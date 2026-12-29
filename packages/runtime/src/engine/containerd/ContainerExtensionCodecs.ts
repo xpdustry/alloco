@@ -3,10 +3,9 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { EngineError } from "../EngineErrors.ts";
-import type { Any } from "./ContainerdMessages.ts";
+import { BindMount } from "../SelfObjects.ts";
 import * as Oci from "./Oci.ts";
-import { Process, Resources, Spec } from "./OciSpec.ts";
-import * as SelfSpec from "./SelfSpec.ts";
+import type { Any } from "./Protobuf.ts";
 import { HostBase } from "./UserNamespace.ts";
 
 export const CREATED = "alloco.created";
@@ -69,13 +68,40 @@ export type Created = typeof Created.Type;
 /** The boot tells a process from a later one with the same PID. */
 const Started = Schema.Struct({ at: Schema.String, pid: Schema.Int, bootId: Schema.String });
 
-const ForeignSpec = Schema.Struct({
+/** What `inspect` reports of a node's container that the OCI spec does not say. */
+const Self = Schema.Struct({
+  imageId: Schema.String,
+  env: Schema.Record(Schema.String, Schema.String),
+  mounts: Schema.Array(BindMount),
+  logPath: Schema.String,
+});
+
+/** The fields alloco reads of what it or someone else wrote. The rest stays as it is. */
+const open = <F extends Schema.Struct.Fields>(fields: F) =>
+  Schema.StructWithRest(Schema.Struct(fields), [Schema.Record(Schema.String, Schema.Unknown)]);
+const strings = Schema.Array(Schema.String);
+
+const Spec = open({
+  hostname: Schema.String,
+  process: open({ args: strings, env: strings, cwd: Schema.String }),
+  linux: open({
+    cgroupsPath: Schema.String,
+    resources: open({
+      memory: Schema.Struct({ limit: Schema.Int, swap: Schema.Int }),
+      cpu: Schema.Struct({ quota: Schema.Int, period: Schema.Int }),
+    }),
+    namespaces: Schema.Array(open({ type: Schema.String })),
+  }),
+});
+export type Process = (typeof Spec.Type)["process"];
+
+const ForeignSpec = open({
   mounts: Schema.optionalKey(
     Schema.Array(
-      Schema.Struct({
+      open({
         type: Schema.optionalKey(Schema.String),
         source: Schema.optionalKey(Schema.String),
-        options: Schema.optionalKey(Schema.Array(Schema.String)),
+        options: Schema.optionalKey(strings),
       }),
     ),
   ),
@@ -83,29 +109,37 @@ const ForeignSpec = Schema.Struct({
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-const json = <A, I>(typeUrl: string, schema: Schema.Codec<A, I>) => {
-  const text = Schema.fromJsonString(schema);
-  const encode = Schema.encodeEffect(text);
-  const decode = Schema.decodeUnknownEffect(text);
-  const unreadable = (operation: string) => (error: { readonly message: string }) =>
-    EngineError.make({ operation, detail: `${typeUrl} is unreadable: ${error.message}` });
+const pack = (
+  type_url: string,
+  operation: string,
+  value: unknown,
+): Effect.Effect<Any, EngineError> =>
+  Effect.mapBoth(encodeJson(value), {
+    onSuccess: (json) => ({ type_url, value: encoder.encode(json) }),
+    onFailure: ({ message }) => EngineError.make({ operation, detail: message }),
+  });
+
+const record = <A, I>(type: string, schema: Schema.Codec<A, I>) => {
+  const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(schema));
   return {
-    pack: (operation: string, value: A): Effect.Effect<Any, EngineError> =>
-      Effect.mapBoth(encode(value), {
-        onSuccess: (written) => ({ type_url: typeUrl, value: encoder.encode(written) }),
-        onFailure: unreadable(operation),
-      }),
+    pack: (operation: string, value: A) => pack(type, operation, value),
     unpack: (operation: string, any: Any | undefined): Effect.Effect<A, EngineError> =>
-      Effect.mapError(decode(decoder.decode(any?.value)), unreadable(operation)),
+      Effect.mapError(decode(decoder.decode(any?.value)), ({ message }) =>
+        EngineError.make({ operation, detail: `${type} is unreadable: ${message}` }),
+      ),
   };
 };
 
-export const created = json("alloco.dev/container/1/Created", Created);
-export const started = json("alloco.dev/container/1/Started", Started);
-export const spec = json(`${OCI_TYPES}/Spec`, Spec);
-export const foreignSpec = json(`${OCI_TYPES}/Spec`, ForeignSpec);
-export const self = json("alloco.dev/container/1/Self", SelfSpec.Created);
-export const selfSpec = json(`${OCI_TYPES}/Spec`, SelfSpec.Spec);
-export const process = json(`${OCI_TYPES}/Process`, Process);
-export const resources = json(`${OCI_TYPES}/LinuxResources`, Resources);
+export const created = record("alloco.dev/container/1/Created", Created);
+export const started = record("alloco.dev/container/1/Started", Started);
+export const self = record("alloco.dev/container/1/Self", Self);
+export const spec = record(`${OCI_TYPES}/Spec`, Spec);
+export const foreignSpec = record(`${OCI_TYPES}/Spec`, ForeignSpec);
+export const packSpec = (operation: string, value: object) =>
+  pack(`${OCI_TYPES}/Spec`, operation, value);
+export const packProcess = (operation: string, value: Process) =>
+  pack(`${OCI_TYPES}/Process`, operation, value);
+export const packResources = (operation: string, value: object) =>
+  pack(`${OCI_TYPES}/LinuxResources`, operation, value);

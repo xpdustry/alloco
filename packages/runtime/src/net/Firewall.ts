@@ -1,11 +1,7 @@
-import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Arr from "effect/Array";
-import * as Equal from "effect/Equal";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Result from "effect/Result";
 
-import { script, verifiedScript } from "./FirewallGeneration.ts";
-import * as Ipam from "./Ipam.ts";
 import * as Names from "./NetworkInterfaceNames.ts";
 import { ROUTABLE_MARK } from "./PolicyRouting.ts";
 import * as Topology from "./Topology.ts";
@@ -15,374 +11,230 @@ export interface HostPort {
   readonly port: number;
 }
 
-export interface RulesetOptions {
+export interface Ruleset {
   readonly installation: string;
-  /** Host ports that containers with internet access may reach, such as the gateway's 80 and 443. */
+  /** Host ports that containers may reach, such as the gateway's 80 and 443. */
   readonly hostPorts: ReadonlyArray<HostPort>;
-  /** The host veths that exist. Kernels before 6.16 refuse a chain on a missing device. */
-  readonly veths: ReadonlySet<string>;
+  /** Only with containers whose veth exists: kernels before 6.16 refuse a chain on a missing one. */
+  readonly topology: Topology.Topology;
 }
 
-const ANY_BRIDGE = `"${Names.BRIDGE_PREFIX}*"`;
-const bridgesOf = (installation: string) => `"${Names.bridgePrefixOf(installation)}*"`;
 const MARK = `meta mark set meta mark | ${ROUTABLE_MARK}`;
 const DNS = "meta l4proto { tcp, udp } th dport 53";
 
 /** Destinations that are not public (RFC 6890): a container never routes to them. */
-const PRIVATE4 = [
-  "0.0.0.0/8",
-  "10.0.0.0/8",
-  "100.64.0.0/10",
-  "127.0.0.0/8",
-  "169.254.0.0/16",
-  "172.16.0.0/12",
-  "192.0.0.0/24",
-  "192.168.0.0/16",
-  "198.18.0.0/15",
-  "224.0.0.0/3",
-];
-const PRIVATE6 = ["::/127", "::ffff:0:0/96", "64:ff9b:1::/48", "fc00::/7", "fe80::/9", "ff00::/8"];
+const PRIVATE4 =
+  "0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3";
+const PRIVATE6 = "::/127, ::ffff:0:0/96, 64:ff9b:1::/48, fc00::/7, fe80::/9, ff00::/8";
 
-const indent = (lines: ReadonlyArray<string>) => Arr.map(lines, (line) => `\t${line}`);
+const elementsOf = (elements: ReadonlyArray<string>) =>
+  elements.length === 0 ? "" : `elements = { ${elements.join(", ")} }`;
 
-const block = (header: string, lines: ReadonlyArray<string>) => [
-  `${header} {`,
-  ...indent(lines),
-  "}",
-];
-
-interface Collection {
-  readonly id: string;
-  readonly lines: ReadonlyArray<string>;
-}
-
-const collection = (
-  kind: "set" | "map",
-  name: string,
-  type: string,
-  elements: ReadonlyArray<string>,
-  flags: ReadonlyArray<string> = [],
-): Collection => ({
-  id: `${kind} ${name}`,
-  lines: block(`${kind} ${name}`, [
-    `type ${type}`,
-    ...flags,
-    ...(elements.length === 0 ? [] : [`elements = { ${Arr.join(elements, ", ")} }`]),
-  ]),
-});
-
-const base = (type: string, hook: string, priority: string) =>
-  `type ${type} hook ${hook} priority ${priority}; policy accept;`;
-
-interface Placed extends Topology.Endpoint {
-  readonly bridge: string;
-}
-
-const placed = (topology: Topology.Topology): ReadonlyArray<Placed> =>
-  Arr.flatMap(topology.endpoints, (endpoint) => {
-    const network = Topology.networkOf(topology, endpoint.network);
-    return network === undefined ? [] : [{ ...endpoint, bridge: network.bridge }];
-  });
-
-const sourcesOf = (endpoints: ReadonlyArray<Placed>, family: "ipv4" | "ipv6") =>
-  Arr.flatMap(endpoints, (endpoint) => {
-    const address = endpoint[family];
-    return address === null ? [] : [`"${endpoint.bridge}" . ${address}`];
-  });
-
-const publicationsOf = (
-  endpoints: ReadonlyArray<Placed>,
-  family: "ipv4" | "ipv6",
-  wildcard: boolean,
-) =>
-  Arr.flatMap(endpoints, (endpoint) =>
-    Arr.flatMap(endpoint.ports, (port) => {
-      const target = endpoint[family];
-      if (
-        target === null ||
-        Topology.familyOf(port) !== family ||
-        Topology.isWildcard(port) !== wildcard
-      ) {
-        return [];
-      }
-      const at = wildcard ? "" : `${port.hostIp} . `;
-      return [`${at}${port.protocol} . ${port.hostPort} : ${target} . ${port.containerPort}`];
-    }),
+/** The sets and maps of one address family, by what `nft` calls them. */
+const familySets = (
+  { networks, endpoints }: Topology.Topology,
+  digit: 4 | 6,
+): ReadonlyArray<readonly [name: string, body: string]> => {
+  const family = `ipv${digit}` as const;
+  const address = `${family}_addr`;
+  const bridges = new Map(Arr.map(networks, ({ key, bridge }) => [key, bridge]));
+  const present = Arr.flatMap(endpoints, ({ [family]: ip, network, ports }) =>
+    ip === null ? [] : [{ ip, ports, source: `"${bridges.get(network)}" . ${ip}` }],
   );
-
-const collections = (
-  topology: Topology.Topology,
-  options: RulesetOptions,
-): ReadonlyArray<Collection> => {
-  const endpoints = placed(topology);
-  const online = Arr.filter(endpoints, (endpoint) => endpoint.egress === "internet");
-  const gateways = Arr.map(topology.networks, (network) => ({
-    bridge: network.bridge,
-    ...Ipam.gatewayOf(network.subnet),
-  }));
-  const six = Arr.flatMap(gateways, ({ bridge, ipv6 }) =>
-    ipv6 === null ? [] : [{ bridge, address: ipv6 }],
+  const gateways = Arr.flatMap(networks, (network) => {
+    const ip = Topology.gatewayOf(network)[family];
+    return ip === null ? [] : [`"${network.bridge}" . ${ip}`];
+  });
+  const publications = (wildcard: boolean) =>
+    Arr.flatMap(present, ({ ip, ports }) =>
+      Arr.flatMap(ports, (port) => {
+        const { protocol, hostIp, hostPort, containerPort } = port;
+        if (Topology.familyOf(port) !== family || Topology.isWildcard(port) !== wildcard) return [];
+        const at = wildcard ? "" : `${hostIp} . `;
+        return [`${at}${protocol} . ${hostPort} : ${ip} . ${containerPort}`];
+      }),
+    );
+  const port = "inet_proto . inet_service";
+  const target = `${address} . inet_service`;
+  const subnets = elementsOf(
+    Arr.flatMap(networks, ({ subnet: { [family]: subnet } }) => (subnet === null ? [] : [subnet])),
   );
-  const at = "inet_proto . inet_service";
   return [
-    collection(
-      "set",
-      "same_bridge",
-      "ifname . ifname",
-      Arr.map(topology.networks, ({ bridge }) => `"${bridge}" . "${bridge}"`),
-    ),
-    collection("set", "sources4", "ifname . ipv4_addr", sourcesOf(endpoints, "ipv4")),
-    collection("set", "sources6", "ifname . ipv6_addr", sourcesOf(endpoints, "ipv6")),
-    collection("set", "internet4", "ifname . ipv4_addr", sourcesOf(online, "ipv4")),
-    collection("set", "internet6", "ifname . ipv6_addr", sourcesOf(online, "ipv6")),
-    collection(
-      "set",
-      "gateways4",
-      "ifname . ipv4_addr",
-      Arr.map(gateways, ({ bridge, ipv4 }) => `"${bridge}" . ${ipv4}`),
-    ),
-    collection(
-      "set",
-      "gateways6",
-      "ifname . ipv6_addr",
-      Arr.map(six, ({ bridge, address }) => `"${bridge}" . ${address}`),
-    ),
-    collection(
-      "set",
-      "gateway_addresses4",
-      "ipv4_addr",
-      Arr.map(gateways, ({ ipv4 }) => ipv4),
-    ),
-    collection(
-      "set",
-      "gateway_addresses6",
-      "ipv6_addr",
-      Arr.map(six, ({ address }) => address),
-    ),
-    collection(
-      "set",
-      "networks4",
-      "ipv4_addr",
-      Arr.map(topology.networks, ({ subnet }) => subnet.ipv4),
-      ["flags interval"],
-    ),
-    collection("set", "private4", "ipv4_addr", PRIVATE4, ["flags interval"]),
-    collection("set", "private6", "ipv6_addr", PRIVATE6, ["flags interval"]),
-    collection(
-      "set",
-      "host_ports",
-      at,
-      Arr.map(options.hostPorts, ({ protocol, port }) => `${protocol} . ${port}`),
-    ),
-    collection(
-      "map",
-      "published4",
-      `${at} : ipv4_addr . inet_service`,
-      publicationsOf(endpoints, "ipv4", true),
-    ),
-    collection(
-      "map",
-      "bound4",
-      `ipv4_addr . ${at} : ipv4_addr . inet_service`,
-      publicationsOf(endpoints, "ipv4", false),
-    ),
-    collection(
-      "map",
-      "published6",
-      `${at} : ipv6_addr . inet_service`,
-      publicationsOf(endpoints, "ipv6", true),
-    ),
-    collection(
-      "map",
-      "bound6",
-      `ipv6_addr . ${at} : ipv6_addr . inet_service`,
-      publicationsOf(endpoints, "ipv6", false),
-    ),
+    [
+      `set sources${digit}`,
+      `type ifname . ${address}\n${elementsOf(Arr.map(present, ({ source }) => source))}`,
+    ],
+    [`set gateways${digit}`, `type ifname . ${address}\n${elementsOf(gateways)}`],
+    [`set networks${digit}`, `type ${address}\nflags interval\n${subnets}`],
+    [`map published${digit}`, `type ${port} : ${target}\n${elementsOf(publications(true))}`],
+    [
+      `map bound${digit}`,
+      `type ${address} . ${port} : ${target}\n${elementsOf(publications(false))}`,
+    ],
   ];
 };
 
-const outboundOf = ({ subnet }: Topology.Network, bridges: string) =>
-  Arr.flatMap(
-    [
-      { family: "ip", network: subnet.ipv4 },
-      { family: "ip6", network: subnet.ipv6 },
-    ],
-    ({ family, network }) =>
-      network === null
-        ? []
-        : [
-            `${family} saddr ${network} ${family} daddr ${network} ct status dnat masquerade`,
-            `${family} saddr ${network} oifname != ${bridges} masquerade`,
-          ],
+const setsOf = (topology: Topology.Topology) => [
+  [
+    "set same_bridge",
+    `type ifname . ifname\n${elementsOf(Arr.map(topology.networks, ({ bridge }) => `"${bridge}" . "${bridge}"`))}`,
+  ] as const,
+  ...familySets(topology, 4),
+  ...familySets(topology, 6),
+];
+
+/** Lets a container reach a published port of its own project by the host's address. */
+const hairpin = ({ subnet: { ipv4, ipv6 } }: Topology.Network) =>
+  [
+    `ip saddr ${ipv4} ip daddr ${ipv4} ct status dnat masquerade`,
+    ipv6 === null ? "" : `ip6 saddr ${ipv6} ip6 daddr ${ipv6} ct status dnat masquerade`,
+  ].join("\n");
+
+const chainsOf = ({ installation, hostPorts, topology }: Ruleset) => {
+  const bridges = `"${Names.bridgePrefixOf(installation)}*"`;
+  const open = Arr.map(hostPorts, ({ protocol, port }) => `${protocol} . ${port}`).join(", ");
+  const openPorts = `meta l4proto . th dport { ${open} } accept`;
+  // `rp_filter` looks up a packet to a container as if it came from the container's bridge, so it
+  // meets the routing gate too: `gate_reverse_path` marks those, after NAT at -100.
+  return `
+chain gate {
+  type filter hook prerouting priority mangle; policy accept;
+  iifname . ip saddr @sources4 ${MARK}
+  iifname . ip6 saddr @sources6 ${MARK}
+  iifname ${bridges} ip6 saddr fe80::/10 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ${MARK}
+}
+chain gate_reverse_path {
+  type filter hook prerouting priority -90; policy accept;
+  iifname != ${bridges} ip daddr @networks4 ${MARK}
+}
+chain published {
+  iifname . ip daddr @gateways4 ${DNS} return
+  ip6 daddr ::1 return
+  fib daddr type != local return
+  dnat ip to ip daddr . meta l4proto . th dport map @bound4
+  dnat ip to meta l4proto . th dport map @published4
+  dnat ip6 to ip6 daddr . meta l4proto . th dport map @bound6
+  dnat ip6 to meta l4proto . th dport map @published6
+}
+chain publish {
+  type nat hook prerouting priority dstnat; policy accept;
+  meta l4proto { tcp, udp } jump published
+}
+chain publish_from_host {
+  type nat hook output priority -100; policy accept;
+  meta l4proto { tcp, udp } jump published
+}
+chain outbound {
+  type nat hook postrouting priority srcnat; policy accept;
+  ${Arr.map(topology.networks, hairpin).join("\n")}
+  ip saddr @networks4 oifname != ${bridges} masquerade
+  ip6 saddr @networks6 oifname != ${bridges} masquerade
+  ip saddr 127.0.0.0/8 oifname ${bridges} masquerade
+}
+chain host_from_container {
+  ct state established,related accept
+  ip daddr 127.0.0.0/8 drop
+  iifname . ip daddr @gateways4 ${DNS} accept
+  iifname . ip daddr @gateways4 icmp type echo-request accept
+  iifname . ip6 daddr @gateways6 icmpv6 type echo-request accept
+  icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+  ${open === "" ? "" : `iifname . ip saddr @sources4 ${openPorts}`}
+  ${open === "" ? "" : `iifname . ip6 saddr @sources6 ${openPorts}`}
+  drop
+}
+chain input {
+  type filter hook input priority filter; policy accept;
+  iifname ${bridges} goto host_from_container
+  iifname != "lo" ip daddr @networks4 drop
+  iifname != "lo" ip6 daddr @networks6 drop
+}
+chain to_internet {
+  oifname ${bridges} ct status dnat accept
+  oifname ${bridges} drop
+  ip daddr { ${PRIVATE4} } drop
+  ip6 daddr { ${PRIVATE6} } drop
+  accept
+}
+chain from_container {
+  iifname . oifname @same_bridge accept
+  ct state established,related accept
+  iifname . ip saddr @sources4 goto to_internet
+  iifname . ip6 saddr @sources6 goto to_internet
+  drop
+}
+chain to_container {
+  ct state established,related accept
+  ct status dnat accept
+  drop
+}
+chain forward {
+  type filter hook forward priority filter; policy accept;
+  iifname ${bridges} tcp flags syn / syn,rst tcp option maxseg size set rt mtu
+  oifname ${bridges} tcp flags syn / syn,rst tcp option maxseg size set rt mtu
+  iifname ${bridges} goto from_container
+  oifname ${bridges} goto to_container
+}`;
+};
+
+/** The address the kernel gives a container's MAC under `addrgenmode eui64` (RFC 4291). */
+const linkLocalOf = (ipv4: string) => {
+  const [a = "", b = "", c = "", d = ""] = Arr.map(ipv4.split("."), (byte) =>
+    Number(byte).toString(16).padStart(2, "0"),
   );
-
-const chains = (topology: Topology.Topology, bridges: string) =>
-  Arr.flatten([
-    block("chain gate", [
-      base("filter", "prerouting", "mangle"),
-      `iifname . ip saddr @sources4 ${MARK}`,
-      `iifname . ip6 saddr @sources6 ${MARK}`,
-      `iifname ${bridges} ip6 saddr fe80::/10 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ${MARK}`,
-    ]),
-    // The kernel's reverse path check (`rp_filter`) looks up a packet to a container as if it came
-    // from the container's bridge, so it meets the routing gate too. NAT, at -100, comes first.
-    block("chain gate_reverse_path", [
-      base("filter", "prerouting", "-90"),
-      `iifname != ${bridges} ip daddr @networks4 ${MARK}`,
-    ]),
-    block("chain published", [
-      `iifname . ip daddr @gateways4 ${DNS} return`,
-      "ip6 daddr ::1 return",
-      "fib daddr type != local return",
-      "dnat ip to ip daddr . meta l4proto . th dport map @bound4",
-      "dnat ip to meta l4proto . th dport map @published4",
-      "dnat ip6 to ip6 daddr . meta l4proto . th dport map @bound6",
-      "dnat ip6 to meta l4proto . th dport map @published6",
-    ]),
-    block("chain publish", [
-      base("nat", "prerouting", "dstnat"),
-      "meta l4proto { tcp, udp } jump published",
-    ]),
-    block("chain publish_from_host", [
-      base("nat", "output", "-100"),
-      "meta l4proto { tcp, udp } jump published",
-    ]),
-    block("chain outbound", [
-      base("nat", "postrouting", "srcnat"),
-      ...Arr.flatMap(topology.networks, (network) => outboundOf(network, bridges)),
-      `ip saddr 127.0.0.0/8 oifname ${bridges} masquerade`,
-    ]),
-    block("chain host_from_container", [
-      "ct state established,related accept",
-      "ip daddr 127.0.0.0/8 drop",
-      `iifname . ip daddr @gateways4 ${DNS} accept`,
-      "iifname . ip daddr @gateways4 icmp type echo-request accept",
-      "iifname . ip6 daddr @gateways6 icmpv6 type echo-request accept",
-      "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept",
-      "iifname . ip saddr @internet4 meta l4proto . th dport @host_ports accept",
-      "iifname . ip6 saddr @internet6 meta l4proto . th dport @host_ports accept",
-      "drop",
-    ]),
-    block("chain input", [
-      base("filter", "input", "filter"),
-      `iifname ${bridges} goto host_from_container`,
-      'iifname != "lo" ip daddr @gateway_addresses4 drop',
-      'iifname != "lo" ip6 daddr @gateway_addresses6 drop',
-    ]),
-    block("chain to_internet", [
-      `oifname ${bridges} ct status dnat accept`,
-      `oifname ${bridges} drop`,
-      "ip daddr @private4 drop",
-      "ip6 daddr @private6 drop",
-      "accept",
-    ]),
-    block("chain from_container", [
-      "iifname . oifname @same_bridge accept",
-      "ct state established,related accept",
-      "iifname . ip saddr @internet4 goto to_internet",
-      "iifname . ip6 saddr @internet6 goto to_internet",
-      "drop",
-    ]),
-    block("chain to_container", [
-      "ct state established,related accept",
-      "ct status dnat accept",
-      "drop",
-    ]),
-    block("chain forward", [
-      base("filter", "forward", "filter"),
-      ...Arr.map(
-        ["iifname", "oifname"],
-        (side) => `${side} ${bridges} tcp flags syn / syn,rst tcp option maxseg size set rt mtu`,
-      ),
-      `iifname ${bridges} goto from_container`,
-      `oifname ${bridges} goto to_container`,
-    ]),
-  ]);
-
-const hexOf = (address: Ipam.Ipv6) => {
-  const segments = NetAddress.ipv6ToSegments(Result.getOrThrow(NetAddress.ipv6FromString(address)));
-  return `0x${Arr.join(
-    Arr.map(segments, (segment) => segment.toString(16).padStart(4, "0")),
-    "",
-  )}`;
+  return NetAddress.formatIp(NetAddress.ipFromStringUnsafe(`fe80::42:${a}ff:fe${b}:${c}${d}`));
 };
 
 // `icmpv6 taddr` needs nftables 1.0.8 and Debian 12 has 1.0.6: the target starts 64 bits in.
-const targetIsNot = (address: Ipam.Ipv6) => `@th,64,128 != ${hexOf(address)}`;
-
-const ipv6Sources = (address: Ipam.Ipv6, mac: Ipam.Mac) => {
-  const local = Ipam.linkLocalOf(mac);
-  return [
-    "icmpv6 type { nd-router-advert, nd-redirect } drop",
-    `icmpv6 type nd-neighbor-advert ${targetIsNot(address)} ${targetIsNot(local)} drop`,
-    `ip6 saddr { ${address}, ${local} } accept`,
-    "ip6 saddr :: icmpv6 type { nd-neighbor-solicit, mld2-listener-report } accept",
-  ];
+const targetIsNot = (ipv6: string) => {
+  const segments = NetAddress.ipv6ToSegments(Result.getOrThrow(NetAddress.ipv6FromString(ipv6)));
+  const hex = Arr.map(segments, (segment) => segment.toString(16).padStart(4, "0"));
+  return `@th,64,128 != 0x${hex.join("")}`;
 };
 
-const sourceGuard = (endpoint: Topology.Endpoint) =>
-  block(`chain ${endpoint.veth}`, [
-    `type filter hook ingress device "${endpoint.veth}" priority -500; policy drop;`,
-    `ether saddr != ${endpoint.mac} drop`,
-    `arp htype 1 arp ptype ip arp saddr ether ${endpoint.mac} arp saddr ip ${endpoint.ipv4} ${MARK} accept`,
-    `ip saddr ${endpoint.ipv4} accept`,
-    ...(endpoint.ipv6 === null ? [] : ipv6Sources(endpoint.ipv6, endpoint.mac)),
-  ]);
+const ipv6Sources = (ipv6: string, linkLocal: string) => `
+  icmpv6 type { nd-router-advert, nd-redirect } drop
+  icmpv6 type nd-neighbor-advert ${targetIsNot(ipv6)} ${targetIsNot(linkLocal)} drop
+  ip6 saddr { ${ipv6}, ${linkLocal} } accept
+  ip6 saddr :: icmpv6 type { nd-neighbor-solicit, mld2-listener-report } accept`;
 
-const replaced = (table: string, lines: ReadonlyArray<string>) => [
-  `table ${table}`,
-  `delete table ${table}`,
-  ...block(`table ${table}`, lines),
-];
+/** Drops what a container sends under an address that is not its own. */
+const sourceGuard = ({ veth, mac, ipv4, ipv6 }: Topology.Endpoint) => `
+chain ${veth} {
+  type filter hook ingress device "${veth}" priority -500; policy drop;
+  ether saddr != ${mac} drop
+  arp htype 1 arp ptype ip arp saddr ether ${mac} arp saddr ip ${ipv4} ${MARK} accept
+  ip saddr ${ipv4} accept${ipv6 === null ? "" : ipv6Sources(ipv6, linkLocalOf(ipv4))}
+}`;
 
-const inetOf = (installation: string) => `inet ${Names.tableOf(installation)}`;
-const netdevOf = (installation: string) => `netdev ${Names.tableOf(installation)}`;
-export const tablesOf = (installation: string) => [inetOf(installation), netdevOf(installation)];
+export const tablesOf = (installation: string) => {
+  const table = Names.tableOf(installation);
+  return [`inet ${table}`, `netdev ${table}`] as const;
+};
 
-export interface Applied {
-  readonly topology: Topology.Topology;
-  readonly options: RulesetOptions;
-}
+const replaced = (table: string, body: string) =>
+  `table ${table}\ndelete table ${table}\ntable ${table} {\n${body}\n}\n`;
 
-const guards = (topology: Topology.Topology, { veths }: RulesetOptions) =>
-  Arr.flatMap(topology.endpoints, (endpoint) =>
-    veths.has(endpoint.veth) ? sourceGuard(endpoint) : [],
+/**
+ * The `nft` script for both tables. With the source guards of the previous script, the other table
+ * is changed in place: a packet that comes between two registrations of a NAT chain would miss it.
+ */
+export const render = (ruleset: Ruleset, previousGuards?: string) => {
+  const [inet, netdev] = tablesOf(ruleset.installation);
+  const sets = setsOf(ruleset.topology);
+  const declared = Arr.map(sets, ([name, body]) => `${name} {\n${body}\n}`).join("\n");
+  const policy = `${declared}\n${chainsOf(ruleset)}`;
+  const guards = Arr.map(ruleset.topology.endpoints, sourceGuard).join("\n");
+  const flushes = Arr.map(sets, ([name]) => `flush ${name.replace(" ", ` ${inet} `)}\n`).join("");
+  const script = Arr.join(
+    [
+      previousGuards === undefined
+        ? replaced(inet, policy)
+        : `flush table ${inet}\n${flushes}table ${inet} {\n${policy}\n}\n`,
+      previousGuards === guards ? "" : replaced(netdev, guards),
+    ],
+    "",
   );
-
-// A table flush preserves the chains. Its rules, including this marker, go away.
-const marked = (lines: ReadonlyArray<string>) => {
-  const marker = `comment "alloco-${Crypto.sha256Hex(script(lines))}"`;
-  return { marker, lines: [...lines, ...block("chain generation", [`return ${marker}`])] };
-};
-
-/** Updates inet chains in place so a packet cannot miss NAT between two registrations. */
-export const render = (to: Applied, from?: Applied) => {
-  const { installation } = to.options;
-  const inet = inetOf(installation);
-  const sets = collections(to.topology, to.options);
-  const rules = marked([
-    ...Arr.flatMap(sets, ({ lines }) => lines),
-    ...chains(to.topology, bridgesOf(installation)),
-  ]);
-  const after = guards(to.topology, to.options);
-  const sources = marked(after);
-  const keep = from !== undefined && Equal.equals(guards(from.topology, from.options), after);
-  const text = script([
-    ...(from === undefined
-      ? replaced(inet, rules.lines)
-      : [
-          `flush table ${inet}`,
-          ...Arr.map(sets, ({ id }) => `flush ${id.replace(" ", ` ${inet} `)}`),
-          ...block(`table ${inet}`, rules.lines),
-        ]),
-    ...(keep ? [] : replaced(netdevOf(installation), sources.lines)),
-  ]);
-  return { text, markers: [rules.marker, sources.marker] };
-};
-
-export const verified = (markers: ReadonlyArray<string>, listings: ReadonlyArray<string>) => {
-  const text = verifiedScript(markers, listings);
-  return text === undefined ? undefined : Crypto.sha256Hex(text);
+  return { script, guards };
 };
 
 /**
@@ -391,13 +243,10 @@ export const verified = (markers: ReadonlyArray<string>, listings: ReadonlyArray
  * In `FORWARD` they stay last, so that a ban in `DOCKER-USER` or ufw also covers published ports.
  * In `INPUT` they come first: NixOS ends that chain by refusing the rest, containers' DNS included.
  */
-const HOST_RULES = {
-  INPUT: [`iifname ${ANY_BRIDGE} accept comment "alloco: decided by its own table"`],
-  FORWARD: [
-    `iifname ${ANY_BRIDGE} accept comment "alloco: from containers"`,
-    `oifname ${ANY_BRIDGE} accept comment "alloco: to containers"`,
-  ],
-} as const;
+const ANY_BRIDGE = `"${Names.BRIDGE_PREFIX}*"`;
+const DECIDED = 'comment "alloco: decided by its own table"';
+const FROM = 'comment "alloco: from containers"';
+const TO = 'comment "alloco: to containers"';
 
 interface HostRule {
   readonly text: string;
@@ -421,67 +270,52 @@ const hostChainsOf = (listing: string) => {
   return chains;
 };
 
-const commentOf = (text: string) => /comment "(?<comment>[^"]*)"$/u.exec(text)?.groups?.["comment"];
-const HOST_COMMENTS = new Set(
-  Arr.map([...HOST_RULES.INPUT, ...HOST_RULES.FORWARD], (rule) => commentOf(rule)),
-);
-const isOurs = ({ text }: HostRule) => {
-  const comment = commentOf(text);
-  return comment !== undefined && HOST_COMMENTS.has(comment);
-};
+const isOurs = ({ text }: HostRule) =>
+  [DECIDED, FROM, TO].some((comment) => text.endsWith(comment));
 
-const UNCONDITIONAL =
-  /^(?:counter packets \d+ bytes \d+ )?(?:log(?: prefix "[^"]*")?(?: level \w+)? )?(?:(?<refuses>drop|reject(?: with .+)?|xt target "REJECT")|(?<ends>accept|return)|(?<branch>jump|goto) (?<target>\S+))(?: comment ".*")?$/u;
-
-/**
- * What a chain does with a packet that none of its conditional rules match. `left` skips the rest
- * of the chain, as `return` does, and `goto` when its target does not decide.
- */
-const fateIn = (
-  chains: ReadonlyMap<string, ReadonlyArray<HostRule>>,
-  chain: string,
-): "refused" | "accepted" | "left" | "passed" => {
-  for (const rule of chains.get(chain) ?? []) {
-    const found = isOurs(rule) ? undefined : UNCONDITIONAL.exec(rule.text)?.groups;
-    if (found?.["refuses"] !== undefined) return "refused";
-    if (found?.["ends"] !== undefined) return found["ends"] === "accept" ? "accepted" : "left";
-    if (found?.["target"] === undefined) continue;
-    const fate = fateIn(chains, found["target"]);
-    if (fate === "refused" || fate === "accepted") return fate;
-    if (found["branch"] === "goto") return "left";
-  }
-  return "passed";
-};
-
-/**
- * What to change in the host's own `filter` table, given what `nft -a list table` prints for it,
- * and whether that table refuses all container traffic before alloco's rules.
- */
-export const hostFilterPlan = (table: "ip" | "ip6", listing: string) => {
+/** What to change in the host's own `filter` table, given what `nft -a list table` prints for it. */
+export const hostFilterPlan = (table: "ip" | "ip6", listing: string): ReadonlyArray<string> => {
   const chains = hostChainsOf(listing);
   const input = chains.get("INPUT");
   const forward = chains.get("FORWARD");
-  const lines: Array<string> = [];
-  if (input !== undefined && !Arr.some(input, isOurs)) {
-    lines.push(...Arr.map(HOST_RULES.INPUT, (rule) => `insert rule ${table} filter INPUT ${rule}`));
-  }
-  if (forward !== undefined) {
-    const last = Arr.takeRight(forward, HOST_RULES.FORWARD.length);
-    const ours = Arr.filter(forward, isOurs);
-    const inPlace =
-      ours.length === last.length &&
-      Arr.every(HOST_RULES.FORWARD, (rule, index) => {
-        const placed = last[index];
-        return placed !== undefined && commentOf(placed.text) === commentOf(rule);
-      });
-    if (!inPlace) {
-      lines.push(
-        ...Arr.map(ours, ({ handle }) => `delete rule ${table} filter FORWARD handle ${handle}`),
-        ...Arr.map(HOST_RULES.FORWARD, (rule) => `add rule ${table} filter FORWARD ${rule}`),
-      );
+  const accepted =
+    input === undefined || input.some(isOurs)
+      ? []
+      : [`insert rule ${table} filter INPUT iifname ${ANY_BRIDGE} accept ${DECIDED}`];
+  if (forward === undefined) return accepted;
+  const ours = Arr.filter(forward, isOurs);
+  const [from, to] = Arr.takeRight(forward, 2);
+  const isInPlace =
+    ours.length === 2 && from?.text.endsWith(FROM) === true && to?.text.endsWith(TO) === true;
+  if (isInPlace) return accepted;
+  return [
+    ...accepted,
+    ...Arr.map(ours, ({ handle }) => `delete rule ${table} filter FORWARD handle ${handle}`),
+    `add rule ${table} filter FORWARD iifname ${ANY_BRIDGE} accept ${FROM}`,
+    `add rule ${table} filter FORWARD oifname ${ANY_BRIDGE} accept ${TO}`,
+  ];
+};
+
+/** A rule for every packet, as `nft` prints one that `iptables` or `nft` made. */
+const UNCONDITIONAL =
+  /^(?:comment "[^"]*" )?(?:counter packets \d+ bytes \d+ )?(?:(?<refuses>drop|reject(?: with .+)?|xt target "REJECT")|(?<ends>accept|return)|jump (?<target>\S+))(?: comment ".*")?$/u;
+
+/**
+ * Whether the `FORWARD` chain refuses everything before `hostFilterPlan`'s rules at its end, given
+ * what `nft -a list table` prints. A policy to drop does not count: those rules come before it.
+ */
+export const refusesForwarding = (listing: string) => {
+  const chains = hostChainsOf(listing);
+  /** Undefined when the chain lets the one that jumped to it decide. */
+  const refuses = (chain: string): boolean | undefined => {
+    for (const { text } of chains.get(chain) ?? []) {
+      const rule = UNCONDITIONAL.exec(text)?.groups;
+      if (rule?.["refuses"] !== undefined) return true;
+      if (rule?.["ends"] !== undefined) return rule["ends"] === "accept" ? false : undefined;
+      const decided = rule?.["target"] === undefined ? undefined : refuses(rule["target"]);
+      if (decided !== undefined) return decided;
     }
-  }
-  const fate = fateIn(chains, "FORWARD");
-  const isDropped = /hook forward .*policy drop;/u.test(listing);
-  return { lines, refusesForwarding: fate === "refused" || (fate === "left" && isDropped) };
+    return undefined;
+  };
+  return refuses("FORWARD") === true;
 };

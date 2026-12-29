@@ -1,13 +1,11 @@
 /**
- * Journaled operation steps for volume preparation: directory/quota setup, bind-backed engine
- * volume creation, optional image seeding, and two-pass ownership handover.
- *
- * Each phase records completion on the allocation and never re-runs, ensuring volumes already in
- * use are never re-chowned.
+ * The steps that prepare a volume: its directory and quota, its engine volume, the image's files,
+ * then its owner. Each phase is recorded on the allocation and never runs again, so the files of a
+ * volume in use never change owner.
  */
 import { Access, type Events, FileMode, Ids, OperationSteps } from "@alloco/contract";
+import * as Policy from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import * as Hardening from "@alloco/runtime/engine/Hardening.ts";
 import { objectName } from "@alloco/runtime/engine/Labels.ts";
 import { ownedVolume } from "@alloco/runtime/engine/VolumePresence.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
@@ -15,12 +13,11 @@ import { diskGid, diskUid } from "@alloco/runtime/host/Ownership.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import { QuotaGuard } from "@alloco/runtime/host/QuotaGuard.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
-import type { WorkerDiskCapReached, WorkerFailed } from "@alloco/runtime/worker/WorkerErrors.ts";
+import type { WorkerFailed } from "@alloco/runtime/worker/WorkerErrors.ts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { Registries } from "#catalog/Registries.ts";
@@ -35,7 +32,6 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 import * as QuietVolume from "./QuietVolume.ts";
-import { SeedCapExceeded, SeedFailed } from "./StorageErrors.ts";
 import { ownershipIn } from "./VolumeOwnership.ts";
 import {
   DEFAULT_BLOCK_BYTES,
@@ -45,29 +41,24 @@ import {
   recordPreparation,
   volumeChanged,
   volumeLabels,
-  type VolumeOwner,
   type VolumeRecord,
 } from "./VolumeRows.ts";
 import { Volumes } from "./Volumes.ts";
-import * as VolumeSeed from "./VolumeSeed.ts";
 
 const VOLUME_DIRECTORY = FileMode.of({
   owner: { r: true, w: true, x: true },
   group: { r: true, x: true },
 });
 
-export const PREPARATION_STEPS = OperationSteps.VOLUME;
+const PREPARATION_STEPS = OperationSteps.VOLUME;
 
-/**
- * Image source for initial volume seeding, pinned to the immutable digest from the unit's spec.
- * Only a path the image declares a `VOLUME` seeds; any other mount starts empty.
- */
+/** The image files a new volume starts with. Only a path the image declares a `VOLUME` has any. */
 export interface SeedSource {
   readonly unitId: Ids.UnitId;
   readonly path: string;
-  /** Seeds only if `path` exists in the image (matches Docker's volume copy-up behavior). */
+  /** Leaves the volume empty if the image does not have `path`. */
   readonly optional?: boolean | undefined;
-  /** Step tag of an earlier resolve step in this operation when an edit's new image is not yet committed. */
+  /** The earlier step of this operation that resolved the image, if the unit does not record it yet. */
   readonly pinnedBy?: string | undefined;
 }
 
@@ -93,57 +84,52 @@ export const specs = {
   permissions: StepDefinitions.spec(PREPARATION_STEPS.permissions, VolumeInput, Schema.Never),
 };
 
-const seedInput = (seed: SeedSource) => ({
-  unitId: seed.unitId,
-  path: seed.path,
-  ...(seed.optional === true ? { optional: true } : {}),
-  ...(seed.pinnedBy === undefined ? {} : { pinnedBy: seed.pinnedBy }),
-});
-
 const SEED_IMAGE = "/image";
 
-const ImageRow = Schema.Struct({ image_digest: Schema.String });
-/** Subset of `units/UnitSteps.ts` (`Resolved`) written by the resolve step checkpoint. */
-const PinnedState = Schema.Struct({ imageDigest: Schema.String });
-const decodePinned = Schema.decodeUnknownOption(PinnedState);
+const ImageRow = Schema.Struct({ imageDigest: Schema.String });
+const decodeResolved = Schema.decodeUnknownOption(ImageRow);
 
-const recordedImageOf = (unit: Ids.UnitId) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT s.image_digest FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
-      WHERE u.id = ${unit} AND u.deleted_at IS NULL
-    `.pipe(Rows.oneOption(ImageRow), Effect.map(Option.map((row) => row.image_digest))),
-  );
-
-const seedImageOf = (operationId: Ids.OperationId, input: typeof SeedInput.Type) =>
-  input.pinnedBy === undefined
-    ? recordedImageOf(input.unitId)
-    : Effect.map(
-        Journal.stepStateByTag(operationId, input.pinnedBy),
-        Option.flatMap((state) => Option.map(decodePinned(state), (pinned) => pinned.imageDigest)),
-      );
+const seedImageOf = Effect.fn("VolumeProvisioner.seedImageOf")(function* (
+  operationId: Ids.OperationId,
+  { pinnedBy, unitId }: typeof SeedInput.Type,
+) {
+  if (pinnedBy !== undefined) {
+    const state = yield* Journal.stepStateByTag(operationId, pinnedBy);
+    return Option.flatMap(state, decodeResolved);
+  }
+  const sql = yield* ReadSql;
+  return yield* sql`
+    SELECT s.image_digest AS "imageDigest"
+    FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
+    WHERE u.id = ${unitId} AND u.deleted_at IS NULL
+  `.pipe(Rows.oneOption(ImageRow));
+});
 
 export const preparationSteps = (
   volume: Ids.VolumeId,
   options: PrepareOptions,
 ): ReadonlyArray<StepDefinitions.StepDefinition> => {
-  const base = { volumeId: volume, workerImage: options.workerImage };
+  const { seed, workerImage } = options;
+  const input = { volumeId: volume, workerImage };
+  const step = <T extends StepDefinitions.StepDefinition["tag"]>(tag: T) => ({ tag, input });
   return [
-    { tag: PREPARATION_STEPS.allocate, input: base },
-    ...(options.seed === undefined
+    step(PREPARATION_STEPS.allocate),
+    ...(seed === undefined
       ? []
       : [
           {
             tag: PREPARATION_STEPS.seed,
             input: {
-              volumeId: volume,
-              workerImage: options.workerImage,
-              ...seedInput(options.seed),
+              ...input,
+              unitId: seed.unitId,
+              path: seed.path,
+              ...(seed.optional === true ? { optional: true } : {}),
+              ...(seed.pinnedBy === undefined ? {} : { pinnedBy: seed.pinnedBy }),
             },
           },
         ]),
-    { tag: PREPARATION_STEPS.handOver, input: base },
-    { tag: PREPARATION_STEPS.permissions, input: base },
+    step(PREPARATION_STEPS.handOver),
+    step(PREPARATION_STEPS.permissions),
   ];
 };
 
@@ -168,7 +154,7 @@ export const prepare = Effect.fn("VolumeProvisioner.prepare")(function* (
   );
 });
 
-const make = Effect.fn("VolumeProvisioner.make")(function* () {
+export const VolumeSteps = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const engine = yield* Engine;
   const registries = yield* Registries;
@@ -189,17 +175,17 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
     return { volume, owner: volume.owner, allocation: volume.allocation };
   });
 
+  /** No server may write to the volume meanwhile, whichever it is. */
   const requireUnmounted = (
-    context: StepDefinitions.StepContext,
-    volume: VolumeRecord,
+    { operationId, stepIdx }: StepDefinitions.StepContext,
+    volumeId: Ids.VolumeId,
     engineVolume: string,
     directory: string,
   ) =>
     QuietVolume.requireQuiet(
       engine,
-      [{ volumeId: volume.id, engineVolume, directory }],
-      { operationId: context.operationId, stepIdx: context.stepIdx, allowed: new Set() },
-      // With no unit allowed every writer blocks, whichever unit it serves.
+      [{ volumeId, engineVolume, directory }],
+      { operationId, stepIdx, allowed: new Set() },
       new Map(),
     );
 
@@ -213,18 +199,14 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
       Effect.as(recordPreparation(allocation, done), { result: undefined, events }),
     );
 
-  const hostOwner = (owner: VolumeOwner) => ({
-    uid: diskUid(owner.uid),
-    gid: diskGid(owner.gid),
-  });
-
   const allocate = StepDefinitions.define(specs.allocate, {
     run: Effect.fn("VolumeProvisioner.allocate")(function* (context, input) {
       const { volume, owner, allocation } = yield* load(input.volumeId);
       const done = allocation.preparation;
       const dir = allocation.directory;
       if (done.directory !== true) {
-        yield* host.ensureVolumeDir(dir, { ...hostOwner(owner), mode: VOLUME_DIRECTORY });
+        const ids = { uid: diskUid(owner.uid), gid: diskGid(owner.gid) };
+        yield* host.ensureVolumeDir(dir, { ...ids, mode: VOLUME_DIRECTORY });
         yield* record(context, allocation.id, { directory: true });
       }
       if (done.quota === undefined) {
@@ -258,7 +240,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
           [volumeChanged(volume.projectId, volume.id, volume.revision, now)],
         );
       }
-      // Propagate any cap update committed while this step ran, serialized with `updateCap`.
+      // For a cap changed while this step ran.
       yield* volumes.reconcileQuota(volume.id);
       if (done.engineVolume !== undefined) {
         yield* ownedVolume(engine, done.engineVolume, volume.id);
@@ -278,17 +260,16 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
   const seedFailure = (
     input: typeof SeedInput.Type,
     room: ReturnType<typeof emptyRoomOf>,
-    failure: WorkerFailed | WorkerDiskCapReached,
+    failure: WorkerFailed,
   ) => {
-    const said = Option.getOrUndefined(AllocoWorker.resultOf(failure.logs));
+    const said = AllocoWorker.resultOf(failure.logs);
     if (said?.status === "refused") {
-      return SeedFailed.make({ path: input.path, reason: said.detail ?? "refused" });
+      return StepFailed.make({ reason: `seeding ${input.path}: ${said.detail ?? "refused"}` });
     }
     if (said?.status !== "disk_full") return failure;
-    const inodes = said.footprint?.inodes ?? 0;
-    return inodes > room.inodes
-      ? SeedCapExceeded.make({ resource: "entries", cap: room.inodes + 1 })
-      : SeedCapExceeded.make({ resource: "bytes", cap: room.bytes + room.blockBytes });
+    const cap =
+      (said.footprint?.inodes ?? 0) > room.inodes ? "volume's file count cap" : "volume cap";
+    return StepFailed.make({ reason: `The image's files exceed the ${cap}` });
   };
 
   const leftBehind = (path: string) =>
@@ -297,47 +278,40 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
       rest: [`The image no longer has ${path}. Delete the volume and create it again.`],
     });
 
-  /**
-   * Seeds the volume from the read-only image mount using an offline worker running as root with
-   * `DAC_OVERRIDE` (to read restricted image files) and `CHOWN` (to set volume ownership). The
-   * worker checks quota room first and empties the volume before copying so retries start clean.
-   */
+  /** Copies the image's files in, as root without network, so the worker can read all of them. */
   const seedStep = StepDefinitions.define(specs.seed, {
     run: Effect.fn("VolumeProvisioner.seed")(function* (context, input) {
       const { volume, owner, allocation } = yield* load(input.volumeId);
-      const done = allocation.preparation;
-      if (done.seed === "done" || done.seed === "skipped") return;
-      const engineVolume = done.engineVolume;
-      if (done.handOver === true || engineVolume === undefined) {
-        yield* record(context, allocation.id, { seed: "skipped" });
-        return;
+      const { engineVolume, handOver, seed } = allocation.preparation;
+      if (seed === "done" || seed === "skipped") return;
+      if (handOver === true || engineVolume === undefined) {
+        return yield* record(context, allocation.id, { seed: "skipped" });
       }
-      const image = yield* readDb.read(seedImageOf(context.operationId, input));
-      if (Option.isNone(image)) {
+      // The worker empties the volume only after it found the path in the image. Without the path,
+      // what an earlier copy left stays there, and must not pass for the image's files.
+      const nothing =
+        seed === "started"
+          ? leftBehind(input.path)
+          : record(context, allocation.id, { seed: "skipped" });
+      const found = yield* readDb.read(seedImageOf(context.operationId, input));
+      if (Option.isNone(found)) {
         return yield* StepFailed.make({ reason: `${input.unitId} records no image to seed from` });
       }
-      // A registry digest pinned without a pull (an explicit user skips `ImageUser`) may not be on
-      // the node yet; a build's image ID is local only, so it is never pulled.
-      const declared = yield* engine.inspectImage(image.value).pipe(
+      const image = found.value.imageDigest;
+      const declared = yield* engine.inspectImage(image).pipe(
         Effect.catchTags({
+          // Not pulled yet, unless it is a build: its image is only on this node.
           EngineNotFound: (missing) =>
-            Str.includes("@sha256:")(image.value)
-              ? Effect.flatMap(registries.authFor(volume.projectId, image.value), (auth) =>
-                  engine.pullImage(image.value, auth),
+            image.includes("@sha256:")
+              ? Effect.flatMap(registries.authFor(volume.projectId, image), (auth) =>
+                  engine.pullImage(image, auth),
                 )
               : Effect.fail(missing),
         }),
       );
-      const copy = VolumeSeed.inspect(
-        done.seed,
-        Hardening.declaresVolume(declared.volumes, input.path),
-      );
-      if (copy._tag === "skipped")
-        return yield* record(context, allocation.id, { seed: copy._tag });
-      if (copy._tag !== "copying") return yield* leftBehind(input.path);
-      yield* requireUnmounted(context, volume, engineVolume, allocation.directory);
-      // Record `"started"` before copying so an interrupted seed re-runs rather than handing over partial files.
-      if (!copy.retry) yield* record(context, allocation.id, { seed: "started" });
+      if (!Policy.declaresVolume(declared.volumes, input.path)) return yield* nothing;
+      yield* requireUnmounted(context, volume.id, engineVolume, allocation.directory);
+      if (seed === undefined) yield* record(context, allocation.id, { seed: "started" });
       const storage = yield* host
         .storageOf(allocation.directory)
         .pipe(Effect.option, Effect.map(Option.getOrUndefined));
@@ -346,8 +320,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
         .runWorker({
           kind: "seed",
           image: input.workerImage,
-          entrypoint: AllocoWorker.WORKER_ENTRYPOINT,
-          command: AllocoWorker.commandOf("seed", {
+          ...AllocoWorker.job("seed", {
             image: SEED_IMAGE,
             path: input.path,
             volume: "/v",
@@ -357,24 +330,21 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
           }),
           mounts: [
             { type: "volume", name: engineVolume, target: "/v" },
-            { type: "image", source: image.value, target: SEED_IMAGE },
+            { type: "image", source: image, target: SEED_IMAGE },
           ],
-          limits: AllocoWorker.ARCHIVE_LIMITS,
           volume: volume.id,
         })
         .pipe(
           Effect.catchTags({
-            WorkerFailed: (failed) => Effect.fail(seedFailure(input, room, failed)),
-            WorkerDiskCapReached: (full) => Effect.fail(seedFailure(input, room, full)),
+            WorkerFailed: (error) => Effect.fail(seedFailure(input, room, error)),
           }),
         );
       const said = AllocoWorker.resultOf(ran.logs);
-      if (Option.isNone(said) || said.value.status !== "ok") {
+      if (said?.status !== "ok") {
         return yield* StepFailed.make({ reason: "the seed worker ended without saying it seeded" });
       }
-      const seed = VolumeSeed.finish(copy, said.value.seeded !== false);
-      if (seed === "partial") return yield* leftBehind(input.path);
-      yield* record(context, allocation.id, { seed });
+      if (said.seeded === false) return yield* nothing;
+      yield* record(context, allocation.id, { seed: "done" });
       yield* host.invalidateDiskUsageCache(allocation.directory);
     }),
   });
@@ -382,27 +352,22 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
   const handOver = StepDefinitions.define(specs.handOver, {
     run: Effect.fn("VolumeProvisioner.handOver")(function* (context, input) {
       const { volume, owner, allocation } = yield* load(input.volumeId);
-      const engineVolume = allocation.preparation.engineVolume;
-      if (allocation.preparation.handOver === true) return;
+      const { engineVolume, handOver, seed } = allocation.preparation;
+      if (handOver === true) return;
       if (engineVolume === undefined) {
         return yield* StepFailed.make({ reason: "the volume has no engine volume yet" });
       }
-      if (allocation.preparation.seed === "started") {
+      if (seed === "started") {
         return yield* StepFailed.make({
           reason: "the volume's seed from the image never finished",
         });
       }
-      yield* requireUnmounted(context, volume, engineVolume, allocation.directory);
+      yield* requireUnmounted(context, volume.id, engineVolume, allocation.directory);
+      const { gid, uid } = ownershipIn(volume, owner).container;
       yield* context.runWorker({
         kind: "hand-over",
         image: input.workerImage,
-        command: [
-          "chown",
-          "-R",
-          "-h",
-          `${owner.uid}:${ownershipIn(volume, owner).container.gid}`,
-          "/v",
-        ],
+        command: ["chown", "-R", "-h", `${uid}:${gid}`, "/v"],
         mounts: [{ type: "volume", name: engineVolume, target: "/v" }],
         volume: volume.id,
       });
@@ -420,7 +385,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
         yield* record(context, allocation.id, { permissions: "skipped" });
         return;
       }
-      yield* requireUnmounted(context, volume, engineVolume, allocation.directory);
+      yield* requireUnmounted(context, volume.id, engineVolume, allocation.directory);
       yield* context.runWorker({
         kind: "permissions",
         image: input.workerImage,
@@ -434,13 +399,12 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
     }),
   });
 
-  const steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]> = {
-    [PREPARATION_STEPS.allocate]: allocate,
-    [PREPARATION_STEPS.seed]: seedStep,
-    [PREPARATION_STEPS.handOver]: handOver,
-    [PREPARATION_STEPS.permissions]: permissions,
+  return {
+    steps: {
+      [PREPARATION_STEPS.allocate]: allocate,
+      [PREPARATION_STEPS.seed]: seedStep,
+      [PREPARATION_STEPS.handOver]: handOver,
+      [PREPARATION_STEPS.permissions]: permissions,
+    },
   };
-  return { steps };
 });
-
-export const VolumeSteps = make();

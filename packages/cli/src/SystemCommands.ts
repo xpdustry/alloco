@@ -1,359 +1,182 @@
-import { Access, Bytes, Catalog, Ids, System } from "@alloco/contract";
+import { FileMode, Ids, OverviewQuery, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import { Command, Flag } from "effect/cli";
+import { Argument, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import * as Schema from "effect/Schema";
 
 import * as Calls from "./ApiCalls.ts";
-import * as Args from "./CliArgs.ts";
-import { usage } from "./CliErrors.ts";
+import * as Client from "./ApiClient.ts";
+import { EXIT, stop, usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
-import * as Res from "./CliResource.ts";
-import { dockerHub } from "./DockerHubCommands.ts";
 import * as Input from "./FileInput.ts";
-import { masterKey } from "./MasterKeyCommands.ts";
-import { restart, settings } from "./NodeSettingsCommands.ts";
-import { offsite } from "./OffsiteBackupCommands.ts";
-import { givenOr, newPassword } from "./PasswordPrompt.ts";
-import { starts } from "./StartSettingsCommands.ts";
+import { ownPassword } from "./PasswordPrompt.ts";
 
-const yesNo = (value: boolean) => (value ? "yes" : "no");
-
-const peoplePresenter = Render.presenter({
-  item: System.Person,
-  list: System.PersonList,
-  items: (l) => l.people,
-  headers: ["PERSON", "USERNAME", "NODE ROLE", "DISABLED", "SESSIONS", "CREATED"],
-  row: (p) => [
-    p.id,
-    p.username,
-    p.nodeMembership === null ? "-" : Args.roleName(p.nodeMembership.roleId),
-    yesNo(p.disabled),
-    String(p.activeSessionCount),
-    Render.when(p.createdAt),
-  ],
-});
-
-const person = Args.argument("person", Ids.PersonId, "Person ID (per_...)");
-const passwordFlags = Input.secretFlags("password", "the account's password");
-const decodePassword = Schema.decodeUnknownEffect(Access.Password);
-
-const passwordOf = Effect.fn("System.passwordOf")(function* (source: Input.SecretSource) {
-  const given = yield* givenOr(source, newPassword);
-  return yield* decodePassword(Redacted.value(given)).pipe(
-    Effect.catch(() => usage("password must be 12 to 1024 characters")),
-  );
-});
-
-export const people = Res.group("people", "Manage user accounts (Access on the node)", [
-  Res.readCmd(
-    "list",
-    "List all accounts on the node, oldest first, with the role each holds on it (members.read)",
-    {},
-    (api) => api.system.listPeople(),
-    peoplePresenter.list,
-  ),
-  Command.make(
-    "create",
-    { username: Args.flag("username", Access.Username, "Account username"), ...passwordFlags },
-    ({ username, file, env }) =>
-      Effect.gen(function* () {
-        const secret = yield* passwordOf({ file, env });
-        const created = yield* Calls.send((api) =>
-          api.system.createPerson({ payload: { username, password: secret } }),
-        );
-        yield* peoplePresenter.one(created);
-      }),
-  ).pipe(
-    Command.withDescription(
-      "Create a user account holding nothing; grant it a role with alloco member grant (people.manage)",
-    ),
-  ),
-  Command.make(
-    "update",
-    {
-      person,
-      disabled: Flag.Boolean("disable").pipe(
-        Flag.withNegation("enable"),
-        Flag.withDescription(
-          "Disable account and revoke sessions/tokens (--disable), or re-enable (--enable)",
-        ),
-        Flag.optional,
-      ),
-    },
-    ({ person: id, disabled }) =>
-      Option.isNone(disabled)
-        ? usage("pass --disable or --enable")
-        : Calls.send((api) =>
-            api.system.updatePerson({
-              params: { personId: id },
-              payload: { disabled: disabled.value },
-            }),
-          ).pipe(Effect.flatMap(peoplePresenter.one)),
-  ).pipe(
-    Command.withDescription(
-      "Disable or re-enable an account (people.manage); its node role changes with alloco member",
-    ),
-  ),
-  Command.make("reset-password", { person, ...passwordFlags }, ({ person: id, file, env }) =>
-    Effect.gen(function* () {
-      const secret = yield* passwordOf({ file, env });
-      yield* Calls.send((api) =>
-        api.system.resetPassword({ params: { personId: id }, payload: { password: secret } }),
-      );
-      yield* Render.done(`reset password for ${id}; revoked all active sessions`, { personId: id });
-    }),
-  ).pipe(
-    Command.withDescription(
-      "Reset a user's password and revoke all active sessions (people.impersonate, signed in as a person: never with a token)",
-    ),
-  ),
-  Res.deleteCmd(
-    "revoke-sessions",
-    "Revoke all sessions for a user; agent tokens remain active (people.manage)",
-    { person },
-    (api, { person: id }) => api.system.revokePersonSessions({ params: { personId: id } }),
-    ({ person: id }) => [`revoked all sessions for ${id}`, { personId: id }],
-  ),
-]);
-
-const SPANS: ReadonlyArray<readonly [string, number, number]> = [
-  ["d", 86_400, Infinity],
-  ["h", 3600, 24],
-  ["m", 60, 60],
-  ["s", 1, 60],
-];
-
-const uptimeOf = (seconds: number) => {
-  const parts = Arr.filter(
-    Arr.map(SPANS, ([unit, size, next]) => [Math.floor(seconds / size) % next, unit] as const),
-    ([whole]) => whole > 0,
-  );
-  return parts.length === 0
-    ? "0s"
-    : Arr.join(
-        Arr.map(parts, ([w, u]) => `${w}${u}`),
-        " ",
-      );
-};
-
-const backupLine = (b: System.SystemBackup) =>
-  `${b.id} (${b.kind}, ${Bytes.format(b.sizeBytes)}, ${Render.when(b.createdAt)})`;
-
-const containerLine = (c: System.GatewayContainer) =>
-  Arr.join(
-    [
-      c.state,
-      ...(c.image === null ? [] : [c.image]),
-      ...(c.startedAt === null ? [] : [`since ${Render.when(c.startedAt)}`]),
-      ...(c.restartsHeldSince === null
-        ? []
-        : [`not restarted since ${Render.when(c.restartsHeldSince)}`]),
-    ],
-    ", ",
-  );
-
-const showStatus = Render.fieldsAnswer(System.SystemStatus, (status) => {
-  const { config, container } = status.gateway;
-  return [
-    ["version", status.version],
-    ["started", Render.when(status.startedAt)],
-    ["uptime", uptimeOf(status.uptimeSeconds)],
-    ["gateway container", containerLine(container)],
-    [
-      "gateway config",
-      `revision ${Render.orDash(config.appliedRevision)} of ${Render.orDash(config.desiredRevision)}, ${config.failures} failed pushes`,
-    ],
-    ["last backup", status.lastBackup === null ? "-" : backupLine(status.lastBackup)],
-  ];
-});
-
-const systemBackups = Render.presenter({
-  item: System.SystemBackup,
-  list: System.SystemBackupList,
-  items: (l) => l.backups,
-  headers: ["BACKUP", "KIND", "SIZE", "SHA-256", "CREATED"],
-  row: (b) => [b.id, b.kind, Bytes.format(b.sizeBytes), b.sha256, Render.when(b.createdAt)],
-});
-
-const backups = Res.group("backups", "Manage alloco.db database backups", [
-  Res.readCmd(
-    "list",
-    "List stored alloco.db backups, newest first",
-    {},
-    (api) => api.system.listSystemBackups(),
-    systemBackups.list,
-  ),
-  Res.sendCmd(
-    "create",
-    "Create an immediate backup of alloco.db (excludes master.key)",
-    {},
-    (api) => api.system.createSystemBackup(),
-    systemBackups.one,
-  ),
-  Res.deleteCmd(
-    "delete",
-    "Delete a stored alloco.db backup",
-    { backup: Args.argument("backup", Ids.SystemBackupId, "System backup ID (sbk_...)") },
-    (api, { backup }) => api.system.deleteSystemBackup({ params: { backupId: backup } }),
-    ({ backup }) => [`deleted ${backup}`, { backupId: backup }],
-  ),
-  offsite,
-]);
-
-const recordLine = (r: System.SystemUpdateRecord) =>
-  Arr.join(
-    [
-      r.kind === "restart"
-        ? `${r.updateId}: restart ${r.stage.replace("_", " ")} at ${Render.when(r.updatedAt)}`
-        : `${r.updateId}: ${r.stage.replace("_", " ")} to ${r.targetVersion} at ${Render.when(r.updatedAt)}`,
-      ...(r.failure === null ? [] : [r.failure]),
-    ],
-    ", ",
-  );
-
-const showUpdate = Render.fieldsAnswer(System.SystemUpdateStatus, (status) => [
-  ["version", status.version],
-  [
-    "self-update",
-    status.supported ? "supported" : `unsupported: ${status.unsupportedReason ?? "-"}`,
-  ],
-  ["in progress", yesNo(status.inProgress)],
-  ...(status.needsRecovery
-    ? [
-        [
-          "recovery",
-          "interrupted. Run `alloco update status` on the host for the command that resumes it.",
-        ] as const,
-      ]
-    : []),
-  ["last update or restart", status.record === null ? "-" : recordLine(status.record)],
-  [
-    "latest release",
-    status.available === null
-      ? "not checked since the node started (alloco system update check)"
-      : `${status.available.version} (${status.available.upToDate ? "up to date" : "newer"}), checked ${Render.when(status.available.checkedAt)}`,
-  ],
-]);
-
-const showStarted = Render.fieldsAnswer(System.SystemUpdateStarted, (started) => [
-  ["update", started.updateId],
-  ["to", started.targetVersion],
-  ["updater", started.containerId],
-  [
-    "next",
-    "the node restarts within a minute, and rolls back on its own if the new release fails; follow it with alloco system update status",
-  ],
-]);
-
-const update = Res.group(
-  "update",
-  "Check for and install alloco releases (node.settings to install)",
-  [
-    Res.readCmd(
-      "status",
-      "Show the running version, the last update or restart, and the latest release",
-      {},
-      (api) => api.system.getSystemUpdate(),
-      showUpdate,
-    ),
-    Res.readCmd(
-      "check",
-      "Ask the release feed for the latest release",
-      {},
-      (api) => api.system.checkSystemUpdate(),
-      showUpdate,
-    ),
-    Res.sendCmd(
-      "start",
-      "Update the node to the latest checked release: it restarts, and rolls back automatically if readiness fails",
-      {
-        image: Flag.String("image").pipe(
-          Flag.withDescription(
-            "Digest-pinned image reference confirmed from `alloco system update check`",
+export const overview = Calls.command(
+  "overview",
+  "List every organisation, project and server you can see, and what needs a look",
+  {},
+  Effect.fn("System.overview")(function* () {
+    const seen = yield* Effect.flatMap(Client.connect, OverviewQuery.overview);
+    yield* Calls.print(seen, [
+      ...Arr.flatMap(seen.organisations, (org) => [
+        `${org.id}  ${org.name}`,
+        ...Arr.flatMap(org.projects, (project) => [
+          `  ${project.id}  ${project.name}`,
+          ...Arr.map(
+            project.units,
+            (unit) =>
+              `    ${unit.id}  ${unit.name}  ${unit.observedState ?? "-"} (wants ${unit.wantedState})${unit.cause === null ? "" : `  ${unit.cause}`}`,
           ),
-          Flag.optional,
-        ),
-      },
-      (api, { image }) =>
-        api.system.startSystemUpdate({ payload: Args.some("allocoImage", image) }),
-      showStarted,
-    ),
-  ],
+        ]),
+      ]),
+      ...Arr.map(
+        seen.needsAttention,
+        ({ id, kind, error }) => `needs attention: ${id}  ${kind}  ${error ?? ""}`,
+      ),
+      ...Arr.map(seen.running, ({ id, kind }) => `running: ${id}  ${kind}`),
+      ...(seen.openAlerts === null || seen.openAlerts.count === 0
+        ? []
+        : [`open alerts: ${seen.openAlerts.count}, ${seen.openAlerts.critical} critical`]),
+    ]);
+  }),
 );
 
-const showLogs = Render.answer(System.SystemLogsResponse, (page) => [
-  ...Arr.flatMap(page.entries, (entry) => [
-    `${Render.orDash(entry.timestamp)} ${Render.orDash(entry.level).padEnd(5)} ${entry.message}`,
-    ...(entry.cause === null ? [] : [`  ${entry.cause.trimEnd()}`]),
-  ]),
-  `(${page.counts.error} error, ${page.counts.warn} warn, ${page.counts.info} info, ${page.counts.debug} debug lines match)`,
-  ...(page.nextCursor === null ? [] : [`(older: --before '${page.nextCursor}')`]),
-]);
+/** Has the node update itself to the latest release, as the panel does. */
+export const updateNode = Calls.reported(
+  Effect.gen(function* () {
+    const { system } = yield* Client.connect;
+    const status = yield* system.checkSystemUpdate();
+    const { available, version } = status;
+    if (available?.upToDate === true) {
+      return yield* Calls.print(status, [`The node runs ${version}, the latest version`]);
+    }
+    const started = yield* system.startSystemUpdate({
+      payload: available === null ? {} : { allocoImage: available.allocoImage },
+    });
+    yield* Calls.print(started, [
+      `The node updates from ${version} to ${started.targetVersion}, and goes back by itself if that fails.`,
+      "See how it went: alloco system update status",
+    ]);
+  }),
+);
 
-export const system = Res.group(
-  "system",
-  "Inspect the node, its settings, logs, database backups, master key, updates and restarts",
-  [
-    Res.readCmd(
-      "status",
-      "Show node version, uptime, gateway, and last backup (node.read)",
-      {},
-      (api) => api.system.getSystem(),
-      showStatus,
+export const projects = Calls.command(
+  "list",
+  "List the projects of an organisation, or of all you can see",
+  { org: Flag.String("org").pipe(Flag.withSchema(Ids.OrgId), Flag.optional) },
+  Effect.fn("System.projects")(function* ({ org }) {
+    const api = yield* Client.connect;
+    const listed = (orgId: Ids.OrgId) => api.catalog.listProjects({ params: { orgId } });
+    const everywhere = Effect.fnUntraced(function* () {
+      const { cursor, organisations } = yield* api.access.listOrganisations();
+      const lists = yield* Effect.forEach(organisations, ({ id }) => listed(id), {
+        concurrency: 4,
+      });
+      return { cursor, projects: Arr.flatMap(lists, ({ projects }) => projects) };
+    });
+    const answer = Option.isSome(org) ? yield* listed(org.value) : yield* everywhere();
+    yield* Calls.print(answer, Render.human(answer, "project=id name org=organisationId subnet"));
+  }),
+);
+
+export const operationWait = Calls.command(
+  "wait",
+  "Wait for an operation to end, and exit as it did",
+  { operation: Argument.String("operation").pipe(Argument.withSchema(Ids.OperationId)) },
+  Effect.fn("Operations.wait")(function* ({ operation: id }) {
+    const ended = yield* Calls.followed({ id });
+    yield* Calls.print(ended ?? { id });
+  }),
+);
+
+export const acceptFiles = Calls.command(
+  "accept-files",
+  "Show what an interrupted write left in a volume, and accept it with --confirm-revision",
+  {
+    volume: Argument.String("volume").pipe(Argument.withSchema(Ids.VolumeId)),
+    confirm: Flag.Int("confirm-revision").pipe(
+      Flag.withDescription("Accept the files as shown at this revision"),
+      Flag.optional,
     ),
-    Res.readCmd(
-      "node",
-      "Show the node's name, version and public addresses",
-      {},
-      (api) => api.catalog.getNode(),
-      Render.fieldsAnswer(Catalog.NodeIdentitySnapshot, ({ node }) => [
-        ["name", node.name],
-        ["version", node.version],
-        ...(node.availableVersion === null
-          ? []
-          : [["update available", node.availableVersion] as const]),
-        ["addresses", Arr.join(node.addresses, ", ") || "-"],
-      ]),
+  },
+  Effect.fn("Volumes.acceptFiles")(function* ({ volume: volumeId, confirm }) {
+    const api = yield* Client.connect;
+    const params = { volumeId };
+    if (Option.isSome(confirm)) {
+      yield* api.storage.acceptVolumeFiles({ params, payload: { revision: confirm.value } });
+      return yield* Calls.print({ ok: true, volumeId }, [`accepted the files of ${volumeId}`]);
+    }
+    const { volume } = yield* api.storage.previewVolumeFiles({ params });
+    if (volume.incomplete === undefined) {
+      return yield* usage("this volume has no interrupted write");
+    }
+    const confirmWith = Runtime.acceptFilesCommand(volume);
+    yield* Calls.print({ incomplete: volume.incomplete, confirmWith }, [
+      Runtime.interruptedFiles(volume),
+      ...Render.human(volume.incomplete),
+      `to accept the files as they are: ${confirmWith}`,
+    ]);
+  }),
+);
+
+const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+
+export const exportKey = Calls.command(
+  "export",
+  "Export the master key, to keep outside the node. Asks for your password, never takes a token",
+  {
+    out: Flag.String("out").pipe(
+      Flag.withMetavar("FILE"),
+      Flag.withDescription("Write the key to a new file only you can read"),
+      Flag.optional,
     ),
-    settings,
-    restart,
-    Res.readCmd(
-      "logs",
-      "Read alloco's own log, newest first (node.read)",
-      {
-        limit: Args.intRange(
-          "limit",
-          { minimum: 1, maximum: System.MAX_SYSTEM_LOG_LIMIT },
-          `Lines to return (default ${System.DEFAULT_SYSTEM_LOG_LIMIT}, up to ${System.MAX_SYSTEM_LOG_LIMIT})`,
-        ),
-        levels: Flag.Literals("level", System.SystemLogLevel.literals).pipe(
-          Flag.withDescription("Keep only this severity (repeatable; default: all)"),
-          Flag.atLeast(0),
-        ),
-        search: Flag.String("search").pipe(
-          Flag.withDescription(
-            "Case-insensitive substring matched against log message, annotations, or cause",
+    show: Flag.Boolean("show").pipe(
+      Flag.withDescription("Print the key, to paste into a password manager"),
+      Flag.withDefault(false),
+    ),
+    password: Input.secretFlags("password", "your account password"),
+  },
+  Effect.fn("MasterKey.export")(function* ({ out, show, password: source }) {
+    if (Option.isSome(out) === show) return yield* usage("pass one of --show or --out");
+    const given = yield* Input.secret("password", source);
+    const password = Option.isSome(given) ? given.value : yield* ownPassword;
+    const api = yield* Client.connect;
+    const { key, ...about } = yield* api.system.exportMasterKey({
+      payload: { password: Redacted.value(password) },
+    });
+    if (Option.isNone(out)) yield* Calls.print({ key, ...about });
+    else {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs
+        .writeFileString(out.value, `${key}\n`, { flag: "wx", mode: PRIVATE_FILE })
+        .pipe(
+          Effect.catch((error) =>
+            stop(EXIT.failed, `error: cannot write ${out.value}: ${error.message}`),
           ),
-          Flag.optional,
-        ),
-        before: Args.optFlag("before", System.SystemLogCursor, "Pagination cursor"),
-      },
-      (api, { limit, levels, search, before }) =>
-        api.system.readSystemLogs({
-          query: {
-            ...Args.pickSome({ limit, search, before }),
-            ...(Arr.isReadonlyArrayNonEmpty(levels) ? { levels } : {}),
-          },
-        }),
-      showLogs,
-    ),
-    starts,
-    dockerHub,
-    backups,
-    masterKey,
-    update,
-  ],
+        );
+      yield* Calls.print({ file: out.value, ...about });
+    }
+    yield* Render.err("Once it is in your password manager, run alloco system master-key verify.");
+  }),
+);
+
+export const verifyKey = Calls.command(
+  "verify",
+  "Check a saved master key, or its fingerprint, and record that a copy exists",
+  {
+    key: Input.secretFlags("key", "the saved key"),
+    fingerprint: Flag.optional(Flag.String("fingerprint")),
+  },
+  Effect.fn("MasterKey.verify")(function* ({ key: source, fingerprint }) {
+    const payload = Option.isSome(fingerprint)
+      ? { fingerprint: fingerprint.value.trim().toLowerCase() }
+      : yield* Effect.map(Input.requiredSecret("key", source), (key) => ({
+          key: Redacted.value(key),
+        }));
+    const api = yield* Client.connect;
+    const { fingerprint: matched } = yield* api.system.confirmMasterKey({ payload });
+    yield* Calls.print({ ok: true, fingerprint: matched }, [`the copy matches ${matched}`]);
+  }),
 );

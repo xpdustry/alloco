@@ -1,106 +1,113 @@
+import * as NodeStream from "node:stream";
+
+import * as Predicate from "effect/Predicate";
 import * as TarStream from "tar-stream";
 
-import { type Entry, fromTar } from "./ArchiveChecker.ts";
+import { clean, type Entry, type Kind } from "./ArchiveChecker.ts";
 import { bytesOf } from "./Codecs.ts";
-import { DiskFull, Refused } from "./WorkerRefusals.ts";
+import { MODE_BITS, PLAIN_FILE } from "./FileModeBits.ts";
+import { contentsOf, type Item } from "./SafeDirectoryTree.ts";
+import { refused } from "./WorkerRefusals.ts";
 
 const BLOCK = 512;
-/** Largest UID/GID that fits tar-stream's 6-digit octal header field (`0o777777`). */
-const MAX_HEADER_OWNER = 262_143;
-const PIECE = 64 * 1024;
-/** Maximum bytes buffered ahead of the current entry to cover tar-stream's buffer and the next PAX header. */
-const READ_AHEAD = 256 * 1024;
+const END_BYTES = 2 * BLOCK;
+/** What a header's octal owner and size fields hold. */
+const MAX_OWNER = 0x1f_ffff;
+const MAX_SIZE = 0x1_ffff_ffff;
+const NAME_BYTES = 100;
+/** `0xffffffff` is `(uid_t)-1`, which chown(2) reads as "leave unchanged". */
+const MAX_UNIX_ID = 0xffff_fffe;
 
-const typeOf = (entry: Entry): TarStream.Header["type"] => {
-  switch (entry.kind) {
-    case "directory":
-      return "directory";
-    case "regular file":
-      return "file";
-    case "symlink":
-      return "symlink";
-    case "hard link":
-      return "link";
-    case "FIFO":
-      return "fifo";
+const FLAGS: { readonly [K in Kind]: string } = {
+  "regular file": "0",
+  "hard link": "1",
+  symlink: "2",
+  directory: "5",
+  FIFO: "6",
+};
+
+const padding = (bytes: number) => (BLOCK - (bytes % BLOCK)) % BLOCK;
+
+const fits = (text: string) => Buffer.byteLength(text) <= NAME_BYTES;
+
+type Named = Pick<Entry, "kind" | "name" | "link" | "size" | "uid" | "gid">;
+
+const pathsOf = ({ kind, name, link }: Named) => ({
+  path: `./${name}${kind === "directory" && name !== "" ? "/" : ""}`,
+  linkpath: kind === "hard link" ? `./${link}` : link,
+});
+
+/** The PAX records of what the plain header cannot hold. */
+const paxOf = (entry: Named) => {
+  const { path, linkpath } = pathsOf(entry);
+  const records = [
+    ...(fits(path) ? [] : [` path=${path}\n`]),
+    ...(fits(linkpath) ? [] : [` linkpath=${linkpath}\n`]),
+    ...(entry.uid > MAX_OWNER ? [` uid=${entry.uid}\n`] : []),
+    ...(entry.gid > MAX_OWNER ? [` gid=${entry.gid}\n`] : []),
+    ...(entry.size > MAX_SIZE ? [` size=${entry.size}\n`] : []),
+  ];
+  return records
+    .map((record) => {
+      // A record starts with its length, which counts its own digits.
+      const bytes = Buffer.byteLength(record);
+      const digits = String(bytes + String(bytes).length).length;
+      return `${bytes + digits}${record}`;
+    })
+    .join("");
+};
+
+const blockOf = (
+  flag: string,
+  fields: { readonly path: string; readonly linkpath?: string; readonly size: number },
+  { mode = 0, uid = 0, gid = 0, mtime }: Partial<Entry> = {},
+) => {
+  const block = Buffer.alloc(BLOCK);
+  const octal = (value: number, at: number, digits: number) =>
+    block.write(value.toString(8).padStart(digits, "0"), at, "latin1");
+  block.write(fields.path, 0, NAME_BYTES);
+  octal(mode, 100, 7);
+  octal(uid > MAX_OWNER ? 0 : uid, 108, 7);
+  octal(gid > MAX_OWNER ? 0 : gid, 116, 7);
+  octal(fields.size > MAX_SIZE ? 0 : fields.size, 124, 11);
+  octal(Math.max(0, Math.floor((mtime?.getTime() ?? 0) / 1000)), 136, 11);
+  block.write(`        ${flag}`, 148, "latin1");
+  block.write(fields.linkpath ?? "", 157, NAME_BYTES);
+  block.write("ustar\x0000", 257, "latin1");
+  octal(
+    block.reduce((sum, byte) => sum + byte, 0),
+    148,
+    6,
+  );
+  block.writeUInt8(0, 154);
+  return block;
+};
+
+const headerOf = (entry: Entry) => {
+  const pax = Buffer.from(paxOf(entry));
+  const header = blockOf(FLAGS[entry.kind], { ...pathsOf(entry), size: entry.size }, entry);
+  if (pax.length === 0) return header;
+  const extended = blockOf("x", { path: "PaxHeader", size: pax.length }, { mode: PLAIN_FILE });
+  return Buffer.concat([extended, pax, Buffer.alloc(padding(pax.length)), header]);
+};
+
+/** The tar of `items`, each named under `./`. */
+export const tarOf = async function* (
+  items: Iterable<Item> | AsyncIterable<Item>,
+  read?: (bytes: number) => void,
+): AsyncGenerator<Uint8Array> {
+  for await (const item of items) {
+    yield headerOf(item.entry);
+    yield* contentsOf(item, read);
+    yield Buffer.alloc(padding(item.entry.size));
   }
+  yield Buffer.alloc(END_BYTES);
 };
 
-/** tar-stream replaces mode `0` with its default; setting `0x8000` (which it masks off) preserves mode `0`. */
-const TYPE_BIT_KEEPING_ZERO_MODES = 0x8000;
-
-export const headerOf = (entry: Entry, name: string, link: string): TarStream.Header => {
-  const pax: Record<string, string> = {};
-  if (entry.uid > MAX_HEADER_OWNER) pax["uid"] = String(entry.uid);
-  if (entry.gid > MAX_HEADER_OWNER) pax["gid"] = String(entry.gid);
-  const seconds = Math.floor((entry.mtime?.getTime() ?? 0) / 1000);
-  return {
-    name: entry.kind === "directory" && !name.endsWith("/") ? `${name}/` : name,
-    type: typeOf(entry),
-    mode: entry.mode | TYPE_BIT_KEEPING_ZERO_MODES,
-    uid: Math.min(entry.uid, MAX_HEADER_OWNER),
-    gid: Math.min(entry.gid, MAX_HEADER_OWNER),
-    size: entry.kind === "regular file" ? entry.size : 0,
-    mtime: new Date(seconds * 1000),
-    linkname: entry.kind === "symlink" ? entry.link : entry.kind === "hard link" ? link : "",
-    uname: "",
-    gname: "",
-    devmajor: 0,
-    devminor: 0,
-    pax: Object.keys(pax).length > 0 ? pax : null,
-  };
-};
-
-/** tar-stream writes two 512-byte zero blocks at EOF with no record padding. */
-export const END_BYTES = 2 * BLOCK;
-const USTAR_NAME = 100;
-const USTAR_PREFIX = 155;
-const USTAR_LINK = 100;
-const SLASH = 0x2f;
-
-export interface PathShape {
-  readonly bytes: number;
-  readonly ustar: boolean;
-}
-
-export const pathShape = (name: Uint8Array): PathShape => {
-  const bytes = name.byteLength;
-  if (name.some((byte) => byte >= 0x80)) return { bytes, ustar: false };
-  if (bytes <= USTAR_NAME) return { bytes, ustar: true };
-  for (let cut = name.indexOf(SLASH); cut !== -1; cut = name.indexOf(SLASH, cut + 1)) {
-    if (bytes - cut - 1 <= USTAR_NAME) return { bytes, ustar: cut <= USTAR_PREFIX };
-  }
-  return { bytes, ustar: false };
-};
-
-const paxRecord = (fieldBytes: number) => {
-  let digits = String(fieldBytes).length;
-  if (fieldBytes + digits >= 10 ** digits) digits += 1;
-  return fieldBytes + digits;
-};
-
-const padded = (bytes: number) => Math.ceil(bytes / BLOCK) * BLOCK;
-
-export interface Sized {
-  readonly kind: Entry["kind"];
-  readonly path: PathShape;
-  readonly linkBytes: number;
-  readonly size: number;
-  readonly uid: number;
-  readonly gid: number;
-}
-
-export const entryBytes = (entry: Sized): number => {
-  const contents = entry.kind === "regular file" ? padded(entry.size) : 0;
-  const owners = [entry.uid, entry.gid].filter((id) => id > MAX_HEADER_OWNER);
-  if (owners.length === 0 && entry.path.ustar && entry.linkBytes <= USTAR_LINK) {
-    return BLOCK + contents;
-  }
-  const record =
-    paxRecord(" path=\n".length + entry.path.bytes) +
-    (entry.linkBytes > 0 ? paxRecord(" linkpath=\n".length + entry.linkBytes) : 0) +
-    owners.reduce((sum, id) => sum + paxRecord(" uid=\n".length + String(id).length), 0);
-  return BLOCK + padded(record) + BLOCK + contents;
+const entryBytes = (entry: Named) => {
+  const pax = Buffer.byteLength(paxOf(entry));
+  const extended = pax === 0 ? 0 : BLOCK + pax + padding(pax);
+  return extended + BLOCK + entry.size + padding(entry.size);
 };
 
 export interface Walked {
@@ -112,197 +119,94 @@ export interface Walked {
   readonly inode: string;
 }
 
-const LINKED = 2;
-
 /**
- * Tallies an upper bound on the backup archive size for a walked tree. Counts multi-link files
- * once plus one hard link per name targeting the longest path, skips sockets/devices.
+ * The most a walked tree takes as a tar. A file with several names counts once, and each of its
+ * names as a link to the longest one, as the walk does not say which comes first.
  */
 export const archiveTally = () => {
   let total = END_BYTES;
-  const linked = new Map<
-    string,
-    { readonly entry: Walked; longest: number; readonly paths: Array<number> }
-  >();
-  const visit = (relative: Uint8Array, entry: Walked) => {
-    const name = Buffer.concat([
-      Buffer.from("./"),
-      relative,
-      ...(entry.type === "directory" && relative.byteLength > 0 ? [Buffer.from("/")] : []),
-    ]);
-    const path = pathShape(name);
-    const owner = { uid: entry.uid, gid: entry.gid };
-    switch (entry.type) {
-      case "other":
-        return;
-      case "file":
-        if (entry.nlink >= LINKED) {
-          const found = linked.get(entry.inode);
-          // Pack into a single number to limit memory on trees with millions of hard links.
-          const packed = path.bytes * 2 + (path.ustar ? 1 : 0);
-          if (found === undefined) {
-            linked.set(entry.inode, { entry, longest: name.byteLength, paths: [packed] });
-          } else {
-            found.longest = Math.max(found.longest, name.byteLength);
-            found.paths.push(packed);
-          }
-          return;
-        }
-        total += entryBytes({
-          kind: "regular file",
-          path,
-          linkBytes: 0,
-          size: entry.size,
-          ...owner,
-        });
-        return;
-      case "symlink":
-        total += entryBytes({ kind: "symlink", path, linkBytes: entry.size, size: 0, ...owner });
-        return;
-      case "directory":
-      case "fifo":
-        total += entryBytes({
-          kind: entry.type === "fifo" ? "FIFO" : "directory",
-          path,
-          linkBytes: 0,
-          size: 0,
-          ...owner,
-        });
+  const linked = new Map<string, { longest: string; readonly names: Array<Named> }>();
+  const visit = (relative: Uint8Array, { type, size, uid, gid, nlink, inode }: Walked) => {
+    if (type === "other") return;
+    const plain = { name: Buffer.from(relative).toString("utf8"), uid, gid, size: 0, link: "" };
+    if (type === "directory") total += entryBytes({ ...plain, kind: "directory" });
+    else if (type === "fifo") total += entryBytes({ ...plain, kind: "FIFO" });
+    else if (type === "symlink") {
+      total += entryBytes({ ...plain, kind: "symlink", link: "x".repeat(size) });
+    } else if (nlink < 2) total += entryBytes({ ...plain, kind: "regular file", size });
+    else {
+      const found = linked.get(inode) ?? { longest: "", names: [] };
+      if (found.names.length === 0) total += size + padding(size);
+      if (plain.name.length > found.longest.length) found.longest = plain.name;
+      found.names.push({ ...plain, kind: "hard link" });
+      linked.set(inode, found);
     }
   };
   const bytes = () => {
     let sum = total;
-    for (const { entry, longest, paths } of linked.values()) {
-      const owner = { uid: entry.uid, gid: entry.gid };
-      sum += padded(entry.size);
-      for (const packed of paths) {
-        const path = { bytes: Math.floor(packed / 2), ustar: packed % 2 === 1 };
-        const linkBytes = paths.length === 1 ? 0 : longest;
-        sum += entryBytes({ kind: "hard link", path, linkBytes, size: 0, ...owner });
-      }
+    for (const { longest, names } of linked.values()) {
+      for (const name of names) sum += entryBytes({ ...name, link: longest });
     }
     return sum;
   };
   return { visit, bytes };
 };
 
-const drained = (stream: {
-  readonly destroyed?: boolean;
-  on: (event: string, listener: () => void) => unknown;
-  off?: (event: string, listener: () => void) => unknown;
-  removeListener?: (event: string, listener: () => void) => unknown;
-}): Promise<void> => {
-  if (stream.destroyed === true) return Promise.resolve();
-  return new Promise((resolve) => {
-    const done = () => {
-      if (stream.off !== undefined) {
-        stream.off("drain", done);
-        stream.off("close", done);
-      } else if (stream.removeListener !== undefined) {
-        stream.removeListener("drain", done);
-        stream.removeListener("close", done);
-      }
-      resolve();
-    };
-    stream.on("drain", done);
-    stream.on("close", done);
-  });
+const KINDS = new Map<unknown, Kind>([
+  ["file", "regular file"],
+  ["directory", "directory"],
+  ["symlink", "symlink"],
+  ["link", "hard link"],
+  ["fifo", "FIFO"],
+]);
+
+/** PAX owners stand over the header's. */
+const ownerOf = (header: TarStream.Header, key: "uid" | "gid") => {
+  const { pax } = header;
+  const id = Predicate.isObject(pax) && key in pax ? Number(pax[key]) : header[key];
+  if (Number.isSafeInteger(id) && id >= 0 && id <= MAX_UNIX_ID) return id;
+  throw refused(header.name, "the owner is out of range");
 };
 
-export const writeEntry = (
-  pack: TarStream.Pack,
-  header: TarStream.Header,
-  contents?: Iterable<Uint8Array>,
-): Promise<void> =>
-  new Promise<void>((resolve, reject) => {
-    let failed = false;
-    const sink = pack.entry(header, (error) => {
-      if (error === null || error === undefined) resolve();
-      else {
-        failed = true;
-        reject(error);
-      }
-    });
-    // `pack.entry`'s callback and `reject(error)` below handle failures; swallow the sink's event.
-    sink.on("error", () => undefined);
-    const feed = async () => {
-      for (const chunk of contents ?? []) {
-        if (failed) return;
-        if (!sink.write(chunk)) await drained(sink);
-      }
-      if (!failed) sink.end(undefined);
-    };
-    feed().catch((error: unknown) => {
-      failed = true;
-      sink.destroy(error instanceof Error ? error : new Error(String(error)));
-      reject(error);
-    });
-  });
-
-const drain = async (stream: AsyncIterable<unknown>) => {
-  for await (const _ of stream) {
-    // Discard unread entry bytes so tar-stream advances to the next entry.
+export const fromTar = (header: TarStream.Header): Entry => {
+  const { linkname, size } = header;
+  const kind = KINDS.get(header.type);
+  if (kind === undefined) throw refused(header.name, `${String(header.type)} entries are refused`);
+  if (
+    Predicate.isObject(header.pax) &&
+    Object.keys(header.pax).some((k) => k.startsWith("GNU.sparse."))
+  ) {
+    throw refused(header.name, "sparse files are refused");
   }
+  if (!Number.isSafeInteger(size) || size < 0 || (kind !== "regular file" && size !== 0)) {
+    throw refused(header.name, "the size makes no sense");
+  }
+  return {
+    name: clean(header.name),
+    kind,
+    mode: header.mode & MODE_BITS,
+    uid: ownerOf(header, "uid"),
+    gid: ownerOf(header, "gid"),
+    size,
+    link: kind === "hard link" ? clean(linkname ?? "") : kind === "symlink" ? (linkname ?? "") : "",
+    mtime: header.mtime,
+  };
 };
 
-export interface ReadOptions {
-  /** Bounds decompressed bytes allowed after the last entry to reject trailing-padding bombs. */
-  readonly maxTrailingBytes?: number;
-}
+export type Take = (entry: Entry, contents: AsyncIterable<Uint8Array>) => Promise<void>;
 
-export const readTar = async (
-  source: AsyncIterable<Uint8Array>,
-  take: (entry: Entry, contents: AsyncIterable<Uint8Array>) => Promise<void>,
-  options: ReadOptions = {},
-): Promise<number> => {
+export const readTar = async (source: AsyncIterable<Uint8Array>, take: Take) => {
   const extract = TarStream.extract();
-  let total = 0;
-  let entryEnd = 0;
-  const bound =
-    options.maxTrailingBytes === undefined
-      ? Number.POSITIVE_INFINITY
-      : options.maxTrailingBytes + READ_AHEAD;
-  const feeding = (async () => {
-    for await (const chunk of source) {
-      for (let offset = 0; offset < chunk.byteLength; offset += PIECE) {
-        const piece = chunk.subarray(offset, offset + PIECE);
-        total += piece.byteLength;
-        if (total - entryEnd > bound) {
-          throw new Refused(`more than ${options.maxTrailingBytes} bytes follow the archive's end`);
-        }
-        if (extract.destroyed) return;
-        if (!extract.write(piece)) await drained(extract);
-      }
-    }
-    extract.end(undefined);
-  })().catch((error: unknown) => {
-    extract.destroy(error instanceof Error ? error : new Error(String(error)));
-  });
-  let entries = 0;
+  const input = NodeStream.Readable.from(source, { objectMode: false });
+  // What fails it also ends the loop below, which throws it.
+  input.on("error", (error) => extract.destroy(error));
+  input.pipe(extract);
   try {
     for await (const contents of extract) {
-      entries += 1;
-      const header = contents.header;
-      entryEnd = contents.offset + BLOCK + Math.ceil(header.size / BLOCK) * BLOCK;
-      const entry = fromTar(header);
-      if (entry instanceof Refused) throw entry;
-      await take(entry, bytesOf(contents));
-      await drain(contents);
+      await take(fromTar(contents.header), bytesOf(contents));
+      contents.resume();
     }
-  } catch (error) {
-    extract.destroy();
-    await feeding;
-    throw unreadable(error);
+  } finally {
+    input.destroy();
   }
-  await feeding;
-  return entries;
 };
-
-/** Wraps non-Refused, non-DiskFull, non-syscall errors (tar-stream, decompressor, yauzl) as `Refused`. */
-export const unreadable = (error: unknown): unknown =>
-  error instanceof Refused ||
-  error instanceof DiskFull ||
-  !(error instanceof Error) ||
-  "syscall" in error
-    ? error
-    : new Refused(`the archive is unreadable: ${error.message}`);

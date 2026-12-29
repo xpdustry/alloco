@@ -1,7 +1,6 @@
 import { Ids, SESSION_COOKIE } from "@alloco/contract";
 import { Logger, type Level as LogLevel } from "@alloco/core/observability/Logger.ts";
 import * as Metrics from "@alloco/core/observability/Metrics.ts";
-import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -15,7 +14,6 @@ import {
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
 import type * as Types from "effect/Types";
 
 import { Domains } from "#domains/Domains.ts";
@@ -23,7 +21,7 @@ import * as Initiated from "#ops/InitiatedOperations.ts";
 import { isDiskFailure, StoreError } from "#store/StoreErrors.ts";
 import { DISK_FAILED, SelfUpdate, type Settling, UNREADABLE_RECORD } from "#system/SelfUpdate.ts";
 
-import { CONSOLE_PATH, FORWARD_PATH, MCP_PATH, routeOf } from "./RouteNames.ts";
+import { CONSOLE_PATH, MCP_PATH, routeOf } from "./RouteNames.ts";
 
 export interface Options {
   readonly port: number;
@@ -50,30 +48,34 @@ const PROBLEM_BY_STATUS: Readonly<
   421: { slug: "misdirected-request", title: "Unknown Host header" },
 };
 
-const problemPayload = (status: number, slug: string, title: string, detail?: string) =>
-  detail === undefined || detail === ""
-    ? { type: `${PROBLEM_BASE}/${slug}`, title, status }
-    : { type: `${PROBLEM_BASE}/${slug}`, title, status, detail };
+const problemPayload = (status: number, slug: string, title: string, detail?: string) => ({
+  type: `${PROBLEM_BASE}/${slug}`,
+  title,
+  status,
+  ...(detail === undefined || detail === "" ? {} : { detail }),
+});
 
-export const problemResponse = (status: number, slug: string, title: string, detail?: string) =>
-  HttpServerResponse.jsonUnsafe(problemPayload(status, slug, title, detail), {
+const jsonProblem = (status: number, body: object) =>
+  HttpServerResponse.jsonUnsafe(body, {
     status,
     contentType: PROBLEM_CONTENT_TYPE,
     headers: NO_STORE,
   });
 
+export const problemResponse = (status: number, slug: string, title: string, detail?: string) =>
+  jsonProblem(status, problemPayload(status, slug, title, detail));
+
 const isProblem = (response: HttpServerResponse.HttpServerResponse) =>
-  Str.startsWith(PROBLEM_CONTENT_TYPE)(Str.toLowerCase(response.headers["content-type"] ?? ""));
+  (response.headers["content-type"] ?? "").toLowerCase().startsWith(PROBLEM_CONTENT_TYPE);
 
 const textDetail = (response: HttpServerResponse.HttpServerResponse): string | undefined => {
   if (response.status >= 500 || response.body._tag !== "Uint8Array") return undefined;
-  const contentType = Str.toLowerCase(response.headers["content-type"] ?? "");
-  if (contentType !== "" && !Str.startsWith("text/plain")(contentType)) return undefined;
-  const text = Str.trim(new TextDecoder().decode(response.body.body));
-  return text === "" ? undefined : text;
+  const contentType = (response.headers["content-type"] ?? "text/plain").toLowerCase();
+  if (!contentType.startsWith("text/plain")) return undefined;
+  return new TextDecoder().decode(response.body.body).trim();
 };
 
-/** Ensures every 4xx/5xx answer carries an RFC 9457 body without exposing 5xx internals. */
+/** Gives every 4xx and 5xx an RFC 9457 body, and never the internals of a 5xx. */
 export const normalizeProblem = (
   response: HttpServerResponse.HttpServerResponse,
 ): HttpServerResponse.HttpServerResponse => {
@@ -100,12 +102,9 @@ const decodeProblemBody = Schema.decodeUnknownEffect(
  * serves the panel there over HTTPS. Relative until then, for the client to resolve.
  */
 export const publicLink = (panelHostname: string | null, link: string) =>
-  panelHostname === null || !Str.startsWith("/")(link) ? link : `https://${panelHostname}${link}`;
+  panelHostname === null || !link.startsWith("/") ? link : `https://${panelHostname}${link}`;
 
-/**
- * Stamps RFC 9457 `instance` with `urn:alloco:request:<requestId>` matching `x-request-id` and log
- * annotations, and makes a 403's `extendUrl` absolute through `publicLink`.
- */
+/** Names the request in the problem, and makes a 403's `extendUrl` absolute. */
 const finishProblem = (
   response: HttpServerResponse.HttpServerResponse,
   requestId: string,
@@ -138,21 +137,19 @@ const finishProblem = (
 
 const allowedOrigins = (options: Options): ReadonlySet<string> =>
   new Set([
-    ...Arr.map(LOOPBACK_HOSTS, (host) => `http://${host}:${options.port}`),
-    ...Arr.map(options.origins, (url) => url.origin),
+    ...LOOPBACK_HOSTS.map((host) => `http://${host}:${options.port}`),
+    ...options.origins.map((url) => url.origin),
   ]);
 
 const isLoopbackHost = (hostname: string) =>
   hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/u.test(hostname);
 
 /**
- * Determines whether configured origins require `Secure` session cookies.
- * Decided from configuration rather than the request `Host` header (which a proxy can rewrite);
- * plain HTTP on loopback cannot carry `Secure` cookies. A persisted panel hostname also enables
- * `Secure` cookies (`Auth.ts`).
+ * Decided from the configuration, as a proxy can rewrite the request's `Host`. Plain HTTP on
+ * loopback cannot carry `Secure` cookies.
  */
 export const secureCookies = (options: Options) =>
-  !Arr.every(options.origins, (url) => isLoopbackHost(url.hostname));
+  !options.origins.every((url) => isLoopbackHost(url.hostname));
 
 /**
  * The one policy a route may send in place of the panel's: a volume file shown inline
@@ -166,13 +163,9 @@ export const MEDIA_POLICY =
 
 const securityHeaders = (origins: ReadonlySet<string>): Readonly<Record<string, string>> => {
   // CSP grammar forbids IPv6 literal hosts; 'self' already covers the page's own WebSocket origin.
-  const sockets = Arr.map(
-    Arr.filter(
-      Arr.fromIterable(origins),
-      (origin) => !Str.startsWith("[")(new URL(origin).hostname),
-    ),
-    (origin) => ` ws${Str.slice(4)(origin)}`,
-  );
+  const sockets = [...origins]
+    .filter((origin) => !new URL(origin).hostname.startsWith("["))
+    .map((origin) => ` ws${origin.slice("http".length)}`);
   const policy = [
     "default-src 'none'",
     "script-src 'self'",
@@ -181,14 +174,14 @@ const securityHeaders = (origins: ReadonlySet<string>): Readonly<Record<string, 
     "img-src 'self' data:",
     "media-src 'self'",
     "font-src 'self'",
-    `connect-src 'self'${Arr.join(sockets, "")}`,
+    `connect-src 'self'${sockets.join("")}`,
     "manifest-src 'self'",
     "base-uri 'none'",
     "form-action 'self'",
     "frame-ancestors 'none'",
   ];
   return {
-    "content-security-policy": Arr.join(policy, "; "),
+    "content-security-policy": policy.join("; "),
     "x-frame-options": "DENY",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
@@ -201,18 +194,16 @@ const refuse = (status: 403 | 421, reason: string) =>
     : problemResponse(403, "forbidden-origin", "Origin not allowed.", reason);
 
 export const bearerOf = (authorization: string | undefined) =>
-  authorization !== undefined && Str.toLowerCase(Str.slice(0, 7)(authorization)) === "bearer "
-    ? Str.trim(Str.slice(7)(authorization))
+  authorization !== undefined && authorization.slice(0, 7).toLowerCase() === "bearer "
+    ? authorization.slice(7).trim()
     : undefined;
 
 /** Strips query parameters so tokens, invite codes, and cursors never appear in request logs. */
-const pathOf = (url: string) => Str.split(url, "?")[0];
+const pathOf = (url: string) => url.split("?", 1)[0] ?? url;
 
 /**
- * Enforces CSRF origin checks for cookie-authenticated mutations and WebSocket upgrades.
- * Any request that sends an `Origin` header must match an allowed origin; cookie-borne mutations
- * and WebSocket upgrades require an `Origin` header because browsers attach cookies cross-site
- * and WebSockets are not gated by CORS.
+ * The CSRF check. Browsers attach cookies cross-site and do not gate WebSockets by CORS, so a
+ * change or an upgrade that a cookie may have authenticated has to name its origin.
  */
 const originRefusal = (
   request: HttpServerRequest.HttpServerRequest,
@@ -230,13 +221,7 @@ const originRefusal = (
   return changes && cookieBorne ? "origin required" : undefined;
 };
 
-/**
- * Returns true when a request carries any `Authorization` header so authentication ignores any
- * session cookie that accompanied it, across both `HttpApi` routes and streaming endpoints.
- */
-export const judgedByAuthorization = (request: HttpServerRequest.HttpServerRequest) =>
-  request.headers["authorization"] !== undefined;
-
+/** What `request` signs in with. Any `Authorization` header decides alone, whatever cookie came along. */
 export const credentialOf = (
   request: HttpServerRequest.HttpServerRequest,
 ):
@@ -247,12 +232,10 @@ export const credentialOf = (
     return { kind: "bearer", secret: Redacted.make(bearer) };
   }
   const cookie = request.cookies[SESSION_COOKIE];
-  return cookie === undefined || cookie === "" || judgedByAuthorization(request)
+  return cookie === undefined || cookie === "" || request.headers["authorization"] !== undefined
     ? undefined
     : { kind: "cookie", secret: Redacted.make(cookie) };
 };
-
-const isStoreError = Schema.is(StoreError);
 
 /** Seconds a refused change waits before it is tried again: a settling node answers within a minute. */
 const SETTLING_RETRY_SECONDS = 5;
@@ -275,45 +258,27 @@ const settlesAnyway = (path: string) =>
   path === "/v1/system/restart" ||
   QUERIES.has(path);
 
-/** WebSockets that change something: a console takes commands, and a forward files its session. */
-const WRITING_STREAMS = new Set([CONSOLE_PATH, FORWARD_PATH]);
-
-/** Whether `request` would change what a rollback undoes, so waits while an update settles. */
+/**
+ * Whether `request` would change what a rollback undoes, so waits while an update settles. The
+ * console's WebSocket would, as it takes commands.
+ */
 const changes = (request: HttpServerRequest.HttpServerRequest) => {
   const path = pathOf(request.url);
   return MUTATING.has(request.method)
     ? !settlesAnyway(path)
-    : WRITING_STREAMS.has(routeOf(request.method, path));
+    : routeOf(request.method, path) === CONSOLE_PATH;
 };
 
-const settlingDetail = (kind: Exclude<Settling, "disk">) => {
-  switch (kind) {
-    case "unreadable":
-      return `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`;
-    case "restart":
-    case "update":
-      return `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment. If it does not finish, run \`alloco update resume\` on the host. After a disk error, check the disk and reboot the host first.`;
-  }
-};
+const settlingDetail = (kind: Exclude<Settling, "disk">) =>
+  kind === "unreadable"
+    ? `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`
+    : `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment. If it does not finish, run \`alloco update resume\` on the host. After a disk error, check the disk and reboot the host first.`;
 
 const unavailable = (service: "node" | "disk", detail: string) =>
-  HttpServerResponse.jsonUnsafe(
-    {
-      type: `${PROBLEM_BASE}/unavailable`,
-      title: "Service unavailable",
-      status: 503,
-      service,
-      detail,
-    },
-    {
-      status: 503,
-      contentType: PROBLEM_CONTENT_TYPE,
-      headers: {
-        ...NO_STORE,
-        ...(service === "node" ? { "retry-after": String(SETTLING_RETRY_SECONDS) } : {}),
-      },
-    },
-  );
+  jsonProblem(503, {
+    ...problemPayload(503, "unavailable", "Service unavailable", detail),
+    service,
+  });
 
 /** Trying again does not help here: a person has to. */
 const diskFailed = unavailable("disk", DISK_FAILED);
@@ -323,7 +288,15 @@ const diskFailed = unavailable("disk", DISK_FAILED);
  * back to its copy from before, and the change, and the record of any operation it began, with it.
  */
 const settlingResponse = (kind: Settling) =>
-  kind === "disk" ? diskFailed : unavailable("node", settlingDetail(kind));
+  kind === "disk"
+    ? diskFailed
+    : HttpServerResponse.setHeader(
+        unavailable("node", settlingDetail(kind)),
+        "retry-after",
+        String(SETTLING_RETRY_SECONDS),
+      );
+
+const isStoreError = Schema.is(StoreError);
 
 const isDiskDefect = (reason: Cause.Reason<unknown>) =>
   Cause.isDieReason(reason) && isStoreError(reason.defect) && isDiskFailure(reason.defect);
@@ -364,12 +337,7 @@ export const requestLogLevel = (method: string, path: string, status: number): L
   return "info";
 };
 
-/**
- * Global HTTP security and observability middleware.
- * Checks `Host` first to block DNS rebinding against loopback, then checks `Origin` for CSRF.
- * Applies security headers, `x-request-id`, RFC 9457 normalization, `Cache-Control: no-store`
- * on `/v1/`, structured request logging, and route-template metrics to every response.
- */
+/** Guards, logs and counts every request. `Host` comes first, against DNS rebinding to loopback. */
 export const layer = (options: Options) =>
   HttpRouter.middleware(
     Effect.gen(function* () {
@@ -377,7 +345,7 @@ export const layer = (options: Options) =>
       const domains = yield* Domains;
       const updates = yield* SelfUpdate;
       const origins = allowedOrigins(options);
-      const hosts = new Set(Arr.map(Arr.fromIterable(origins), (origin) => new URL(origin).host));
+      const hosts = new Set([...origins].map((origin) => new URL(origin).host));
       const headers = securityHeaders(origins);
 
       const finish =
@@ -398,7 +366,7 @@ export const layer = (options: Options) =>
                 path,
                 status: response.status,
                 durationMs: finished - started,
-                ...(initiated.length === 0 ? {} : { operationId: Arr.join(initiated, ",") }),
+                ...(initiated.length === 0 ? {} : { operationId: initiated.join(",") }),
               },
               requestLogLevel(request.method, path, response.status),
             );
@@ -420,15 +388,15 @@ export const layer = (options: Options) =>
               ...(media ? { "content-security-policy": MEDIA_POLICY } : {}),
               [REQUEST_ID_HEADER]: requestId,
             });
-            return Str.startsWith("/v1/")(path)
+            return path.startsWith("/v1/")
               ? HttpServerResponse.setHeaders(guarded, NO_STORE)
               : guarded;
           });
 
-      // Admit the configured panel hostname dynamically because the gateway proxies it over HTTPS with its Host preserved.
+      // The gateway proxies the panel's own hostname over HTTPS with its Host kept.
       const refusalOf = (request: HttpServerRequest.HttpServerRequest) =>
         Effect.map(domains.panelHostname, (panel) => {
-          const host = Str.toLowerCase(request.headers["host"] ?? "");
+          const host = (request.headers["host"] ?? "").toLowerCase();
           if (!hosts.has(host) && host !== panel) return "unknown host";
           return originRefusal(request, origins, panel === null ? undefined : `https://${panel}`);
         });

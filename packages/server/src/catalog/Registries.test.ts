@@ -1,41 +1,73 @@
-import { DOCKER_HUB } from "@alloco/core/images/ImageReference.ts";
-import { assert, describe, it } from "@effect/vitest";
-import * as Option from "effect/Option";
+import { Ids } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 
-import { canonicalRegistry, registryOf, select } from "./Registries.ts";
+import * as TestStore from "#store/TestStore.ts";
 
-const account = (username: string) => Option.some({ username, secret: `sealed for ${username}` });
+import { Integrations } from "./Integrations.ts";
+import { Projects } from "./Projects.ts";
+import { Registries } from "./Registries.ts";
+import { catalogTest } from "./TestCatalog.ts";
 
-describe("catalog/Registries", () => {
-  it("names the registry the engine would call for a reference", () => {
-    const cases: ReadonlyArray<readonly [string, string]> = [
-      ["nginx", "docker.io"],
-      [`library/nginx@sha256:${"a".repeat(64)}`, "docker.io"],
-      ["xpdustry/imperium:latest", "docker.io"],
-      ["index.docker.io/library/nginx", "docker.io"],
-      ["GHCR.io/xpdustry/alloco", "ghcr.io"],
-      ["localhost:5000/app", "localhost:5000"],
-      // An uppercase first component is a host to Docker, never a Docker Hub namespace.
-      ["Internal/app:1", "internal"],
-    ];
-    for (const [ref, registry] of cases) {
-      assert.deepStrictEqual(registryOf(ref), Option.some(registry), ref);
-    }
-    assert.deepStrictEqual(registryOf("Internal/App"), Option.none());
-  });
+layer(TestStore.platform, { buildPerTest: true })("catalog/Registries", (it) => {
+  it.effect(
+    "signs in with the organisation's account for a registry, before the node's for Docker Hub",
+    catalogTest(function* ({ admin, org }) {
+      const integrations = yield* Integrations;
+      const registries = yield* Registries;
+      const { id: project } = yield* (yield* Projects).create(admin, org, { name: "main" });
+      const signIn = (address: string, username: string) =>
+        integrations.create(admin, org, {
+          name: username,
+          kind: "registry",
+          address,
+          username,
+          credential: Redacted.make(`token-of-${username}`),
+        });
+      const accounts = (refs: ReadonlyArray<string>) =>
+        Effect.forEach(
+          refs,
+          (ref) =>
+            Effect.map(registries.authFor(project, ref), (auth) =>
+              auth === undefined ? null : [auth.username, Redacted.value(auth.password)],
+            ),
+          { concurrency: 1 },
+        );
+      yield* TestStore.write(
+        registries.writeDockerHub(
+          { username: "node", credential: "token-of-node", revision: 1 },
+          0,
+        ),
+      );
+      yield* signIn("GHCR.io", "packages");
+      const refs = [
+        "nginx",
+        "index.docker.io/library/nginx",
+        "ghcr.io/xpdustry/alloco",
+        // An uppercase first component is a host to Docker, never a Docker Hub namespace.
+        "Internal/app:1",
+        "Internal/App",
+      ];
+      const node = ["node", "token-of-node"];
+      const packages = ["packages", "token-of-packages"];
+      const before = yield* accounts(refs);
+      assert.deepStrictEqual(before, [node, node, packages, null, null]);
 
-  it("spells Docker Hub's aliases docker.io", () => {
-    assert.strictEqual(canonicalRegistry("registry-1.docker.io"), "docker.io");
-    assert.strictEqual(canonicalRegistry("Quay.io"), "quay.io");
-  });
-  it("signs in with the organisation's account for the registry before the node's", () => {
-    assert.deepStrictEqual(select(DOCKER_HUB, account("org"), account("node")), account("org"));
-    assert.deepStrictEqual(select("ghcr.io", account("org"), account("node")), account("org"));
-  });
-
-  it("falls back to the node's account on Docker Hub only", () => {
-    assert.deepStrictEqual(select(DOCKER_HUB, Option.none(), account("node")), account("node"));
-    assert.deepStrictEqual(select("ghcr.io", Option.none(), account("node")), Option.none());
-    assert.deepStrictEqual(select("ghcr.io", Option.none(), Option.none()), Option.none());
-  });
+      yield* signIn("registry-1.docker.io", "hub");
+      const hub = ["hub", "token-of-hub"];
+      const after = yield* accounts(refs);
+      assert.deepStrictEqual(after, [hub, hub, packages, null, null]);
+      const all = yield* registries.authsFor(project);
+      assert.deepStrictEqual(
+        Object.entries(all).map(([registry, { username }]) => [registry, username]),
+        [
+          ["docker.io", "hub"],
+          ["ghcr.io", "packages"],
+        ],
+      );
+      const elsewhere = yield* registries.authsFor(Ids.ProjectId.make(`prj_${"0".repeat(26)}`));
+      assert.deepStrictEqual(Object.keys(elsewhere), ["docker.io"]);
+    }),
+  );
 });

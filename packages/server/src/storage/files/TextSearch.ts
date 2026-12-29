@@ -1,34 +1,23 @@
-/**
- * Literal text search over a file streamed from disk, in bounded memory.
- *
- * Literal only: a caller's regular expression, run on the node's event loop, could backtrack for
- * minutes. Every comparison happens on bytes, so offsets are exact whatever the file holds
- * (invalid UTF-8, terminal escapes). Case-insensitive search compares a folded copy of each block
- * that is byte for byte as long as the original, each character in place: the query and the file
- * fold by one rule, a character to its lowercase where that keeps its UTF-8 length (nearly every
- * letter), else not at all.
- *
- * Whole lines are searched a block at a time; a line longer than {@link SEGMENT_BYTES} is searched
- * in pieces, each piece keeping the end of the one before it so a match across the cut is found
- * once, and so one huge line never piles up in memory.
- */
+/** Literal text search over a file streamed from disk, holding one line, or a piece of it, at a time. */
+import type { Files } from "@alloco/contract";
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Effect from "effect/Effect";
-import * as Stream from "effect/Stream";
+import * as RegExp from "effect/RegExp";
+import type * as Stream from "effect/Stream";
 
-export interface Match {
-  /** 1-based line of the match's first byte. */
-  readonly line: number;
-  /** The match's first byte in the file. */
-  readonly offset: number;
-  /** Its line, or the part of a long line around it. */
-  readonly text: string;
-  /** Where the match is in `text`, in UTF-16 code units. */
-  readonly from: number;
-  readonly to: number;
-  readonly clippedBefore: boolean;
-  readonly clippedAfter: boolean;
-}
+const NEWLINE = 0x0a;
+/** A NUL among the first bytes marks a binary file, as `grep` and the panel tell them. */
+const SNIFF_BYTES = 8192;
+/** A longer line is searched in pieces of this size. */
+export const PIECE_BYTES = 64 * 1024;
+const BEFORE_CHARS = 120;
+const EXCERPT_CHARS = 480;
+const MAX_CHAR_BYTES = 4;
+
+// oxlint-disable-next-line no-control-regex -- colouring loggers write terminal escapes to their files.
+const ESCAPES = /\u001B\[[0-?]*[ -/]*[@-~]/gu;
+
+const shownOf = (text: string) => text.replaceAll(ESCAPES, "");
 
 export interface Options {
   /** Text within one line: a newline in it never matches. */
@@ -37,351 +26,94 @@ export interface Options {
   readonly limit: number;
 }
 
-export type Result =
-  | {
-      readonly _tag: "searched";
-      readonly matches: ReadonlyArray<Match>;
-      /** More matches follow the last one returned. */
-      readonly truncated: boolean;
-    }
-  | { readonly _tag: "binary" };
+const scannerOf = ({ caseSensitive, limit, query }: Options) => {
+  const pattern = new globalThis.RegExp(RegExp.escape(query), caseSensitive ? "gu" : "giu");
+  const matches: Array<Files.FileSearchMatch> = [];
+  let isBinary = false;
+  let truncated = false;
+  /** The unfinished line, or what is left of it: `offset` is where it starts in the file. */
+  let pending = Buffer.alloc(0);
+  let offset = 0;
+  let line = 1;
+  let isMidLine = false;
+  let lastMatchEnd = 0;
 
-const NEWLINE = 0x0a;
-const RETURN = 0x0d;
-/** A NUL among the first bytes marks a binary file, as `grep` and the panel tell them. */
-const SNIFF_BYTES = 8192;
-/** Longest piece of one line searched at once. */
-export const SEGMENT_BYTES = 64 * 1024;
-/** Bytes of a long line kept before a match, and at most in an excerpt. */
-const BEFORE_BYTES = 120;
-const EXCERPT_BYTES = 480;
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-// An SGR or other CSI escape: logs written by colouring loggers. Left out of excerpts.
-// oxlint-disable-next-line no-control-regex -- matches terminal escapes on purpose.
-const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
-
-const textOf = (bytes: Uint8Array) => decoder.decode(bytes).replaceAll(ESCAPES, "");
-
-const isContinuation = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
-
-/**
- * Continuation bytes a character has at most. Past them a run of continuation bytes is not UTF-8:
- * a boundary is not looked for further, so malformed bytes never pile up behind one.
- */
-const MAX_CONTINUATION = 3;
-
-/** The first index at or after `at` that starts a character. */
-const charStartFrom = (bytes: Uint8Array, at: number, limit = bytes.length) => {
-  let index = at;
-  while (index < limit && isContinuation(bytes[index])) {
-    if (index - at === MAX_CONTINUATION) return at;
-    index += 1;
-  }
-  return index;
-};
-
-/** The last index at or before `at` that starts a character. */
-const charStartBefore = (bytes: Uint8Array, at: number, limit = 0) => {
-  let index = at;
-  while (index > limit && isContinuation(bytes[index])) {
-    if (at - index === MAX_CONTINUATION) return at;
-    index -= 1;
-  }
-  return index;
-};
-
-/** Where `bytes` end, less a character the last bytes only begin. */
-const wholeCharsEnd = (bytes: Uint8Array) => {
-  const start = charStartBefore(bytes, bytes.length - 1);
-  const lead = bytes[start] ?? 0;
-  const length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
-  return bytes.length - start >= length ? bytes.length : start;
-};
-
-const LOWER_ASCII = Uint8Array.from({ length: 256 }, (_, byte) =>
-  byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte,
-);
-
-/** Past this, no code point has a lowercase (Unicode 16 ends cased letters at U+1E921). */
-const CASED_END = 0x2_0000;
-
-/**
- * Characters that fold otherwise one at a time than in a whole string's lowercase: those whose
- * lowercase has another UTF-8 length (`İ`, `ẞ`, `K`), and `Σ`, lowercased by its place in a word.
- * Built once alongside the fixed table of same-length non-ASCII case folds (~1,350 entries).
- */
-let tables:
-  | { readonly unfolded: RegExp; readonly folds: ReadonlyMap<number, Uint8Array> }
-  | undefined;
-const tablesOf = () => {
-  if (tables !== undefined) return tables;
-  const chars = ["Σ"];
-  const folds = new Map<number, Uint8Array>();
-  for (let point = 0x80; point < CASED_END; point += 1) {
-    if (point >= 0xd800 && point <= 0xdfff) continue;
-    const char = String.fromCodePoint(point);
-    const lower = char.toLowerCase();
-    if (lower === char) continue;
-    const lowerBytes = encoder.encode(lower);
-    if (lowerBytes.length !== encoder.encode(char).length) {
-      chars.push(char);
-    } else {
-      folds.set(point, lowerBytes);
-    }
-  }
-  tables = { unfolded: new RegExp(`[${chars.join("")}]`, "u"), folds };
-  return tables;
-};
-
-const unfoldedOf = () => tablesOf().unfolded;
-const foldOf = (point: number) => tablesOf().folds.get(point) ?? null;
-
-/** The code point of the well-formed character at `at`, `length` bytes long, or `null`. */
-const pointAt = (bytes: Uint8Array, at: number, length: number) => {
-  if (at + length > bytes.length) return null;
-  let point = (bytes[at] ?? 0) & (0x7f >> length);
-  for (let index = at + 1; index < at + length; index += 1) {
-    const byte = bytes[index] ?? 0;
-    if (!isContinuation(byte)) return null;
-    point = (point << 6) | (byte & 0x3f);
-  }
-  const least = length === 2 ? 0x80 : length === 3 ? 0x800 : 0x1_0000;
-  const surrogate = point >= 0xd800 && point <= 0xdfff;
-  return point < least || point > 0x10_ffff || surrogate ? null : point;
-};
-
-/** Folds character by character: anything not UTF-8 stays as it is. */
-const foldEach = (bytes: Uint8Array) => {
-  const folded = new Uint8Array(bytes.length);
-  let at = 0;
-  while (at < bytes.length) {
-    const lead = bytes[at] ?? 0;
-    if (lead < 0x80) {
-      folded[at] = LOWER_ASCII[lead] ?? lead;
-      at += 1;
-      continue;
-    }
-    const length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
-    const point = length === 1 ? null : pointAt(bytes, at, length);
-    if (point === null) {
-      folded[at] = lead;
-      at += 1;
-      continue;
-    }
-    folded.set(foldOf(point) ?? bytes.subarray(at, at + length), at);
-    at += length;
-  }
-  return folded;
-};
-
-/**
- * Folds as {@link foldEach} does, through V8's string lowercasing (several times faster than a
- * loop in JS); `null` unless the bytes are UTF-8 and hold no character it would fold otherwise.
- */
-const foldFast = (bytes: Uint8Array) => {
-  let text: string;
-  try {
-    text = strict.decode(bytes);
-  } catch {
-    return null;
-  }
-  if (unfoldedOf().test(text)) return null;
-  const folded = encoder.encode(text.toLowerCase());
-  return folded.length === bytes.length ? folded : null;
-};
-
-/** Folds a block; line by line when one cannot fold fast, so only those lines fold slowly. */
-const foldLines = (bytes: Uint8Array) => {
-  const whole = foldFast(bytes);
-  if (whole !== null) return whole;
-  const folded = new Uint8Array(bytes.length);
-  let start = 0;
-  while (start < bytes.length) {
-    const newline = bytes.indexOf(NEWLINE, start);
-    const end = newline === -1 ? bytes.length : newline + 1;
-    const line = bytes.subarray(start, end);
-    folded.set(foldFast(line) ?? foldEach(line), start);
-    start = end;
-  }
-  return folded;
-};
-
-const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
-
-const concat = (head: Uint8Array, tail: Uint8Array): Uint8Array => {
-  if (head.length === 0) return tail;
-  const joined = new Uint8Array(head.length + tail.length);
-  joined.set(head, 0);
-  joined.set(tail, head.length);
-  return joined;
-};
-
-const countNewlines = (bytes: Buffer, from: number, to: number) => {
-  let count = 0;
-  for (let at = bytes.indexOf(NEWLINE, from); at !== -1 && at < to;) {
-    count += 1;
-    at = bytes.indexOf(NEWLINE, at + 1);
-  }
-  return count;
-};
-
-/**
- * Feeds a file's bytes in order, chunked any way, to {@link Scanner.push}; `finish` says what was
- * found once the last chunk is in or `push` asked for no more.
- */
-export class Scanner {
-  readonly #needle: Buffer;
-  readonly #fold: boolean;
-  readonly #limit: number;
-  readonly #matches: Match[] = [];
-  #truncated = false;
-  #binary = false;
-  #sniffed = 0;
-  /** Bytes not searched to the end yet: the start of an unfinished line. */
-  #pending: Uint8Array = new Uint8Array(0);
-  /** File offset of `#pending[0]`. */
-  #offset = 0;
-  /** Leading bytes of `#pending` already searched, kept so a match across a cut is found. */
-  #searched = 0;
-  /** Line number and file offset of the line `#pending` starts in. */
-  #line = 1;
-  #lineStart = 0;
-  /** File offset just past the last match. */
-  #after = 0;
-
-  constructor({ query, caseSensitive, limit }: Options) {
-    const needle = encoder.encode(query);
-    this.#needle = asBuffer(caseSensitive ? needle : foldEach(needle));
-    this.#fold = !caseSensitive;
-    this.#limit = limit;
-  }
-
-  /** Bytes held back to search with the next chunk: a line's start, or a cut line's end. */
-  get held() {
-    return this.#pending.length;
-  }
-
-  get done() {
-    return this.#binary || this.#truncated;
-  }
-
-  /** Searches `chunk`; false once nothing more needs reading. */
-  push(chunk: Uint8Array): boolean {
-    if (this.done || chunk.length === 0) return !this.done;
-    if (this.#sniffed < SNIFF_BYTES) {
-      const sniff = chunk.subarray(0, SNIFF_BYTES - this.#sniffed);
-      this.#sniffed += sniff.length;
-      if (sniff.includes(0)) {
-        this.#binary = true;
-        return false;
-      }
-    }
-    this.#pending = concat(this.#pending, chunk);
-    const last = this.#pending.lastIndexOf(NEWLINE);
-    if (last !== -1) {
-      this.#scan(last + 1, true);
-    } else if (this.#pending.length - this.#searched >= SEGMENT_BYTES) {
-      this.#scan(wholeCharsEnd(this.#pending), false);
-    }
-    return !this.done;
-  }
-
-  finish(): Result {
-    if (this.#binary) return { _tag: "binary" };
-    if (!this.done && this.#pending.length > this.#searched) {
-      this.#scan(this.#pending.length, true);
-    }
-    return { _tag: "searched", matches: this.#matches, truncated: this.#truncated };
-  }
-
-  /**
-   * Searches `#pending` up to `end`. `ended`: `end` closes a line (after a newline, or at the
-   * file's end); otherwise it cuts a long line, and the bytes before it that a match across the cut
-   * could start in stay pending.
-   */
-  #scan(end: number, ended: boolean) {
-    const original = asBuffer(this.#pending.subarray(0, end));
-    const hay = this.#fold ? asBuffer(foldLines(original)) : original;
-    const needle = this.#needle;
-    let counted = 0;
-    let line = this.#line;
-    // A match that ends in what was searched before a cut was found then; matches never overlap.
-    const first = Math.max(0, this.#searched - needle.length + 1, this.#after - this.#offset);
-    for (
-      let at = hay.indexOf(needle, first);
-      at !== -1;
-      at = hay.indexOf(needle, at + needle.length)
-    ) {
-      if (this.#matches.length === this.#limit) {
-        this.#truncated = true;
+  const searchPiece = (piece: Buffer, start: number, goesOn: boolean) => {
+    const text = piece.toString().replace(/\r?\n$/u, "");
+    for (const { 0: hit, index } of text.matchAll(pattern)) {
+      const at = start + Buffer.byteLength(text.slice(0, index));
+      // Found already, at the end of the piece before.
+      if (at < lastMatchEnd) continue;
+      if (matches.length === limit) {
+        truncated = true;
         return;
       }
-      line += countNewlines(original, counted, at);
-      counted = at;
-      this.#after = this.#offset + at + needle.length;
-      this.#matches.push(this.#matchAt(original, at, line, ended));
+      lastMatchEnd = at + Buffer.byteLength(hit);
+      const from = Math.max(0, index - BEFORE_CHARS);
+      const to = Math.max(index + hit.length, Math.min(text.length, from + EXCERPT_CHARS));
+      const before = shownOf(text.slice(from, index).toWellFormed());
+      const after = shownOf(text.slice(index + hit.length, to).toWellFormed());
+      matches.push({
+        line,
+        offset: at,
+        text: `${before}${hit}${after}`,
+        from: before.length,
+        to: before.length + hit.length,
+        clippedBefore: from > 0 || isMidLine,
+        clippedAfter: to < text.length || goesOn,
+      });
     }
-    line += countNewlines(original, counted, end);
-    const lastNewline = original.lastIndexOf(NEWLINE);
-    if (lastNewline !== -1) this.#lineStart = this.#offset + lastNewline + 1;
-    if (ended) {
-      this.#line = line;
-      this.#advance(end, 0);
-      return;
+  };
+
+  /** Searches whole lines. Most hold no match, so they are tried together first. */
+  const searchLines = (lines: Buffer) => {
+    const hasMatch = lines.toString().search(pattern) !== -1;
+    for (let from = 0; from < lines.length && !truncated;) {
+      const to = lines.indexOf(NEWLINE, from) + 1;
+      if (hasMatch) searchPiece(lines.subarray(from, to), offset + from, false);
+      line += 1;
+      isMidLine = false;
+      from = to;
     }
-    // Keep enough of the cut line to find a match across the cut, from a character's start.
-    const keep = Math.max(needle.length - 1, BEFORE_BYTES);
-    const from = charStartBefore(original, Math.max(0, end - keep));
-    this.#line = line;
-    this.#advance(from, end - from);
-  }
+    offset += lines.length;
+  };
 
-  #advance(by: number, searched: number) {
-    this.#pending = this.#pending.slice(by);
-    this.#offset += by;
-    this.#searched = searched;
-  }
+  /** Takes the next bytes. Answers whether it needs more. */
+  const push = (chunk: Uint8Array) => {
+    if (offset + pending.length < SNIFF_BYTES && chunk.subarray(0, SNIFF_BYTES).includes(0)) {
+      isBinary = true;
+      return false;
+    }
+    pending = Buffer.concat([pending, chunk]);
+    const end = pending.lastIndexOf(NEWLINE) + 1;
+    if (end > 0) {
+      searchLines(pending.subarray(0, end));
+      pending = pending.subarray(end);
+    }
+    if (pending.length >= PIECE_BYTES) {
+      searchPiece(pending, offset, true);
+      // What is kept finds a match across the cut. It starts where a character does.
+      let cut = pending.length - Math.max(query.length, BEFORE_CHARS) * MAX_CHAR_BYTES;
+      while (((pending[cut] ?? 0) & 0xc0) === 0x80) cut += 1;
+      pending = pending.subarray(cut);
+      offset += cut;
+      isMidLine = true;
+    }
+    return !truncated;
+  };
 
-  #matchAt(block: Buffer, at: number, line: number, ended: boolean): Match {
-    const end = at + this.#needle.length;
-    const newlineBefore = at === 0 ? -1 : block.lastIndexOf(NEWLINE, at - 1);
-    const lineFrom = newlineBefore + 1;
-    const newlineAfter = block.indexOf(NEWLINE, at);
-    // The line goes on past this block when the block cuts it, or ends with it unfinished.
-    const lineTo = newlineAfter === -1 ? block.length : newlineAfter;
-    const continues = newlineAfter === -1 && !ended;
-    let from = Math.max(lineFrom, at - BEFORE_BYTES);
-    let to = Math.min(lineTo, Math.max(end, from + EXCERPT_BYTES));
-    from = Math.max(lineFrom, Math.min(from, to - EXCERPT_BYTES));
-    from = charStartFrom(block, from, at);
-    to = to >= end ? charStartBefore(block, to, end) : to;
-    // A CRLF line's excerpt leaves out its CR.
-    const shownTo = to === lineTo && block[to - 1] === RETURN && to - 1 >= end ? to - 1 : to;
-    const before = textOf(block.subarray(from, at));
-    const hit = textOf(block.subarray(at, end));
-    const after = textOf(block.subarray(end, shownTo));
-    const lineStart = lineFrom === 0 ? this.#lineStart : this.#offset + lineFrom;
-    return {
-      line,
-      offset: this.#offset + at,
-      text: before + hit + after,
-      from: before.length,
-      to: before.length + hit.length,
-      clippedBefore: this.#offset + from > lineStart,
-      clippedAfter: to < lineTo || continues,
-    };
-  }
-}
+  const finish = () => {
+    if (!truncated) searchPiece(pending, offset, false);
+    return { isBinary, matches, truncated };
+  };
+  return { push, finish };
+};
 
-/** Searches `content` as {@link Scanner} does, reading no further than it needs to. */
 export const search = <E, R>(content: Stream.Stream<Uint8Array, E, R>, options: Options) =>
   Effect.suspend(() => {
-    const scanner = new Scanner(options);
+    const scanner = scannerOf(options);
     return Effect.map(
       Bounded.eachWhile(content, (chunk) => Effect.sync(() => scanner.push(chunk))),
-      () => scanner.finish(),
+      scanner.finish,
     );
   });

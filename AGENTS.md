@@ -6,7 +6,7 @@ A single-node PaaS for web apps and game servers, for the owner, friends and sma
 
 - One node, not a cluster.
 - Everything runs in containerd 2 with `runc`, Alloco included.
-- What the panel can do, HTTP, the CLI and MCP can do too.
+- HTTP and the CLI can do everything the panel can. MCP covers deploying, operating and debugging servers.
 - Pre-alpha: breaking changes are fine. Do not add compatibility shims or migration fallbacks unless asked.
 
 ## Map
@@ -23,7 +23,6 @@ A single-node PaaS for web apps and game servers, for the owner, friends and sma
 | `packages/panel`    | Web panel on `effect/ui`                                     | [packages/panel/AGENTS.md](packages/panel/AGENTS.md)                            |
 | `packages/labs`     | Fake node for development and tests, labs on real containerd | `src/FakeNode.ts`, `src/containerd/`                                            |
 | `oxlint/`           | Our own lint rules, turned on in `.oxlintrc.json`            | `plugin.ts`                                                                     |
-| `.agents/skills/`   | Skills that ship to users                                    |                                                                                 |
 
 ## Checks
 

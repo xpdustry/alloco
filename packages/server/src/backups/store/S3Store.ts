@@ -1,4 +1,4 @@
-import { Ids } from "@alloco/contract";
+import { Bytes, Ids } from "@alloco/contract";
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as S3 from "@distilled.cloud/s3";
 import * as Category from "@distilled.cloud/s3/Category";
@@ -7,13 +7,13 @@ import { Endpoint } from "@distilled.cloud/s3/Endpoint";
 import * as Retry from "@distilled.cloud/s3/Retry";
 import { upload, type UploadError } from "@distilled.cloud/s3/Upload";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
-import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
@@ -21,12 +21,11 @@ import * as Str from "effect/String";
 import {
   type Body,
   type Destination,
-  digester,
+  digested,
   isBucket,
   type ObjectInfo,
   prefixed,
-  segmentsOf,
-  streamOf,
+  requireKey,
   type Written,
 } from "./BackupDestination.ts";
 import {
@@ -41,67 +40,46 @@ type Bucket = Extract<Destination, { readonly kind: "s3" }>;
 
 /** S3 takes at most 10,000 parts: 16 MiB each allows 160 GiB. */
 export const PART_BYTES = 16 * 1024 * 1024;
-const UPLOADS_AT_ONCE = 2;
-export const PARTS_PER_UPLOAD = 2;
-export const PARTS_IN_FLIGHT = UPLOADS_AT_ONCE * PARTS_PER_UPLOAD;
-
-const CLOCK_SKEW = Duration.hours(1);
-const MD5_STEP = 1024 * 1024;
-
+const PARTS_AT_ONCE = 2;
 /** Names the upload that wrote an object, in the object's metadata. */
-const UPLOAD = "alloco-upload";
+const UPLOAD_NAME = "alloco-upload";
+const UPLOADS_AT_ONCE = 2;
 
-export interface Limits {
-  /** How long one attempt at a request may take, a part's upload included. */
-  readonly requestTimeout: Duration.Duration;
-  /** How many times to send a request that fails in a way that may pass. */
-  readonly attempts: number;
-  /** The wait before a second attempt, doubled before each later one. */
-  readonly retryDelay: Duration.Duration;
-  readonly idleTimeout: Duration.Duration;
-  readonly maxErrorBytes: number;
-  readonly maxXmlBytes: number;
-  /** Multipart uploads older than this are treated as abandoned by `sweepUploads`. */
-  readonly uploadTimeout: Duration.Duration;
-}
+const IDLE = Duration.minutes(1);
+/** One attempt at one request: four parts may share a 5 Mbit/s uplink. */
+const REQUEST = Duration.minutes(2);
+/** One attempt at a request that sends no body, such as a listing. */
+const BARE_REQUEST = Duration.seconds(30);
+const CALL = Duration.minutes(5);
+/** A full 160 GiB archive at 1 MB/s. */
+const UPLOAD = Duration.days(2);
+/** How far the bucket's clock may be from ours. */
+const CLOCK_SKEW = Duration.hours(1);
 
-const DEFAULT_LIMITS: Limits = {
-  // Four 16 MiB parts sharing a 5 Mbit/s uplink.
-  requestTimeout: Duration.minutes(2),
-  // Gives a failing bucket about half a minute to recover.
-  attempts: 6,
-  retryDelay: Duration.seconds(1),
-  idleTimeout: Duration.minutes(1),
-  maxErrorBytes: 64 * 1024,
-  maxXmlBytes: 2 * 1024 * 1024,
-  // A full 160 GiB archive at 1 MB/s.
-  uploadTimeout: Duration.days(2),
-};
+/** An organisation names its own endpoint, which may answer anything at all. */
+const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
+const MAX_ERROR_BYTES = 64 * 1024;
 
-/** How long an attempt without a body to send may take, if `requestTimeout` is longer. */
-const BARE_TIMEOUT = Duration.seconds(30);
-
-/** Connection failures that may pass. */
-const DROPPED: ReadonlySet<unknown> = new Set([
-  "EAI_AGAIN",
-  "DNS_EAI_AGAIN",
-  "DNS_ETIMEOUT",
-  "DNS_ESERVFAIL",
-  "ECONNABORTED",
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "EHOSTUNREACH",
-  "ENETDOWN",
-  "ENETUNREACH",
-  "EPIPE",
-  "ETIMEDOUT",
-]);
-
+/** The cause of a request that got no answer twice: a bucket that hangs would hold up the others. */
 const SILENT = new Error("no answer");
-const CUT = new Error("cut short");
-
 const isSilent = (error: unknown) =>
   HttpClientError.isHttpClientError(error) && error.reason.cause === SILENT;
+
+/** What a proxy before the bucket answers with a page of its own, though another try may do. */
+const isPassing = (status: number) => status === 408 || status === 429;
+
+/** Gives a failing bucket about half a minute to recover. */
+const RETRIES: Retry.Options = {
+  while: (error) =>
+    (Category.isTransientError(error) && !isSilent(error)) ||
+    (HttpClientError.isHttpClientError(error) &&
+      error.reason._tag === "StatusCodeError" &&
+      isPassing(error.reason.response.status)) ||
+    (Predicate.isTagged(error, "UnknownAwsError") &&
+      Predicate.hasProperty(error, "status") &&
+      Number(error.status) >= 500),
+  backoff: { baseMs: 1000, factor: 2, capMs: 16_000, maxRetries: 5, jitterMs: 500 },
+};
 
 type Failure =
   | UploadError
@@ -112,387 +90,275 @@ type Failure =
   | S3.ListMultipartUploadsError
   | S3.AbortMultipartUploadError;
 
-const isFailure = (error: unknown): error is Failure => Predicate.hasProperty(error, "_tag");
-
-const statusOf = (error: Failure) =>
-  error._tag === "UnknownAwsError"
-    ? error.status
-    : error._tag === "HttpClientError"
-      ? error.response?.status
-      : undefined;
-
-const mayPass = (error: Failure) => {
-  const status = statusOf(error);
-  if (status !== undefined) {
-    return status === 408 || status === 429 || (status >= 500 && status !== 501 && status !== 505);
-  }
-  if (error._tag === "HttpClientError") {
-    const { cause } = error.reason;
-    if (cause === CUT) return true;
-    return cause instanceof Error && "code" in cause && DROPPED.has(cause.code);
-  }
-  return error._tag === "ParseError" || Category.isTransientError(error);
-};
-
+/** Only what S3 has a field for: an endpoint may be anything, and a tenant reads this. */
 const detailOf = (error: Failure) => {
-  if (error._tag === "ParseError") return "the bucket's answer is not a whole S3 answer";
-  const status = statusOf(error);
+  if (error._tag === "NoSuchBucket") return "the bucket does not exist";
+  if (error._tag === "ParseError") return "the bucket's answer is not one of S3's";
   if (error._tag === "HttpClientError") {
-    if (status !== undefined) return `HTTP ${status}`;
     const { description, cause } = error.reason;
-    const why = cause instanceof Error && cause !== SILENT && cause !== CUT ? [cause.message] : [];
-    return Arr.join([description ?? "the request failed", ...why], ": ");
+    return cause instanceof Error && cause !== SILENT
+      ? `${description}: ${cause.message}`
+      : `${description}`;
   }
-  const http = status === undefined ? "" : `HTTP ${status}`;
-  const code = error._tag === "UnknownAwsError" ? (error.code ?? "") : error._tag;
-  const said = Str.slice(0, 256)(error.message ?? "");
-  return Arr.join(Arr.filter([http, code, said], Str.isNonEmpty), ": ");
+  const code = error._tag === "UnknownAwsError" ? (error.code ?? error.status) : error._tag;
+  return `${code}: ${Str.slice(0, 256)(error.message ?? "")}`;
 };
+
+/** Buckets quote an ETag or not, and may mark it as weak (RFC 9110 §8.8.3). */
+const bareTag = (etag: string) => etag.trim().replace(/^(?:W\/)?"(.*)"$/u, "$1");
 
 const failed =
   (operation: string, key: string) =>
-  (error: Failure): BackupNotFound | BackupStoreError => {
-    if (error._tag === "NoSuchKey" || error._tag === "NotFound" || statusOf(error) === 404) {
-      return BackupNotFound.make({ key });
-    }
-    const detail =
-      error._tag === "NoSuchBucket"
-        ? "the bucket does not exist"
-        : error._tag === "NoSuchUpload"
-          ? "the multipart upload was aborted before it finished"
-          : detailOf(error);
-    const transient = isSilent(error) || mayPass(error);
-    return BackupStoreError.make({
-      operation,
-      key,
-      detail,
-      ...(transient ? { transient } : {}),
-    });
-  };
+  (error: Failure): BackupNotFound | BackupStoreError =>
+    error._tag === "NoSuchKey" || error._tag === "NotFound"
+      ? BackupNotFound.make({ key })
+      : BackupStoreError.make({
+          operation,
+          key,
+          detail: detailOf(error),
+        });
 
-/** The bucket checks what it receives against this, whatever checksums it supports. */
-const withMd5 = Effect.fnUntraced(function* (request: HttpClientRequest.HttpClientRequest) {
-  if (request.body._tag !== "Uint8Array") return request;
-  const bytes = request.body.body;
-  const hash = new Bun.CryptoHasher("md5");
-  for (let at = 0; at < bytes.length; at += MD5_STEP) {
-    hash.update(bytes.subarray(at, at + MD5_STEP));
-    yield* Effect.yieldNow;
-  }
-  return HttpClientRequest.setHeader(request, "content-md5", hash.digest("base64"));
-});
+/** The client signs without a digest of the body: with this the bucket refuses a damaged part. */
+const withMd5 = (request: HttpClientRequest.HttpClientRequest) =>
+  request.body._tag === "Uint8Array"
+    ? HttpClientRequest.setHeader(
+        request,
+        "content-md5",
+        new Bun.CryptoHasher("md5").update(request.body.body).digest("base64"),
+      )
+    : request;
 
-/** One of S3's results, from its start to its own end. */
+/** One of S3's results, or an error, from its start to its own end. */
 const WHOLE_XML =
   /^\s*(?:<\?xml[^>]*\?>\s*)?<((?:\w+:)?(?:\w+Result|Error))(?:\s[^>]*)?(?:\/>|>.*<\/\1>)\s*$/su;
 
 /**
- * Reads an answer whole, within `limits`. The library takes an XML answer cut short for an empty
- * one: an upload that never completed would read as stored, and a full bucket as empty.
- */
-const whole = Effect.fnUntraced(function* (
-  response: HttpClientResponse.HttpClientResponse,
-  { maxErrorBytes, maxXmlBytes }: Limits,
-) {
+ * Reads an answer whole. The client library takes one cut short, or a proxy's page, for an empty
+ * listing, and every backup in the bucket would count as missing. Of an error too large, the start says what S3 has to say. */
+const whole = Effect.fnUntraced(function* (response: HttpClientResponse.HttpClientResponse) {
   const { request, status, headers } = response;
-  const cut = S3Reach.failure(request, "the bucket's answer was cut short", CUT);
-  const cap = status < 300 ? maxXmlBytes : maxErrorBytes;
+  if (request.method === "HEAD" || status === 204) return response;
+  const failed = status >= 300;
+  const limit = failed ? MAX_ERROR_BYTES : MAX_ANSWER_BYTES;
   const chunks: Array<Uint8Array> = [];
-  let size = 0;
-  const bare = request.method === "HEAD" || status === 204 || status === 304;
-  if (!bare) {
-    yield* Bounded.eachWhile(response.stream, (chunk) =>
-      Effect.sync(() => {
-        chunks.push(chunk.subarray(0, cap - size));
-        size += chunk.length;
-        return size <= cap;
-      }),
-    ).pipe(Effect.mapError(() => cut));
-  }
-  if (size > cap && status < 300) {
-    return yield* S3Reach.failure(request, `the answer is larger than ${cap} bytes`);
-  }
+  let bytes = 0;
+  yield* Bounded.eachWhile(response.stream, (chunk) =>
+    Effect.sync(() => {
+      chunks.push(chunk.subarray(0, limit - bytes));
+      bytes += chunk.length;
+      return bytes <= limit;
+    }),
+  );
   const body = Buffer.concat(chunks);
-  if (status < 300) {
-    if (bare) return response;
-    const saysXml = request.method === "GET" || request.method === "POST";
-    if (saysXml && !WHOLE_XML.test(body.toString())) return yield* cut;
+  const saysXml = request.method === "GET" || request.method === "POST";
+  const wrong =
+    bytes > limit
+      ? `the bucket's answer is larger than ${Bytes.format(limit)}`
+      : saysXml && !WHOLE_XML.test(body.toString())
+        ? "the bucket's answer is not a whole one of S3's"
+        : undefined;
+  if (isPassing(status) && !WHOLE_XML.test(body.toString())) {
+    const description = `the bucket answered HTTP ${status}`;
+    const reason = new HttpClientError.StatusCodeError({ request, response, description });
+    return yield* new HttpClientError.HttpClientError({ reason });
   }
-  const answer = HttpClientResponse.fromWeb(request, new Response(body, { status, headers }));
-  if (status < 300 || body.includes("<Error")) return answer;
-  // A proxy's page, for one: only its status is worth telling.
-  return yield* new HttpClientError.HttpClientError({
-    reason: new HttpClientError.StatusCodeError({ request, response: answer }),
-  });
+  if (!failed && wrong !== undefined) {
+    // Not a `TransportError`: the bucket would only say the same again.
+    const reason = new HttpClientError.DecodeError({ request, response, description: wrong });
+    return yield* new HttpClientError.HttpClientError({ reason });
+  }
+  return HttpClientResponse.fromWeb(request, new Response(body, { status, headers }));
 });
 
-/** Bounds each request. A bucket that says nothing is asked once more. */
-const bounded = (client: HttpClient.HttpClient, limits: Limits, streams: boolean) =>
-  client.pipe(
-    HttpClient.mapRequestEffect(withMd5),
-    HttpClient.transform((answer, request) => {
-      const duration =
-        request.body._tag === "Empty"
-          ? Duration.min(limits.requestTimeout, BARE_TIMEOUT)
-          : limits.requestTimeout;
-      return answer.pipe(
-        Effect.filterOrElse(
-          (response) => streams && response.status < 300,
-          (response) => whole(response, limits),
+/** Bounds each request. A download's body `streams`: its reader bounds that. */
+const bounded = (client: HttpClient.HttpClient, streams: boolean) =>
+  HttpClient.transform(client, (answer, request) => {
+    const bare = request.body._tag === "Empty";
+    const asked = answer.pipe(
+      Effect.filterOrElse((response) => streams && response.status < 300, whole),
+      Effect.timeoutOrElse({
+        duration: bare ? BARE_REQUEST : REQUEST,
+        orElse: () =>
+          S3Reach.failure(request, "the bucket did not answer in time", bare ? SILENT : undefined),
+      }),
+    );
+    return Bounded.retry(asked, { times: 1, while: isSilent });
+  });
+
+export const make = Effect.gen(function* () {
+  const client = (yield* HttpClient.HttpClient).pipe(HttpClient.mapRequest(withMd5));
+  const requests = bounded(client, false);
+  const downloads = bounded(client, true);
+  const uploads = yield* Semaphore.make(UPLOADS_AT_ONCE);
+
+  const objectOf = Effect.fnUntraced(function* (destination: Bucket, key: string) {
+    const { bucket, endpoint, prefix } = destination;
+    yield* requireKey(key);
+    if (prefix !== "") yield* requireKey(prefix.replace(/\/$/u, ""));
+    const url = URL.parse(endpoint);
+    if (url === null || !/^https?:$/u.test(url.protocol) || url.pathname !== "/") {
+      return yield* BackupDestinationInvalid.make({
+        detail: "an S3 endpoint is an http(s) origin with no path",
+      });
+    }
+    if (!isBucket(bucket)) {
+      return yield* BackupDestinationInvalid.make({ detail: `invalid bucket name: ${bucket}` });
+    }
+    return { Bucket: bucket, Key: prefixed(prefix, key) };
+  });
+
+  const ask =
+    (operation: string, key: string, destination: Bucket, duration = CALL, http = requests) =>
+    <A, E extends Failure>(effect: Effect.Effect<A, E, Credentials | HttpClient.HttpClient>) =>
+      effect.pipe(
+        Effect.mapError(failed(operation, key)),
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provideService(
+          Endpoint,
+          Effect.sync(() => new URL(destination.endpoint).origin),
         ),
+        Effect.provideService(
+          Credentials,
+          Effect.succeed({
+            accessKeyId: Redacted.make(destination.credentials.accessKeyId),
+            secretAccessKey: destination.credentials.secretAccessKey,
+            sessionToken: undefined,
+            region: destination.region,
+          }),
+        ),
+        Effect.provideService(Retry.Retry, RETRIES),
         Effect.timeoutOrElse({
           duration,
           orElse: () =>
-            S3Reach.failure(
-              request,
-              `the bucket did not answer within ${Duration.format(duration)}`,
-              SILENT,
-            ),
-        }),
-        Bounded.retry({ times: 1, while: isSilent }),
-      );
-    }),
-  );
-
-export const make = Effect.fn("S3Store.make")(function* (
-  overrides: Partial<Limits> = {},
-  reach: S3Reach.Reach = S3Reach.make([]),
-) {
-  const limits: Limits = { ...DEFAULT_LIMITS, ...overrides };
-  const client = yield* HttpClient.HttpClient;
-  const requests = bounded(client, limits, false);
-  const downloads = bounded(client, limits, true);
-  const uploading = yield* Semaphore.make(UPLOADS_AT_ONCE);
-  const retries = {
-    while: (error: unknown) => isFailure(error) && !isSilent(error) && mayPass(error),
-    schedule: Schedule.exponential(limits.retryDelay).pipe(
-      Schedule.jittered,
-      Schedule.upTo({ times: limits.attempts - 1 }),
-    ),
-  };
-
-  const originOf = Effect.fn("S3Store.originOf")(function* ({ endpoint, bucket }: Bucket) {
-    const url = URL.parse(endpoint);
-    const detail =
-      url === null
-        ? `invalid S3 endpoint: ${endpoint}`
-        : !/^https?:$/u.test(url.protocol) || url.pathname !== "/"
-          ? "an S3 endpoint is an http(s) origin with no path"
-          : isBucket(bucket)
-            ? reach.refusal(url)
-            : `invalid bucket name: ${bucket}`;
-    if (url === null || detail !== undefined) {
-      return yield* BackupDestinationInvalid.make({ detail: detail ?? "invalid S3 endpoint" });
-    }
-    return url.origin;
-  });
-
-  /** Runs requests to `destination` with its credentials, and its failures as the store's. */
-  const ask =
-    (operation: string, key: string, destination: Bucket, http = requests) =>
-    <A, E extends Failure>(
-      effect: Effect.Effect<A, E, Credentials | HttpClient.HttpClient>,
-    ): Effect.Effect<A, BackupNotFound | BackupStoreError | BackupDestinationInvalid> =>
-      Effect.flatMap(originOf(destination), (origin) =>
-        effect.pipe(
-          Effect.mapError(failed(operation, key)),
-          Effect.provideService(HttpClient.HttpClient, http),
-          Effect.provideService(Endpoint, Effect.succeed(origin)),
-          Effect.provideService(
-            Credentials,
-            Effect.succeed({
-              accessKeyId: Redacted.make(destination.credentials.accessKeyId),
-              secretAccessKey: destination.credentials.secretAccessKey,
-              sessionToken: undefined,
-              region: destination.region,
+            BackupStoreError.make({
+              operation,
+              key,
+              detail: `the bucket took longer than ${Duration.format(duration)}`,
             }),
-          ),
-          Effect.provideService(Retry.Retry, retries),
-        ),
+        }),
       );
 
-  /** As `ask`, for what cannot be missing on its own. */
-  const askBucket =
-    (operation: string, key: string, destination: Bucket) =>
-    <A, E extends Failure>(effect: Effect.Effect<A, E, Credentials | HttpClient.HttpClient>) =>
-      Effect.catchTags(ask(operation, key, destination)(effect), {
-        BackupNotFound: () =>
-          BackupStoreError.make({ operation, key, detail: "the bucket does not exist" }),
-      });
-
-  const objectOf = Effect.fn("S3Store.objectOf")(function* (destination: Bucket, key: string) {
-    yield* segmentsOf(key);
-    if (destination.prefix !== "") yield* segmentsOf(destination.prefix.replace(/\/$/u, ""));
-    return { Bucket: destination.bucket, Key: prefixed(destination.prefix, key) };
-  });
-
-  const stat = Effect.fn("S3Store.stat")(function* (
-    destination: Bucket,
-    key: string,
-  ): Effect.fn.Return<
-    Option.Option<S3.HeadObjectOutput>,
-    BackupStoreError | BackupDestinationInvalid
-  > {
-    const object = yield* objectOf(destination, key);
-    return yield* S3.headObject(object).pipe(
-      ask("head", key, destination),
-      Effect.asSome,
-      Effect.catchTags({ BackupNotFound: () => Effect.succeedNone }),
-    );
-  });
-
-  const head = (destination: Bucket, key: string) =>
-    Effect.map(
-      stat(destination, key),
-      Option.map(({ ContentLength: bytes = 0, ETag: etag }): ObjectInfo =>
-        etag === undefined ? { key, bytes } : { key, bytes, etag },
-      ),
-    );
-
-  const put = Effect.fn("S3Store.put")(function* <E>(
-    destination: Bucket,
-    key: string,
-    body: Body<E>,
-    expectedSha256?: string,
-  ): Effect.fn.Return<Written, E | BackupStoreError | BackupCorrupt | BackupDestinationInvalid> {
-    const object = yield* objectOf(destination, key);
-    const name = yield* Ids.nonce;
-    const digest = digester();
-    let written: Written = { bytes: 0, sha256: "" };
-    let unread: Option.Option<E | BackupCorrupt> = Option.none();
-    // The upload fails with its body, before the bucket has an object to show for it.
-    const checked = Stream.concat(
-      Stream.tap(streamOf(body), (chunk) => Effect.sync(() => digest.update(chunk))),
-      Stream.fromEffectDrain(
-        Effect.suspend(() => {
-          written = digest.finish();
-          return expectedSha256 === undefined || written.sha256 === expectedSha256
-            ? Effect.void
-            : BackupCorrupt.make({ key, expected: expectedSha256, actual: written.sha256 });
-        }),
-      ),
-    ).pipe(
-      Stream.tapError((error) =>
-        Effect.sync(() => {
-          unread = Option.some(error);
-        }),
-      ),
-    );
-    /** The last answer may be lost after the bucket stored the object. */
-    const settled = Effect.fnUntraced(function* (
-      error: BackupStoreError | BackupDestinationInvalid,
-    ): Effect.fn.Return<
-      Pick<S3.HeadObjectOutput, "ETag">,
-      E | BackupCorrupt | BackupStoreError | BackupDestinationInvalid
-    > {
-      if (Option.isSome(unread)) return yield* Effect.fail(unread.value);
-      const found = yield* stat(destination, key).pipe(
-        Effect.map(Option.getOrUndefined),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const ours = found?.Metadata?.[UPLOAD] === name && found.ContentLength === written.bytes;
-      return ours ? found : yield* error;
-    });
-    const { ETag: etag } = yield* upload(
-      { ...object, Body: checked, Metadata: { [UPLOAD]: name } },
-      { partSize: PART_BYTES, queueSize: PARTS_PER_UPLOAD },
-    ).pipe(
-      askBucket("put", key, destination),
-      Effect.catch(settled),
-      Effect.timeoutOrElse({
-        duration: limits.uploadTimeout,
-        orElse: () =>
-          BackupStoreError.make({
-            operation: "put",
-            key,
-            detail: `the bucket upload ran past ${Duration.format(limits.uploadTimeout)}`,
-          }),
-      }),
-      (sending) => (body instanceof Uint8Array ? sending : uploading.withPermit(sending)),
-    );
-    return etag === undefined ? written : { ...written, etag };
-  });
-
-  const get = (destination: Bucket, key: string) =>
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const object = yield* objectOf(destination, key);
-        const { Body } = yield* ask("get", key, destination, downloads)(S3.getObject(object));
-        const lost = (detail: string) => BackupStoreError.make({ operation: "get", key, detail });
-        return (Body ?? Stream.empty).pipe(
-          Stream.mapError((error) => lost(error.message)),
-          Stream.timeoutOrElse({
-            duration: limits.idleTimeout,
-            orElse: () =>
-              Stream.fail(lost(`the download stalled for ${Duration.format(limits.idleTimeout)}`)),
-          }),
-        );
-      }),
-    );
-
-  /** A listing the bucket does not finish says nothing about what it left out. */
-  const unfinished = (operation: string, key: string) =>
-    BackupStoreError.make({
-      operation,
-      key,
-      detail: "the bucket never finished its listing",
-      transient: true,
-    });
-
-  /** Every unfinished multipart upload whose object starts with `prefix`. */
-  const pending = Effect.fn("S3Store.pending")(function* (destination: Bucket, prefix: string) {
+  /** Every unfinished upload of an object whose key starts with `prefix`. */
+  const unfinished = Effect.fn("S3Store.unfinished")(function* (Bucket: string, Prefix: string) {
     const found: Array<S3.MultipartUpload> = [];
+    let marker: Pick<S3.ListMultipartUploadsRequest, "KeyMarker" | "UploadIdMarker"> = {};
     const seen = new Set<string>();
-    let next: Pick<S3.ListMultipartUploadsRequest, "KeyMarker" | "UploadIdMarker"> | undefined = {};
-    while (next !== undefined) {
+    let isLast = false;
+    while (!isLast) {
       const page: S3.ListMultipartUploadsOutput = yield* S3.listMultipartUploads({
-        Bucket: destination.bucket,
-        Prefix: prefix,
-        ...next,
-      }).pipe(askBucket("list uploads", prefix, destination));
-      found.push(...Arr.filter(page.Uploads ?? [], ({ Key = "" }) => Str.startsWith(prefix)(Key)));
-      if (page.IsTruncated !== true) break;
-      const { NextKeyMarker: KeyMarker, NextUploadIdMarker: UploadIdMarker } = page;
-      const marker = `${KeyMarker ?? ""} ${UploadIdMarker ?? ""}`;
-      if (KeyMarker === undefined || seen.has(marker)) {
-        return yield* unfinished("list uploads", prefix);
-      }
-      seen.add(marker);
-      next = { KeyMarker, UploadIdMarker };
+        Bucket,
+        Prefix,
+        ...marker,
+      });
+      found.push(...(page.Uploads ?? []));
+      const next = { KeyMarker: page.NextKeyMarker, UploadIdMarker: page.NextUploadIdMarker };
+      const { KeyMarker = "", UploadIdMarker = "" } = next;
+      const name = `${KeyMarker} ${UploadIdMarker}`;
+      // A bucket that names no next page, or one it named before, would go on for good.
+      isLast = page.IsTruncated !== true || KeyMarker === "" || seen.has(name);
+      seen.add(name);
+      marker = next;
     }
     return found;
   });
 
-  const abort = (destination: Bucket, key: string, { Key, UploadId }: S3.MultipartUpload) =>
-    S3.abortMultipartUpload({
-      Bucket: destination.bucket,
-      Key: Key ?? "",
-      UploadId: UploadId ?? "",
-    }).pipe(
-      Effect.asVoid,
-      Effect.catchTags({ NoSuchUpload: () => Effect.void }),
-      askBucket("abort upload", key, destination),
+  /** Aborts what uploads of `key` cut short by a crash left: the bucket charges for their parts. */
+  const abortUploads = Effect.fn("S3Store.abortUploads")(
+    function* (destination: Bucket, key: string) {
+      const { Bucket, Key } = yield* objectOf(destination, key);
+      for (const found of yield* unfinished(Bucket, Key)) {
+        if (found.Key !== Key || found.UploadId === undefined) continue;
+        yield* S3.abortMultipartUpload({ Bucket, Key, UploadId: found.UploadId });
+      }
+    },
+    (aborting, destination, key) =>
+      aborting.pipe(
+        Effect.catchTags({ BackupDestinationInvalid: () => Effect.void }),
+        ask("abort uploads", key, destination),
+        Effect.catch((error) =>
+          Effect.logWarning("the bucket kept a backup's unfinished uploads", error),
+        ),
+      ),
+  );
+
+  const stat = Effect.fn("S3Store.stat")(function* (destination: Bucket, key: string) {
+    const object = yield* objectOf(destination, key);
+    return yield* S3.headObject(object).pipe(ask("head", key, destination));
+  });
+
+  const head = (destination: Bucket, key: string) =>
+    stat(destination, key).pipe(
+      Effect.map(({ ContentLength: bytes = 0 }) => Option.some<ObjectInfo>({ key, bytes })),
+      Effect.catchTags({ BackupNotFound: () => Effect.succeedNone }),
     );
+
+  const put = Effect.fn("S3Store.put")(
+    function* <E>(
+      destination: Bucket,
+      key: string,
+      body: Body<E>,
+      sha256?: string,
+    ): Effect.fn.Return<
+      Written,
+      E | BackupStoreError | BackupNotFound | BackupCorrupt | BackupDestinationInvalid
+    > {
+      const object = yield* objectOf(destination, key);
+      const { stream, seen } = digested(key, body, sha256 === undefined ? undefined : { sha256 });
+      // The upload fails with its body, before the bucket has an object to show for it.
+      let unread: Option.Option<E | BackupCorrupt> = Option.none();
+      const read = Stream.tapError(stream, (error) =>
+        Effect.sync(() => {
+          unread = Option.some(error);
+        }),
+      );
+      yield* abortUploads(destination, key);
+      const name = yield* Ids.nonce;
+      const { ETag: etag } = yield* upload(
+        { ...object, Body: read, Metadata: { [UPLOAD_NAME]: name } },
+        { partSize: PART_BYTES, queueSize: PARTS_AT_ONCE },
+      ).pipe(
+        ask("put", key, destination, UPLOAD),
+        Effect.catch(
+          Effect.fnUntraced(function* (error) {
+            if (Option.isSome(unread)) return yield* Effect.fail(unread.value);
+            // The bucket may have stored the object, and its last answer was lost.
+            const stored = yield* Effect.option(stat(destination, key));
+            const found = Option.getOrElse(stored, (): S3.HeadObjectOutput => ({}));
+            const ours = found.Metadata?.[UPLOAD_NAME] === name;
+            return ours && found.ContentLength === seen.written?.bytes ? found : yield* error;
+          }),
+        ),
+      );
+      if (seen.written === undefined) {
+        return yield* Effect.die("the archive was not read to its end");
+      }
+      return { ...seen.written, etag };
+    },
+    (putting) => uploads.withPermit(putting),
+  );
+
+  const get = (destination: Bucket, key: string) => {
+    const lost = (detail: string) => BackupStoreError.make({ operation: "get", key, detail });
+    return Stream.unwrap(
+      Effect.gen(function* () {
+        const object = yield* objectOf(destination, key);
+        const { Body = Stream.empty } = yield* S3.getObject(object).pipe(
+          ask("get", key, destination, CALL, downloads),
+        );
+        return Body.pipe(
+          Stream.mapError((error) => lost(error.message)),
+          Stream.timeoutOrElse({
+            duration: IDLE,
+            orElse: () => Stream.fail(lost("the download stalled")),
+          }),
+        );
+      }),
+    );
+  };
 
   const remove = Effect.fn("S3Store.remove")(function* (destination: Bucket, key: string) {
     const object = yield* objectOf(destination, key);
-    // The caller forgets this key once it is removed, and `sweepUploads` goes by what it remembers.
-    // A bucket that refuses to list or abort uploads still gets its object removed.
-    yield* pending(destination, object.Key).pipe(
-      Effect.flatMap((uploads) =>
-        Effect.forEach(
-          Arr.filter(uploads, ({ Key }) => Key === object.Key),
-          (found) => abort(destination, key, found),
-          { concurrency: 1, discard: true },
-        ),
-      ),
-      Effect.catchTags({
-        BackupStoreError: (error) =>
-          error.transient === true
-            ? Effect.fail(error)
-            : Effect.logWarning("the bucket kept a backup's unfinished uploads", error),
-      }),
-    );
+    yield* abortUploads(destination, key);
     yield* S3.deleteObject(object).pipe(
       ask("delete", key, destination),
       Effect.catchTags({ BackupNotFound: () => Effect.void }),
@@ -501,54 +367,62 @@ export const make = Effect.fn("S3Store.make")(function* (
 
   const list = Effect.fn("S3Store.list")(function* (destination: Bucket, prefix = "") {
     const base = prefixed(destination.prefix, "").length;
-    const Prefix = prefixed(destination.prefix, prefix);
     const pages = yield* S3.listObjectsV2
-      .pages({ Bucket: destination.bucket, Prefix })
-      .pipe(Stream.runCollect, askBucket("list", Prefix, destination));
-    // The library stops at a page that leads back to itself.
+      .pages({ Bucket: destination.bucket, Prefix: prefixed(destination.prefix, prefix) })
+      .pipe(Stream.runCollect, ask("list", prefix, destination));
+    // The library stops at a page that does not say where the next one is, or names itself.
     if (Arr.some(Arr.takeRight(pages, 1), ({ IsTruncated }) => IsTruncated === true)) {
-      return yield* unfinished("list", Prefix);
+      const detail = "the bucket never finished its listing";
+      return yield* BackupStoreError.make({ operation: "list", key: prefix, detail });
     }
     return Arr.map(
       Arr.flatMap(pages, ({ Contents }) => Contents ?? []),
-      ({ Key = "", Size: bytes = 0 }): ObjectInfo => ({
-        key: Str.slice(base)(Key),
-        bytes,
-      }),
+      ({ Key = "", Size: bytes = 0 }): ObjectInfo => ({ key: Key.slice(base), bytes }),
     );
   });
 
   /**
-   * Aborts the multipart uploads this node owns (`owns`) under the destination prefix that no
-   * process can still be sending: not one of this process's (`busy`), and older than any may run.
+   * Aborts the uploads that `owns` and that no process can still be sending, as each is given up on
+   * after `UPLOAD`. The bucket charges for their parts, and lists them nowhere people look.
    */
-  const sweepUploads = Effect.fn("S3Store.sweepUploads")(function* (
-    destination: Bucket,
-    claims: {
-      readonly busy: (key: string) => boolean;
-      readonly owns: (key: string) => boolean;
+  const sweepUploads = Effect.fn("S3Store.sweepUploads")(
+    function* (destination: Bucket, owns: (key: string) => boolean) {
+      const { bucket: Bucket, prefix } = destination;
+      const base = prefixed(prefix, "");
+      const now = yield* Clock.currentTimeMillis;
+      const before = now - Duration.toMillis(UPLOAD) - Duration.toMillis(CLOCK_SKEW);
+      const swept: Array<string> = [];
+      for (const { Key = "", UploadId, Initiated } of yield* unfinished(Bucket, base)) {
+        const key = Key.slice(base.length);
+        // The client library gives an empty text for an empty tag, and an invalid date for a wrong one.
+        const abandoned = Initiated instanceof Date && Initiated.getTime() < before;
+        if (!Key.startsWith(base) || !owns(key) || !abandoned || UploadId === undefined) continue;
+        yield* S3.abortMultipartUpload({ Bucket, Key, UploadId }).pipe(
+          Effect.catchTags({ NoSuchUpload: () => Effect.void }),
+        );
+        swept.push(key);
+      }
+      return swept;
     },
+    (sweeping, destination) => ask("sweep uploads", "", destination)(sweeping),
+  );
+
+  /** The bucket checked each part as it came: what is left is whether it still has that object. */
+  const verify = Effect.fn("S3Store.verify")(function* (
+    destination: Bucket,
+    key: string,
+    written: Written,
   ) {
-    const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
-    const staleBefore =
-      now - Duration.toMillis(limits.uploadTimeout) - Duration.toMillis(CLOCK_SKEW);
-    const base = prefixed(destination.prefix, "");
-    const swept: Array<string> = [];
-    for (const found of yield* pending(destination, base)) {
-      const key = Str.slice(base.length)(found.Key ?? "");
-      const begun = found.Initiated instanceof Date ? found.Initiated.getTime() : Number.NaN;
-      if (
-        !(begun < staleBefore) ||
-        found.UploadId === undefined ||
-        claims.busy(key) ||
-        !claims.owns(key)
-      )
-        continue;
-      yield* abort(destination, key, found);
-      swept.push(key);
-    }
-    return swept;
+    const { ContentLength = 0, ETag } = yield* stat(destination, key);
+    const { bytes, etag } = written;
+    const sameTag = etag === undefined || ETag === undefined || bareTag(ETag) === bareTag(etag);
+    if (ContentLength === bytes && sameTag) return;
+    return yield* BackupCorrupt.make({
+      key,
+      expected: `${bytes} bytes, ETag ${etag ?? "unnamed"}`,
+      actual: `${ContentLength} bytes, ETag ${ETag ?? "unnamed"}`,
+    });
   });
 
-  return { put, get, head, remove, list, sweepUploads };
+  return { put, get, head, remove, list, sweepUploads, verify };
 });

@@ -2,23 +2,20 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 
-import { labShards, recipeShards } from "./plan-ci.mjs";
+import { labShards } from "./plan-ci.mjs";
 
 const LABS_DIR = "packages/labs/src/containerd";
 export const LAB_SUFFIX = ".containerd.test.ts";
-export const RECIPE_SUFFIX = ".recipes.test.ts";
 
 // Approximate seconds per file, so no runner waits long for another.
-const WEIGHTS = {
+export const WEIGHTS = {
   InstallDrill: 120,
   Updater: 115,
   BuildDisks: 100,
   Gateway: 90,
-  Workloads: 75,
   Snapshots: 65,
   ProjectNetwork: 50,
   Conformance: 40,
-  Wake: 40,
   BackupS3: 35,
   Builds: 35,
   Engine: 30,
@@ -28,53 +25,33 @@ const WEIGHTS = {
   GatewayFence: 15,
   Quota: 15,
   Volumes: 15,
-  Network: 15,
-  ManagedFiles: 10,
-  Memory: 10,
   QuietVolumes: 10,
   VolumeTransfer: 10,
   WorkerRecovery: 10,
-  NodeContainer: 10,
-  Exec: 5,
-  RestoreTree: 5,
-  Palworld: 300,
-  Satisfactory: 170,
-  ShippedRecipes: 75,
-  Catalogue: 70,
 };
-const nameOf = (file) => {
-  const suffix = [LAB_SUFFIX, RECIPE_SUFFIX].find((ending) => file.endsWith(ending)) ?? "";
-  return NodePath.basename(file, suffix);
-};
+const nameOf = (file) => NodePath.basename(file, LAB_SUFFIX);
 const weightOf = (file) => WEIGHTS[nameOf(file)] ?? 25;
 
 const LAB_WORKERS = 4;
 const SERIAL_SHARDS = 3;
 
-const SHARED_LABS = new Set([
+export const SHARED_LABS = new Set([
   "BackupS3",
   "BuildDisks",
   "Builds",
   "Conformance",
-  "Exec",
   "Gateway",
   "GatewayFence",
   "Hardening",
-  "ManagedFiles",
-  "Memory",
-  "Network",
-  "NodeContainer",
   "ProjectNetwork",
   "QuietVolumes",
   "Quota",
-  "RestoreTree",
   "Runs",
   "Snapshots",
   "StorageFailures",
   "VolumeTransfer",
   "Volumes",
   "WorkerRecovery",
-  "Workloads",
 ]);
 export const canShareEngine = (file) => SHARED_LABS.has(nameOf(file));
 
@@ -90,14 +67,14 @@ function pack(files, shards) {
   return bins.map((bin) => bin.files);
 }
 
-const tracked = (suffix) =>
+const trackedLabs = () =>
   NodeChildProcess.execFileSync("git", ["ls-files", "-z", LABS_DIR], { encoding: "utf8" })
     .split("\0")
-    .filter((file) => file.endsWith(suffix));
+    .filter((file) => file.endsWith(LAB_SUFFIX));
 
 // Every tracked file lands in exactly one shard, a new one included.
 export function packLabs() {
-  const { shared = [], serial = [] } = Object.groupBy(tracked(LAB_SUFFIX), (file) =>
+  const { shared = [], serial = [] } = Object.groupBy(trackedLabs(), (file) =>
     canShareEngine(file) ? "shared" : "serial",
   );
   return [
@@ -105,7 +82,6 @@ export function packLabs() {
     ...pack(serial, labShards.slice(0, SERIAL_SHARDS)),
   ];
 }
-export const packRecipes = () => pack(tracked(RECIPE_SUFFIX), recipeShards);
 
 export function labRuns(files) {
   const { shared = [], serial = [] } = Object.groupBy(files, (file) =>
@@ -120,12 +96,6 @@ export function labRuns(files) {
 const SUITES = {
   unit: { shards: [], packed: () => [] },
   labs: { script: "test:containerd", shards: labShards, packed: packLabs, runs: labRuns },
-  recipes: {
-    script: "test:recipes",
-    shards: recipeShards,
-    packed: packRecipes,
-    runs: (files) => [files],
-  },
 };
 
 function filtersFor(suite, shard) {

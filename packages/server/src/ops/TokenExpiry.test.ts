@@ -1,6 +1,5 @@
-import { Access, type Alerts as Wire } from "@alloco/contract";
+import { Access } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -10,180 +9,117 @@ import * as TestClock from "effect/testing/TestClock";
 import { Authenticator } from "#access/Authenticator.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as Tokens from "#access/Tokens.ts";
+import { Tokens } from "#access/Tokens.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as AlertQueries from "./AlertQueries.ts";
-import * as TokenExpiry from "./TokenExpiry.ts";
+import { pass } from "./TokenExpiry.ts";
 
 const DAY = Duration.toMillis(Duration.days(1));
 
-/** What a reader finds open: each alert's kind and the token it names, oldest token first. */
-const openFor = (queries: typeof AlertQueries, principal: Principal) =>
-  Effect.map(queries.list(principal, { state: "open", limit: 50 }), ({ value }) =>
-    Arr.map(
-      Arr.filter(value.items, (alert: Wire.Alert) => alert.kind.startsWith("token_")),
-      (alert) => [alert.kind, alert.detail["token"]] as const,
-    ).toSorted(([, a], [, b]) => String(a).localeCompare(String(b))),
-  );
-
 layer(TestStore.platform, { buildPerTest: true })("ops/TokenExpiry", (it) => {
-  it.effect("warns a token's owner before it expires and once it has, and nobody else", () =>
-    TestAccess.world(({ admin, org, published }) =>
+  it.effect("warns only a token's owner, until it is extended or revoked", () =>
+    TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
+        const tokens = yield* Tokens;
         const authenticator = yield* Authenticator;
-        // Sessions lapse over the weeks the clock moves: each reader signs in again.
+        // Sessions end over the weeks the clock moves, so each reader signs in again.
         const signIn = (username: string) =>
           Effect.map(
             authenticator.login(username, TestAccess.PASSWORD),
-            (session) => session.principal,
+            ({ principal }) => principal,
           );
-        const queries = AlertQueries;
-        const watch = TokenExpiry;
-        const ada = yield* TestAccess.join(
-          admin,
-          "ada",
-          Access.orgScope(org),
-          Access.VIEWER_ROLE_ID,
-        );
-        const bob = yield* TestAccess.join(
-          admin,
-          "bob",
-          Access.orgScope(org),
-          Access.OWNER_ROLE_ID,
-        );
-        const minted = yield* Clock.currentTimeMillis;
+        const open = (principal: Principal) =>
+          Effect.map(
+            AlertQueries.list(principal, { state: "open", limit: 50 }),
+            ({ value }) => value.items,
+          );
+        const finds = Effect.fnUntraced(function* (
+          principal: Principal,
+          expected: ReadonlyArray<string>,
+        ) {
+          const found = yield* open(principal);
+          const told = found.map(({ kind, detail }) => `${kind} ${detail["token"]}`);
+          assert.sameMembers(told, [...expected]);
+        });
+        const scope = Access.orgScope(org);
+        const ada = yield* TestAccess.join(admin, "ada", scope, Access.VIEWER_ROLE_ID);
+        yield* TestAccess.join(admin, "bob", scope, Access.OWNER_ROLE_ID);
+        const now = yield* Clock.currentTimeMillis;
+        const inDays = (days: number) => DateTime.makeUnsafe(now + days * DAY);
         const mint = (name: string, days: number) =>
           Effect.map(
-            Tokens.mint(ada.principal, {
+            tokens.mint(ada.principal, {
               name,
               grants: [],
               followsOwner: true,
-              expiresAt: DateTime.makeUnsafe(minted + days * DAY),
+              expiresAt: inDays(days),
             }),
-            ({ token }) => token,
+            ({ token }) => token.id,
           );
         const deploy = yield* mint("deploy", 30);
-        yield* mint("backup", 30);
+        const backup = yield* mint("backup", 30);
         const ci = yield* mint("ci", 30);
-        // Minted to live a few days: whoever minted it knows when it ends.
         yield* mint("brief", 3);
-        const asDeploy: Principal = { kind: "token", id: deploy.id };
-
-        yield* watch.pass;
-        const early = yield* openFor(queries, ada.principal);
-        assert.deepStrictEqual(early, [], "a month away");
+        yield* pass;
+        yield* finds(ada.principal, []);
 
         yield* TestClock.adjust("24 days");
-        const [asAda, asBob, asAdmin] = yield* Effect.all(
-          [signIn("ada"), signIn("bob"), signIn(TestAccess.ADMIN.username)],
-          { concurrency: 1 },
-        );
-        yield* watch.pass;
-        yield* watch.pass;
-        const warned = yield* openFor(queries, asAda);
-        assert.deepStrictEqual(warned, [
-          ["token_expiring", "backup"],
-          ["token_expiring", "ci"],
-          ["token_expiring", "deploy"],
+        const asAda = yield* signIn("ada");
+        const asBob = yield* signIn("bob");
+        yield* pass;
+        yield* pass;
+        yield* finds(asAda, [
+          "token_expiring backup",
+          "token_expiring ci",
+          "token_expiring deploy",
         ]);
-        const { value: listed } = yield* queries.list(asAda, { limit: 50 });
-        const warning = Arr.findFirst(listed.items, (alert) => alert.detail["token"] === "deploy");
-        assert.isTrue(warning._tag === "Some");
-        if (warning._tag !== "Some") return;
-        assert.deepStrictEqual(
-          [warning.value.scope, warning.value.severity, warning.value.occurrences],
-          [`person:${ada.person.id}`, "warning", 1],
-          "on her own account, raised once however often it is checked",
-        );
-        const toBob = yield* openFor(queries, asBob);
-        const toAdmin = yield* openFor(queries, asAdmin);
-        const toDeploy = yield* openFor(queries, asDeploy);
-        const { value: bobs } = yield* queries.list(asAda, {
-          scope: `person:${bob.person.id}`,
-          state: "open",
-          limit: 50,
-        });
-        assert.deepStrictEqual(toBob, [], "her owner reads none");
-        assert.deepStrictEqual(toAdmin, [], "nor does the node's admin");
-        assert.deepStrictEqual(
-          toDeploy,
-          [["token_expiring", "deploy"]],
-          "a token reads only its own",
-        );
-        assert.deepStrictEqual(bobs.items, [], "nor anyone else's account");
+        yield* finds(asBob, []);
+        yield* finds({ kind: "token", id: deploy }, []);
+        const { value: bell } = yield* AlertQueries.notifications(asAda, org);
+        assert.strictEqual(bell.unseen, 3);
+        const [warning] = yield* open(asAda);
+        assert.strictEqual(warning?.occurrences, 1);
+        if (warning === undefined) return;
+        const byBob = yield* TestAccess.refusal(AlertQueries.acknowledge(asBob, warning.id));
+        assert.strictEqual(byBob, "NotFound");
 
-        const byToken = yield* TestAccess.refusal(queries.acknowledge(asDeploy, warning.value.id));
-        const byBob = yield* TestAccess.refusal(queries.acknowledge(asBob, warning.value.id));
-        const acknowledged = yield* queries.acknowledge(asAda, warning.value.id);
-        assert.deepStrictEqual(
-          [byToken, byBob, acknowledged.acknowledgedBy],
-          ["Forbidden", "NotFound", `person:${ada.person.id}`],
-          "only its owner, signed in, changes it",
-        );
+        yield* tokens.update(asAda, deploy, { expiresAt: inDays(90) });
+        yield* tokens.revoke(asAda, ci);
+        yield* finds(asAda, ["token_expiring backup"]);
+        yield* tokens.update(asAda, backup, { expiresAt: inDays(29) });
+        yield* pass;
+        yield* finds(asAda, ["token_expiring backup"]);
+        const [moved] = yield* open(asAda);
+        assert.strictEqual(moved?.detail["expiresAt"], DateTime.formatIso(inDays(29)));
+        if (moved === undefined) return;
+        yield* AlertQueries.resolve(asAda, moved.id);
+        yield* pass;
+        yield* finds(asAda, []);
 
-        // A new expiry still within the warning warns afresh, however the old one was read.
-        const { value: beforeMove } = yield* queries.list(asAda, { state: "open", limit: 50 });
-        const backupWarned = Arr.filter(beforeMove.items, (a) => a.detail["token"] === "backup");
-        yield* Effect.forEach(backupWarned, (a) => queries.acknowledge(asAda, a.id), {
-          concurrency: 1,
-        });
-        const { value: owned } = yield* Tokens.list(asAda);
-        const backupId = Arr.findFirst(owned, (token) => token.name === "backup");
-        assert.isTrue(backupId._tag === "Some");
-        if (backupId._tag !== "Some") return;
-        yield* Tokens.update(asAda, backupId.value.id, {
-          expiresAt: DateTime.makeUnsafe(minted + 29 * DAY),
-        });
-        yield* watch.settleToken(backupId.value.id);
-        const { value: moved } = yield* queries.list(asAda, { state: "open", limit: 50 });
-        const fresh = Arr.filter(moved.items, (a) => a.detail["token"] === "backup");
-        assert.deepStrictEqual(
-          Arr.map(fresh, (a) => [a.acknowledgedAt, a.detail["expiresAt"]]),
-          [[null, DateTime.formatIso(DateTime.makeUnsafe(minted + 29 * DAY))]],
-          "a new date, a new warning to read",
-        );
-
-        // Extended, revoked, or resolved by hand: each ends its warning for good.
-        const before = yield* published;
-        // As the API does once the new expiry is saved.
-        yield* Tokens.update(asAda, deploy.id, {
-          expiresAt: DateTime.makeUnsafe(minted + 90 * DAY),
-        });
-        yield* watch.settleToken(deploy.id);
-        yield* Tokens.revoke(asAda, ci.id);
-        const after = yield* published;
-        const { value: open } = yield* queries.list(asAda, { state: "open", limit: 50 });
-        const backupWarning = Arr.findFirst(
-          open.items,
-          (alert) => alert.detail["token"] === "backup",
-        );
-        assert.isTrue(backupWarning._tag === "Some");
-        if (backupWarning._tag !== "Some") return;
-        yield* queries.resolve(asAda, backupWarning.value.id);
-        yield* watch.pass;
-        const settled = yield* openFor(queries, asAda);
-        assert.deepStrictEqual(settled, []);
-        assert.strictEqual(
-          Arr.filter(TestAccess.since(before, after), (event) => event.startsWith("alert.changed"))
-            .length,
-          2,
-          "her bell hears of both as they happen",
-        );
-
-        // Past its expiry, the one left warns once more that it expired.
-        yield* TestClock.adjust("7 days");
+        yield* TestClock.adjust("6 days");
         const later = yield* signIn("ada");
-        yield* watch.pass;
-        const lapsed = yield* openFor(queries, later);
-        assert.deepStrictEqual(lapsed, [["token_expired", "backup"]]);
-        const { value: expired } = yield* queries.list(later, { state: "open", limit: 50 });
-        yield* Effect.forEach(expired.items, (alert) => queries.resolve(later, alert.id), {
-          concurrency: 1,
+        yield* pass;
+        yield* finds(later, ["token_expired backup"]);
+        yield* tokens.revoke(later, backup);
+        yield* pass;
+        yield* finds(later, []);
+
+        // The node was off for weeks while a token it had warned about expired.
+        yield* tokens.mint(later, {
+          name: "away",
+          grants: [],
+          followsOwner: true,
+          expiresAt: inDays(40),
         });
-        yield* watch.pass;
-        const told = yield* openFor(queries, later);
-        assert.deepStrictEqual(told, [], "told once");
+        yield* TestClock.adjust("4 days");
+        yield* pass;
+        const before = yield* signIn("ada");
+        yield* finds(before, ["token_expiring away"]);
+        yield* TestClock.adjust("20 days");
+        yield* pass;
+        const after = yield* signIn("ada");
+        yield* finds(after, ["token_expired away"]);
       }),
     ),
   );

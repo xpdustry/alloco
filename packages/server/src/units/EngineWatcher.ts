@@ -1,9 +1,6 @@
 /**
- * Monitors engine availability and drives recovery passes.
- *
- * Runs a full engine-back pass whenever the engine reconnects or the events stream drops (node probes,
- * full unit reconciliation, operation recovery, storage/build cleanup), and lightweight periodic
- * reconciliation sweeps in between (and an immediate pass for a unit whose operation locks change).
+ * Follows whether the engine answers. Each time it comes back a full pass records its volumes
+ * again, then boots the servers and resumes the operations; a light pass runs every 30 s.
  */
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
@@ -28,8 +25,7 @@ import * as Stream from "effect/Stream";
 import { BuildDisks } from "#builds/BuildDisks.ts";
 import * as BuildObjects from "#builds/BuildObjects.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
-import { unitsWithDueRedactions } from "#storage/ManagedFileRuntime.ts";
-import { ManagedFiles } from "#storage/ManagedFiles.ts";
+import { ManagedFiles, unitsWithDueRedactions } from "#storage/ManagedFiles.ts";
 import { Volumes } from "#storage/Volumes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -181,7 +177,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       yield* recover;
       if ((yield* phase.current) !== "ready") return;
     }
-    yield* step("boot", full ? reconciler.engineBack : reconciler.boot);
+    yield* step("boot", reconciler.boot);
     const monoNow = yield* monoMillis;
     const lastHealth = yield* Ref.get(healthAt);
     const ranHealth =
@@ -192,7 +188,6 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       yield* Ref.set(healthMarkedDown, false);
     }
     if (full) {
-      yield* reconciler.reconcileAll;
       if ((yield* phase.current) === "ready") yield* step("operations", operationRunner.resumeAll);
     } else {
       // Beside the passes: a disk that still hangs holds up no server on another.
@@ -201,7 +196,6 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
           step("unansweredVolumes", lookAgain),
         );
       }
-      yield* reconciler.sweep;
     }
     // Cap edits whose kernel call failed converge on the next pass, not the next engine restart.
     yield* step("quotas", volumes.reconcilePendingQuotas);
@@ -252,38 +246,29 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     }
   });
 
-  const eventsLost = Effect.andThen(phase.tell("lost"), onEngineBack);
-
-  /**
-   * Starts periodic engine pings, event-stream drop recovery (with exponential backoff) and
-   * periodic reconciliations for the lifetime of the scope.
-   */
   const start = Effect.gen(function* () {
-    const activity = yield* reconciler.activity;
+    const eventsEnded = yield* reconciler.eventsEnded;
     const ends = yield* Ref.make(0);
     const subscribedAt = yield* Effect.flatMap(Clock.currentTimeMillis, Ref.make);
     const onEnded = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
-      if (now - (yield* Ref.get(subscribedAt)) >= EVENTS_HEALTHY_MS) yield* Ref.set(ends, 0);
-      const before = yield* Ref.getAndUpdate(ends, (n) => n + 1);
+      const lasted = now - (yield* Ref.get(subscribedAt));
+      const before = lasted >= EVENTS_HEALTHY_MS ? 0 : yield* Ref.get(ends);
+      yield* Ref.set(ends, before + 1);
       if (before > 0) {
-        const delayMs = Math.min(
-          EVENTS_BACKOFF_MS.base * 2 ** Math.min(before - 1, 30),
-          EVENTS_BACKOFF_MS.max,
-        );
+        const { base, max } = EVENTS_BACKOFF_MS;
+        const delayMs = Math.min(base * 2 ** Math.min(before - 1, 30), max);
         yield* logger.emit("engine.events.backoff", { ends: before + 1, delayMs }, "warn");
         yield* Effect.sleep(Duration.millis(delayMs));
       }
-      yield* eventsLost;
+      yield* phase.tell("lost");
+      yield* onEngineBack;
       yield* Effect.flatMap(Clock.currentTimeMillis, (at) => Ref.set(subscribedAt, at));
     });
     // Wake units immediately when operations acquire or release their locks.
     yield* operationRunner.holdChanges.pipe(Loops.each(reconciler.wake), Background.forkScoped);
-    yield* Stream.fromSubscription(activity).pipe(
-      Loops.each((entry) => {
-        if (entry._tag === "eventsEnded") return onEnded;
-        return entry._tag === "observed" ? Ref.set(ends, 0) : Effect.void;
-      }),
+    yield* Stream.fromSubscription(eventsEnded).pipe(
+      Loops.each(() => onEnded),
       Background.forkScoped,
     );
     yield* tick.pipe(
@@ -301,14 +286,11 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
 
   return {
     status: phase.current,
-    /**
-     * Runs a full engine-back pass. Serialized with `reconcile`; concurrent triggers coalesce into
-     * one follow-up pass (promoted to full if any trigger requested it).
-     */
     onEngineBack,
-    /** Runs a lightweight reconciler sweep and resolves once a pass finishes after this call. */
+    /** Runs a light pass, and returns once one that began after this call is through. */
     reconcile,
     passes: Ref.get(passes),
+    /** Pings the engine and runs its passes for as long as the scope lasts. */
     start,
   };
 });

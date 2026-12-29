@@ -121,6 +121,13 @@ test("gives a server's first tabs 44px targets", { tag: "@touch" }, async ({ pag
 });
 
 test("gives a server's middle tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await patchJson<{ backups: Array<{ includesManagedFiles: boolean }> }>(
+    page,
+    "**/v1/**/backups*",
+    ({ backups }) => {
+      for (const backup of backups) backup.includesManagedFiles = true;
+    },
+  );
   await checkScreens(page, serverScreens(node).slice(3, 5));
 });
 

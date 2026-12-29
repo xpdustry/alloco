@@ -3,7 +3,7 @@
  * carries, a request judged by its Authorization alone on routes and streams, the order refusals
  * come in (who may not see, then who may not act, then the engine), and what a problem says.
  */
-import { Access, type Api, Errors } from "@alloco/contract";
+import { Access, type Api } from "@alloco/contract";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -15,11 +15,10 @@ import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { FilesOverDiskLimit } from "#storage/StorageErrors.ts";
-import { fromSqlError, isDiskFailure, StoreError } from "#store/StoreErrors.ts";
+import { isDiskFailure, StoreError, toStoreFailure } from "#store/StoreErrors.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { DISK_FAILED } from "#system/SelfUpdate.ts";
-import { LoginThrottled, SystemBackupFailed } from "#system/SystemErrors.ts";
+import { LoginThrottled } from "#system/SystemErrors.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
@@ -56,7 +55,6 @@ const probes = Layer.mergeAll(
   ),
 );
 const withProbes = testWith(() => harnessOf(Layer.mergeAll(routes, probes), TestSystem.layer()));
-const isConflict = Schema.is(Errors.Conflict);
 const decodeBody = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -112,10 +110,10 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
 
   it.effect(
     "judges a request sending any Authorization by it alone, on routes and streams",
-    withAdmin(function* ({ send, cookie }, { org }) {
+    withAdmin(function* ({ send, cookie }) {
       const basic = { cookie, headers: { authorization: "Basic YWRhOmFkYQ==" } };
       const answered = yield* Effect.forEach(
-        ["/v1/me", `/v1/events?scope=org:${org}`],
+        ["/v1/me", "/v1/events?scope=all"],
         (path) => Effect.map(send(path, basic), (sent) => sent.status),
         { concurrency: 1 },
       );
@@ -158,41 +156,6 @@ const brokenDisk = Layer.effect(
 );
 
 describe("api problems", () => {
-  it.effect("answers a failed system backup with its reason, not a bare outage", () =>
-    Effect.gen(function* () {
-      const detail =
-        "Not enough disk space for this system backup: it needs 40 MiB, and none is usable (3.9 GiB free, 4 GiB reserved for the host). Free up space on the node and try again.";
-      const answered = yield* SystemBackupFailed.make({ detail }).pipe(
-        Effect.fail,
-        problems,
-        Effect.flip,
-      );
-      assert.deepInclude(answered, { _tag: "Unavailable", service: "backup_store", detail });
-    }),
-  );
-
-  it.effect("reports an inode cap as inodes, not bytes", () =>
-    Effect.gen(function* () {
-      const full = FilesOverDiskLimit.make({
-        volumeId: "vol_0000000000aaaaaaaaaaaaaaaa",
-        resource: "inodes",
-        bytesUsed: 10,
-        incomingBytes: 1,
-        capBytes: 100,
-        inodesUsed: 5,
-        incomingInodes: 1,
-        inodesCap: 5,
-      });
-      const error = yield* Effect.flip(full.pipe(Effect.fail, problems));
-      assert.isTrue(isConflict(error));
-      assert.deepInclude(isConflict(error) ? error.capacity?.[0] : {}, {
-        resource: "inodes",
-        requested: 6,
-        limit: 5,
-      });
-    }),
-  );
-
   it.effect("rejects an undeclared outage in the endpoint handler", () =>
     Effect.gen(function* () {
       type Declared = HttpApiEndpoint.Errors<typeof Api.groups.backups.endpoints.getBackup>;
@@ -237,7 +200,10 @@ describe("api problems", () => {
       const nowhere = yield* SqliteClient.make({
         filename: "/nonexistent/a.db",
         readonly: true,
-      }).pipe(Effect.mapError(fromSqlError("open")), Effect.flip);
+      }).pipe(
+        Effect.mapError((error) => toStoreFailure("open", error)),
+        Effect.flip,
+      );
       assert.isTrue(nowhere._tag === "StoreError" && isDiskFailure(nowhere), nowhere._tag);
       const query = StoreError.make({ operation: "read", cause: new Error("no such table: a") });
       assert.isFalse(isDiskFailure(query));

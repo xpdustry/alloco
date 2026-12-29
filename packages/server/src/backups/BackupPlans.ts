@@ -1,24 +1,23 @@
-import { Access, Archives, Bytes, Ids, Retention } from "@alloco/contract";
+import { Access, Archives, type Backups, Bytes, Ids } from "@alloco/contract";
 import { isPrepared } from "@alloco/runtime/engine/VolumePresence.ts";
 import * as Arr from "effect/Array";
 import * as Brand from "effect/Brand";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 
-import type { Check } from "#access/AccessPolicy.ts";
+import type { Check } from "#access/Authorizer.ts";
 import * as Locks from "#ops/Locks.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import {
-  type VolumeRecord,
-  affectedMountersOf,
   DEFAULT_BLOCK_BYTES,
   emptyRoomOf,
   fetchVolume,
+  requireComplete,
   startingUntil,
+  type VolumeRecord,
   workScopeOf,
-  writersOf,
 } from "#storage/VolumeRows.ts";
 import { preparationSteps } from "#storage/VolumeSteps.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -26,148 +25,44 @@ import * as Rows from "#store/Rows.ts";
 import { Conflict } from "#store/StoreErrors.ts";
 
 import { fetchPolicy } from "./BackupPolicies.ts";
-import { BackupKind, BackupState } from "./BackupRecords.ts";
-import { Row, rowOf } from "./BackupRows.ts";
+import {
+  type BackupKind,
+  type BackupRow,
+  fetchBackup,
+  NODE_LOCAL,
+  type StoredDestination,
+} from "./BackupRecords.ts";
 import { STEPS } from "./BackupStepStates.ts";
-import { NODE_LOCAL, StoredDestination } from "./BackupTargets.ts";
 
-const StateRow = Schema.Struct({ state: BackupState });
+const refused = (detail: string) => Conflict.make({ code: "restore_refused", detail });
 
-export const refuseUnlessFinished = (backup: Ids.BackupId) =>
-  ReadSql.use((sql) =>
-    sql`SELECT state FROM backup WHERE id = ${backup}`.pipe(
-      Rows.oneOption(StateRow),
-      Effect.flatMap((row) =>
-        Option.isSome(row) && row.value.state === "done"
-          ? Effect.void
-          : Conflict.make({
-              code: "restore_refused",
-              detail: "The backup is no longer a finished backup: it is being deleted or gone.",
-            }),
-      ),
+const isFresh = ({ allocation }: VolumeRecord) =>
+  allocation === null || !isPrepared(allocation.preparation);
+
+export const mountersOf = ({ mounters }: VolumeRecord, which: "writers" | "all") =>
+  Arr.dedupe(
+    Arr.map(
+      Arr.filter(mounters, ({ readOnly }) => which === "all" || !readOnly),
+      ({ unitId }) => unitId,
     ),
   );
-
-export const refuseManualPastLimit = (volume: Ids.VolumeId) =>
-  ReadSql.use((sql) =>
-    sql`
-      SELECT count(*) AS count FROM backup
-      WHERE volume_id = ${volume} AND kind = 'manual' AND state <> 'failed'
-    `.pipe(
-      Rows.count,
-      Effect.flatMap((count) =>
-        count < Retention.MANUAL_BACKUPS_MAX
-          ? Effect.void
-          : Conflict.make({
-              code: "backup_limit",
-              detail: `The volume already has ${count} manual backups; delete one before taking another.`,
-            }),
-      ),
-    ),
-  );
-
-const mountersChanged = Conflict.make({
-  code: "volume_in_use",
-  detail: "The servers using this volume changed. Try again.",
-});
-
-/**
- * In the submitting transaction: refuses if the volume's mounters differ from the ones the
- * operation locks and was authorized for. Otherwise a mount added since the read could make the
- * copy pause a server it has not locked.
- */
-export const refuseIfMountersChanged = (
-  volume: Ids.VolumeId,
-  locked: ReadonlyArray<Ids.UnitId>,
-  read: typeof writersOf,
-) =>
-  Effect.flatMap(Effect.orDie(read(volume)), (rows) => {
-    const now = new Set(Arr.map(rows, (row) => row.unitId));
-    return now.size === new Set(locked).size && Arr.every(locked, (unit) => now.has(unit))
-      ? Effect.void
-      : mountersChanged;
-  });
-
-/**
- * In the submitting transaction: refuses work planned to be filed where its volume's work no
- * longer goes. A server mounting the volume meanwhile, even read-only, moves it from its one
- * server to the project, and the operation and its history are filed as they are written.
- */
-export const refuseIfFiledElsewhere = (volume: VolumeRecord, planned: Access.TenantScope) =>
-  Effect.flatMap(Effect.orDie(workScopeOf(volume.id, volume.projectId)), (now) =>
-    now === planned ? Effect.void : mountersChanged,
-  );
-
-/** Refuses submitting a backup whose planned S3 integration was deleted since planning. */
-export const refuseIfDestinationGone = Effect.fn("Backups.refuseIfDestinationGone")(function* (
-  destination: StoredDestination | undefined,
-) {
-  if (destination === undefined || destination.kind !== "s3") return;
-  const sql = yield* ReadSql;
-  const count = yield* sql`
-    SELECT count(*) AS count FROM integration WHERE id = ${destination.integrationId}
-  `.pipe(Rows.count, Effect.orDie);
-  if (count === 0) {
-    return yield* Conflict.make({
-      code: "backup_destination_invalid",
-      detail: "The backup destination's integration was deleted. Try again.",
-    });
-  }
-});
 
 /** The policy a backup of the volume follows. Exports stay on this node whatever it says. */
-const policyFor = Effect.fnUntraced(function* (volume: VolumeRecord, kind: BackupKind) {
-  if (kind === "export" || volume.backupPolicyId === null) return null;
-  return yield* fetchPolicy(volume.backupPolicyId).pipe(
-    Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
-  );
-});
-
-/** In the submitting transaction: refuses a backup planned from a policy that changed since. */
-export const refuseIfPolicyChanged = Effect.fn("Backups.refuseIfPolicyChanged")(function* (
-  volumeId: Ids.VolumeId,
-  kind: BackupKind,
-  planned: Effect.Success<ReturnType<typeof policyFor>>,
-) {
-  const now = yield* Effect.orDie(
-    Effect.flatMap(fetchVolume(volumeId), (volume) => policyFor(volume, kind)),
-  );
-  if (now?.id !== planned?.id || now?.revision !== planned?.revision) {
-    return yield* Conflict.make({
-      code: "backup_destination_invalid",
-      detail: "The volume's backup policy changed. Try again.",
-    });
-  }
-});
-
-const StartingRow = Schema.Struct({ until: Schema.NullOr(Schema.Int) });
-
-/** In the submitting transaction: refuses a scheduled backup beside a server that still starts. */
-export const refuseWhileStarting = Effect.fn("Backups.refuseWhileStarting")(function* (
-  volumeId: Ids.VolumeId,
-) {
-  const sql = yield* ReadSql;
-  const { until } = yield* sql`SELECT ${startingUntil(sql, sql`${volumeId}`)} AS until`.pipe(
-    Rows.one(StartingRow),
-    Effect.orDie,
-  );
-  if (until !== null && until > (yield* Clock.currentTimeMillis)) {
-    return yield* Conflict.make({
-      code: "volume_in_use",
-      detail: "A server that uses this volume is still starting.",
-    });
-  }
-});
+const policyFor = (volume: VolumeRecord, kind: BackupKind) =>
+  kind === "export" || volume.backupPolicyId === null
+    ? Effect.succeed(null)
+    : fetchPolicy(volume.backupPolicyId).pipe(
+        Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
+      );
 
 export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
   volumeId: Ids.VolumeId,
   kind: BackupKind,
   workerImage: string,
-  /** `false` for a recipe run's safety copy: it stops no reader, only the writers it locked. */
   stopsReaders?: boolean,
 ) {
   const volume = yield* fetchVolume(volumeId);
-  const policy = yield* policyFor(volume, kind);
+  const policy: Backups.BackupPolicy | null = yield* policyFor(volume, kind);
   const destination = policy?.destination ?? NODE_LOCAL;
   const backupId = yield* Ids.make("bak");
   const steps: ReadonlyArray<StepDefinitions.StepDefinition> = [
@@ -183,136 +78,169 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
     },
     {
       tag: STEPS.store,
-      input: {
-        volumeId,
-        backupId,
-        kind,
-        policyId: policy?.id ?? null,
-        destination,
-      },
+      input: { volumeId, backupId, kind, policyId: policy?.id ?? null, destination },
     },
   ];
   return { volume, steps, policy, destination, backupId };
 });
 
-const refused = (detail: string) => Conflict.make({ code: "restore_refused", detail });
+/** In the submitting transaction, of an integration deleted since the plan was read. */
+export const refuseIfDestinationGone = Effect.fn("Backups.refuseIfDestinationGone")(function* (
+  destination: StoredDestination,
+) {
+  if (destination.kind === "local") return;
+  const sql = yield* ReadSql;
+  const count = yield* sql`
+    SELECT count(*) AS count FROM integration WHERE id = ${destination.integrationId}
+  `.pipe(Rows.count, Effect.orDie);
+  if (count > 0) return;
+  return yield* Conflict.make({
+    code: "backup_destination_invalid",
+    detail: "The backup destination's integration was deleted. Try again.",
+  });
+});
 
 /** What a backup takes of each server writing to its volume: it pauses each, then resumes it. */
-export const restartsOf = (units: ReadonlyArray<Ids.UnitId>): ReadonlyArray<Check> =>
+const restartsOf = (units: ReadonlyArray<Ids.UnitId>): ReadonlyArray<Check> =>
   Arr.map(units, (unit) => ({ action: "power.restart", targets: { unit } }));
 
-/**
- * Extra checks for a backup that includes managed files: its bytes may contain rendered secrets
- * of any server in the project, so it requires the right to reveal them on the project.
- */
-export const revealOf = (row: Row): ReadonlyArray<Check> =>
-  row.managed_files === 1
-    ? [{ action: "secret.reveal", targets: { scope: Access.projectScope(row.project_id) } }]
+/** Managed files may hold rendered secrets of any server in the project. */
+export const revealOf = (row: BackupRow): ReadonlyArray<Check> =>
+  row.includesManagedFiles
+    ? [{ action: "secret.reveal", targets: { scope: Access.projectScope(row.projectId) } }]
     : [];
 
-/**
- * Reading the backup a restore copies from. Reaching the volume it writes no longer means reaching
- * every backup of its project, so the restore carries this to be checked where it is written, and
- * again on every recovery.
- */
-export const listingOf = (row: Row): Check => ({
-  action: "backup.list",
-  targets: { scope: Access.projectScope(row.project_id), resource: row.id },
+/** What work on `volume` was planned from, which must still hold as it is submitted. */
+const basisOf = Effect.fnUntraced(function* (volume: VolumeRecord, units: ReadonlyArray<string>) {
+  return {
+    units: [...units].toSorted(),
+    scope: yield* workScopeOf(volume.id, volume.projectId),
+    fresh: isFresh(volume),
+    incomplete: volume.incomplete?.operation,
+  };
+});
+
+const StartingRow = Schema.Struct({ until: Schema.NullOr(Schema.Int) });
+
+/** A scheduled backup would hold up a server that writes to the volume and still starts. */
+const refuseWhileStarting = Effect.fnUntraced(function* (volumeId: Ids.VolumeId) {
+  const sql = yield* ReadSql;
+  const { until } = yield* sql`SELECT ${startingUntil(sql, sql`${volumeId}`)} AS until`.pipe(
+    Rows.one(StartingRow),
+  );
+  if ((until ?? 0) <= (yield* Clock.currentTimeMillis)) return;
+  return yield* Conflict.make({
+    code: "volume_in_use",
+    detail: "A server that uses this volume is still starting.",
+  });
+});
+
+export const planBackup = Effect.fn("Backups.planBackup")(function* (
+  volumeId: Ids.VolumeId,
+  kind: BackupKind,
+  workerImage: string,
+) {
+  const planned = yield* backupSteps(volumeId, kind, workerImage);
+  const { volume, policy, destination } = planned;
+  yield* requireComplete({ volume: volumeId });
+  if (isFresh(volume)) {
+    return yield* Conflict.make({
+      code: "backup_unavailable",
+      detail: `${volume.name} is empty because no server has mounted it yet.`,
+    });
+  }
+  if (kind === "scheduled") yield* refuseWhileStarting(volumeId);
+  const units = mountersOf(volume, "writers");
+  const basis = yield* basisOf(volume, units);
+  return {
+    ...planned,
+    units,
+    restarts: restartsOf(units),
+    basis: { ...basis, policy: policy?.id, revision: policy?.revision, destination },
+  };
 });
 
 /**
- * Checks whether `volume` can receive a restore of a `project` backup, returning `true` when the
- * volume is fresh and must be prepared first (or `false` when already prepared). Refuses volumes
- * in another project or fresh volumes with no owner.
+ * Whether `volume` can receive a backup of `project`, and whether it must be prepared first: `true`
+ * for one no server has mounted yet.
  */
 export const restorableInto = (volume: VolumeRecord, project: Ids.ProjectId) => {
   if (volume.projectId !== project) {
     return refused("Choose a volume in the same project as this backup.");
   }
-  const fresh = volume.allocation === null || !isPrepared(volume.allocation.preparation);
-  return fresh && volume.owner === null
+  return isFresh(volume) && volume.owner === null
     ? refused(
         `${volume.name} has no owner. Mount it on a server or create a volume with an owner before restoring.`,
       )
-    : Effect.succeed(fresh);
+    : Effect.succeed(isFresh(volume));
 };
-
-const RestoreLocks = Brand.nominal<Locks.RestoreLocks>();
-
-export const restoreSteps = Effect.fn("Backups.restoreSteps")(function* (
-  backupId: Ids.BackupId,
-  keepStopped: boolean,
-  workerImage: string,
-  target?: Ids.VolumeId,
-) {
-  const row = yield* rowOf(backupId);
-  if (row.state !== "done") return yield* refused("Only a finished backup restores.");
-  const volume = yield* fetchVolume(target ?? row.volume_id);
-  const fresh = yield* restorableInto(volume, row.project_id);
-  const mounters = yield* affectedMountersOf(volume.id);
-  const units = Arr.dedupe(Arr.map(mounters, (mounter) => mounter.unitId));
-  const scope = yield* workScopeOf(volume.id, volume.projectId);
-  const safety =
-    fresh || volume.incomplete !== undefined
-      ? undefined
-      : yield* backupSteps(volume.id, "safety", workerImage);
-  const steps: ReadonlyArray<StepDefinitions.StepDefinition> = [
-    ...(fresh ? preparationSteps(volume.id, { workerImage }) : []),
-    { tag: STEPS.check, input: { volumeId: volume.id, backupId, workerImage } },
-    { tag: STEPS.stop, input: { volumeId: volume.id } },
-    ...(safety?.steps ?? []),
-    { tag: STEPS.replace, input: { volumeId: volume.id, backupId, workerImage } },
-    { tag: STEPS.start, input: { volumeId: volume.id, keepStopped } },
-  ];
-  return {
-    volume,
-    scope,
-    steps,
-    locks: RestoreLocks([Locks.volumeLock(volume.id), ...Arr.map(units, Locks.unitLock)]),
-    checkMounters: refuseIfMountersChanged(volume.id, units, affectedMountersOf),
-    archiveBytes: row.size_bytes ?? 0,
-    safetyDestination: safety?.destination,
-    sourceChecks: [listingOf(row), ...revealOf(row)],
-    fresh,
-    uploaded: row.kind === "uploaded",
-  };
-});
-
-/**
- * In the submitting transaction: refuses a restore planned for a fresh volume that a server
- * prepared since the plan was read. Its plan would empty what the server wrote, with no safety
- * backup first.
- */
-export const refuseIfPreparedSince = Effect.fn("Backups.refuseIfPreparedSince")(function* (
-  planned: VolumeRecord,
-  fresh: boolean,
-) {
-  const volume = yield* fetchVolume(planned.id);
-  const now = volume.allocation === null || !isPrepared(volume.allocation.preparation);
-  if (planned.incomplete?.operation !== volume.incomplete?.operation) {
-    return yield* Conflict.make({
-      code: "volume_changed",
-      detail: "The volume changed. Start the restore again.",
-    });
-  }
-  if (now === fresh) return;
-  return yield* Conflict.make({
-    code: "volume_changed",
-    detail: `A server prepared ${volume.name} meanwhile, so a restore planned for an empty volume no longer applies. Restore again: it will take a safety backup first.`,
-  });
-});
 
 /** The largest archive `volume` can be restored from: what it holds once emptied, and overhead. */
 export const archiveRoomOf = (volume: VolumeRecord) =>
   Archives.archiveRoomOf(emptyRoomOf(volume, DEFAULT_BLOCK_BYTES).bytes);
 
+const RestoreLocks = Brand.nominal<Locks.RestoreLocks>();
+
+export const planRestore = Effect.fn("Backups.planRestore")(function* (
+  backupId: Ids.BackupId,
+  keepStopped: boolean,
+  workerImage: string,
+  target?: Ids.VolumeId,
+) {
+  const row = yield* fetchBackup(backupId);
+  if (row.state !== "done") return yield* refused("Only a finished backup restores.");
+  const volume = yield* fetchVolume(target ?? row.volumeId);
+  const { id: volumeId } = volume;
+  const fresh = yield* restorableInto(volume, row.projectId);
+  const archiveBytes = row.sizeBytes ?? 0;
+  if (archiveBytes > archiveRoomOf(volume)) {
+    return yield* refused(
+      `The backup is ${Bytes.format(archiveBytes)} and ${volume.name} holds at most ${Bytes.format(volume.capBytes)}. Raise its cap first.`,
+    );
+  }
+  const safety =
+    fresh || volume.incomplete !== undefined
+      ? undefined
+      : yield* backupSteps(volumeId, "safety", workerImage);
+  const input = { volumeId, backupId, workerImage };
+  const steps: ReadonlyArray<StepDefinitions.StepDefinition> = [
+    ...(fresh ? preparationSteps(volumeId, { workerImage }) : []),
+    { tag: STEPS.check, input },
+    { tag: STEPS.stop, input: { volumeId } },
+    ...(safety?.steps ?? []),
+    { tag: STEPS.replace, input },
+    { tag: STEPS.start, input: { volumeId, keepStopped } },
+  ];
+  const units = mountersOf(volume, "all");
+  const scope = Access.projectScope(row.projectId);
+  const checks: ReadonlyArray<Check> = [
+    { action: "backup.list", targets: { scope, resource: row.id } },
+    ...revealOf(row),
+  ];
+  return {
+    row,
+    volume,
+    steps,
+    locks: RestoreLocks([Locks.volumeLock(volumeId), ...Arr.map(units, Locks.unitLock)]),
+    checks,
+    basis: { ...(yield* basisOf(volume, units)), destination: safety?.destination },
+  };
+});
+
 /**
- * Refuses a restore whose archive can never fit the volume, before its servers stop and its safety
- * backup is taken; the restore worker checks the exact room before it empties the volume.
+ * In the submitting transaction: plans again, and refuses if that comes out differently. Otherwise
+ * a server that mounted the volume since could be paused without its lock, or a volume it prepared
+ * emptied without a safety backup.
  */
-export const refuseLargerThan = (volume: VolumeRecord, archiveBytes: number) =>
-  archiveBytes > archiveRoomOf(volume)
-    ? refused(
-        `The backup is ${Bytes.format(archiveBytes)} and ${volume.name} holds at most ${Bytes.format(volume.capBytes)}. Raise its cap first.`,
-      )
-    : Effect.void;
+export const refuseIfChanged = <B, E, R>(
+  planned: { readonly basis: B },
+  again: Effect.Effect<{ readonly basis: B }, E, R>,
+) =>
+  Effect.flatMap(again, ({ basis }) =>
+    Equal.equals(basis, planned.basis)
+      ? Effect.void
+      : Conflict.make({
+          code: "volume_changed",
+          detail: "The volume, its servers or its backup policy changed. Try again.",
+        }),
+  );

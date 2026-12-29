@@ -19,7 +19,7 @@ import { Projects } from "#catalog/Projects.ts";
 import { Units } from "#catalog/Units.ts";
 import { Variables } from "#catalog/Variables.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
-import * as Recipes from "#recipes/Recipes.ts";
+import { Recipes } from "#recipes/Recipes.ts";
 import * as RecipeSteps from "#recipes/RecipeSteps.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import * as Volumes from "#storage/Volumes.ts";
@@ -180,7 +180,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
           ),
         });
 
-        assert.strictEqual((yield* start(unit))._tag, "started");
+        yield* start(unit);
         const [made] = yield* createdBodies;
         const started = Arr.filter(made?.env ?? [], (line) =>
           Arr.some(KEYS, (key) => Str.startsWith(`${key}=`)(line)),
@@ -200,7 +200,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
         assert.deepStrictEqual(Arr.filter(text.split("\n"), Str.isNonEmpty), EXPECTED);
         assert.deepInclude(rendered, { mode: FileMode.fromStat(0o400) }, "it holds a secret");
 
-        const recipe = yield* Recipes.create(world.admin, {
+        const recipe = yield* (yield* Recipes).create(world.admin, {
           slug: "paper",
           name: "Paper",
           yaml: RECIPE,
@@ -267,56 +267,19 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
         const { unit, onServer } = yield* scene(world);
-        assert.strictEqual((yield* start(unit))._tag, "started");
+        yield* start(unit);
         yield* TestLifecycle.stopNow(world.admin, unit);
-        assert.strictEqual((yield* start(unit))._tag, "started");
+        yield* start(unit);
         assert.strictEqual((yield* createdBodies).length, 1, "the same spec keeps its container");
 
         yield* TestLifecycle.stopNow(world.admin, unit);
         yield* onServer([set("PASSWORD", "rotated-password", "secret")]);
-        assert.strictEqual((yield* start(unit))._tag, "started");
+        yield* start(unit);
         const [first, second] = yield* createdBodies;
         assert.include(second?.env ?? [], "PASSWORD=rotated-password");
         assert.notStrictEqual(second?.spec, first?.spec);
         assert.notInclude(String(second?.spec), "rotated-password");
       }),
     ),
-  );
-
-  it.effect(
-    "counts the environment a start gives: fixed values in, the variables they hide out",
-    () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const project = yield* (yield* Projects).create(world.admin, world.org, { name: "shop" });
-          const unit = yield* (yield* Units).create(world.admin, project.id, {
-            name: "paper",
-            kind: "game",
-            limits: LIMITS,
-          });
-          const volume = yield* (yield* Volumes.Volumes).create(world.admin, project.id, {
-            name: "world",
-            capBytes: 64 * 1024 * 1024,
-            ownerUid: 1000,
-            ownerGid: 1000,
-          });
-          yield* TestLifecycle.mount(unit.id, volume.id, "/data");
-          // Sixteen of the longest values fill the limit exactly.
-          const full = Arr.makeBy(16, (index) => set(`V${index}`, "v".repeat(65_536)));
-          yield* (yield* Variables).edit(world.admin, { kind: "unit", id: unit.id }, full);
-          const fixing = (env: Readonly<Record<string, string>>) =>
-            TestLifecycle.desireSpec(unit.id, { ...TestLifecycle.SPEC, env });
-
-          yield* fixing({ HOME: "/data" });
-          const refused = yield* Effect.flip(start(unit.id));
-          assert.include(refused.message, "The variables do not fit");
-
-          // A fixed V0 hides the server's, whose 64 KiB then count for nothing.
-          yield* fixing({ HOME: "/data", V0: "fixed" });
-          yield* start(unit.id);
-          const [made] = yield* createdBodies;
-          assert.include(made?.env ?? [], "V0=fixed");
-        }),
-      ),
   );
 });

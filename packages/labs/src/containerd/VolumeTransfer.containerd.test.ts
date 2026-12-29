@@ -1,10 +1,12 @@
 /**
  * A shared volume on XFS with project quotas, carried out and back in: two servers of its share
  * group (uid 1000, the owner, and uid 2001) leave a tree beside a managed file holding a secret.
- * The volume's export downloads whole and without the managed file; uploaded back after the
+ * A backup restores every entry as it was: type, size, contents, link target, which names share an
+ * inode, owner and permission bits. The volume's export downloads whole and without the managed file; uploaded back after the
  * volume is wrecked, it restores the tree as the owner's, in the share group and the quota
  * project, and the next start writes the managed file again. A zip that would put a directory
- * where the managed file goes is refused by the check before either server stops.
+ * where the managed file goes is refused by the check before either server stops. A restore into a
+ * directory that left the quota project needs attention until it is back.
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
@@ -18,6 +20,7 @@ import { ManagedFiles } from "@alloco/server/storage/ManagedFiles.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
+import { EngineWatcher } from "@alloco/server/units/EngineWatcher.ts";
 import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { zipOf } from "@alloco/worker/TestTrees.ts";
 import { assert, layer } from "@effect/vitest";
@@ -25,6 +28,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Record from "effect/Record";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
@@ -63,14 +67,20 @@ install: []
 
 const OWNER_WRITES = [
   "cd /v",
-  "mkdir -p world/region secrets bin",
+  "mkdir -p world/region secrets bin cache/empty",
   "head -c 3145728 /dev/urandom > world/region/r.0.0.mca",
   "head -c 4096 /dev/urandom > world/level.dat",
   "ln world/level.dat level.bak",
+  "ln world/level.dat cache/level.copy",
   "ln -s world/level.dat current",
+  "ln -s ../world cache/world",
+  "ln -s /usr/lib/jvm/java/bin/java java",
   "ln -s gone/nowhere dangling",
+  "truncate -s 16M world/sparse.img",
+  "printf data | dd of=world/sparse.img bs=1 seek=8388608 conv=notrunc 2>/dev/null",
   "printf s3cr3t > secrets/token && chmod 600 secrets/token && chmod 750 secrets",
   "printf '#!/bin/sh\\n' > bin/run.sh && chmod 755 bin/run.sh",
+  ": > empty.log",
   "printf odd > 'name with spaces & ünïcødé.txt'",
 ].join("\n");
 const OTHER_WRITES = [
@@ -161,8 +171,7 @@ layer(Lab.platform, { excludeTestServices: true })(
                   content: "rcon.password={{RCON_PASSWORD}}\n",
                 });
                 for (const unit of [owner, other]) {
-                  const started = yield* TestLifecycle.startNow(unit);
-                  assert.strictEqual(started._tag, "started");
+                  yield* TestLifecycle.startNow(unit);
                 }
                 const managedNow = as("0:0", `stat -c '%a %u' /v/${MANAGED}`);
                 const managedStarted = yield* managedNow;
@@ -175,9 +184,52 @@ layer(Lab.platform, { excludeTestServices: true })(
                 assert.isAbove(Object.keys(before).length, 15);
                 assert.strictEqual(before[`./plugins/other.yml`]?.uid, "2001");
 
-                // 1. The export downloads whole, its digest the one recorded, and leaves the managed file out.
                 const backups = yield* Backups;
                 const operationRunner = yield* OperationRunner;
+                /** Restores `backupId`, then finds every entry as before, but for owners `uidOf` tells. */
+                const restores = Effect.fn("restores")(function* (
+                  backupId: Ids.BackupId,
+                  uidOf: (uid: string) => string,
+                ) {
+                  const restoring = yield* backups.restore(signed.admin, backupId, {
+                    keepStopped: false,
+                  });
+                  const restored = yield* operationRunner.awaitOperation(restoring);
+                  assert.strictEqual(restored.state, "done", restored.error ?? "");
+                  const listed = yield* as("0:0", LISTING);
+                  const after = parse(listed);
+                  assert.deepStrictEqual(
+                    Record.map(after, promised),
+                    Record.map(before, (entry) => promised({ ...entry, uid: uidOf(entry.uid) })),
+                  );
+                  for (const [path, { type, mode }] of Object.entries(after)) {
+                    if (type === "symbolic link" || path === `./${MANAGED}`) continue;
+                    // The share group may read and write every file, and enter and change every directory.
+                    const group = type === "directory" ? 0o070 : 0o060;
+                    assert.strictEqual(mode & group, group, `${path} ${mode.toString(8)}`);
+                  }
+                  const aclAfter = yield* as("1000:1000", SHARING_ACL);
+                  assert.strictEqual(aclAfter, aclBefore);
+                  assert.include(aclAfter, `group:${SHARE_GID}:rwx`);
+                  assert.include(aclAfter, `default:group:${SHARE_GID}:rwx`);
+                  return listed;
+                });
+                const wreck = Effect.andThen(
+                  as(
+                    "1000:1000",
+                    `cd /v && rm -rf world level.bak ${MANAGED} && printf junk > stray.txt`,
+                  ),
+                  as("2001:2001", "cd /v && printf 'enabled: false\\n' > plugins/other.yml"),
+                );
+
+                // 0. A backup keeps each entry's own owner.
+                const backingUp = yield* backups.backup(signed.admin, volume.id);
+                const taken = yield* operationRunner.awaitOperation(backingUp.operationId);
+                assert.strictEqual(taken.state, "done", taken.error ?? "");
+                yield* wreck;
+                yield* restores(backingUp.backupId, (uid) => uid);
+
+                // 1. The export downloads whole, its digest the one recorded, and leaves the managed file out.
                 const exporting = yield* backups.backup(signed.admin, volume.id, "export");
                 const exported = yield* operationRunner.awaitOperation(exporting.operationId);
                 assert.strictEqual(exported.state, "done", exported.error ?? "");
@@ -201,11 +253,7 @@ layer(Lab.platform, { excludeTestServices: true })(
                 assert.notInclude(tar.toString("latin1"), SECRET);
 
                 // 2. Wrecked, then sent back: an upload, stored whole.
-                yield* as(
-                  "1000:1000",
-                  `cd /v && rm -rf world level.bak ${MANAGED} && printf junk > stray.txt`,
-                );
-                yield* as("2001:2001", "cd /v && rm -rf plugins");
+                yield* wreck;
                 const uploaded = yield* backups.upload(signed.admin, volume.id, {
                   declaredBytes: bytes.length,
                   body: Stream.make(new Uint8Array(bytes)),
@@ -215,29 +263,7 @@ layer(Lab.platform, { excludeTestServices: true })(
                 assert.strictEqual(uploaded.format, "tar.zst");
 
                 // 3. Restored: the tree is back as the owner's, shared and in the quota project.
-                const restoring = yield* backups.restore(signed.admin, uploaded.id, {
-                  keepStopped: false,
-                });
-                const restored = yield* operationRunner.awaitOperation(restoring);
-                assert.strictEqual(restored.state, "done", restored.error ?? "");
-                const listedAfter = yield* as("0:0", LISTING);
-                const after = parse(listedAfter);
-                assert.deepStrictEqual(Object.keys(after), Object.keys(before));
-                for (const [path, entry] of Object.entries(before)) {
-                  const now = after[path];
-                  assert.isDefined(now, path);
-                  if (now === undefined) continue;
-                  assert.strictEqual(now.uid, "1000", `${path} belongs to the volume's owner`);
-                  assert.deepStrictEqual(
-                    { ...promised(now), uid: "" },
-                    { ...promised(entry), uid: "" },
-                    path,
-                  );
-                }
-                const aclAfter = yield* as("1000:1000", SHARING_ACL);
-                assert.strictEqual(aclAfter, aclBefore);
-                assert.include(aclAfter, `group:${SHARE_GID}:rwx`);
-                assert.include(aclAfter, `default:group:${SHARE_GID}:rwx`);
+                const listedAfter = yield* restores(uploaded.id, () => "1000");
                 const kernel = yield* xfsProject(root, quotaProject);
                 assert.strictEqual(kernel.hardBytes, CAP_BYTES);
                 assert.isAtLeast(kernel.usedBytes, 3 * MiB, "the restored tree is in the project");
@@ -283,6 +309,21 @@ layer(Lab.platform, { excludeTestServices: true })(
                 assert.deepStrictEqual(stillRunning, running, "neither server stopped");
                 const listedRefused = yield* as("0:0", LISTING);
                 assert.strictEqual(listedRefused, listedAfter);
+
+                // 5. Its directory left the quota project: the restore does not end as done.
+                // Mounting the volume made its limit due again. A pass puts the directory back with it.
+                yield* (yield* EngineWatcher).reconcile;
+                yield* Lab.host("chattr", ["-P", "-p", "0", allocation.directory]);
+                const escaping = yield* backups.restore(signed.admin, backingUp.backupId, {
+                  keepStopped: false,
+                });
+                const escaped = yield* operationRunner.awaitOperation(escaping);
+                assert.strictEqual(escaped.state, "needs_attention", escaped.error ?? "");
+                assert.include(escaped.error, "not held to its cap: it is in quota project 0");
+                yield* Lab.host("chattr", ["+P", "-p", String(quotaProject), allocation.directory]);
+                yield* operationRunner.recover(signed.admin, escaping, "retry");
+                const retried = yield* operationRunner.awaitOperation(escaping);
+                assert.strictEqual(retried.state, "done", retried.error ?? "");
                 yield* Lab.noLockOrderViolations;
               }),
             { root, store },

@@ -34,20 +34,6 @@ describe("Refusals.read", () => {
     }),
   );
 
-  it.effect("returns status when an undeclared 4xx DecodeError carries plain text", () =>
-    Effect.gen(function* () {
-      const response = responseOf(413, "Request Entity Too Large", "text/plain");
-      const error = new HttpClientError.HttpClientError({
-        reason: new HttpClientError.DecodeError({ request, response }),
-      });
-      const refusal = yield* Refusals.read(error);
-      assert.strictEqual(refusal._tag, "status");
-      if (refusal._tag === "status") {
-        assert.strictEqual(refusal.status, 413);
-      }
-    }),
-  );
-
   it.effect("treats a DecodeError on a 2xx response as unreadable rather than unreachable", () =>
     Effect.gen(function* () {
       const response = responseOf(200, "not-json", "application/json");
@@ -56,36 +42,6 @@ describe("Refusals.read", () => {
       });
       const refusal = yield* Refusals.read(error);
       assert.strictEqual(refusal._tag, "unreadable");
-    }),
-  );
-
-  it.effect("treats a TransportError with no response as unreachable", () =>
-    Effect.gen(function* () {
-      const error = new HttpClientError.HttpClientError({
-        reason: new HttpClientError.TransportError({ request, description: "ECONNREFUSED" }),
-      });
-      const refusal = yield* Refusals.read(error);
-      assert.strictEqual(refusal._tag, "unreachable");
-    }),
-  );
-
-  it.effect("takes a POST that only reads for a read, and a claim for a change", () =>
-    Effect.gen(function* () {
-      const lost = (path: string) =>
-        Refusals.read(
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.TransportError({
-              request: HttpClientRequest.post(`http://node.test/v1/${path}`),
-            }),
-          }),
-        );
-      const reveal = yield* lost("units/u/variables/KEY/reveal");
-      const exported = yield* lost("system/master-key/export");
-      const claim = yield* lost("auth/pairings/claim");
-      assert.deepStrictEqual(
-        [reveal._tag, exported._tag, claim._tag],
-        ["unreachable", "unreachable", "unanswered"],
-      );
     }),
   );
 

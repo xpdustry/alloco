@@ -19,7 +19,7 @@ const making = (remove: Effect.Effect<object, EngineConflict>) => {
     TestConnection.on(Snapshots.Mounts, () => Effect.succeed(overlay)),
     TestConnection.on(Snapshots.Remove, () => remove),
   ]);
-  const snapshots = Subject.make({
+  const snapshots = Subject.makeLimited({
     connection,
     libc: TestConnection.libc({
       setProjectQuota: (_, projectId, { bytesCap }) => {
@@ -31,7 +31,7 @@ const making = (remove: Effect.Effect<object, EngineConflict>) => {
       setVolumeQuota: () => Effect.void,
     },
     fs: FileSystem.makeNoop({}),
-    viewsDir: "/run/views",
+    link: "/run/s",
   });
   return { snapshots, calls };
 };

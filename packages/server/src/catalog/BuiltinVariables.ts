@@ -4,13 +4,9 @@
  */
 import { Catalog, Ids, TemplateSyntax } from "@alloco/contract";
 import type { Recipe } from "@alloco/contract/recipe-format";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Record from "effect/Record";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
 
 import { recipeAt } from "#recipes/RecipeRevisions.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
@@ -47,23 +43,23 @@ const NO_DOMAIN = "This server has no domain yet.";
 const has = (key: string, value: string): Builtin => ({ key, value });
 const lacks = (key: string, unavailable: string): Builtin => ({ key, value: null, unavailable });
 
-const urlOf = ({ hostname: domain, kind }: typeof PrimaryRow.Type) =>
-  kind === "direct"
-    ? lacks(
-        "ALLOCO_URL",
-        "The primary domain connects directly to a TCP or UDP port. It has no HTTPS URL.",
-      )
-    : Str.startsWith("*.")(domain)
-      ? lacks("ALLOCO_URL", `The primary domain ${domain} is a wildcard, so it has no single URL.`)
-      : has("ALLOCO_URL", `https://${domain}`);
+const urlOf = ({ hostname, kind }: typeof PrimaryRow.Type) => {
+  if (kind === "direct") {
+    return lacks(
+      "ALLOCO_URL",
+      "The primary domain connects directly to a TCP or UDP port. It has no HTTPS URL.",
+    );
+  }
+  return hostname.startsWith("*.")
+    ? lacks("ALLOCO_URL", `The primary domain ${hostname} is a wildcard, so it has no single URL.`)
+    : has("ALLOCO_URL", `https://${hostname}`);
+};
 
-const portOf = ({ name, containerPort, protocol, hostPort }: NamedPort) => {
+const portOf = ({ containerPort, hostPort, name, protocol }: NamedPort) => {
+  const port = `The server's port ${name} (${containerPort}/${protocol})`;
   const key = TemplateSyntax.portBuiltin(name);
   return hostPort === null
-    ? lacks(
-        key,
-        `The server's port ${name} (${containerPort}/${protocol}) is not published. Publish it.`,
-      )
+    ? lacks(key, `${port} is not published. Publish it.`)
     : has(key, String(hostPort));
 };
 
@@ -75,15 +71,13 @@ export const entriesOf = (builtins: Builtins): ReadonlyArray<Builtin> => [
   ...(builtins.domain === null
     ? [lacks("ALLOCO_DOMAIN", NO_DOMAIN), lacks("ALLOCO_URL", NO_DOMAIN)]
     : [has("ALLOCO_DOMAIN", builtins.domain.hostname), urlOf(builtins.domain)]),
-  ...Arr.map(builtins.ports, portOf),
+  ...builtins.ports.map(portOf),
 ];
 
 /** The built-ins that have a value. */
 export const valuesOf = (builtins: Builtins): Readonly<Record<string, string>> =>
-  Record.fromEntries(
-    Arr.filterMap(entriesOf(builtins), ({ key, value }) =>
-      value === null ? Result.failVoid : Result.succeed([key, value] as const),
-    ),
+  Object.fromEntries(
+    entriesOf(builtins).flatMap(({ key, value }) => (value === null ? [] : [[key, value]])),
   );
 
 const PrimaryRow = Schema.Struct({
@@ -129,18 +123,12 @@ export const namedPorts = (
   declared: Recipe["ports"],
   ports: ReadonlyArray<PortRow>,
 ): ReadonlyArray<NamedPort> =>
-  Arr.map(declared, ({ name, containerPort, protocol }) => ({
-    name,
-    containerPort,
-    protocol,
-    hostPort: Arr.findFirst(
-      ports,
+  declared.map(({ containerPort, name, protocol }) => {
+    const own = ports.find(
       (row) => row.container_port === containerPort && row.protocol === protocol,
-    ).pipe(
-      Option.map((row) => row.host_port),
-      Option.getOrNull,
-    ),
-  }));
+    );
+    return { name, containerPort, protocol, hostPort: own?.host_port ?? null };
+  });
 
 const FactsRow = Schema.Struct({
   organisation: Schema.String,
@@ -168,7 +156,7 @@ export const read = Effect.fn("Builtins.read")(function* (
   if (Option.isNone(facts)) return Option.none<Builtins>();
   const { recipe_revision_id: revision, ...names } = facts.value;
   const ports = yield* unitPorts(unit);
-  const skipped = which === "published" && Arr.every(ports, (port) => port.host_port === null);
+  const skipped = which === "published" && ports.every((port) => port.host_port === null);
   const declared =
     revision === null || skipped
       ? []

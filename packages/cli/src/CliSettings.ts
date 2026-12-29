@@ -1,10 +1,8 @@
-import type { MissingRights } from "@alloco/contract";
 import { CliError, Flag, GlobalFlag } from "effect/cli";
-import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
-import * as Seconds from "./DurationFlags.ts";
+import * as Durations from "./Durations.ts";
 
 export const Server = GlobalFlag.Setting("server")({
   flag: Flag.String("server").pipe(
@@ -21,10 +19,6 @@ export const Json = GlobalFlag.Setting("json")({
   ),
 });
 
-/**
- * `--no-wait`: return once the node accepted what a command starts. Every command that starts an
- * operation, or a server's start, stop or restart, waits for its end otherwise.
- */
 export const NoWait = GlobalFlag.Setting("no-wait")({
   flag: Flag.Boolean("no-wait").pipe(
     Flag.withDescription("Return when the node accepts the change"),
@@ -32,37 +26,20 @@ export const NoWait = GlobalFlag.Setting("no-wait")({
   ),
 });
 
-const spanOf = (given: string) => {
-  const seconds = Seconds.parse(given);
-  return seconds !== undefined
-    ? Effect.succeed(Duration.seconds(seconds))
-    : Effect.fail(
-        CliError.ValidationError.make({
-          message: `invalid --timeout "${given}": expected ${Seconds.EXAMPLES}`,
-        }),
-      );
-};
-
 export const Timeout = GlobalFlag.Setting("timeout")({
   flag: Flag.String("timeout").pipe(
     Flag.withMetavar("DURATION"),
-    Flag.withDescription("Limit the wait (e.g. 30s, 5m or 1h30m) without cancelling the work"),
-    Flag.mapEffect(spanOf),
+    Flag.withDescription("Stop waiting after this long (30s, 5m); the work goes on"),
+    Flag.mapEffect((given) => {
+      const seconds = Durations.secondsIn(given);
+      return Number.isNaN(seconds)
+        ? Effect.fail(
+            CliError.ValidationError.make({ message: `--timeout: expected ${Durations.EXAMPLE}` }),
+          )
+        : Effect.succeed(Duration.seconds(seconds));
+    }),
     Flag.optional,
   ),
-});
-
-/**
- * What this run's last `Credentials.resolve` found: the node it called, whether as a person or a
- * token, and a login it left out because it is for another node. `Exit.run` gives each run its own; outside one nothing is kept.
- */
-interface Resolved {
-  origin?: string;
-  caller?: MissingRights.Caller;
-  elsewhere?: string;
-}
-export const Resolved = Context.Reference<Resolved | undefined>("alloco/cli/Resolved", {
-  defaultValue: () => undefined,
 });
 
 export const all = [Server, Json, NoWait, Timeout] as const;

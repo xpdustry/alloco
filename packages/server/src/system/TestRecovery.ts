@@ -1,4 +1,4 @@
-import { Ids } from "@alloco/contract";
+import { BuiltInRoles, Ids } from "@alloco/contract";
 import { assert } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -56,6 +56,16 @@ export const seeded = Effect.gen(function* () {
           VALUES (${`ses_${n}`}, ${PERSON_ID}, ${`hash-${n}`}, ${NOW}, ${NOW}, ${NOW * 2})
         `;
         }
+        yield* sql`
+          INSERT INTO token (id, person_id, name, secret_hash, created_at)
+          VALUES ('tok_1', ${PERSON_ID}, 'ci', 'hash', ${NOW})
+        `;
+        yield* sql`
+          INSERT INTO invite (id, role_id, scope, code_hash, created_by_person_id, created_at,
+            expires_at)
+          VALUES ('inv_1', ${BuiltInRoles.NODE_VIEWER_ROLE_ID}, 'node', 'hash', ${PERSON_ID}, ${NOW},
+            ${NOW * 2})
+        `;
       }),
     ),
   );

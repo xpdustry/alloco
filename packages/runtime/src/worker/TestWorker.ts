@@ -128,15 +128,6 @@ export const engineVolume = (name: string, operation?: Ids.OperationId) =>
       .pipe(Effect.orDie, Effect.asVoid),
   );
 
-export const finish = Effect.fn("TestWorker.finish")(function* (containerId: ContainerId) {
-  const control = yield* FakeEngine.FakeEngineControl;
-  const created = yield* control.created;
-  const found = Arr.findFirst(created, (candidate) => candidate.id === containerId);
-  const said = Option.isSome(found) ? yield* succeeded(found.value.resolved) : "";
-  if (said !== "") yield* print(containerId, said);
-  yield* exit(containerId, 0);
-});
-
 export const exit = (containerId: ContainerId, exitCode: number) =>
   Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
     control.exit(containerId, { exitCode }),
@@ -204,7 +195,7 @@ export const scripted = <R>(
       stopAsked: control.signalled(id),
     });
     const said =
-      outcome.exitCode === 0 && Option.isNone(AllocoWorker.resultOf(outcome.logs))
+      outcome.exitCode === 0 && AllocoWorker.resultOf(outcome.logs) === undefined
         ? yield* succeeded(found.value.resolved)
         : "";
     yield* control.appendLogs(id, [

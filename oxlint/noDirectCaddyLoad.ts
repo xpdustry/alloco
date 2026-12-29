@@ -2,8 +2,8 @@ import { defineRule } from "@oxlint/plugins";
 
 import { posixFilename } from "./utils.ts";
 
-/** Only `CaddyLoads` and `Caddy.test` may call Caddy's `/load` endpoint directly. */
-const ALLOWED = /(?:^|\/)domains\/(?:CaddyLoads|Caddy\.test)\.ts$/u;
+/** Only `CaddySync` and `Caddy.test` may call Caddy's `/load` endpoint directly. */
+const ALLOWED = /(?:^|\/)domains\/(?:CaddySync|Caddy\.test)\.ts$/u;
 
 const CADDY_RECEIVER = /caddy/iu;
 
@@ -11,7 +11,7 @@ export const noDirectCaddyLoad = defineRule({
   meta: {
     type: "problem",
     docs: {
-      description: "Only domains/CaddyLoads.ts pushes a Caddy config with load().",
+      description: "Only domains/CaddySync.ts pushes a Caddy config with load().",
     },
   },
   create: (context) => {

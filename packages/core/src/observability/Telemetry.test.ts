@@ -1,7 +1,6 @@
 import * as NodeHttp from "node:http";
 
 import { assert, describe, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as UrlParams from "effect/http/UrlParams";
 import * as Layer from "effect/Layer";
@@ -60,18 +59,6 @@ const collector = Effect.acquireRelease(
 );
 
 describe("Telemetry", () => {
-  it("reads Key=Value pairs, values keeping their own `=`", () => {
-    assert.deepStrictEqual(
-      Telemetry.parseHeaders(" Authorization=Bearer abc== , x-scope-orgid = 42 ,"),
-      Result.succeed({ Authorization: "Bearer abc==", "x-scope-orgid": "42" }),
-    );
-    assert.deepStrictEqual(Telemetry.parseHeaders(""), Result.succeed({}));
-    assert.deepStrictEqual(
-      Telemetry.parseHeaders("a=1,=2"),
-      Result.fail("pair 2 is not Key=Value"),
-    );
-  });
-
   it("refuses malformed headers and endpoints without echoing them", () => {
     const failed = Telemetry.parseHeadersStrictly(`token=fine,${SECRET}`);
     assert.deepStrictEqual(failed, Result.fail("pair 2 is not Key=Value"));
@@ -83,8 +70,8 @@ describe("Telemetry", () => {
       assert.deepStrictEqual(Telemetry.parseHeadersStrictly(text), Result.fail(reason));
     }
     assert.deepStrictEqual(
-      Telemetry.parseHeadersStrictly("Authorization=Bearer a b,X-Scope=1"),
-      Result.succeed({ Authorization: "Bearer a b", "X-Scope": "1" }),
+      Telemetry.parseHeadersStrictly(" Authorization=Bearer abc== , X-Scope = 42 ,"),
+      Result.succeed({ Authorization: "Bearer abc==", "X-Scope": "42" }),
     );
     assert.strictEqual(
       Telemetry.endpointProblem(`https://user:${SECRET}@otel.example`),
@@ -137,12 +124,11 @@ describe("Telemetry", () => {
             durationMs: 12,
           });
           yield* Effect.void.pipe(Effect.withSpan("Telemetry.probe"));
-          // One past the budget: the exported tracer splits it rather than send a trace too big.
-          yield* Effect.forEach(
-            Arr.range(1, TraceBudget.MAX_SPANS),
-            () => Effect.void.pipe(Effect.withSpan("Telemetry.tick")),
-            { concurrency: 1, discard: true },
-          ).pipe(Effect.withSpan("Telemetry.loop"));
+          yield* Effect.void.pipe(
+            Effect.withSpan("Telemetry.tick"),
+            Effect.replicateEffect(TraceBudget.MAX_SPANS, { concurrency: 1, discard: true }),
+            Effect.withSpan("Telemetry.loop"),
+          );
           const redactedNames = yield* UrlParams.CurrentRedactedNames;
           assert.notInclude(
             UrlParams.redactUrl(

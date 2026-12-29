@@ -19,47 +19,24 @@ import * as Schema from "effect/Schema";
 import * as Credentials from "#access/Credentials.ts";
 import * as Memberships from "#access/Memberships.ts";
 import { appendNodeHistory } from "#access/People.ts";
-import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as Commit from "#store/Commit.ts";
-import * as Failpoints from "#store/Failpoints.ts";
-import * as IdCounter from "#store/IdCounter.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import * as OfflineStore from "#store/OfflineStore.ts";
 import * as Preflight from "#store/Preflight.ts";
 import * as ReadDb from "#store/ReadDb.ts";
-import { type Query, ReadSql, reader } from "#store/ReadSql.ts";
-import * as Rows from "#store/Rows.ts";
 import * as StoreSchema from "#store/Schema.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 import * as WriteDbLayer from "#store/WriteDb.ts";
 import { WriteSql, provideSql } from "#store/WriteSql.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
-import * as IdGuard from "./IdGuard.ts";
-import { copyDurably, dropSidecars, holdUpdaterLock } from "./UpdateParts.ts";
-import * as UpdateRecord from "./UpdateRecord.ts";
+import { OfflineFailed } from "./SystemErrors.ts";
+import { copyDurably, dropSidecars, holdUpdaterLock, refuseUnfinished } from "./UpdateParts.ts";
 
-class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", {
-  detail: Schema.String,
-}) {
-  override get message() {
-    return this.detail;
-  }
-}
-
-export const refuse = (detail: string) => RecoveryRefused.make({ detail });
+const refuse = (detail: string) => OfflineFailed.make({ detail });
 
 const { ASIDE, DATABASE, KEY_FILE, SIDECARS, STAGED } = Preflight;
-
-/** Holds `updater.lock`: no update, install or recovery runs alongside. */
-const holdUpdater = (dataDir: string) =>
-  holdUpdaterLock(dataDir).pipe(
-    Effect.catchTags({
-      LockHeld: () =>
-        refuse(`An update or install is using ${dataDir}/updater.lock. Wait for it to finish.`),
-    }),
-  );
 
 /** Holds `store.lock`: no node runs on `dataDir`. */
 const holdStore = Effect.fn("Recovery.holdStore")(function* (dataDir: string) {
@@ -74,24 +51,23 @@ const holdStore = Effect.fn("Recovery.holdStore")(function* (dataDir: string) {
 });
 
 /** Holds `updater.lock`, then `store.lock`, in the updater's order: no update or node runs alongside. */
-export const exclusively = (dataDir: string) =>
-  Effect.andThen(holdUpdater(dataDir), holdStore(dataDir));
+const exclusively = (dataDir: string) =>
+  Effect.andThen(holdUpdaterLock(dataDir), holdStore(dataDir));
 
-const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
-  dataDir: string,
-) {
-  const found = yield* UpdateRecord.read(dataDir).pipe(
-    Effect.catchTags({
-      UpdateRecordUnreadable: (error) => refuse(error.message),
-    }),
+/** Proof that no node and no update runs on a data directory, for as long as it is provided. */
+export class NodeStopped extends Context.Service<NodeStopped, { readonly dataDir: string }>()(
+  "alloco/system/NodeStopped",
+) {}
+
+export const nodeStopped = (dataDir: string) =>
+  Layer.effect(NodeStopped, Effect.as(exclusively(dataDir), NodeStopped.of({ dataDir })));
+
+/** Finishing an update may put the database from before it back over what a recovery changes. */
+const refuseUpdate = (dataDir: string) =>
+  refuseUnfinished(
+    dataDir,
+    ` If it cannot finish, give the update up by hand: move update.running.json and update.json out of ${dataDir} and run this again. Then, if the node container is not of the release this command runs from, or there is none (\`alloco node list\` shows it), remove it with \`alloco node remove <name>\` and run \`alloco install\` with the options of this node.`,
   );
-  if (Option.isSome(found) && found.value.next !== "none") {
-    // Boot and the updater take missing files for no update: nothing rolls back then.
-    return yield* refuse(
-      `Update ${found.value.updateId} is ${found.value.stage}, and finishing it may put the pre-update database back over this. Run \`alloco update resume\` to finish it first. If it cannot finish, give the update up by hand: move update.running.json and update.json out of ${dataDir} and run this again. Then, if the node container is not of the release this command runs from, or there is none (\`alloco node list\` shows it), remove it with \`alloco node remove <name>\` and run \`alloco install\` with the options of this node.`,
-    );
-  }
-});
 
 /** Builds an offline store layer with no event publishers attached. */
 const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
@@ -100,37 +76,8 @@ const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) 
     Layer.provideMerge(Commit.layer),
     Layer.provideMerge(ReadDb.layer),
     Layer.provideMerge(WriteDbLayer.layer({ filename: `${dataDir}/${DATABASE}` })),
-    Layer.provide(Failpoints.layer),
     Layer.provide(EventBus.layer()),
   );
-
-const InstallationRow = Schema.Struct({ id: Schema.String });
-
-const installationOf = ReadSql.use(
-  (sql) => sql`SELECT id FROM installation WHERE singleton = 1`,
-).pipe(
-  Rows.one(InstallationRow),
-  Effect.map((row) => row.id),
-);
-
-/**
- * Mints with the node's counter while the node is stopped: `ids.next` and the live database's IDs,
- * nothing else looked at, so the gap unless `ids.next` already holds it unchecked. The next boot
- * looks at the engine and the folders.
- */
-const countOffline = Effect.fn("Recovery.countOffline")(function* (dataDir: string, sql: Query) {
-  const inDb = <A, E>(statement: Effect.Effect<A, E, ReadSql>) =>
-    Effect.provideService(statement, ReadSql, reader(sql));
-  const installation = yield* inDb(installationOf);
-  const salt = IdCounter.saltOf(installation);
-  const decision = yield* IdCounter.settle({
-    dataDir,
-    inDatabase: inDb(IdCounter.highestInDatabase(salt)),
-    sightings: IdCounter.NOT_LOOKED,
-  });
-  const counter = yield* IdCounter.reserving(dataDir, decision, salt);
-  yield* IdCounter.mintWith(counter);
-});
 
 const decodePeople = Schema.decodeUnknownEffect(
   Schema.Array(
@@ -141,14 +88,6 @@ const decodePeople = Schema.decodeUnknownEffect(
     }),
   ),
 );
-
-interface PasswordReset {
-  readonly personId: string;
-  readonly reenabled: boolean;
-  /** Whether the reset made them Node Admin: `false` when they already were. */
-  readonly madeNodeAdmin: boolean;
-  readonly sessionsRevoked: number;
-}
 
 /**
  * Sets a person's password, enables them again, makes them Node Admin on the node, and signs them
@@ -168,11 +107,10 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
   return yield* Effect.scoped(
     Effect.gen(function* () {
       yield* exclusively(options.dataDir);
-      yield* refuseUnsettledUpdate(options.dataDir);
+      yield* refuseUpdate(options.dataDir);
       const context = yield* Layer.build(offlineStore(options.dataDir, options.passwordHash));
       const credentials = Context.get(context, Credentials.Credentials);
       const writeDb = Context.get(context, WriteDb);
-      yield* countOffline(options.dataDir, writeDb.sql);
       const passwordHash = yield* credentials.hashPassword(options.password);
       const now = yield* Clock.currentTimeMillis;
       return yield* writeDb.sql.withTransaction(
@@ -196,7 +134,6 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
             person: person.id,
             role: Access.NODE_ADMIN_ROLE_ID,
             scope: Access.NODE_SCOPE,
-            now,
           });
           const revoked = yield* sql`
             UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
@@ -209,13 +146,12 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
             detail: { personId: person.id, offline: true },
             at: now,
           });
-          const reset: PasswordReset = {
+          return {
             personId: person.id,
             reenabled: person.disabled_at !== null,
             madeNodeAdmin: person.node_role_id !== Access.NODE_ADMIN_ROLE_ID,
             sessionsRevoked: revoked.length,
           };
-          return reset;
         }).pipe(provideSql(writeDb.sql)),
       );
     }),
@@ -228,12 +164,12 @@ const locate = Effect.fn("Recovery.locate")(function* (backupsDir: string, backu
   const file = BackupManifests.isBackupId(backup)
     ? path.join(backupsDir, `${backup}.db`)
     : path.resolve(backup);
-  const manifestFile = `${file.endsWith(".db") ? file.slice(0, -3) : file}${BackupManifests.SUFFIX}`;
+  const manifestFile = BackupManifests.manifestKey(file.replace(/\.db$/u, ""));
   if (!(yield* fs.exists(file))) return yield* refuse(`no backup at ${file}`);
   const manifest = (yield* fs.exists(manifestFile))
     ? yield* fs.readFileString(manifestFile).pipe(
         Effect.flatMap(BackupManifests.decode),
-        Effect.mapError(() => RecoveryRefused.make({ detail: `${manifestFile} is unreadable` })),
+        Effect.mapError(() => refuse(`${manifestFile} is unreadable`)),
         Effect.asSome,
       )
     : Option.none<BackupManifests.Manifest>();
@@ -290,60 +226,21 @@ const keepCurrent = Effect.fn("Recovery.keepCurrent")(function* (dataDir: string
   return path.join(dataDir, kept);
 });
 
-/** Renames `from` over `to` and fsyncs `dir` so the swap survives power loss. */
-const renameDurably = Effect.fn("Recovery.renameDurably")(function* (
-  dir: string,
-  from: string,
-  to: string,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  yield* fs.rename(path.join(dir, from), path.join(dir, to));
-  yield* Effect.scoped(Effect.flatMap(fs.open(dir, { flag: "r" }), (handle) => handle.sync));
-});
-
 /**
- * Swaps the staged copy into `alloco.db`.
- * Moves live WAL/SHM sidecars aside first so SQLite cannot replay them onto the restored file;
- * restores them if the rename fails, and deletes them only after the swap is fsynced.
+ * Puts the staged copy in place of `alloco.db`. The live log and index move aside first, so that
+ * SQLite never replays them onto the restored file. `Preflight.settleSwap` finishes or undoes it.
  */
 const swapIn = Effect.fn("Recovery.swapIn")(function* (dataDir: string) {
   const fs = yield* FileSystem.FileSystem;
-  const host = yield* Host;
   const path = yield* Path.Path;
-  const moved: Array<string> = [];
-  const restoreMoved = Effect.forEach(
-    moved,
-    (live) => renameDurably(dataDir, `${live}${ASIDE}`, live),
-    { concurrency: 1 },
-  );
-  yield* Effect.forEach(
-    SIDECARS,
-    (suffix) =>
-      Effect.gen(function* () {
-        const live = `${DATABASE}${suffix}`;
-        if (!(yield* fs.exists(path.join(dataDir, live)))) return;
-        yield* fs.rename(path.join(dataDir, live), path.join(dataDir, `${live}${ASIDE}`));
-        moved.push(live);
-      }),
-    { concurrency: 1 },
-  ).pipe(Effect.tapError(() => restoreMoved));
-  // Only a failed rename itself restores the live sidecars; once the staged copy is in place,
-  // reattaching old sidecars beside the backup database would replay them onto it.
-  yield* fs
-    .rename(path.join(dataDir, STAGED), path.join(dataDir, DATABASE))
-    .pipe(Effect.tapError(() => restoreMoved));
+  for (const suffix of SIDECARS) {
+    const live = path.join(dataDir, `${DATABASE}${suffix}`);
+    if (yield* fs.exists(live)) yield* fs.rename(live, `${live}${ASIDE}`);
+  }
+  yield* fs.rename(path.join(dataDir, STAGED), path.join(dataDir, DATABASE));
   yield* Effect.scoped(Effect.flatMap(fs.open(dataDir, { flag: "r" }), (handle) => handle.sync));
-  yield* Effect.forEach(moved, (live) => host.removePath(dataDir, `${live}${ASIDE}`), {
-    concurrency: 1,
-  });
+  yield* Preflight.settleSwap(dataDir);
 });
-
-interface Revoked {
-  readonly sessions: number;
-  readonly tokens: number;
-  readonly invites: number;
-}
 
 /** Revokes every session and API token, and withdraws every pending invite. */
 const revokeCredentials = Effect.fn("Recovery.revokeCredentials")(function* (now: number) {
@@ -358,7 +255,7 @@ const revokeCredentials = Effect.fn("Recovery.revokeCredentials")(function* (now
     UPDATE invite SET withdrawn_at = ${now}
     WHERE used_at IS NULL AND withdrawn_at IS NULL RETURNING id
   `;
-  const revoked: Revoked = {
+  const revoked = {
     sessions: sessions.length,
     tokens: tokens.length,
     invites: invites.length,
@@ -387,11 +284,10 @@ const revokeCredentials = Effect.fn("Recovery.revokeCredentials")(function* (now
 const prepareStaged = Effect.fn("Recovery.prepareStaged")(function* (
   staged: string,
   schemaVersion: number,
-  folders: { readonly dataDir: string; readonly volumesDir: string; readonly backupsDir: string },
+  volumesDir: string,
   revoke: boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const { dataDir, volumesDir } = folders;
   if (!(yield* fs.exists(volumesDir))) {
     return yield* refuse(
       `${volumesDir} is not here: mount the volumes directory (read-only will do) or pass --volumes-dir, so new volumes never share a project ID with one on disk`,
@@ -399,71 +295,19 @@ const prepareStaged = Effect.fn("Recovery.prepareStaged")(function* (
   }
   const onDisk = yield* VolumeQuota.quotaProjectsIn(volumesDir);
   const first = onDisk.length === 0 ? null : Math.max(...onDisk) + 1;
-  const buildDisks = yield* BuildDisks.quotaProjectsIn(volumesDir);
   const now = yield* Clock.currentTimeMillis;
   if (schemaVersion < StoreSchema.LATEST_MIGRATION) yield* OfflineStore.migrate(staged);
-  // The backup's counter is behind what was handed out since: past `ids.next`, every ID of this
-  // installation in the folders, and a gap for what left no trace here. The engine is the next boot's.
-  const installation = yield* OfflineStore.transact(staged, installationOf);
-  const salt = IdCounter.saltOf(installation);
-  const inFolders = yield* IdGuard.inFolders(
-    { ...folders, consoleDir: `${dataDir}/console` },
-    salt,
-  );
-  const ids = yield* IdCounter.settle({
-    dataDir,
-    inDatabase: OfflineStore.transact(staged, IdCounter.highestInDatabase(salt)),
-    // The engine is not looked at here: unchecked, so the next boot that cannot look adds nothing more.
-    sightings: { seen: inFolders.seen, unchecked: true },
-    restore: true,
-  });
-  const counter = yield* IdCounter.reserving(dataDir, ids, salt);
-  yield* IdCounter.mintWith(counter);
   return yield* OfflineStore.transact(
     staged,
     Effect.gen(function* () {
       if (first !== null) yield* VolumeQuota.reserveQuotaProjectsBelow(first);
-      yield* BuildDisks.adoptQuotaProjects(buildDisks, now);
       return {
         firstQuotaProject: first,
-        idCounter: ids.start,
-        idCounterChecked: !inFolders.unchecked,
         revoked: revoke ? yield* revokeCredentials(now) : null,
       };
     }),
   );
 });
-
-interface Restored {
-  readonly backup: string;
-  readonly sha256: string;
-  readonly installationId: string;
-  readonly previous: string | null;
-  readonly remaining: ReadonlyArray<Preflight.Problem>;
-  /**
-   * Installation ID of the replaced database when it differs from the backup's.
-   * Alloco never removes another installation's containers, so a replaced gateway could still hold
-   * ports 80 and 443.
-   */
-  readonly replaced: string | null;
-  /** The lowest project ID new volumes may take, past every one in the volumes directory. */
-  readonly firstQuotaProject: number | null;
-  /** Where the ID counter starts: past every ID handed out or seen here, plus a gap. */
-  readonly idCounter: number;
-  /** Every folder was read; when not, an ID named only in one may be handed out again. */
-  readonly idCounterChecked: boolean;
-  /** What `--revoke-credentials` revoked; `null` when not asked, so what the backup knew holds. */
-  readonly revoked: Revoked | null;
-}
-
-/** What `restore-db` says of the ID counter: no more than it looked at. */
-export const idCounterLine = (restored: {
-  readonly idCounter: number;
-  readonly idCounterChecked: boolean;
-}) =>
-  restored.idCounterChecked
-    ? `${restored.idCounter}, past every ID handed out or found here`
-    : `${restored.idCounter}, past every ID handed out or found in the folders it could read; some could not be (see the warning above)`;
 
 export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (options: {
   readonly dataDir: string;
@@ -473,31 +317,15 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
   readonly revokeCredentials?: boolean | undefined;
 }) {
   const path = yield* Path.Path;
-  const host = yield* Host;
   const { dataDir } = options;
   return yield* Effect.scoped(
     Effect.gen(function* () {
       yield* exclusively(dataDir);
-      yield* refuseUnsettledUpdate(dataDir);
+      yield* refuseUpdate(dataDir);
       yield* Preflight.settleSwap(dataDir);
       const { file, manifest } = yield* locate(options.backupsDir, options.backup);
       const staged = path.join(dataDir, STAGED);
-      yield* Effect.addFinalizer(() =>
-        Effect.ignore(
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            // Keep the staged marker if any live sidecar is still aside so settleSwap puts it back.
-            for (const suffix of SIDECARS) {
-              if (yield* fs.exists(path.join(dataDir, `${DATABASE}${suffix}${ASIDE}`))) return;
-            }
-            yield* Effect.forEach(
-              ["", ...SIDECARS],
-              (suffix) => host.removePath(dataDir, `${STAGED}${suffix}`),
-              { concurrency: 1 },
-            );
-          }),
-        ),
-      );
+      yield* Effect.addFinalizer(() => Effect.ignore(Preflight.settleSwap(dataDir)));
       const fs = yield* FileSystem.FileSystem;
       yield* dropSidecars(dataDir, STAGED);
       const sha256 = yield* copyDurably(file, dataDir, STAGED);
@@ -513,7 +341,7 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
       const readied = yield* prepareStaged(
         staged,
         inspection.schemaVersion,
-        { dataDir, volumesDir: options.volumesDir, backupsDir: options.backupsDir },
+        options.volumesDir,
         options.revokeCredentials === true,
       );
       const before = yield* Preflight.check({
@@ -531,7 +359,7 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
         depth: "quick",
         snapshotDir: yield* fs.makeTempDirectoryScoped({ prefix: "alloco-restored-" }),
       });
-      const restored: Restored = {
+      return {
         backup: file,
         sha256,
         installationId: inspection.installationId ?? "",
@@ -540,7 +368,6 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
         replaced: was !== null && was !== inspection.installationId ? was : null,
         ...readied,
       };
-      return restored;
     }),
   );
 });

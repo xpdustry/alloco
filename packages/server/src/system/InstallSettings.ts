@@ -8,7 +8,7 @@ import * as Result from "effect/Result";
 import * as AddressPool from "#catalog/AddressPool.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
 
-import type * as UpdateRecord from "./UpdateRecord.ts";
+import type * as Launch from "./Launch.ts";
 
 export const DEFAULT_ROOT = "/srv/alloco";
 export const DEFAULT_NAME = "alloco";
@@ -30,7 +30,6 @@ export interface Values {
   /** `ALLOCO_HTTP_PORT` and `ALLOCO_HTTPS_PORT`; `undefined` keeps the node's. */
   readonly httpPort: number | undefined;
   readonly httpsPort: number | undefined;
-  readonly logDir: string | undefined;
 }
 
 const entriesOf = (list: string) => (list === "" ? [] : list.split(","));
@@ -50,16 +49,6 @@ const pathProblem = (flag: string, path: string) => {
 };
 
 const within = (dir: string, path: string) => path === dir || path.startsWith(`${dir}/`);
-
-/** A log directory is opened to other users: never the root, above it, or in it, which has its own. */
-const logDirProblem = (root: string, logDir: string | undefined) => {
-  if (logDir === undefined) return undefined;
-  const malformed = pathProblem("--log-dir", logDir);
-  if (malformed !== undefined) return malformed;
-  return within(logDir, root) || within(root, logDir)
-    ? `--log-dir must be outside --root: ${logDir}`
-    : undefined;
-};
 
 const isContainerName = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(name);
 
@@ -109,9 +98,7 @@ const portProblems = ({ port, httpPort, httpsPort }: Values) => {
 };
 
 export const problemsOf = (values: Values): ReadonlyArray<string> => [
-  ...[pathProblem("--root", values.root), logDirProblem(values.root, values.logDir)].filter(
-    (problem) => problem !== undefined,
-  ),
+  ...[pathProblem("--root", values.root)].filter((problem) => problem !== undefined),
   ...(isContainerName(values.name) ? [] : [`--name is not a container name: ${values.name}`]),
   ...portProblems(values),
   ...listProblems("--origins", values.origins, isOrigin, "an http:// or https:// origin"),
@@ -152,7 +139,7 @@ export interface Layout {
   readonly binary: string;
 }
 
-export const layoutOf = (root: string, logDir?: string): Layout => ({
+export const layoutOf = (root: string): Layout => ({
   root,
   dataDir: `${root}/data`,
   launchFile: `${root}/data/launch.json`,
@@ -161,16 +148,22 @@ export const layoutOf = (root: string, logDir?: string): Layout => ({
   engineDir: `${root}/engine`,
   stateDir:
     root === DEFAULT_ROOT ? STATE_DIR : `${STATE_DIR}-${Crypto.sha256Hex(root).slice(0, 20)}`,
-  logDir: logDir ?? `${root}/logs`,
+  logDir: `${root}/logs`,
   binDir: `${root}/bin`,
   binary: `${root}/bin/alloco`,
+});
+
+/** `layout` with the logs where an installed node has them, which an older installer let one choose. */
+export const keptLogs = (layout: Layout, env: Readonly<Record<string, string>> = {}): Layout => ({
+  ...layout,
+  logDir: env["ALLOCO_GATEWAY_LOG_DIR"]?.replace(/\/gateway$/u, "") ?? layout.logDir,
 });
 
 const nodeLogs = (layout: Layout) => `${layout.logDir}/node`;
 
 /**
  * Directories alloco owns, in creation order: private (0700) but for the `alloco` command and the
- * gateway's logs (0755), which a log shipper running as another user reads. A `--log-dir` of the operator's keeps its mode.
+ * gateway's logs (0755), which a log shipper running as another user reads. A log directory of the operator's keeps its mode.
  */
 export const ownDirectories = (layout: Layout) => [
   ...[layout.dataDir, layout.volumesDir, layout.backupsDir, layout.engineDir].map((path) => ({
@@ -243,7 +236,7 @@ const mountsOf = ({ layout, containerdSocket, storageDir }: Node): ReadonlyArray
 export const launchSettingsOf = (
   node: Node,
   kept: Readonly<Record<string, string>> = {},
-): UpdateRecord.LaunchSettings => {
+): Launch.Settings => {
   const { layout } = node;
   const listOf = (given: string, name: string) => {
     if (given === NO_ENTRIES) return undefined;
@@ -276,13 +269,7 @@ export const launchSettingsOf = (
   };
 };
 
-/** The port and the log directory of an installed node, for a reconfiguration that names neither. */
-export const keptPlaces = (env: Readonly<Record<string, string>> = {}) => ({
-  port: Number(env["ALLOCO_PORT"] ?? DEFAULT_PORT),
-  logDir: env["ALLOCO_GATEWAY_LOG_DIR"]?.replace(/\/gateway$/u, ""),
-});
-
-export const launchPorts = ({ env }: UpdateRecord.LaunchSettings) => {
+export const launchPorts = ({ env }: Launch.Settings) => {
   const portOf = (name: string, unset: number) => Number(env[name] ?? unset);
   return Result.mapError(
     GatewayPorts.parse({
@@ -296,12 +283,12 @@ export const launchPorts = ({ env }: UpdateRecord.LaunchSettings) => {
 
 /** A release's gateway and builder images, set over the ones `settings` names; absent ones stay. */
 export const withReleaseImages = (
-  settings: UpdateRecord.LaunchSettings,
+  settings: Launch.Settings,
   images: {
     readonly gatewayImage?: string | undefined;
     readonly builderImage?: string | undefined;
   },
-): UpdateRecord.LaunchSettings => ({
+): Launch.Settings => ({
   ...settings,
   env: {
     ...settings.env,
@@ -320,7 +307,7 @@ const isControl = (text: string) => {
   return false;
 };
 
-export const holdsControl = (settings: UpdateRecord.LaunchSettings) =>
+export const holdsControl = (settings: Launch.Settings) =>
   [
     settings.name,
     ...settings.mounts.map((mount) => mount.source),
@@ -343,7 +330,7 @@ const COMMAND_ENV = new Set([
 ]);
 
 /** What `alloco` commands on the host need to know about their node. */
-export const commandEnvOf = ({ name, env }: UpdateRecord.LaunchSettings) => ({
+export const commandEnvOf = ({ name, env }: Launch.Settings) => ({
   ALLOCO_CONTAINER: name,
   ...Record.filter(env, (_, key) => COMMAND_ENV.has(key)),
 });
@@ -363,37 +350,22 @@ const binaryOf = (dataDir: string) => layoutAround(dataDir).binary;
 export const hostCommandOf = (dataDir: string) =>
   rootAround(dataDir) === undefined ? "alloco" : shellQuote(binaryOf(dataDir));
 
-/** Formats copy-pasteable operator commands for accessing, updating, and recovering the node. */
 export const closingWords = (
   node: { readonly layout: Layout; readonly name: string; readonly port: number },
-  bootstrapCode?: string,
+  bootstrapCode = "",
 ) => {
   const { layout, name, port } = node;
-  const codeFile = `${layout.dataDir}/bootstrap.code`;
-  const firstAdmin =
-    bootstrapCode !== undefined && bootstrapCode !== ""
-      ? [
-          `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
-          `               http://127.0.0.1:${port}/bootstrap#code=${encodeURIComponent(bootstrapCode)}`,
-          `               (single-use, also in ${codeFile}; rotates every 12 hours until used)`,
-        ]
-      : [
-          `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
-          `               http://127.0.0.1:${port}/bootstrap with the code in ${codeFile}`,
-          "               (the node writes a fresh one every 12 hours until it is used)",
-        ];
+  const alloco = layout.binary;
   return [
     "",
     `alloco runs as container ${name} on 127.0.0.1:${port}.`,
     "",
-    ...firstAdmin,
-    `  Commands:    ${layout.binary}, the same version as the node`,
-    `  Stopped:     a crash or a reboot restarts it; after \`alloco node stop\`: alloco node start`,
-    `  Logs:        alloco recover logs`,
-    `  An update:   \`alloco update status\` says where it stands and what is next`,
-    "  Updates:     Node › System in the panel, or with a release's manifest.json:",
-    `               cp manifest.json ${layout.dataDir}/manifest.json`,
-    `               alloco update run --container ${name} --manifest ${layout.dataDir}/manifest.json`,
-    `  Recovery:    alloco recover doctor`,
+    `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
+    `               http://127.0.0.1:${port}/bootstrap${bootstrapCode === "" ? "" : `#code=${encodeURIComponent(bootstrapCode)}`}`,
+    `               (the single-use code is in ${layout.dataDir}/bootstrap.code)`,
+    `  Commands:    ${alloco}, the same version as the node`,
+    `  Logs:        ${alloco} recover logs`,
+    `  Updates:     Node › System in the panel, or \`${alloco} update node --manifest FILE\``,
+    `  Recovery:    \`${alloco} recover doctor\` says what is wrong and lists the database backups`,
   ];
 };

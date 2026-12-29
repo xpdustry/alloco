@@ -8,7 +8,6 @@ const ALLOWED = [
   /^README\.md$/u,
   /^LICENSE\.md$/u,
   /^(?:packages\/[\w-]+\/)?AGENTS\.md$/u,
-  /^\.agents\/skills\/[\w-]+\/SKILL\.md$/u,
   /^marketing\/README\.md$/u,
   /^(?:marketing|packages\/panel)\/THIRD_PARTY\.md$/u,
 ];

@@ -31,15 +31,15 @@ import {
   EngineError,
   type EngineFailure,
   EngineNotFound,
+  failedAs,
 } from "../EngineErrors.ts";
 import {
   ContainerId,
   type ContainerInspect,
-  type LogOptions,
-  type RawChunk,
+  type ContainerSummary,
   type EngineShape,
   type LiveMounter,
-  type LiveResourceUpdate,
+  type RawChunk,
 } from "../EngineTypes.ts";
 import * as KnownSecrets from "../KnownSecrets.ts";
 import { carries, isOwned, isStepWorker, Label, type Labels } from "../Labels.ts";
@@ -48,39 +48,18 @@ import * as AppArmor from "./AppArmor.ts";
 import * as Consoles from "./Consoles.ts";
 import * as Create from "./ContainerdCreate.ts";
 import * as Events from "./ContainerdEvents.ts";
-import {
-  type Container,
-  Containers,
-  Tasks,
-  TaskStatus,
-  type Timestamp,
-} from "./ContainerdMessages.ts";
+import * as Api from "./ContainerdMessages.ts";
 import * as Restarts from "./ContainerdRestarts.ts";
 import * as Volumes from "./ContainerdVolumes.ts";
-import {
-  askOf,
-  deleteTask as deleteContainerTask,
-  exitOf,
-  killAndWait,
-  listContainers as listContainerdContainers,
-  type Process,
-  processOf,
-  readVersion,
-  requireSupportedVersion,
-  startTask,
-  UNKNOWN_EXIT,
-  untilTaskIsFree,
-} from "./ContainerdWaits.ts";
 import * as Records from "./ContainerExtensionCodecs.ts";
 import * as EtcFiles from "./EtcFiles.ts";
 import * as Execs from "./Execs.ts";
 import * as Freezer from "./Freezer.ts";
-import * as Grpc from "./Grpc.ts";
+import { aboutContainer, type Connection } from "./Grpc.ts";
 import * as Healthcheck from "./Healthcheck.ts";
 import * as HostFacts from "./HostFacts.ts";
 import * as Images from "./Images.ts";
 import * as JsonFile from "./JsonFile.ts";
-import * as LogFiles from "./LogFiles.ts";
 import * as Logs from "./Logs.ts";
 import * as LogTargets from "./LogTargets.ts";
 import * as Networks from "./Networks.ts";
@@ -89,14 +68,15 @@ import * as Probes from "./Probes.ts";
 import * as Registry from "./Registry.ts";
 import * as Signals from "./Signals.ts";
 import * as Snapshots from "./Snapshots.ts";
+import * as Tasks from "./Tasks.ts";
 
 const STOP_TIMEOUT_SECONDS = 10;
-const PRIVATE_DIR = FileMode.dirOf({ owner: { r: true, w: true, x: true } });
 const EXECUTABLE = FileMode.of({
   owner: { r: true, w: true, x: true },
   group: { r: true, x: true },
   other: { r: true, x: true },
 });
+const { TaskStatus } = Api;
 
 export interface Options {
   readonly installation: string;
@@ -111,9 +91,6 @@ export interface Options {
   readonly onlyRemoves?: boolean;
 }
 
-const encoder = new TextEncoder();
-const LOG_LIMIT_BYTES = 10 * 1024 * 1024;
-
 /**
  * The init as a file on the host, where runc looks for it: alloco's own may be in its image. Named
  * after its content, so a container keeps the one it was made with.
@@ -123,45 +100,42 @@ const installInit = Effect.fnUntraced(
     const bytes = yield* fs.readFile(initPath);
     const path = `${engineDir}/bin/init-${Crypto.sha256Hex(bytes).slice(0, 16)}`;
     if (yield* fs.exists(path)) return path;
-    yield* fs.makeDirectory(`${engineDir}/bin`, { recursive: true, mode: PRIVATE_DIR });
+    yield* fs.makeDirectory(`${engineDir}/bin`, { recursive: true, mode: JsonFile.PRIVATE_DIR });
     yield* fs.writeFile(`${path}.next`, bytes);
     yield* fs.chmod(`${path}.next`, EXECUTABLE);
     yield* fs.rename(`${path}.next`, path);
     return path;
   },
-  Effect.mapError((error) =>
-    EngineError.make({ operation: "install the init", detail: error.message }),
-  ),
+  Effect.mapError(failedAs("install the init")),
 );
 
 interface Found {
   readonly id: ContainerId;
-  readonly container: Container;
+  readonly container: Api.Container;
   readonly created: Records.Created;
 }
 
-const isoOf = (time: Timestamp | undefined): string | null =>
+const isoOf = (time: Api.Timestamp | undefined): string | null =>
   time === undefined || time.seconds <= 0
     ? null
     : DateTime.formatIso(DateTime.makeUnsafe(time.seconds * 1000 + Math.floor(time.nanos / 1e6)));
 
-const isLive = (process: Process | null) =>
-  process !== null &&
-  (process.status === TaskStatus.running ||
-    process.status === TaskStatus.paused ||
-    process.status === TaskStatus.pausing);
-
-/** Only cgroup.events confirms that every writer has stopped. */
-const withFreezer = (process: Process): Process =>
-  isLive(process)
-    ? { ...process, status: Freezer.isFrozen(process.pid) ? TaskStatus.paused : TaskStatus.running }
-    : process;
-
-const isPaused = (process: Process | null) =>
+const isPaused = (process: Tasks.Process | null) =>
   process?.status === TaskStatus.paused || process?.status === TaskStatus.pausing;
+type Live = Tasks.Process & {
+  readonly status: Exclude<
+    Tasks.Process["status"],
+    typeof TaskStatus.created | typeof TaskStatus.stopped
+  >;
+};
+const isLive = (process: Tasks.Process | null): process is Live =>
+  process?.status === TaskStatus.running || isPaused(process);
 
 /** containerd has no record of a container that never ran a task. */
-const statusOf = (process: Process | null, hasStarted: boolean) => {
+const statusOf = (
+  process: Tasks.Process | null,
+  hasStarted: boolean,
+): Exclude<ContainerSummary["state"], "unknown"> => {
   if (isPaused(process)) return "paused";
   if (isLive(process)) return "running";
   return process?.status === TaskStatus.stopped || (process === null && hasStarted)
@@ -169,44 +143,63 @@ const statusOf = (process: Process | null, hasStarted: boolean) => {
     : "created";
 };
 
-const attributesOf = ({ container, created }: Pick<Found, "container" | "created">): Labels => ({
+const attributesOf = ({ container, created }: Found): Labels => ({
   ...container.labels,
   name: created.name,
   image: created.image,
 });
 
+const isMadeByEngine = ({ extensions }: Api.Container) => extensions[Records.CREATED] !== undefined;
+/** The node, or a command an operator runs in its image: both mount every volume's directory. */
+const isNode = ({ extensions, labels }: Api.Container) =>
+  extensions[Records.SELF] !== undefined || labels[Label.tool] !== undefined;
+
+const whileOffline = {
+  while: (error: { readonly _tag: string }) => error._tag === "EngineOffline",
+  schedule: Schedule.spaced("1 second"),
+};
+const inOrder = { concurrency: 1, discard: true } as const;
+
+/** For calls that name nothing containerd could miss or refuse. */
+const onlyOffline = <A, R>(call: Effect.Effect<A, EngineFailure, R>) =>
+  Effect.catchTags(call, {
+    EngineNotFound: (error) => Effect.die(error),
+    EngineConflict: (error) => Effect.die(error),
+    EngineBadRequest: (error) => Effect.die(error),
+  });
+
 export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   options: Options,
-  connecting: Effect.Effect<Grpc.Connection, E, R>,
+  connecting: Effect.Effect<Connection, E, R>,
 ) {
   const connection = yield* connecting;
-  const { installation, engineDir, stateDir } = options;
+  const { installation, engineDir, stateDir, onlyRemoves = false } = options;
   const owner = yield* Effect.scope;
   const fs = yield* FileSystem.FileSystem;
   const host = yield* Host;
   const metrics = yield* CgroupMetrics;
   const runtime = yield* NetworkRuntime;
+  const knownSecrets = yield* KnownSecrets.KnownSecrets;
   const architecture = yield* NodeArchitecture;
   const libc = yield* Effect.mapError(Native.loadContainers, (detail) =>
     EngineError.make({ operation: "load libc", detail }),
   );
-  const lsm = options.onlyRemoves === true ? "none" : yield* AppArmor.load;
+  const lsm = onlyRemoves ? "none" : yield* AppArmor.load;
+  const initPath = onlyRemoves ? options.initPath : yield* installInit(fs, options);
   const bootId = yield* HostFacts.bootId(fs);
   const { resolveImage } = yield* Registry.make;
   const images = Images.make({ connection, architecture, resolveImage });
-  const snapshots = Snapshots.make({ connection, libc, host, fs, viewsDir: `${stateDir}/v` });
+  const snapshots = Snapshots.makeLimited({ connection, libc, host, fs, link: `${stateDir}/s` });
   const logs = Logs.make({ fs, dir: `${engineDir}/logs` });
-  const logTargets = LogTargets.make({
-    fs,
-    engineDir,
-  });
-  const etc = EtcFiles.make({ fs, dir: `${stateDir}/etc` });
+  const logTargets = LogTargets.make(fs, engineDir);
+  const etc = EtcFiles.make(fs, `${stateDir}/etc`);
   const networks = Networks.make({ fs, dir: `${engineDir}/networks`, installation, runtime });
-  const initPath =
-    options.onlyRemoves === true ? options.initPath : yield* installInit(fs, options);
+  const tasks = Tasks.make(connection);
   const creating = yield* Lease.mutex(LockOrder.Locks.containerCreate);
-  const tasks = Lease.keyed(LockOrder.Locks.containerTask);
-  const local = yield* PubSub.unbounded<Events.LocalEvent>();
+  /** Held by whoever changes the task of a container. */
+  const changing = Lease.keyed(LockOrder.Locks.containerTask);
+  const local = yield* PubSub.unbounded<Events.Seen>();
+  const logPathOf = (id: string) => Logs.outputOf(engineDir, id);
 
   const publish = Effect.fnUntraced(function* (
     id: string,
@@ -218,22 +211,41 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     yield* PubSub.publish(local, { id, action, attributes, timeNano });
   });
 
-  const readRecord = Effect.fnUntraced(function* (operation: string, container: Container) {
-    const created = yield* Records.created.unpack(operation, container.extensions[Records.CREATED]);
-    return { id: ContainerId.make(container.id), container, created } satisfies Found;
-  });
+  const describe = (operation: string, container: Api.Container) =>
+    Effect.map(
+      Records.created.unpack(operation, container.extensions[Records.CREATED]),
+      (created): Found => ({ id: ContainerId.make(container.id), container, created }),
+    );
 
   const find = Effect.fnUntraced(function* (operation: string, id: string) {
-    const { container } = yield* connection.call(Containers.Get, { id }, askOf(operation, id));
-    if (container === undefined || !isOwned("container", installation, container.labels)) {
-      return yield* EngineNotFound.make({ operation, kind: "container", id });
+    const ask = aboutContainer(operation, id);
+    const { container } = yield* connection.call(Api.Containers.Get, { id }, ask);
+    if (container !== undefined && isOwned("container", installation, container.labels)) {
+      return yield* describe(operation, container);
     }
-    return yield* readRecord(operation, container);
+    return yield* EngineNotFound.make({ operation, kind: "container", id });
   });
 
-  const knownSecrets = yield* KnownSecrets.KnownSecrets;
-  const masks = new Map<string, Masking.Mask>();
+  /** Other installations' and other people's too. */
+  const stored = (operation: string) =>
+    connection.stream(Api.Containers.ListStream, {}, { operation }).pipe(
+      Stream.runCollect,
+      Effect.map((answers) => answers.flatMap(({ container }) => container ?? [])),
+    );
 
+  const everyContainer = (operation: string) =>
+    Effect.flatMap(stored(operation), (all) =>
+      Effect.forEach(Arr.filter(all, isMadeByEngine), (each) => describe(operation, each), {
+        concurrency: 1,
+      }),
+    );
+  const owned = (operation: string) =>
+    Effect.map(
+      everyContainer(operation),
+      Arr.filter(({ container }) => isOwned("container", installation, container.labels)),
+    );
+
+  const masks = new Map<string, Masking.Mask>();
   /** One for as long as the container exists, so that it learns every value its server ever has. */
   const maskOf = Effect.fnUntraced(function* (operation: string, id: string) {
     const known = masks.get(id);
@@ -241,137 +253,59 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     const { container, created } = yield* find(operation, id);
     const started = Arr.map(created.secrets ?? [], (secret) => Redacted.make(secret));
     const made = yield* KnownSecrets.maskOf(knownSecrets, container.labels, started);
-    const raced = masks.get(id);
-    if (raced !== undefined) return raced;
-    masks.set(id, made);
-    return made;
+    const mask = masks.get(id) ?? made;
+    masks.set(id, mask);
+    return mask;
   });
 
   const consoles = Consoles.make({ libc, fs, dir: `${stateDir}/io`, logs, maskOf, owner });
-  const execs = Execs.make({ connection, consoles, owner });
-
-  /** The node, or a command an operator runs in its image: both mount every volume's directory. */
-  const isNode = ({ extensions, labels }: Container) =>
-    extensions[Records.SELF] !== undefined || labels[Label.tool] !== undefined;
-  const isMadeByEngine = ({ extensions }: Container) => extensions[Records.CREATED] !== undefined;
-
-  const stored = (operation: string) => listContainerdContainers(connection, operation);
-
-  const everyContainer = (operation: string) =>
-    Effect.flatMap(stored(operation), (all) =>
-      Effect.forEach(
-        Arr.filter(all, isMadeByEngine),
-        (container) => readRecord(operation, container),
-        { concurrency: 1 },
-      ),
-    );
-
-  const owned = (operation: string) =>
-    Effect.map(everyContainer(operation), (found) =>
-      Arr.filter(found, ({ container }) => isOwned("container", installation, container.labels)),
-    );
-
+  const execs = Execs.make({ connection, tasks, consoles, owner });
   const volumes = Volumes.make({
     fs,
     dir: `${engineDir}/volumes`,
     installation,
     userOf: (name) =>
       Effect.map(owned("remove volume"), (all) =>
-        Option.map(
-          Arr.findFirst(all, ({ created }) => created.mounts.some((mount) => mount.name === name)),
-          ({ id }) => id,
+        Option.fromNullishOr(
+          all.find(({ created }) => created.mounts.some((mount) => mount.name === name))?.id,
         ),
       ),
   });
 
-  const containerdTask = (operation: string, id: string) =>
-    processOf(connection, { container_id: id }, askOf(operation, id));
-
   /** Its process, running or ended; `null` before its first start and after a reboot. */
-  const taskOf = (operation: string, id: string) =>
-    Effect.map(containerdTask(operation, id), (process) => process && withFreezer(process));
+  const taskOf = Effect.fnUntraced(function* (operation: string, id: string) {
+    const process = yield* tasks.find(operation, id);
+    if (!isLive(process)) return process;
+    // containerd does not notice who else freezes and thaws the cgroup.
+    const status = Freezer.isFrozen(process.pid) ? TaskStatus.paused : TaskStatus.running;
+    return { ...process, status };
+  });
+
+  const runs = (operation: string, id: string) => Effect.map(taskOf(operation, id), isLive);
+
+  const requireLive = Effect.fnUntraced(function* (operation: string, id: string) {
+    const process = yield* taskOf(operation, id);
+    if (isLive(process)) return process;
+    return yield* EngineConflict.make({ operation, detail: `Container ${id} is not running.` });
+  });
 
   const probes = yield* Probes.make({
     livenessOf: (id, pid) =>
       Effect.map(taskOf("check health", id), (process) => {
-        if (process?.pid !== pid) return "ended";
-        if (isPaused(process)) return "paused";
-        return isLive(process) ? "running" : "ended";
+        if (process?.pid !== pid || !isLive(process)) return "ended";
+        return isPaused(process) ? "paused" : "running";
       }),
     changed: (id, health) => publish(id, `health_status: ${health}`),
   });
 
-  const requireLive = Effect.fnUntraced(function* (operation: string, id: string) {
-    const process = yield* taskOf(operation, id);
-    if (process === null || !isLive(process)) {
-      return yield* EngineConflict.make({ operation, detail: `Container ${id} is not running.` });
-    }
-    return process;
-  });
-
-  const { events } = Events.make({
-    connection,
-    installation,
-    local,
-    describe: (id) => Effect.map(find("events", id), attributesOf),
-    describeAll: Effect.map(
-      owned("events"),
-      (all) => new Map(Arr.map(all, (each) => [each.id, attributesOf(each)] as const)),
-    ),
-  });
-
-  const version = readVersion(connection);
-
-  const ping = version.pipe(
-    Effect.flatMap(requireSupportedVersion),
-    Effect.catchTags({
-      EngineNotFound: (error) => Effect.die(error),
-      EngineConflict: (error) => Effect.die(error),
-      EngineBadRequest: (error) => Effect.die(error),
-    }),
-  );
-
   const info: EngineShape["info"] = Effect.gen(function* () {
-    const facts = yield* HostFacts.read(fs);
     return {
-      ...facts,
-      serverVersion: yield* version,
+      ...(yield* HostFacts.capacity(fs)),
+      serverVersion: yield* HostFacts.version(connection),
       lsm,
       forwardingRefused: yield* runtime.forwardingRefused,
     };
-  }).pipe(
-    Effect.catchTags({
-      EngineNotFound: (error) => Effect.die(error),
-      EngineConflict: (error) => Effect.die(error),
-      EngineBadRequest: (error) => Effect.die(error),
-    }),
-    Effect.withSpan("Engine.info"),
-  );
-
-  const logPathOf = (id: string) => LogFiles.outputOf(engineDir, id);
-
-  const createContainer = Create.make({
-    node: { installation, lsm },
-    architecture,
-    initPath,
-    connection,
-    host,
-    creating,
-    everyContainer,
-    images,
-    snapshots,
-    locateVolume: volumes.locate,
-    mountsOf: etc.mountsOf,
-    logPathOf,
-    writeLogTarget: logTargets.write,
-  });
-
-  const startOf = (operation: string, { container }: Found) => {
-    const started = container.extensions[Records.STARTED];
-    return started === undefined
-      ? Effect.succeed(null)
-      : Records.started.unpack(operation, started);
-  };
+  }).pipe(onlyOffline, Effect.withSpan("Engine.info"));
 
   /** The cgroup lives until its task is deleted, so this holds for an ended container too. */
   const wasOomKilled = (id: string) =>
@@ -388,15 +322,10 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     { at, pid }: { readonly at: string; readonly pid: number },
   ) {
     const start = { at, pid, bootId };
-    const started = yield* Records.started.pack(operation, start);
-    yield* connection.call(
-      Containers.Update,
-      {
-        container: { id, extensions: { [Records.STARTED]: started } },
-        update_mask: { paths: [`extensions.${Records.STARTED}`] },
-      },
-      askOf(operation, id),
-    );
+    const extensions = { [Records.STARTED]: yield* Records.started.pack(operation, start) };
+    const update_mask = { paths: [`extensions.${Records.STARTED}`] };
+    const request = { container: { id, extensions }, update_mask };
+    yield* connection.call(Api.Containers.Update, request, aboutContainer(operation, id));
     return start;
   });
 
@@ -404,22 +333,25 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     const [found, process] = yield* Effect.all([find(operation, id), taskOf(operation, id)], {
       concurrency: "unbounded",
     });
-    const started = yield* startOf(operation, found);
+    const recorded = found.container.extensions[Records.STARTED];
+    const started =
+      recorded === undefined ? null : yield* Records.started.unpack(operation, recorded);
     const isRecorded = started?.bootId === bootId && started.pid === process?.pid;
     return { found, process, started, lacksStart: isLive(process) && !isRecorded };
   });
 
   /**
-   * A container and its process, with the start of a live one on record. The record is missing
-   * when alloco crashed right after the start, or when containerd's restart monitor made it.
+   * As `look`, by a holder of the container's lock: a live one is watched, and its start recorded.
+   * The record is missing when alloco crashed right after the start, or when containerd's restart
+   * monitor made it.
    */
   const lookLocked = Effect.fnUntraced(function* (operation: string, id: string) {
     const seen = yield* look(operation, id);
-    if (seen.process === null || !isLive(seen.process)) return seen;
-    yield* watchRun(seen.found, seen.process.pid, true);
+    const { process } = seen;
+    if (!isLive(process)) return seen;
+    yield* watchRun(seen.found, process.pid, true);
     if (!seen.lacksStart) return seen;
-    const at = yield* timeNow;
-    const started = yield* recordStart(operation, id, { at, pid: seen.process.pid });
+    const started = yield* recordStart(operation, id, { at: yield* timeNow, pid: process.pid });
     return { ...seen, started };
   });
 
@@ -428,16 +360,15 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       const operation = "inspect container";
       const seen = yield* look(operation, id);
       const { found, process, started } = seen.lacksStart
-        ? yield* tasks.withKey(id, lookLocked(operation, id))
+        ? yield* changing.withKey(id, lookLocked(operation, id))
         : seen;
       const { container, created } = found;
-      const [oomKilled, oci, endpoint] = yield* Effect.all(
-        [wasOomKilled(id), Records.spec.unpack(operation, container.spec), networks.endpointOf(id)],
-        { concurrency: "unbounded" },
-      );
+      const oci = yield* Records.spec.unpack(operation, container.spec);
+      const endpoint = (yield* networks.endpoints).find((each) => each.container === id);
+      const { memory, cpu } = oci.linux.resources;
       const status = statusOf(process, started !== null);
       const running = isLive(process);
-      const { memory, cpu } = oci.linux.resources;
+      const end = process?.status === TaskStatus.stopped ? process : null;
       return {
         id,
         name: created.name,
@@ -447,17 +378,12 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
           status,
           running,
           paused: status === "paused",
-          oomKilled,
-          exitCode:
-            process?.status === TaskStatus.stopped
-              ? process.exitCode
-              : status === "exited"
-                ? UNKNOWN_EXIT
-                : 0,
+          oomKilled: yield* wasOomKilled(id),
+          exitCode: status === "exited" ? (end?.exitCode ?? Tasks.UNKNOWN_EXIT) : 0,
           startedAt: started?.at ?? null,
-          finishedAt: process?.status === TaskStatus.stopped ? isoOf(process.exitedAt) : null,
+          finishedAt: isoOf(end?.exitedAt),
           rebooted: process === null && started !== null && started.bootId !== bootId,
-          pid: running ? (process?.pid ?? 0) : 0,
+          pid: running ? process.pid : 0,
           health: created.healthcheck === null ? null : probes.healthOf(id),
         },
         mounts: created.mounts,
@@ -481,9 +407,9 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     },
   );
 
-  const listedState = (operation: string, id: string, started = false) =>
+  const listedState = (operation: string, { id, extensions }: Api.Container) =>
     taskOf(operation, id).pipe(
-      Effect.map((process) => statusOf(process, started)),
+      Effect.map((process) => statusOf(process, extensions[Records.STARTED] !== undefined)),
       Effect.catchTags({
         EngineOffline: (error) =>
           error.containerId === id ? Effect.succeed("unknown" as const) : Effect.fail(error),
@@ -496,69 +422,58 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       const all = yield* owned(operation);
       return yield* Effect.forEach(
         Arr.filter(all, ({ container }) => carries(container.labels, labels)),
-        ({ id, container, created }) =>
-          Effect.map(
-            listedState(operation, id, container.extensions[Records.STARTED] !== undefined),
-            (state) =>
-              ({
-                id,
-                name: created.name,
-                image: created.image,
-                state,
-                labels: container.labels,
-              }) as const,
-          ),
+        ({ id, container, created: { name, image } }) =>
+          Effect.map(listedState(operation, container), (state) => ({
+            id,
+            name,
+            image,
+            state,
+            labels: container.labels,
+          })),
         { concurrency: 8 },
       );
     },
   );
 
   /** What someone else's container, such as one that `ctr run` made, has mounted. */
-  const foreignMounts = (operation: string, container: Container) =>
+  const foreignMounts = (operation: string, container: Api.Container) =>
     Effect.map(Records.foreignSpec.unpack(operation, container.spec), ({ mounts = [] }) =>
-      Arr.map(mounts, ({ type = "", source = "", options = [] }) => ({
-        type: options.some((option) => option === "bind" || option === "rbind") ? "bind" : type,
+      Arr.map(mounts, ({ type = "", source = "", options: flags = [] }) => ({
+        type: flags.some((flag) => flag === "bind" || flag === "rbind") ? "bind" : type,
         name: null,
         source,
-        readOnly: options.includes("ro"),
+        readOnly: flags.includes("ro"),
       })),
     );
 
   const listLiveMounters: EngineShape["listLiveMounters"] = Effect.gen(function* () {
     const operation = "list containers";
+    const mounterOf = Effect.fnUntraced(function* (container: Api.Container) {
+      const state = yield* listedState(operation, container);
+      if (state === "created" || state === "exited") return [];
+      const { name, mounts } = isMadeByEngine(container)
+        ? (yield* describe(operation, container)).created
+        : { name: container.id, mounts: yield* foreignMounts(operation, container) };
+      const { labels } = container;
+      const mounter: LiveMounter = {
+        id: ContainerId.make(container.id),
+        name,
+        state,
+        labels,
+        mounts,
+      };
+      return [mounter];
+    });
     const all = yield* stored(operation);
-    const mounters = yield* Effect.forEach(
-      all,
-      Effect.fnUntraced(function* (container) {
-        if (isNode(container)) return [];
-        const state = yield* listedState(operation, container.id);
-        if (state === "created" || state === "exited") return [];
-        const own = isMadeByEngine(container)
-          ? (yield* readRecord(operation, container)).created
-          : { name: container.id, mounts: yield* foreignMounts(operation, container) };
-        const mounter: LiveMounter = {
-          id: ContainerId.make(container.id),
-          name: own.name,
-          state,
-          labels: container.labels,
-          mounts: own.mounts,
-        };
-        return [mounter];
-      }),
-      { concurrency: 8 },
-    );
-    return Arr.flatten(mounters);
+    const others = Arr.filter(all, (container) => !isNode(container));
+    return yield* Effect.map(Effect.forEach(others, mounterOf, { concurrency: 8 }), Arr.flatten);
   }).pipe(Effect.withSpan("Engine.listLiveMounters"));
 
   /** Its configured process with another command. */
   const commandOf = Effect.fnUntraced(function* (
     operation: string,
     { container }: Found,
-    command: {
-      readonly cmd: ReadonlyArray<string>;
-      readonly workingDir?: string;
-      readonly env?: ReadonlyArray<string>;
-    },
+    command: Parameters<EngineShape["exec"]>[1],
   ) {
     const { process } = yield* Records.spec.unpack(operation, container.spec);
     return {
@@ -566,54 +481,34 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       args: command.cmd,
       env: OciSpec.mergeEnv(...process.env, ...(command.env ?? [])),
       cwd: command.workingDir ?? process.cwd,
-    } satisfies OciSpec.Process;
+    };
   });
-
-  const watchHealth = (
-    found: Found,
-    pid: number,
-    options?: { readonly onlyIfMissing: boolean },
-  ) => {
-    const { id, created } = found;
-    const plan = Healthcheck.planOf(created.healthcheck);
-    if (plan === null) return Effect.void;
-    const run = Effect.flatMap(commandOf("check health", found, { cmd: plan.command }), (process) =>
-      execs.run("check health", id, process, "health"),
-    );
-    return Effect.asVoid(probes.watch({ id, pid, plan, run }, options));
-  };
-
-  const deleteTask = (operation: string, id: string) =>
-    deleteContainerTask(connection, operation, id);
-
-  const settingsOf = ({ console, output }: Records.Created): Consoles.Settings | null =>
-    output === "file" ? null : { console, output };
 
   /** Frees the addresses and host ports of a container that ended. */
   const disconnectEnded = (operation: string, id: string) =>
-    tasks.withKey(
+    changing.withKey(
       id,
-      Effect.gen(function* () {
-        const process = yield* taskOf(operation, id);
-        if (!isLive(process)) yield* networks.disconnect(operation, id);
-      }),
+      Effect.flatMap(taskOf(operation, id), (process) =>
+        isLive(process) ? Effect.void : networks.disconnect(operation, id),
+      ),
     );
 
   const endings = yield* FiberMap.make<string>();
+  /** Checks the health of a run, and disconnects the container after its end. */
   const watchRun = Effect.fnUntraced(function* (found: Found, pid: number, onlyIfMissing = false) {
-    yield* watchHealth(found, pid, { onlyIfMissing });
-    const operation = "disconnect container";
     const { id, created } = found;
+    const plan = Healthcheck.planOf(created.healthcheck);
+    if (plan !== null) {
+      const run = Effect.flatMap(
+        commandOf("check health", found, { cmd: plan.command }),
+        (process) => execs.check(id, process, plan.timeout),
+      );
+      yield* probes.watch({ id, pid, plan, run }, { onlyIfMissing });
+    }
     if (created.network === null) return;
-    yield* ended(operation, id).pipe(
-      Effect.andThen(
-        disconnectEnded(operation, id).pipe(
-          Loops.retry({
-            while: (error) => error._tag === "EngineOffline",
-            schedule: Schedule.spaced("1 second"),
-          }),
-        ),
-      ),
+    const operation = "disconnect container";
+    yield* tasks.exit(operation, id).pipe(
+      Effect.andThen(disconnectEnded(operation, id).pipe(Loops.retry(whileOffline))),
       Effect.catch((error) =>
         Effect.logWarning("an ended container is still on its network", { id, error }),
       ),
@@ -621,88 +516,57 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     );
   });
 
-  /** Writes what the container reads at its start, and opens the network it joins. */
-  const prepareStart = Effect.fnUntraced(function* (operation: string, found: Found) {
-    const { id, created, container } = found;
-    const resolvConf =
-      created.network === null ? "" : yield* networks.open(operation, created.network);
-    const { hostname, linux } = yield* Records.spec.unpack(operation, container.spec);
-    if (!linux.namespaces.some(({ type }) => type === "network")) return;
-    yield* etc.write(operation, id, { hostname, resolvConf });
-  });
-
-  const connect = Effect.fnUntraced(function* (operation: string, found: Found, pid: number) {
-    const { id, created, container } = found;
-    if (created.network === null) return;
-    const { ipv4, ipv6 } = yield* networks.connect(
-      operation,
-      { id, pid, created },
-      created.network,
-    );
-    const { hostname } = yield* Records.spec.unpack(operation, container.spec);
-    yield* etc.writeAddresses(operation, id, hostname, ipv6 === null ? [ipv4] : [ipv4, ipv6]);
-  });
+  const settingsOf = ({ console, output }: Records.Created): Consoles.Settings | null =>
+    output === "file" ? null : { console, output };
 
   const createTask = Effect.fnUntraced(function* (operation: string, { id, created }: Found) {
     const rootfs = yield* snapshots.mounts(operation, id);
-    const create = (io: {
-      readonly stdin?: string;
-      readonly stdout: string;
-      readonly stderr: string;
-    }) => connection.call(Tasks.Create, { container_id: id, rootfs, ...io }, askOf(operation, id));
+    const create = (io: { stdin?: string; stdout: string; stderr: string }) =>
+      connection.call(
+        Api.Tasks.Create,
+        { container_id: id, rootfs, ...io },
+        aboutContainer(operation, id),
+      );
     const settings = settingsOf(created);
     if (settings === null) {
       const uri = `file://${logPathOf(id)}`;
       return yield* create({ stdout: uri, stderr: uri });
     }
-    return yield* consoles.starting(id, settings, ({ stdin, stdout, stderr }) =>
-      create({ stdout, stderr, ...(created.console ? { stdin } : {}) }),
+    return yield* consoles.starting(id, settings, ({ stdin, ...outputs }) =>
+      create(created.console ? { ...outputs, stdin } : outputs),
     );
   });
 
-  const keepRunning = (operation: string, { id, created }: Found) =>
+  /** Has containerd start the container again when it ends, or no more, if it does so at all. */
+  const letRestart = (operation: string, { id, created }: Found, isWanted: boolean) =>
     created.restart === "always"
-      ? Effect.asVoid(
-          connection.call(
-            Containers.Update,
-            Restarts.relabelled(id, Restarts.WATCHED),
-            askOf(operation, id),
-          ),
-        )
-      : Effect.void;
-
-  const letEnd = (operation: string, { id, created }: Found) =>
-    created.restart === "always"
-      ? Effect.asVoid(
-          connection.call(
-            Containers.Update,
-            Restarts.relabelled(id, Restarts.UNWATCHED),
-            askOf(operation, id),
-          ),
+      ? Restarts.relabel(
+          connection,
+          operation,
+          id,
+          isWanted ? Restarts.WATCHED : Restarts.UNWATCHED,
         )
       : Effect.void;
 
   const recoverInBackground = (id: string, action: Effect.Effect<void, EngineFailure>) =>
     action.pipe(
-      Loops.retry({
-        while: (error) => error._tag === "EngineOffline",
-        schedule: Schedule.spaced("1 second"),
-      }),
+      Loops.retry(whileOffline),
       Effect.catchTags({ EngineNotFound: () => Effect.void }),
       Effect.catch((error) => Effect.logWarning("container recovery failed", { id, error })),
       Background.forkIn(owner),
     );
 
-  const recoverStart = Effect.fnUntraced(function* (operation: string, found: Found, pid: number) {
+  /** After a start that failed part way: keeps a process that runs, and frees all of any other. */
+  const undoStart = Effect.fnUntraced(function* (operation: string, found: Found, pid: number) {
     const { id } = found;
     let task = yield* taskOf(operation, id);
     if (task?.status === TaskStatus.created && task.pid === pid) {
       // The shim serializes Delete with Start and refuses to delete a running task.
-      yield* connection.call(Tasks.Delete, { container_id: id }, askOf(operation, id)).pipe(
-        Effect.catchIf(
-          (error) => error._tag !== "EngineOffline",
-          () => Effect.void,
-        ),
+      const ask = aboutContainer(operation, id);
+      yield* Effect.catchIf(
+        connection.call(Api.Tasks.Delete, { container_id: id }, ask),
+        (error) => error._tag !== "EngineOffline",
+        () => Effect.void,
       );
       task = yield* taskOf(operation, id);
     }
@@ -711,83 +575,92 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     yield* networks.disconnect(operation, id);
   });
 
+  /** Starts the created process `pid` on its network. Answers when, to record. */
+  const startCreated = Effect.fnUntraced(function* (
+    operation: string,
+    found: Found,
+    hostname: string,
+    pid: number,
+  ) {
+    const { id, created } = found;
+    if (created.network !== null) {
+      const { ipv4, ipv6 } = yield* networks.connect(
+        operation,
+        { id, pid, created },
+        created.network,
+      );
+      yield* etc.writeAddresses(id, hostname, ipv6 === null ? [ipv4] : [ipv4, ipv6]);
+    }
+    const start = { at: yield* timeNow, pid };
+    // Its runner must know that a worker may have begun, whatever fails from here on.
+    if (isStepWorker(found.container)) yield* recordStart(operation, id, start);
+    yield* tasks.start(operation, id, pid);
+    yield* watchRun(found, pid);
+    return start;
+  });
+
   const startContainer: EngineShape["startContainer"] = Effect.fn("Engine.startContainer")(
     function* (id, caller) {
       const operation = "start container";
-      const ask = askOf(operation, id);
-      yield* tasks.withKey(
-        id,
-        untilTaskIsFree(
-          Effect.fnUntraced(function* (free) {
-            const { found, process: before } = yield* lookLocked(operation, id);
-            if (before !== null && isLive(before)) {
-              return yield* keepRunning(operation, found);
-            }
-            const worker = isStepWorker(found.container);
-            const created =
-              before?.status === TaskStatus.created && (!worker || caller === "worker")
-                ? before
-                : null;
-            if (created === null) yield* free(operation, id, before, deleteTask(operation, id));
-            yield* prepareStart(operation, found);
-            const { pid } = created ?? (yield* createTask(operation, found));
-            const at = yield* Effect.gen(function* () {
-              const settings = settingsOf(found.created);
-              if (created !== null && settings !== null) yield* consoles.adopt(id, settings);
-              yield* connect(operation, found, pid);
-              const at = yield* timeNow;
-              if (worker) yield* recordStart(operation, id, { at, pid });
-              yield* startTask(connection, id, pid, ask);
-              yield* watchRun(found, pid);
-              return at;
-            }).pipe(
-              Effect.onError(() => {
-                const retry = Effect.flatMap(find(operation, id), (current) =>
-                  recoverStart(operation, current, pid),
-                );
-                return recoverStart(operation, found, pid).pipe(
-                  Effect.catchTags({
-                    EngineOffline: () => recoverInBackground(id, tasks.withKey(id, retry)),
-                  }),
-                  Effect.catch((error) =>
-                    Effect.logWarning("could not clean up an interrupted start", { id, error }),
+      const start = Effect.gen(function* () {
+        const { found, process } = yield* lookLocked(operation, id);
+        if (isLive(process)) return yield* letRestart(operation, found, true);
+        const { created, container } = found;
+        // Only its runner may go on with a worker that another start left created.
+        const isMine = caller === "worker" || !isStepWorker(container);
+        const left = process?.status === TaskStatus.created && isMine ? process : null;
+        if (left === null) yield* tasks.replace(operation, id, process);
+        const { hostname, linux } = yield* Records.spec.unpack(operation, container.spec);
+        const resolvConf =
+          created.network === null ? "" : yield* networks.open(operation, created.network.name);
+        if (linux.namespaces.some(({ type }) => type === "network")) {
+          yield* etc.write(id, hostname, resolvConf);
+        }
+        const settings = settingsOf(created);
+        const { pid } = left ?? (yield* createTask(operation, found));
+        const started = yield* Effect.gen(function* () {
+          if (left !== null && settings !== null) yield* consoles.adopt(id, settings);
+          return yield* startCreated(operation, found, hostname, pid);
+        }).pipe(
+          Effect.onError(() =>
+            undoStart(operation, found, pid).pipe(
+              Effect.catchTags({
+                EngineOffline: () =>
+                  recoverInBackground(
+                    id,
+                    changing.withKey(
+                      id,
+                      Effect.flatMap(find(operation, id), (now) => undoStart(operation, now, pid)),
+                    ),
                   ),
-                );
               }),
-            );
-            if (!worker) yield* recordStart(operation, id, { at, pid });
-            yield* keepRunning(operation, found);
-          }),
-        ),
-      );
+              Effect.catch((error) =>
+                Effect.logWarning("could not clean up an interrupted start", { id, error }),
+              ),
+            ),
+          ),
+        );
+        if (!isStepWorker(container)) yield* recordStart(operation, id, started);
+        yield* letRestart(operation, found, true);
+      });
+      yield* changing.withKey(id, Tasks.retryingRaces(start));
     },
   );
-
-  const signal = (operation: string, id: string, number: number) =>
-    connection.call(Tasks.Kill, { container_id: id, signal: number }, askOf(operation, id)).pipe(
-      Effect.asVoid,
-      Effect.catchTags({
-        EngineNotFound: () =>
-          Effect.fail(
-            EngineConflict.make({ operation, detail: `Container ${id} is not running.` }),
-          ),
-      }),
-    );
-
-  const ended = (operation: string, id: string) =>
-    exitOf(connection, { container_id: id }, askOf(operation, id));
 
   const killContainer: EngineShape["killContainer"] = Effect.fn("Engine.killContainer")(function* (
     id,
     name = "KILL",
   ) {
     const operation = "kill container";
-    const number = yield* Signals.parse(operation, name);
+    const signal = yield* Signals.parse(operation, name);
     yield* find(operation, id);
     yield* requireLive(operation, id);
     const sent = yield* Clock.currentTimeNanos;
-    yield* signal(operation, id, number);
-    yield* publish(id, "kill", { signal: String(number) }, sent);
+    yield* Effect.catchTags(tasks.signal(operation, id, signal), {
+      EngineNotFound: () =>
+        EngineConflict.make({ operation, detail: `Container ${id} is not running.` }),
+    });
+    yield* publish(id, "kill", { signal: String(signal) }, sent);
   });
 
   const locateFreezer = Effect.fnUntraced(function* (operation: string, id: ContainerId) {
@@ -796,10 +669,6 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     const { linux } = yield* Records.spec.unpack(operation, container.spec);
     return yield* Freezer.locate(operation, { id, pid, cgroup: linux.cgroupsPath });
   });
-
-  const freezerOf: EngineShape["freezerOf"] = Effect.fn("Engine.freezerOf")((id) =>
-    locateFreezer("pause container", id),
-  );
   const freeze: EngineShape["freeze"] = Effect.fn("Engine.freeze")((freezer) =>
     Effect.andThen(Freezer.freeze("pause container", freezer), publish(freezer.id, "pause")),
   );
@@ -811,146 +680,20 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
 
   /** containerd only lets go of a run paused through it, by hand, when it resumes it itself. */
   const resume = Effect.fnUntraced(function* (operation: string, id: ContainerId) {
-    const task = yield* containerdTask(operation, id);
-    if (isPaused(task)) {
-      yield* connection.call(Tasks.Resume, { container_id: id }, askOf(operation, id));
-      return;
-    }
-    const freezer = yield* locateFreezer(operation, id);
-    yield* thaw(freezer);
+    const task = yield* tasks.find(operation, id);
+    if (!isPaused(task)) return yield* Effect.flatMap(locateFreezer(operation, id), thaw);
+    const ask = aboutContainer(operation, id);
+    yield* connection.call(Api.Tasks.Resume, { container_id: id }, ask);
   });
-
-  const killNow = (operation: string, id: string) => killAndWait(connection, operation, id);
-
-  const stopContainer: EngineShape["stopContainer"] = Effect.fn("Engine.stopContainer")(function* (
-    id,
-    { timeoutSeconds = STOP_TIMEOUT_SECONDS } = {},
-  ) {
-    const operation = "stop container";
-    const found = yield* find(operation, id);
-    const { created } = found;
-    yield* letEnd(operation, found);
-    const process = yield* taskOf(operation, id);
-    if (!isLive(process)) return;
-    const number = yield* Signals.parse(operation, created.stopSignal);
-    const sent = yield* Clock.currentTimeNanos;
-    yield* Effect.catchTags(signal(operation, id, number), { EngineConflict: () => Effect.void });
-    yield* publish(id, "kill", { signal: String(number) }, sent);
-    if (isPaused(process)) yield* resume(operation, id);
-    yield* ended(operation, id).pipe(
-      Effect.asVoid,
-      Effect.timeoutOrElse({
-        duration: Duration.seconds(timeoutSeconds),
-        orElse: () =>
-          Effect.andThen(
-            publish(id, "kill", { signal: String(Signals.SIGKILL) }),
-            killNow(operation, id),
-          ),
-      }),
-    );
-    yield* disconnectEnded(operation, id);
-    yield* publish(id, "stop");
-  });
-
-  const removeContainer: EngineShape["removeContainer"] = Effect.fn("Engine.removeContainer")(
-    function* (id, { force = false } = {}) {
-      const operation = "remove container";
-      yield* tasks.withKey(
-        id,
-        Effect.gen(function* () {
-          const found = yield* find(operation, id);
-          const { created } = found;
-          const process = yield* taskOf(operation, id);
-          if (force || !isLive(process)) yield* letEnd(operation, found);
-          if (isLive(process)) {
-            if (!force) {
-              return yield* EngineConflict.make({
-                operation,
-                detail: `Container ${id} is running. Stop it first.`,
-              });
-            }
-            yield* killNow(operation, id);
-          }
-          yield* probes.forget(id);
-          yield* deleteTask(operation, id);
-          yield* networks.disconnect(operation, id);
-          yield* consoles.remove(id);
-          yield* snapshots.remove(operation, id, created.projectId);
-          yield* Effect.forEach(created.views, (key) => snapshots.removeView(operation, key), {
-            concurrency: 1,
-            discard: true,
-          });
-          yield* logTargets
-            .remove(id)
-            .pipe(
-              Effect.mapError(({ message }) => EngineError.make({ operation, detail: message })),
-            );
-          yield* logs.remove(id);
-          yield* etc.remove(operation, id);
-          yield* connection.call(Containers.Delete, { id }, askOf(operation, id));
-          masks.delete(id);
-        }),
-      );
-    },
-  );
-
-  const updateContainer: EngineShape["updateContainer"] = Effect.fn("Engine.updateContainer")(
-    function* (id, limits: LiveResourceUpdate) {
-      const operation = "update container";
-      const ask = askOf(operation, id);
-      yield* tasks.withKey(
-        id,
-        Effect.gen(function* () {
-          const { container } = yield* find(operation, id);
-          const oci = yield* Records.spec.unpack(operation, container.spec);
-          const wanted = OciSpec.resourcesOf(Policy.limitsOf(limits));
-          const process = yield* taskOf(operation, id);
-          if (isLive(process)) {
-            const resources = yield* Records.resources.pack(operation, wanted);
-            yield* connection.call(Tasks.Update, { container_id: id, resources }, ask);
-          }
-          const spec = yield* Records.spec.pack(operation, {
-            ...oci,
-            linux: { ...oci.linux, resources: { ...oci.linux.resources, ...wanted } },
-          });
-          yield* connection.call(
-            Containers.Update,
-            { container: { id, spec }, update_mask: { paths: ["spec"] } },
-            ask,
-          );
-        }),
-      );
-    },
-  );
-
-  const waitContainer: EngineShape["waitContainer"] = Effect.fn("Engine.waitContainer")(
-    function* (id) {
-      const operation = "wait container";
-      yield* find(operation, id);
-      const process = yield* taskOf(operation, id);
-      if (!isLive(process)) {
-        const { state } = yield* inspectContainer(id);
-        return { exitCode: state.exitCode };
-      }
-      const exitCode = yield* ended(operation, id);
-      yield* disconnectEnded(operation, id);
-      return { exitCode };
-    },
-  );
 
   const pauseContainer: EngineShape["pauseContainer"] = Effect.fn("Engine.pauseContainer")(
     function* (id) {
       const operation = "pause container";
       yield* find(operation, id);
-      const process = yield* requireLive(operation, id);
-      if (isPaused(process)) {
-        return yield* EngineConflict.make({
-          operation,
-          detail: `Container ${id} is already paused.`,
-        });
-      }
-      const freezer = yield* freezerOf(id);
-      yield* freeze(freezer);
+      const task = yield* requireLive(operation, id);
+      if (!isPaused(task)) return yield* Effect.flatMap(locateFreezer(operation, id), freeze);
+      const detail = `Container ${id} is already paused.`;
+      return yield* EngineConflict.make({ operation, detail });
     },
   );
 
@@ -958,11 +701,104 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     function* (id) {
       const operation = "unpause container";
       yield* find(operation, id);
-      const process = yield* requireLive(operation, id);
-      if (!isPaused(process)) {
-        return yield* EngineConflict.make({ operation, detail: `Container ${id} is not paused.` });
+      const task = yield* requireLive(operation, id);
+      if (isPaused(task)) return yield* resume(operation, id);
+      return yield* EngineConflict.make({ operation, detail: `Container ${id} is not paused.` });
+    },
+  );
+
+  const stopContainer: EngineShape["stopContainer"] = Effect.fn("Engine.stopContainer")(function* (
+    id,
+    { timeoutSeconds = STOP_TIMEOUT_SECONDS } = {},
+  ) {
+    const operation = "stop container";
+    const found = yield* find(operation, id);
+    yield* letRestart(operation, found, false);
+    const process = yield* taskOf(operation, id);
+    if (!isLive(process)) return;
+    const signal = yield* Signals.parse(operation, found.created.stopSignal);
+    const sent = yield* Clock.currentTimeNanos;
+    yield* Effect.catchTags(tasks.signal(operation, id, signal), {
+      EngineNotFound: () => Effect.void,
+    });
+    yield* publish(id, "kill", { signal: String(signal) }, sent);
+    if (isPaused(process)) yield* resume(operation, id);
+    yield* Effect.timeoutOrElse(Effect.asVoid(tasks.exit(operation, id)), {
+      duration: Duration.seconds(timeoutSeconds),
+      orElse: () =>
+        Effect.andThen(
+          publish(id, "kill", { signal: String(Signals.SIGKILL) }),
+          tasks.kill(operation, id),
+        ),
+    });
+    yield* disconnectEnded(operation, id);
+    yield* publish(id, "stop");
+  });
+
+  const removeContainer: EngineShape["removeContainer"] = Effect.fn("Engine.removeContainer")(
+    function* (id, { force = false } = {}) {
+      const operation = "remove container";
+      const remove = Effect.gen(function* () {
+        const found = yield* find(operation, id);
+        const { projectId, views } = found.created;
+        const live = yield* runs(operation, id);
+        if (live && !force) {
+          const detail = `Container ${id} is running. Stop it first.`;
+          return yield* EngineConflict.make({ operation, detail });
+        }
+        yield* letRestart(operation, found, false);
+        if (live) yield* tasks.kill(operation, id);
+        yield* probes.forget(id);
+        yield* tasks.remove(operation, id);
+        yield* networks.disconnect(operation, id);
+        yield* consoles.remove(id);
+        yield* snapshots.remove(operation, id, projectId);
+        yield* Effect.forEach(views, (key) => snapshots.removeView(operation, key), inOrder);
+        yield* Effect.mapError(logTargets.remove(id), failedAs(operation));
+        yield* logs.remove(id);
+        yield* etc.remove(id);
+        yield* connection.call(Api.Containers.Delete, { id }, aboutContainer(operation, id));
+        masks.delete(id);
+      });
+      yield* changing.withKey(id, remove);
+    },
+  );
+
+  const updateContainer: EngineShape["updateContainer"] = Effect.fn("Engine.updateContainer")(
+    function* (id, limits) {
+      const operation = "update container";
+      const ask = aboutContainer(operation, id);
+      const update = Effect.gen(function* () {
+        const { container } = yield* find(operation, id);
+        const oci = yield* Records.spec.unpack(operation, container.spec);
+        const wanted = OciSpec.resourcesOf(Policy.limitsOf(limits));
+        if (yield* runs(operation, id)) {
+          const resources = yield* Records.packResources(operation, wanted);
+          yield* connection.call(Api.Tasks.Update, { container_id: id, resources }, ask);
+        }
+        const { linux } = oci;
+        const spec = yield* Records.packSpec(operation, {
+          ...oci,
+          linux: { ...linux, resources: { ...linux.resources, ...wanted } },
+        });
+        const request = { container: { id, spec }, update_mask: { paths: ["spec"] } };
+        yield* connection.call(Api.Containers.Update, request, ask);
+      });
+      yield* changing.withKey(id, update);
+    },
+  );
+
+  const waitContainer: EngineShape["waitContainer"] = Effect.fn("Engine.waitContainer")(
+    function* (id) {
+      const operation = "wait container";
+      yield* find(operation, id);
+      if (!(yield* runs(operation, id))) {
+        const { state } = yield* inspectContainer(id);
+        return { exitCode: state.exitCode };
       }
-      yield* resume(operation, id);
+      const exitCode = yield* tasks.exit(operation, id);
+      yield* disconnectEnded(operation, id);
+      return { exitCode };
     },
   );
 
@@ -970,12 +806,10 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     const operation = "stats";
     yield* find(operation, id);
     const target = { cgroupPath: Cgroups.containerPath(id), veth: Names.vethOf(installation, id) };
-    const { cpu, memory, pids, traffic } = yield* metrics.read(target).pipe(
-      Effect.catchTags({
-        CgroupNotFound: () =>
-          EngineConflict.make({ operation, detail: `Container ${id} is not running.` }),
-      }),
-    );
+    const { cpu, memory, pids, traffic } = yield* Effect.catchTags(metrics.read(target), {
+      CgroupNotFound: () =>
+        EngineConflict.make({ operation, detail: `Container ${id} is not running.` }),
+    });
     return {
       networks: { rxBytes: traffic?.rxBytes ?? 0, txBytes: traffic?.txBytes ?? 0 },
       cpuUsageNanos: (cpu?.usageUsec ?? 0) * 1000,
@@ -984,46 +818,42 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     };
   });
 
-  const traffic: EngineShape["traffic"] = (id) => metrics.traffic(Names.vethOf(installation, id));
-
   const attach: EngineShape["attach"] = Effect.fn("Engine.attach")(function* (id) {
     const operation = "attach";
-    return yield* tasks.withKey(
-      id,
-      Effect.gen(function* () {
-        const { created } = yield* find(operation, id);
-        const settings = settingsOf(created);
-        if (settings === null) {
-          return yield* EngineConflict.make({
-            operation,
-            detail: `Container ${id} writes to a file. Read its logs instead.`,
-          });
-        }
-        const process = yield* taskOf(operation, id);
-        return yield* consoles.attach(id, { ...settings, isLive: isLive(process) });
-      }),
-    );
+    const open = Effect.gen(function* () {
+      const { created } = yield* find(operation, id);
+      const settings = settingsOf(created);
+      if (settings === null) {
+        const detail = `Container ${id} writes to a file. Read its logs instead.`;
+        return yield* EngineConflict.make({ operation, detail });
+      }
+      const live = yield* runs(operation, id);
+      return yield* consoles.attach(id, { ...settings, isLive: live });
+    });
+    return yield* changing.withKey(id, open);
   });
 
-  const fileLines = (id: string, { tail }: LogOptions) =>
+  /** Watches a live container, keeps it running and reads its output, as whoever started it did. */
+  const adopt = Effect.fnUntraced(function* (operation: string, id: string) {
+    const { found, process } = yield* lookLocked(operation, id);
+    if (!isLive(process)) return;
+    if (!Restarts.isWatched(found.container.labels)) yield* letRestart(operation, found, true);
+    const settings = settingsOf(found.created);
+    if (settings !== null) yield* consoles.adopt(id, settings);
+  });
+
+  const fileLines = (id: string, tail: number | undefined) =>
     fs.readFileString(logPathOf(id)).pipe(
       JsonFile.orWhenMissing(""),
       Effect.mapBoth({
+        onFailure: failedAs("logs"),
         onSuccess: (text) =>
-          Arr.map(LogFiles.linesOf(text, tail), (line): RawChunk => ({
+          Arr.map(Logs.linesOf(text, tail), (line): RawChunk => ({
             stream: "stdout",
-            chunk: encoder.encode(line),
+            chunk: new TextEncoder().encode(line),
           })),
-        onFailure: (error) => EngineError.make({ operation: "logs", detail: error.message }),
       }),
     );
-
-  /** Reads a live container's output again after a restart, for a follower that came first. */
-  const readOn = Effect.fnUntraced(function* (operation: string, id: string) {
-    const { found, process } = yield* lookLocked(operation, id);
-    const settings = settingsOf(found.created);
-    if (isLive(process) && settings !== null) yield* consoles.adopt(id, settings);
-  });
 
   const readLogs: EngineShape["logs"] = (id, given = {}) =>
     Stream.unwrap(
@@ -1031,20 +861,17 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
         const operation = "logs";
         const { created } = yield* find(operation, id);
         if (created.output === "streamed") return Stream.empty;
+        // Covers what was written before a value was a secret.
         const mask = yield* maskOf(operation, id);
         if (created.output === "file") {
-          return Masking.masked(mask, Stream.fromIterableEffect(fileLines(id, given))).output;
+          return Masking.masked(mask, Stream.fromIterableEffect(fileLines(id, given.tail))).output;
         }
-        const process = yield* taskOf(operation, id);
-        if (!isLive(process)) yield* consoles.settled(id);
-        else if (given.follow === true) yield* tasks.withKey(id, readOn(operation, id));
-        // Covers what was written before a value was a secret.
+        if (!(yield* runs(operation, id))) yield* consoles.settled(id);
+        // After a restart, a follower can come before the output is read again.
+        else if (given.follow === true) yield* changing.withKey(id, adopt(operation, id));
         return Masking.masked(mask, logs.read(id, given)).output;
       }),
     );
-
-  const maskText: EngineShape["maskText"] = (id) =>
-    Effect.map(maskOf("mask text", id), (mask) => mask.text);
 
   const exec: EngineShape["exec"] = Effect.fn("Engine.exec")(function* (id, command) {
     const operation = "exec";
@@ -1054,91 +881,55 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       return yield* EngineConflict.make({ operation, detail: `Container ${id} is paused.` });
     }
     const process = yield* commandOf(operation, found, command);
-    const running = yield* execs.run(operation, id, process);
+    const { pid, output, exited } = yield* execs.run(operation, id, process);
     return {
-      output: running.output,
-      inspect: Effect.map(running.exited, (exitCode) => ({
-        running: exitCode === null,
-        pid: running.pid,
-        exitCode,
-      })),
+      output,
+      inspect: Effect.map(exited, (exitCode) => ({ running: exitCode === null, pid, exitCode })),
     };
   });
 
-  const adopt = Effect.fnUntraced(function* (operation: string, id: string) {
-    const { found, process } = yield* lookLocked(operation, id);
-    if (process === null || !isLive(process)) return;
-    if (!Restarts.isWatched(found.container.labels)) yield* keepRunning(operation, found);
-    const settings = settingsOf(found.created);
-    if (settings !== null) yield* consoles.adopt(id, settings);
-  });
+  const inBackground = (what: string, pass: Effect.Effect<void, { readonly _tag: string }>) =>
+    pass.pipe(
+      Loops.retry(whileOffline),
+      Effect.catch((error) => Effect.logWarning(what, { error })),
+      Background.forkScoped,
+    );
 
-  const targetOf = ({ id, container, created }: Found) =>
-    created.output === "streamed" ? Option.none() : LogTargets.ofContainer(id, container.labels);
-
-  const repairLogTarget = Effect.fnUntraced(function* (operation: string, id: string) {
-    const found = yield* find(operation, id);
-    const target = targetOf(found);
-    if (Option.isSome(target) && !(yield* logTargets.has(id))) {
-      yield* logTargets.write(target.value);
-    }
-  });
-
-  yield* logTargets.prepare.pipe(
-    Effect.catch((error) => Effect.logWarning("log shippers will miss every log", error)),
-  );
-  yield* Effect.gen(function* () {
-    const operation = "log targets";
-    const all = yield* creating.use(
-      Effect.tap(owned(operation), (found) =>
-        logTargets.keepOnly(new Set(Arr.map(found, ({ id }) => id))),
+  yield* inBackground(
+    "log shippers may miss some logs",
+    creating.use(
+      Effect.flatMap(owned("log targets"), (all) =>
+        logTargets.repair(
+          Arr.map(all, ({ id, container: { labels }, created: { output } }) => ({
+            id,
+            labels,
+            output,
+          })),
+        ),
       ),
-    );
-    yield* Effect.forEach(
-      all,
-      ({ id }) =>
-        tasks
-          .withKey(id, repairLogTarget(operation, id))
-          .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void })),
-      { concurrency: 1, discard: true },
-    );
-  }).pipe(
-    Loops.retry({
-      while: (error) => error._tag === "EngineOffline",
-      schedule: Schedule.spaced("1 second"),
-    }),
-    Effect.catch((error) => Effect.logWarning("log shippers may miss some logs", error)),
-    Background.forkScoped,
+    ),
   );
 
-  /** Takes over the containers an earlier alloco left running. */
+  yield* inBackground(
+    "the containers that an earlier alloco left running were not adopted",
+    Effect.gen(function* () {
+      const operation = "adopt containers";
+      const all = yield* owned(operation);
+      for (const { container: id } of yield* networks.endpoints) {
+        yield* recoverInBackground(id, disconnectEnded(operation, id));
+      }
+      for (const { id } of all) {
+        yield* recoverInBackground(id, changing.withKey(id, adopt(operation, id)));
+      }
+    }),
+  );
+
+  // containerd only ever appends to the logs it writes itself.
   yield* Effect.gen(function* () {
-    const operation = "adopt containers";
-    const all = yield* owned(operation);
-    const attached = yield* networks.attached;
-    for (const id of attached) yield* recoverInBackground(id, disconnectEnded(operation, id));
-    for (const { id } of all)
-      yield* recoverInBackground(id, tasks.withKey(id, adopt(operation, id)));
-  }).pipe(
-    Loops.retry({
-      while: (error) => error._tag === "EngineOffline",
-      schedule: Schedule.spaced("1 second"),
-    }),
-    Effect.tapError((error) => Effect.logWarning("running containers were not adopted", error)),
-    Effect.ignore,
-    Background.forkScoped,
-  );
-
-  /** Keeps the logs that containerd writes itself within bounds: it only ever appends to them. */
-  const boundFileLogs = Effect.gen(function* () {
     const all = yield* owned("logs");
-    yield* Effect.forEach(
-      Arr.filter(all, ({ created }) => created.output === "file"),
-      ({ id }) => LogFiles.bound(fs, logPathOf(id), LOG_LIMIT_BYTES),
-      { concurrency: 1, discard: true },
-    );
-  });
-  yield* boundFileLogs.pipe(
+    const files = Arr.filter(all, ({ created }) => created.output === "file");
+    yield* Effect.forEach(files, ({ id }) => Logs.bound(fs, logPathOf(id)), inOrder);
+  }).pipe(
     Effect.catch((error) => Effect.logWarning("a container's log was not shortened", error)),
     Effect.delay("1 minute"),
     Loops.forever,
@@ -1147,9 +938,18 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
 
   return {
     installation,
-    ping,
+    ping: onlyOffline(Effect.asVoid(HostFacts.version(connection))),
     info,
-    events,
+    events: Events.make({
+      connection,
+      installation,
+      local,
+      describe: (id) => Effect.map(find("events", id), attributesOf),
+      describeAll: Effect.map(
+        owned("events"),
+        (all) => new Map(Arr.map(all, (each) => [each.id, attributesOf(each)] as const)),
+      ),
+    }),
     createNetwork: networks.createNetwork,
     inspectNetwork: networks.inspectNetwork,
     listNetworks: networks.listNetworks,
@@ -1165,14 +965,31 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     removeImage: images.removeImage,
     listImages: images.listImages,
     listImageTags: images.listImageTags,
-    createContainer: fenced("Engine.createContainer", createContainer),
+    createContainer: fenced(
+      "Engine.createContainer",
+      Create.make({
+        node: { installation, lsm },
+        architecture,
+        initPath,
+        connection,
+        host,
+        creating,
+        everyContainer: everyContainer("create container"),
+        images,
+        snapshots,
+        volumes,
+        etc,
+        logPathOf,
+        logTargets,
+      }),
+    ),
     inspectContainer,
     listContainers,
     listLiveMounters,
     startContainer: fenced("Engine.startContainer", startContainer),
     stopContainer: fenced("Engine.stopContainer", stopContainer),
     killContainer,
-    freezerOf,
+    freezerOf: Effect.fn("Engine.freezerOf")((id) => locateFreezer("pause container", id)),
     freeze,
     thaw,
     pauseContainer,
@@ -1181,10 +998,10 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     updateContainer,
     waitContainer,
     stats,
-    traffic,
+    traffic: (id) => metrics.traffic(Names.vethOf(installation, id)),
     logs: readLogs,
     attach,
-    maskText,
+    maskText: (id) => Effect.map(maskOf("mask text", id), (mask) => mask.text),
     exec,
   } satisfies EngineShape;
 });

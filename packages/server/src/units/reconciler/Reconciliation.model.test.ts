@@ -1,4 +1,3 @@
-import * as Machine from "@alloco/core/machines/Machine.ts";
 import { explore } from "@alloco/core/machines/TestStateSpace.ts";
 import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -6,12 +5,16 @@ import { pipe } from "effect/Function";
 
 import { Reconciler, type Row } from "./Decisions.ts";
 import {
+  contention,
+  type Contention,
+  contentionSteps,
   initial,
   observe,
   pass,
   successors,
   type Observation,
   type State,
+  type Trouble,
 } from "./TestReconciler.ts";
 
 const cases = pipe(
@@ -36,19 +39,18 @@ const observations: ReadonlyArray<Observation> = [
   "reboot",
   "lost",
   "restarted",
-  "suspended",
 ];
 
 const seeds = function* (kind: "running" | "docker" | "probe") {
   for (const scene of cases) {
     const state = initial({ ...scene, kind });
     for (const seen of observations) {
-      if (scene.held || seen !== "suspended") yield observe(state, seen);
+      yield observe(state, seen);
     }
   }
 };
 
-it("converges through pauses, slot expiry and repeated crashes for every readiness mode", () => {
+it("converges through pauses, waits for a slot and repeated crashes for every readiness mode", () => {
   let total = 0;
   for (const kind of ["running", "docker", "probe"] as const) {
     const reached = new Set<Row>();
@@ -62,10 +64,38 @@ it("converges through pauses, slot expiry and repeated crashes for every readine
         return successors(state, plan);
       },
     });
-    assert.sameMembers(
-      [...reached],
-      Machine.describe(Reconciler).rules.map(({ name }) => name),
-    );
+    assert.sameMembers([...reached], [...Reconciler.rules]);
   }
-  assert.strictEqual(total, 103_452);
+  assert.strictEqual(total, 85_902);
+});
+
+const TROUBLES: ReadonlyArray<Trouble> = [
+  "none",
+  "hangs",
+  "fails",
+  "held",
+  "refused",
+  "hangs later",
+  "held later",
+];
+
+it("leaves no start slot unused while a server could take it, whatever becomes of those before it", () => {
+  const contended = pipe(
+    Arr.Do,
+    Arr.bind("first", () => TROUBLES),
+    Arr.bind("second", () => TROUBLES),
+    Arr.bind("third", () => TROUBLES),
+    Arr.bind("limit", () => [1, 2, 3]),
+    Arr.bind("gathered", () => [false, true]),
+    Arr.map(({ first, second, third, limit, gathered }) =>
+      contention([first, second, third], limit, gathered),
+    ),
+  );
+  const total = explore<Contention>({
+    initial: contended,
+    maxStates: 200_000,
+    settleWithin: 40,
+    steps: contentionSteps,
+  });
+  assert.isAbove(total, contended.length);
 });

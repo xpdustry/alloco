@@ -30,8 +30,7 @@ import * as Str from "effect/String";
 export const MiB = 1024 * 1024;
 export const CTR = "ctr --namespace alloco";
 export const ALPINE = "docker.io/library/alpine:3.22";
-/** Many layers, and a `redis` user the first ones do not have. */
-export const REDIS = "docker.io/library/redis:8-alpine";
+
 /** On a filesystem with project quotas, like containerd's own. */
 const DISK = "/srv/alloco/lab";
 const RUN = "/run/alloco-lab";
@@ -44,7 +43,7 @@ export const optionsFor = (installation: string): EngineLive.Options => ({
   hostPorts: [{ protocol: "tcp", port: 80 }],
 });
 
-export const OPTIONS = optionsFor(`lab-${Crypto.randomHex(4)}`);
+const OPTIONS = optionsFor(`lab-${Crypto.randomHex(4)}`);
 export const STATE = OPTIONS.stateDir;
 export const VOLUMES = `${DISK}/${OPTIONS.installation}/volumes`;
 
@@ -55,7 +54,7 @@ export const Live = EngineLive.layer(OPTIONS).pipe(
   Layer.provideMerge(BunServices.layer),
 );
 
-export const FAULTY = optionsFor(`${OPTIONS.installation}-faulty`);
+const FAULTY = optionsFor(`${OPTIONS.installation}-faulty`);
 
 type Fault =
   | "refused"

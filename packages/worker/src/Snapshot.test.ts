@@ -11,15 +11,9 @@ import * as NodeZlib from "node:zlib";
 
 import { assert, describe, it, onTestFinished } from "@effect/vitest";
 
-import { put, scratch } from "./TestTrees.ts";
+import { failureOf, HAS_XFS, put, scratch, xfs } from "./TestTrees.ts";
 import { backup, pack } from "./VolumeArchiveJobs.ts";
 import type { BackupJob } from "./WorkerJobs.ts";
-
-const has = (tool: string) =>
-  NodeChildProcess.spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0;
-
-const sh = (command: string, ...args: ReadonlyArray<string>) =>
-  NodeChildProcess.execFileSync(command, args, { encoding: "utf8" });
 
 /** A volume with every kind of entry a backup keeps, in `root`. */
 const volumeIn = (root: string) => {
@@ -98,16 +92,13 @@ describe("Backup snapshots", () => {
       put(snapshot, "entries.jsonl", entries);
       put(snapshot, "0", "data");
       const archive = NodePath.join(root, "archive.tar.zst");
-      return pack({ snapshot, archive, maxBytes: null }).then(
-        () => "",
-        (error: unknown) => (error instanceof Error ? error.message : String(error)),
-      );
+      return failureOf(() => pack({ snapshot, archive, maxBytes: null })).then(String);
     };
-    assert.strictEqual(await packed(`${dir}\n${line("a", 4, 0)}\n{"end":2}\n`), "");
+    assert.strictEqual(await packed(`${dir}\n${line("a", 4, 0)}\n{"end":2}\n`), "undefined");
     // Entries span more than one read of the list, some split mid-name (`é` is two bytes).
     const many = Array.from({ length: 20_000 }, (_, index) => line(`é${index}`, 0, null));
     const long = `${dir}\n${many.join("\n")}\n${line("a", 4, 0)}\n{"end":20002}\n`;
-    assert.strictEqual(await packed(long), "");
+    assert.strictEqual(await packed(long), "undefined");
     assert.include(await packed(`${dir}\n${line("a", 4, 0)}\n`), "incomplete");
     assert.include(await packed(`${dir}\n${line("a", 4, 0)}\n{"end":3}\n`), "incomplete");
     assert.include(await packed(`${dir}\n${line("a", 5, 0)}\n{"end":2}\n`), "the snapshot of a");
@@ -115,48 +106,29 @@ describe("Backup snapshots", () => {
   });
 });
 
-describe.skipIf(!has("mkfs.xfs") || !has("xfs_quota"))(
-  "Backup snapshots on XFS",
-  { tags: ["root"] },
-  () => {
-    it("archives the volume as it was when cloned, whatever changed since, charging its project nothing", async () => {
-      const dir = scratch();
-      const image = NodePath.join(dir, "xfs.img");
-      const mount = NodePath.join(dir, "mnt");
-      NodeFS.mkdirSync(mount);
-      sh("truncate", "-s", "320M", image);
-      sh("mkfs.xfs", "-q", image);
-      sh("mount", "-o", "loop,prjquota", image, mount);
-      onTestFinished(() => {
-        sh("umount", mount);
-      });
-      const volume = volumeIn(mount);
-      sh("xfs_quota", "-x", "-c", `project -s -p ${volume} 42`, mount);
-      const used = () => {
-        sh("sync", "-f", mount);
-        const report = sh("xfs_quota", "-x", "-c", "report -p -N -b", mount);
-        const line = report.split("\n").find((row) => row.trim().startsWith("#42 "));
-        return Number(line?.trim().split(/\s+/u)[1] ?? "0");
-      };
-      const scratchDir = NodePath.join(mount, ".scratch");
-      NodeFS.mkdirSync(scratchDir);
-      const direct = NodePath.join(scratchDir, "direct.tar.zst");
-      await backup(jobOf(volume, direct, null));
+describe.skipIf(!HAS_XFS)("Backup snapshots on XFS", { tags: ["root"] }, () => {
+  it("archives the volume as it was when cloned, whatever changed since, charging its project nothing", async () => {
+    const fs = xfs();
+    const volume = volumeIn(fs.mount);
+    fs.project(volume, 42);
+    const scratchDir = NodePath.join(fs.mount, ".scratch");
+    NodeFS.mkdirSync(scratchDir);
+    const direct = NodePath.join(scratchDir, "direct.tar.zst");
+    await backup(jobOf(volume, direct, null));
 
-      const charged = used();
-      const archive = NodePath.join(scratchDir, "archive.tar.zst");
-      const snapshot = NodePath.join(scratchDir, "snapshot");
-      const fields = await backup(jobOf(volume, archive, snapshot));
-      assert.isTrue(fields.snapshotted);
-      assert.isFalse(NodeFS.existsSync(archive));
-      assert.strictEqual(used(), charged);
-      // The writers resume: they rewrite, grow, remove and add.
-      NodeFS.writeFileSync(NodePath.join(volume, "db/ibdata1"), Buffer.alloc(4 * 1024 * 1024, 9));
-      NodeFS.rmSync(NodePath.join(volume, "current"));
-      put(volume, "db/new.ibd", "new");
+    const charged = fs.used(42);
+    const archive = NodePath.join(scratchDir, "archive.tar.zst");
+    const snapshot = NodePath.join(scratchDir, "snapshot");
+    const fields = await backup(jobOf(volume, archive, snapshot));
+    assert.isTrue(fields.snapshotted);
+    assert.isFalse(NodeFS.existsSync(archive));
+    assert.strictEqual(fs.used(42), charged);
+    // The writers resume: they rewrite, grow, remove and add.
+    NodeFS.writeFileSync(NodePath.join(volume, "db/ibdata1"), Buffer.alloc(4 * 1024 * 1024, 9));
+    NodeFS.rmSync(NodePath.join(volume, "current"));
+    put(volume, "db/new.ibd", "new");
 
-      await pack({ snapshot, archive, maxBytes: null });
-      assert.deepStrictEqual(tarOf(archive), tarOf(direct));
-    });
-  },
-);
+    await pack({ snapshot, archive, maxBytes: null });
+    assert.deepStrictEqual(tarOf(archive), tarOf(direct));
+  });
+});

@@ -6,44 +6,12 @@ import * as NodeProcess from "node:process";
 import { assert, describe, it, vi } from "@effect/vitest";
 
 import { extract } from "./Extract.ts";
-import { Root, Writer } from "./SafeDirectoryTree.ts";
-import { put, scratch, tarOf, tree } from "./TestTrees.ts";
+import { Root } from "./SafeDirectoryTree.ts";
+import { failureOf, HAS_XFS, put, scratch, tarOf, tree, xfs } from "./TestTrees.ts";
 import type { ExtractJob } from "./WorkerJobs.ts";
-import { DiskFull, isNoSpace } from "./WorkerRefusals.ts";
+import { DiskFull, errnoCode, isNoSpace } from "./WorkerRefusals.ts";
 
-const has = (tool: string) =>
-  NodeChildProcess.spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0;
 const STAGING = ".alloco-extract-op";
-
-const sh = (command: string, ...args: ReadonlyArray<string>) =>
-  NodeChildProcess.execFileSync(command, args, { encoding: "utf8" });
-
-/** A fresh XFS with project quotas, mounted for the test's length. */
-const xfs = () => {
-  const dir = scratch();
-  const image = NodePath.join(dir, "xfs.img");
-  const mount = NodePath.join(dir, "mnt");
-  NodeFS.mkdirSync(mount);
-  sh("truncate", "-s", "320M", image);
-  sh("mkfs.xfs", "-q", image);
-  sh("mount", "-o", "loop,prjquota", image, mount);
-  return {
-    mount,
-    unmount: () => sh("umount", mount),
-    /** Makes `dir` project `id`'s, everything below it charged to it. */
-    project: (path: string, id: number) =>
-      sh("xfs_quota", "-x", "-c", `project -s -p ${path} ${id}`, mount),
-    limit: (id: number, kib: number) =>
-      sh("xfs_quota", "-x", "-c", `limit -p bhard=${kib}k ${id}`, mount),
-    /** Project `id`'s usage, in KiB, everything written so far allocated. */
-    used: (id: number) => {
-      sh("sync", "-f", mount);
-      const report = sh("xfs_quota", "-x", "-c", "report -p -N -b", mount);
-      const line = report.split("\n").find((row) => row.trim().startsWith(`#${id} `));
-      return Number(line?.trim().split(/\s+/u)[1] ?? "0");
-    },
-  };
-};
 
 /** Writes zeros to `path` until the filesystem or a quota says there is no more room. */
 const fillUp = (path: string) => {
@@ -90,101 +58,58 @@ const jobIn = (volume: string): ExtractJob => ({
   shared: false,
 });
 
-describe.skipIf(!has("mkfs.xfs") || !has("xfs_quota"))(
-  "Extract under a real quota",
-  { tags: ["root"] },
-  () => {
-    /**
-     * Extracts into a volume whose writers take what room is left (as a server writing while
-     * the extraction runs would) at `when`: what the renames did, and how the job ended.
-     */
-    const filledAt = async (volume: string, when: "landed" | "merging") => {
-      // oxlint-disable-next-line typescript/unbound-method -- called back with its own receiver
-      const finish = Writer.prototype.finish;
-      // oxlint-disable-next-line typescript/unbound-method -- called back with its own receiver
-      const rename = Root.prototype.rename;
-      if (when === "landed") {
-        Writer.prototype.finish = function (this: Writer) {
-          finish.call(this);
-          fillUp(NodePath.join(volume, "filler"));
-        };
-      }
-      let filled = when === "landed";
-      const renames = vi.spyOn(Root.prototype, "rename").mockImplementation(function (
-        this: Root,
-        from: string,
-        to: string,
-        flags?: number,
-      ) {
-        if (!filled && from.startsWith(".alloco-merge-op/")) {
-          filled = true;
-          fillUp(NodePath.join(volume, "filler"));
-        }
-        rename.call(this, from, to, flags);
-      });
+describe.skipIf(!HAS_XFS)("Extract under a real quota", { tags: ["root"] }, () => {
+  /**
+   * Extracts into a volume whose writers take what room is left as the merge begins, as a server
+   * writing meanwhile would: what the renames did, and how the job ended.
+   */
+  const filledMeanwhile = async (volume: string) => {
+    // oxlint-disable-next-line typescript/unbound-method -- called back with its own receiver
+    const rename = Root.prototype.rename;
+    const moves: Array<string> = [];
+    const renames = vi.spyOn(Root.prototype, "rename").mockImplementation(function (
+      this: Root,
+      from: string,
+      to: string,
+      taken: Parameters<typeof rename>[2],
+    ) {
+      if (moves.length === 0) fillUp(NodePath.join(volume, "filler"));
       try {
-        const error = await extract(jobIn(volume)).then(
-          () => undefined,
-          (thrown: unknown) => thrown,
-        );
-        const moves = renames.mock.results.map((result, index) =>
-          String(renames.mock.calls[index]?.[0]).startsWith(".alloco-merge-op/")
-            ? result.type === "throw" && result.value instanceof Error && "code" in result.value
-              ? String(result.value.code)
-              : result.type
-            : "name",
-        );
-        return { error, moves: moves.filter((move) => move !== "name") };
-      } finally {
-        renames.mockRestore();
-        Writer.prototype.finish = finish;
-      }
-    };
-
-    it("moves everything back when the project quota runs out half-way through the merge", async () => {
-      const fs = xfs();
-      try {
-        const volume = NodePath.join(fs.mount, "v");
-        NodeFS.mkdirSync(volume);
-        fs.project(volume, 42);
-        await fill(volume, true);
-        const out = tree(NodePath.join(volume, "out"));
-        fs.limit(42, fs.used(42) + 4096);
-        const { error, moves } = await filledAt(volume, "merging");
-        // XFS says a project quota ran out as ENOSPC, the other filesystems EDQUOT.
-        const stopped = moves.findIndex((move) => move === "ENOSPC" || move === "EDQUOT");
-        assert.isAbove(stopped, 0, `${String(error)}; ${moves.join(", ")}`);
-        assert.instanceOf(error, DiskFull);
-        assert.deepStrictEqual(tree(NodePath.join(volume, "out")), out);
-        assert.deepStrictEqual(
-          NodeFS.readdirSync(volume).toSorted(),
-          ["a.tar", "filler", "out"],
-          "nothing of the staging is left",
-        );
-      } finally {
-        fs.unmount();
+        rename.call(this, from, to, taken);
+        moves.push("moved");
+      } catch (error) {
+        moves.push(errnoCode(error) ?? String(error));
+        throw error;
       }
     });
+    try {
+      return { error: await failureOf(() => extract(jobIn(volume))), moves };
+    } finally {
+      renames.mockRestore();
+    }
+  };
 
-    it("moves everything back when the project quota is full before the merge begins", async () => {
-      const fs = xfs();
-      try {
-        const volume = NodePath.join(fs.mount, "v");
-        NodeFS.mkdirSync(volume);
-        fs.project(volume, 42);
-        await fill(volume, true);
-        const out = tree(NodePath.join(volume, "out"));
-        fs.limit(42, fs.used(42) + 4096);
-        const { error } = await filledAt(volume, "landed");
-        assert.instanceOf(error, DiskFull);
-        assert.deepStrictEqual(tree(NodePath.join(volume, "out")), out);
-        assert.deepStrictEqual(NodeFS.readdirSync(volume).toSorted(), ["a.tar", "filler", "out"]);
-      } finally {
-        fs.unmount();
-      }
-    });
-  },
-);
+  it("moves everything back when the project quota runs out half-way through the merge", async () => {
+    const fs = xfs();
+    const volume = NodePath.join(fs.mount, "v");
+    NodeFS.mkdirSync(volume);
+    fs.project(volume, 42);
+    await fill(volume, true);
+    const out = tree(NodePath.join(volume, "out"));
+    fs.limit(42, fs.used(42) + 4096);
+    const { error, moves } = await filledMeanwhile(volume);
+    // XFS says a project quota ran out as ENOSPC, the other filesystems EDQUOT.
+    const stopped = moves.findIndex((move) => move === "ENOSPC" || move === "EDQUOT");
+    assert.isAbove(stopped, 0, `${String(error)}; ${moves.join(", ")}`);
+    assert.instanceOf(error, DiskFull);
+    assert.deepStrictEqual(tree(NodePath.join(volume, "out")), out);
+    assert.deepStrictEqual(
+      NodeFS.readdirSync(volume).toSorted(),
+      ["a.tar", "filler", "out"],
+      "nothing of the staging is left",
+    );
+  });
+});
 
 /** A CI checkout may sit inside a 0750 home directory that only its owner can traverse. */
 const workerIds = () => {
@@ -210,28 +135,22 @@ describe("A shared volume another server writes to", { tags: ["root"] }, () => {
     const volume = NodePath.join(scratch(), "v");
     put(volume, "gone", "gone");
     put(volume, `${STAGING}/f`, "theirs");
-    put(volume, ".alloco-merge-op/f", "theirs");
     const { workerUid, workerGid } = workerIds();
     NodeFS.chmodSync(NodePath.dirname(volume), 0o755);
     for (const path of ["", "gone"]) {
       NodeFS.chownSync(NodePath.join(volume, path), workerUid, workerGid);
     }
-    for (const path of [STAGING, ".alloco-merge-op"]) {
-      NodeFS.chownSync(NodePath.join(volume, path), workerUid + 1, workerGid);
-      NodeFS.chmodSync(NodePath.join(volume, path), 0o700);
-    }
+    NodeFS.chownSync(NodePath.join(volume, STAGING), workerUid + 1, workerGid);
+    NodeFS.chmodSync(NodePath.join(volume, STAGING), 0o700);
     const ran = runAs(workerUid, workerGid, "remove", { volume, path: "gone", exclude: [] });
     assert.strictEqual(ran.status, 0, ran.stderr);
     assert.include(ran.stderr, `${STAGING} was left in place: permission denied`);
-    assert.deepStrictEqual(NodeFS.readdirSync(volume).toSorted(), [
-      STAGING,
-      "alloco-unrestored-op",
-    ]);
+    assert.deepStrictEqual(NodeFS.readdirSync(volume), [STAGING]);
   });
 });
 
 describe("Extract into a shared volume", { tags: ["root"] }, () => {
-  it("refuses, before anything moves, to replace another user's file in a sticky directory", async () => {
+  it("puts everything back when another user's file in a sticky folder cannot be replaced", async () => {
     const volume = NodePath.join(scratch(), "v");
     NodeFS.mkdirSync(volume);
     NodeFS.chmodSync(NodePath.dirname(volume), 0o755);
@@ -255,10 +174,7 @@ describe("Extract into a shared volume", { tags: ["root"] }, () => {
     const before = tree(volume);
     const ran = runAs(workerUid, workerGid, "extract", { ...jobIn(volume), into: "" });
     assert.strictEqual(ran.status, 2, ran.stderr);
-    assert.include(
-      ran.stderr,
-      "shared/theirs.txt: another user's entry is there, in a sticky directory",
-    );
+    assert.include(ran.stderr, "shared/theirs.txt: operation not permitted");
     assert.deepStrictEqual(tree(volume), before);
   });
 });

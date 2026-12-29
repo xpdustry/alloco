@@ -1,10 +1,9 @@
-import { Access, Api, Catalog } from "@alloco/contract";
+import { Access, Catalog } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
-import * as McpHandlers from "@alloco/mcp/McpHandlers.ts";
-import { tools } from "@alloco/mcp/McpToolkit.ts";
+import * as McpServer from "@alloco/mcp/McpServer.ts";
+import { tools } from "@alloco/mcp/Tools.ts";
 import { envLines } from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
-import { Authenticator } from "@alloco/server/access/Authenticator.ts";
 import { NOWHERE, select } from "@alloco/server/access/TestAccess.ts";
 import {
   answers,
@@ -17,6 +16,7 @@ import {
   seeded,
   signIn,
   watch,
+  bodyAs,
 } from "@alloco/server/api/TestHttp.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { CommitCoordinator } from "@alloco/server/store/Commit.ts";
@@ -26,8 +26,7 @@ import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientResponse, HttpServerResponse } from "effect/http";
-import { HttpApiClient } from "effect/http-api";
+import { HttpClient, HttpClientRequest, HttpClientResponse, HttpServerResponse } from "effect/http";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
@@ -52,27 +51,25 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           const unit = `/v1/units/${first.id}`;
           const url = `${unit}/variables`;
           const write = (value: unknown) =>
-            send(url, {
-              method: "POST",
-              cookie,
-              json: { edits: [{ op: "set", kind: "secret", key: "AUDIT", value, revision: null }] },
+            send.post(url, cookie, {
+              edits: [{ op: "set", kind: "secret", key: "AUDIT", value, revision: null }],
             });
-          const sse = yield* send(`/v1/events?scope=unit:${first.id}`, { cookie });
+          const sse = yield* send.get("/v1/events?scope=all", cookie);
           assert.strictEqual(sse.status, 200);
           const live = yield* watch(sse);
           const bus = yield* EventBus;
           const subscription = yield* bus.subscribe({});
           const saved = yield* write(MARKER);
           const invalid = yield* write({ invalid: MARKER });
-          const listed = yield* send(url, { cookie });
+          const listed = yield* send.get(url, cookie);
           assert.strictEqual(saved.status, 200);
           assert.strictEqual(invalid.status, 400);
           assert.strictEqual(listed.status, 200);
-          const reveal = yield* send(`${url}/AUDIT/reveal`, { method: "POST", cookie });
+          const reveal = yield* send.post(`${url}/AUDIT/reveal`, cookie);
           assert.deepStrictEqual(reveal.json, { value: MARKER });
 
           yield* TestLifecycle.desire(first.id);
-          yield* answers(send(`${unit}/actions/start`, { method: "POST", cookie }), 200);
+          yield* answers(send.post(`${unit}/actions/start`, cookie), 200);
           yield* TestLifecycle.started(first.id);
           const bodies = yield* (yield* FakeEngineControl).created;
           const withSecret = bodies.find(({ resolved }) =>
@@ -107,18 +104,16 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           const change = yield* as(Catalog.UnitChange)(made.json);
           const operationId = yield* Effect.fromNullishOr(change.operationId);
           yield* (yield* OperationRunner).awaitOperation(operationId);
-          const agent = yield* send("/v1/me/tokens", {
-            method: "POST",
-            cookie,
-            json: {
+          const agent = yield* send
+            .post("/v1/me/tokens", cookie, {
               expiresAt: null,
               name: "agent",
               grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
-            },
-          }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+            })
+            .pipe(bodyAs(Created));
           const asked = yield* create({ bearer: agent.secret });
           assert.strictEqual(asked.status, 403);
-          const history = yield* send(`/v1/history?scope=unit:${first.id}`, { cookie });
+          const history = yield* send.get(`/v1/history?scope=unit:${first.id}`, cookie);
           assert.strictEqual(history.status, 200);
           const historyText = yield* jsonText(history.json);
           assert.include(historyText, "secret.revealed");
@@ -143,23 +138,25 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           const rows = yield* select`SELECT * FROM variable`;
           const sealed = yield* select`SELECT * FROM secret_version`;
 
-          const authenticator = yield* Authenticator;
+          const services = yield* Effect.context<Effect.Services<ReturnType<typeof send.get>>>();
           const http = HttpClient.make((request, url) =>
-            send(`${url.pathname}${url.search}`, { cookie }).pipe(
-              Effect.provideService(Authenticator, authenticator),
+            send.get(`${url.pathname}${url.search}`, cookie).pipe(
+              Effect.provideContext(services),
               Effect.map(({ response }) =>
                 HttpClientResponse.fromWeb(request, HttpServerResponse.toWeb(response)),
               ),
             ),
           );
-          const api = yield* HttpApiClient.make(Api, { baseUrl: ORIGIN }).pipe(
-            Effect.provideService(HttpClient.HttpClient, http),
+          const node = http.pipe(HttpClient.mapRequest(HttpClientRequest.prependUrl(ORIGIN)));
+          const kit = yield* tools.pipe(
+            Effect.provide(McpServer.layer(node, Effect.succeed(ORIGIN))),
           );
-          const kit = yield* tools.pipe(Effect.provide(McpHandlers.layer(api, ORIGIN)));
           const results = <E, R>(tool: Stream.Stream<{ readonly encodedResult: unknown }, E, R>) =>
             Stream.runCollect(tool).pipe(Effect.map(Arr.map((one) => one.encodedResult)));
           const unitTool = yield* kit.handle("alloco_unit_get", { unitId: first.id });
-          const historyTool = yield* kit.handle("alloco_history_list", { unitId: first.id });
+          const historyTool = yield* kit.handle("alloco_history_list", {
+            scope: `unit:${first.id}`,
+          });
           const operationTool = yield* kit.handle("alloco_operation_get", { operationId });
           const mcp = {
             unit: yield* results(unitTool),
@@ -198,14 +195,10 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
         const { send, cookie, first } = yield* seeded(org);
         const unit = `/v1/units/${first.id}`;
         yield* answers(
-          send(`${unit}/variables`, {
-            method: "POST",
-            cookie,
-            json: {
-              edits: [
-                { op: "set", kind: "secret", key: "RCON_PASSWORD", value: MARKER, revision: null },
-              ],
-            },
+          send.post(`${unit}/variables`, cookie, {
+            edits: [
+              { op: "set", kind: "secret", key: "RCON_PASSWORD", value: MARKER, revision: null },
+            ],
           }),
           200,
         );
@@ -226,15 +219,13 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           ),
         );
         yield* TestLifecycle.desire(first.id);
-        yield* answers(send(`${unit}/actions/start`, { method: "POST", cookie }), 200);
+        yield* answers(send.post(`${unit}/actions/start`, cookie), 200);
         const ended = yield* TestLifecycle.unitIs(
           first.id,
           (view) => !view.starting && view.run === null && view.cause !== null,
         );
         assert.strictEqual(ended.state, "stopped", "the start fails, saying why");
-        const after = yield* send(unit, { cookie }).pipe(
-          Effect.flatMap((sent) => as(Catalog.UnitSnapshot)(sent.json)),
-        );
+        const after = yield* send.get(unit, cookie).pipe(bodyAs(Catalog.UnitSnapshot));
         assert.strictEqual(after.unit.observedState, "stopped");
         assert.include(after.unit.runtime.cause ?? "", "RCON_PASSWORD");
         assert.include(after.unit.runtime.cause ?? "", "cannot be unsealed");

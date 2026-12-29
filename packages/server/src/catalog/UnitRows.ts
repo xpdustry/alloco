@@ -1,6 +1,5 @@
 import { Access, Builds, Catalog, Events, FileMode, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
@@ -15,124 +14,100 @@ import * as UnitConfig from "./UnitConfig.ts";
 
 const MiB = 1024 * 1024;
 
-const SavedProcess = Schema.Struct({
+const Id = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const TmpfsMode = Schema.Int.pipe(Schema.refine(FileMode.isTmpfsMode));
+
+export const UnitSpec = Schema.Struct({
+  /** Original image reference resolved to `image_digest`. */
   image: Schema.String,
   user: Schema.Struct({ uid: Runtime.ContainerUid, gid: Runtime.ContainerGid }),
+  /** True when `user` was resolved from the image rather than explicitly configured. */
   userFromImage: Schema.optionalKey(Schema.Literal(true)),
+  groupAdd: Id.pipe(Schema.Array, Schema.optionalKey),
+  capAdd: Catalog.UnitCapability.pipe(Schema.Array, Schema.optionalKey),
   entrypoint: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   cmd: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   workingDir: Schema.optionalKey(Schema.String),
-  console: Schema.optionalKey(Schema.Boolean),
-  stopGraceSeconds: Schema.optionalKey(Schema.Int),
+  /** Fixed process environment overrides (e.g. a recipe's `JAVA_HOME`), applied over unit variables. */
+  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   tmpfs: Schema.Struct({
     path: Schema.String,
-    sizeBytes: Schema.Int,
-    mode: Schema.optionalKey(Schema.Int),
+    sizeBytes: Id,
+    mode: Schema.optionalKey(TmpfsMode),
   }).pipe(Schema.Array, Schema.optionalKey),
-  capAdd: Catalog.UnitCapability.pipe(Schema.Array, Schema.optionalKey),
-  shmSizeBytes: Schema.optionalKey(Schema.Int),
+  shmSizeBytes: Schema.optionalKey(Id),
+  console: Schema.optionalKey(Schema.Boolean),
+  stopGraceSeconds: Schema.optionalKey(Id),
+  /** A recipe's stop signal; the image's own without one. */
+  stopSignal: Schema.optionalKey(Schema.String),
+  /** IPv6 off inside the container, for a server that listens on IPv4 only. Only ever `true`. */
+  ipv4Only: Schema.optionalKey(Schema.Literal(true)),
   readiness: Schema.optionalKey(Catalog.UnitReadiness),
 });
+export type UnitSpec = typeof UnitSpec.Type;
 
-const ReadyProbe = Schema.Struct({ at: Schema.Int, ok: Schema.Boolean, detail: Schema.String });
+const FleetRow = Schema.Struct({
+  ...Struct.pick(Catalog.Unit.fields, [
+    "id",
+    "projectId",
+    "name",
+    "kind",
+    "recipeId",
+    "wantedState",
+  ]),
+  limits: Schema.fromJsonString(Catalog.UnitLimits),
+  observedState: Schema.NullOr(Events.UnitState),
+  cause: Schema.NullOr(Schema.String),
+  runId: Schema.NullOr(Ids.RunId),
+  setup: Schema.NullOr(Schema.fromJsonString(Schema.Struct({ state: Events.OperationState }))),
+});
+
+const Millis = Schema.DateTimeUtcFromMillis;
 
 const UnitRow = Schema.Struct({
-  id: Ids.UnitId,
-  project_id: Ids.ProjectId,
-  organisation_id: Ids.OrgId,
-  name: Schema.String,
-  kind: Catalog.UnitKind,
-  recipe_id: Schema.NullOr(Ids.RecipeId),
-  bridge_ip: Schema.String,
-  limits_json: Schema.fromJsonString(Catalog.UnitLimits),
-  wanted_state: Catalog.WantedState,
-  observed_state: Schema.NullOr(Events.UnitState),
-  observed_cause: Schema.NullOr(Schema.String),
-  observed_run_id: Schema.NullOr(Ids.RunId),
-  run_started_at: Schema.NullOr(Schema.Int),
-  run_ready_at: Schema.NullOr(Schema.Int),
-  run_ready_late_at: Schema.NullOr(Schema.Int),
-  deploy_id: Schema.NullOr(Ids.OperationId),
-  run_ready_probe: Schema.NullOr(Schema.fromJsonString(ReadyProbe)),
-  observed_at: Schema.NullOr(Schema.Int),
-  observed_unconfirmed: Schema.Int,
-  spec_json: SavedProcess.pipe(Schema.fromJsonString, Schema.NullOr),
-  image_digest: Schema.NullOr(Schema.String),
-  recipe_revision_id: Schema.NullOr(Ids.RecipeRevisionId),
-  applied_config: Schema.NullOr(Schema.String),
-  applied_console: Schema.NullOr(Schema.Literals([0, 1])),
-  setup_id: Schema.NullOr(Ids.OperationId),
-  setup_state: Schema.NullOr(Events.OperationState),
-  setup_error: Schema.NullOr(Schema.String),
-  setup_at: Schema.NullOr(Schema.Int),
-  revision: Schema.Int,
-  created_at: Schema.Int,
-});
-const MountRow = Schema.Struct({
-  unit_id: Ids.UnitId,
-  volume_id: Ids.VolumeId,
-  volume_name: Schema.String,
-  target: Schema.String,
-  read_only: Schema.Literals([0, 1]),
-});
-const EdgeRow = Schema.Struct({ unit_id: Ids.UnitId, starts_after_unit_id: Ids.UnitId });
-const PortRow = Schema.Struct({
-  id: Ids.PortId,
-  unit_id: Ids.UnitId,
-  container_port: Schema.Int,
-  protocol: Catalog.Protocol,
-  http: Schema.Literals([0, 1]),
-  host_port: Schema.NullOr(Schema.Int),
-  created_at: Schema.Int,
+  ...FleetRow.fields,
+  ...Struct.pick(Catalog.Unit.fields, ["bridgeIp", "revision"]),
+  organisationId: Ids.OrgId,
+  unconfirmed: Schema.BooleanFromBit,
+  appliedConsole: Schema.NullOr(Schema.BooleanFromBit),
+  startedAt: Schema.NullOr(Millis),
+  readyAt: Schema.NullOr(Millis),
+  readyLate: Schema.BooleanFromBit,
+  deployId: Schema.NullOr(Ids.OperationId),
+  probe: Schema.NullOr(
+    Schema.fromJsonString(Schema.Struct({ at: Millis, ok: Schema.Boolean, detail: Schema.String })),
+  ),
+  observedAt: Schema.NullOr(Millis),
+  spec: Schema.NullOr(Schema.fromJsonString(UnitSpec)),
+  imageDigest: Schema.NullOr(Schema.String),
+  pinnedRecipeRevisionId: Schema.NullOr(Ids.RecipeRevisionId),
+  appliedConfig: Schema.NullOr(Schema.String),
+  setup: Schema.NullOr(
+    Schema.fromJsonString(Schema.Struct({ ...Catalog.UnitSetup.fields, at: Millis })),
+  ),
+  mounts: Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ ...Catalog.UnitMount.fields, readOnly: Schema.BooleanFromBit })),
+  ),
+  startsAfter: Schema.fromJsonString(Schema.Array(Ids.UnitId)),
+  createdAt: Millis,
 });
 
 export interface Located {
   readonly unit: Catalog.Unit & { readonly config: Catalog.UnitConfig };
   readonly organisationId: Ids.OrgId;
-  /** True after a restart before the engine has been inspected (`observedState` is reported as `null`). */
+  /** True after a restart until the engine is read again: `observedState` is `null` till then. */
   readonly unconfirmed: boolean;
 }
 
-const UNCONFIRMED_CAUSE = "Not read from the engine since alloco started.";
-
-/** Redacts `config` and `setup.error` for callers lacking `config.read`. */
+/** `unit` for a caller without `config.read`. */
 export const withoutConfig = (unit: Catalog.Unit): Catalog.Unit => ({
   ...unit,
   setup: unit.setup === null ? null : { ...unit.setup, error: null },
   config: null,
 });
 
-const SETUP_RUNS = ["unit.install", "unit.reinstall"];
-
-const setupOf = (row: typeof UnitRow.Type): Catalog.UnitSetup | null =>
-  row.setup_id === null || row.setup_state === null || row.setup_at === null
-    ? null
-    : {
-        operationId: row.setup_id,
-        state: row.setup_state,
-        error: row.setup_error,
-        at: DateTime.makeUnsafe(row.setup_at),
-      };
-
-/** A run is ready while alloco knows it runs; an unconfirmed one says nothing either way. */
-const readinessOf = (
-  row: typeof UnitRow.Type,
-): Pick<Catalog.UnitRuntime, "ready" | "readyAt" | "readyLate" | "readinessProbe"> => {
-  const runs = row.observed_unconfirmed === 0 && row.observed_state === "running";
-  const probe = row.run_ready_probe;
-  return {
-    ready: runs && row.run_ready_at !== null,
-    readyAt: runs && row.run_ready_at !== null ? DateTime.makeUnsafe(row.run_ready_at) : null,
-    readyLate: runs && row.run_ready_at === null && row.run_ready_late_at !== null,
-    readinessProbe:
-      !runs || probe === null
-        ? null
-        : { at: DateTime.makeUnsafe(probe.at), ok: probe.ok, detail: probe.detail },
-  };
-};
-
-export type ProcessSpec = Omit<typeof SavedProcess.Type, "user"> & {
-  readonly user?: (typeof SavedProcess.Type)["user"] | undefined;
+export type ProcessSpec = Omit<UnitSpec, "user"> & {
+  readonly user?: UnitSpec["user"] | undefined;
 };
 
 const BUILT_IMAGE = `${Builds.BUILT_IMAGE_REPOSITORY}:`;
@@ -145,7 +120,7 @@ const buildOf = (image: string) => {
 
 const RUNNING: Catalog.UnitReadiness = { type: "running" };
 
-/** A saved process as the wire's `ProcessInput` fields, defaults spelled out. */
+/** A saved process in the API's words, defaults spelled out. */
 const processView = (spec: ProcessSpec) => ({
   image: spec.image,
   buildId: buildOf(spec.image),
@@ -155,13 +130,10 @@ const processView = (spec: ProcessSpec) => ({
   workingDir: spec.workingDir ?? null,
   console: spec.console ?? false,
   stopGraceSeconds: spec.stopGraceSeconds ?? null,
-  tmpfs: Arr.map(spec.tmpfs ?? [], (entry) => ({
-    path: entry.path,
-    sizeMiB: Math.max(1, Math.round(entry.sizeBytes / MiB)),
-    mode:
-      entry.mode !== undefined && FileMode.isTmpfsMode(entry.mode)
-        ? FileMode.tmpfsToOctal(entry.mode)
-        : "1777",
+  tmpfs: (spec.tmpfs ?? []).map(({ mode, path, sizeBytes }) => ({
+    path,
+    sizeMiB: Math.max(1, Math.round(sizeBytes / MiB)),
+    mode: mode === undefined ? "1777" : FileMode.tmpfsToOctal(mode),
   })),
   capAdd: spec.capAdd ?? [],
   shmSizeBytes: spec.shmSizeBytes ?? null,
@@ -187,154 +159,123 @@ export const processInput = (spec: ProcessSpec): Catalog.ProcessInput => {
 export const sameProcess = (a: ProcessSpec, b: ProcessSpec) =>
   Equal.equals(processView(a), processView(b));
 
-const processOf = (
-  row: typeof UnitRow.Type,
-  readiness: Catalog.UnitReadiness,
-): Catalog.UnitProcess | null => {
-  if (row.spec_json === null || row.image_digest === null) return null;
-  const { user, ...view } = processView(row.spec_json);
-  return { ...view, user, imageDigest: row.image_digest, runsAs: row.spec_json.user, readiness };
+/** The check a run of `row` must pass: its own, else its recipe's. */
+const readinessOf = ({ pinnedRecipeRevisionId, spec }: typeof UnitRow.Type) => {
+  if (spec?.readiness !== undefined) return Effect.succeed(spec.readiness);
+  return pinnedRecipeRevisionId === null
+    ? Effect.succeed(RUNNING)
+    : checkedBy({ readiness: null, recipeRevisionId: pinnedRecipeRevisionId });
 };
 
-/** What each unit's runs are checked by, a recipe revision read once however many units pin it. */
-const checksOf = Effect.fn("UnitRows.checksOf")(function* (
-  rows: ReadonlyArray<typeof UnitRow.Type>,
-) {
-  const pinned = new Map<Ids.RecipeRevisionId, Catalog.UnitReadiness>();
-  const found = new Map<Ids.UnitId, Catalog.UnitReadiness>();
-  for (const row of rows) {
-    const saved = row.spec_json?.readiness;
-    const revision = row.recipe_revision_id;
-    if (saved !== undefined || revision === null) {
-      found.set(row.id, saved ?? RUNNING);
-      continue;
-    }
-    const check =
-      pinned.get(revision) ?? (yield* checkedBy({ readiness: null, recipeRevisionId: revision }));
-    pinned.set(revision, check);
-    found.set(row.id, check);
-  }
-  return found;
-});
+const EdgeRow = Schema.Struct({ unit: Ids.UnitId, after: Ids.UnitId });
 
-const mountsOf = (units: ReadonlyArray<Ids.UnitId>) =>
-  units.length === 0
-    ? Effect.succeed([])
-    : ReadSql.use((sql) =>
-        sql`
-          SELECT m.unit_id, m.volume_id, v.name AS volume_name, m.target, m.read_only
-          FROM mount m JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
-          WHERE ${sql.in("m.unit_id", units)} ORDER BY m.target
-        `.pipe(Rows.all(MountRow)),
-      );
-
+/** Every unit with one it starts after. */
 export const edges = ReadSql.use((sql) =>
   sql`
-    SELECT d.unit_id, d.starts_after_unit_id FROM unit_dependency d
+    SELECT d.unit_id AS unit, d.starts_after_unit_id AS after FROM unit_dependency d
     JOIN unit u ON u.id = d.unit_id AND u.deleted_at IS NULL
     JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
-  `.pipe(
-    Rows.all(EdgeRow),
-    Effect.map(Arr.map((row) => [row.unit_id, row.starts_after_unit_id] as const)),
-  ),
+  `.pipe(Rows.all(EdgeRow), Effect.map(Arr.map(({ after, unit }) => [unit, after] as const))),
 );
 
-export const CONTAINED: ReadonlySet<string> = new Set(["starting", "running", "stopping"]);
+const CONTAINED_STATES = ["starting", "running", "stopping"] as const;
+export const CONTAINED: ReadonlySet<string> = new Set(CONTAINED_STATES);
 
-const IN_SYNC: UnitConfig.Difference = { reasons: [], notes: [] };
-
-const differenceOf = Effect.fnUntraced(function* (unitId: Ids.UnitId, applied: string) {
-  const difference = yield* UnitConfig.compare(unitId, applied);
-  // Limits an operation is still applying have not failed.
-  if (
-    !difference.reasons.includes("limits_live_failed") ||
-    !(yield* UnitConfig.applyingLimits(unitId))
-  ) {
-    return difference;
+/** What a restart would change in the unit's container, if it has one. */
+const pendingOf = Effect.fn("UnitRows.pendingOf")(function* ({
+  appliedConfig,
+  id,
+  observedState,
+}: typeof UnitRow.Type) {
+  if (appliedConfig === null || !CONTAINED.has(observedState ?? "")) {
+    return { reasons: [], notes: [] };
   }
+  const { notes, reasons } = yield* UnitConfig.compare(id, appliedConfig);
+  // Limits an operation is still applying have not failed.
+  const isApplying =
+    reasons.includes("limits_live_failed") && (yield* UnitConfig.applyingLimits(id));
   return {
-    ...difference,
-    reasons: Arr.filter(difference.reasons, (reason) => reason !== "limits_live_failed"),
+    notes,
+    reasons: isApplying ? reasons.filter((reason) => reason !== "limits_live_failed") : reasons,
   };
 });
 
-const differences = Effect.fn("UnitRows.differences")(function* (
-  rows: ReadonlyArray<typeof UnitRow.Type>,
-) {
-  const found = new Map<Ids.UnitId, UnitConfig.Difference>();
-  for (const row of rows) {
-    if (row.applied_config === null || row.observed_state === null) continue;
-    if (!CONTAINED.has(row.observed_state)) continue;
-    const difference = yield* differenceOf(row.id, row.applied_config);
-    found.set(row.id, difference);
-  }
-  return found;
-});
-
-const restartOf = ({ reasons, notes }: UnitConfig.Difference) => ({
-  pendingRestart: reasons.length > 0,
-  pendingRestartReasons: reasons,
-  restartNotes: notes,
-});
-
-const setupJoin = (sql: Query) => sql`
-    LEFT JOIN operation c ON c.scope = 'unit:' || u.id AND c.kind = 'unit.create'
-      AND c.state <> 'done' AND u.observed_run_id IS NULL
-      AND NOT EXISTS (
+/** What every list of units shows; `setup` is the creation that has not succeeded yet. */
+const fleetColumns = (sql: Query) => sql`
+  u.id, u.project_id AS projectId, u.name, u.kind, u.recipe_id AS recipeId,
+  u.wanted_state AS wantedState, u.limits_json AS limits,
+  CASE WHEN u.observed_unconfirmed = 0 THEN coalesce(u.observed_state, 'stopped') END
+    AS observedState,
+  CASE WHEN u.observed_unconfirmed = 0 THEN u.observed_cause
+    ELSE 'Not read from the engine since alloco started.' END AS cause,
+  u.observed_run_id AS runId,
+  (SELECT json_object('operationId', c.id, 'state', c.state, 'error', c.error,
+      'at', coalesce(c.finished_at, c.created_at))
+    FROM operation c
+    WHERE c.scope = 'unit:' || u.id AND c.kind = 'unit.create' AND c.state <> 'done'
+      AND u.observed_run_id IS NULL AND NOT EXISTS (
         SELECT 1 FROM operation l
         WHERE l.scope = c.scope AND l.created_at >= c.created_at AND l.state = 'done'
-          AND ${sql.in("l.kind", SETUP_RUNS)}
-      )
-`;
-
-const FleetRow = Schema.Struct(
-  Struct.pick(UnitRow.fields, [
-    "id",
-    "project_id",
-    "name",
-    "kind",
-    "recipe_id",
-    "limits_json",
-    "wanted_state",
-    "observed_state",
-    "observed_cause",
-    "observed_run_id",
-    "observed_unconfirmed",
-    "setup_state",
-  ]),
-);
-
-const summaryOf = (row: typeof FleetRow.Type) => ({
-  id: row.id,
-  projectId: row.project_id,
-  name: row.name,
-  kind: row.kind,
-  recipeId: row.recipe_id,
-  limits: row.limits_json,
-  wantedState: row.wanted_state,
-  observedState: row.observed_unconfirmed === 1 ? null : (row.observed_state ?? "stopped"),
-});
-
-const runOf = (row: typeof FleetRow.Type) => ({
-  cause: row.observed_unconfirmed === 1 ? UNCONFIRMED_CAUSE : row.observed_cause,
-  runId: row.observed_run_id,
-});
+          AND l.kind IN ('unit.install', 'unit.reinstall')
+      )) AS setup`;
 
 export const fleetUnits = Effect.fn("UnitRows.fleetUnits")(function* (org: Ids.OrgId) {
   const sql = yield* ReadSql;
   const rows = yield* sql`
-    SELECT u.id, u.project_id, u.name, u.kind, u.recipe_id, u.limits_json, u.wanted_state,
-      u.observed_state, u.observed_cause, u.observed_run_id, u.observed_unconfirmed, c.state AS setup_state
-    FROM unit u JOIN project p ON p.id = u.project_id
-    ${setupJoin(sql)}
+    SELECT ${fleetColumns(sql)} FROM unit u JOIN project p ON p.id = u.project_id
     WHERE p.organisation_id = ${org} AND p.deleted_at IS NULL AND u.deleted_at IS NULL
     ORDER BY u.name
   `.pipe(Rows.all(FleetRow));
-  return Arr.map(rows, (row) => ({
-    ...summaryOf(row),
-    setup: row.setup_state === null ? null : { state: row.setup_state },
-    runtime: runOf(row),
-  }));
+  return rows.map(({ cause, runId, ...unit }) => ({ ...unit, runtime: { cause, runId } }));
+});
+
+const locatedOf = Effect.fn("UnitRows.locatedOf")(function* (row: typeof UnitRow.Type) {
+  const { imageDigest, probe, spec } = row;
+  const readiness = yield* readinessOf(row);
+  const { notes, reasons } = yield* pendingOf(row);
+  // A run is ready while alloco knows it runs; an unconfirmed one says nothing either way.
+  const runs = row.observedState === "running";
+  const readyAt = runs ? row.readyAt : null;
+  const located: Located = {
+    organisationId: row.organisationId,
+    unconfirmed: row.unconfirmed,
+    unit: {
+      ...Struct.pick(row, [
+        "id",
+        "projectId",
+        "name",
+        "kind",
+        "recipeId",
+        "bridgeIp",
+        "limits",
+        "wantedState",
+        "observedState",
+        "setup",
+        "startsAfter",
+        "revision",
+        "createdAt",
+      ]),
+      runtime: {
+        ...(row.appliedConsole === null ? {} : { console: row.appliedConsole }),
+        ...Struct.pick(row, ["cause", "runId", "startedAt", "observedAt", "deployId"]),
+        ready: readyAt !== null,
+        readyAt,
+        readyLate: runs && readyAt === null && row.readyLate,
+        readinessProbe: runs ? probe : null,
+      },
+      config: {
+        process:
+          spec === null || imageDigest === null
+            ? null
+            : { ...processView(spec), imageDigest, runsAs: spec.user, readiness },
+        ...Struct.pick(row, ["pinnedRecipeRevisionId", "mounts"]),
+        pendingRestart: reasons.length > 0,
+        pendingRestartReasons: reasons,
+        restartNotes: notes,
+      },
+    },
+  };
+  return located;
 });
 
 export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
@@ -342,66 +283,30 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
 ) {
   const sql = yield* ReadSql;
   const rows = yield* sql`
-    SELECT u.id, u.project_id, p.organisation_id, u.name, u.kind, u.recipe_id, u.bridge_ip,
-      u.limits_json, u.wanted_state, u.observed_state, u.observed_cause, u.observed_run_id,
-      r.started_at AS run_started_at, r.ready_at AS run_ready_at,
-      r.ready_late_at AS run_ready_late_at, src.deploy_id,
-      r.ready_probe_json AS run_ready_probe, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
-      u.applied_config,
-      CASE WHEN ${sql.in("u.observed_state", [...CONTAINED])}
-        AND u.observed_unconfirmed = 0 AND applied.id IS NOT NULL
-        THEN coalesce(json_extract(applied.spec_json, '$.console'), 0) END AS applied_console,
-      c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
-      coalesce(c.finished_at, c.created_at) AS setup_at, u.revision, u.created_at
+    SELECT ${fleetColumns(sql)}, p.organisation_id AS organisationId, u.bridge_ip AS bridgeIp,
+      u.revision, u.created_at AS createdAt, u.observed_at AS observedAt,
+      u.observed_unconfirmed AS unconfirmed, u.applied_config AS appliedConfig,
+      r.started_at AS startedAt, r.ready_at AS readyAt, r.ready_late_at IS NOT NULL AS readyLate,
+      r.ready_probe_json AS probe, src.deploy_id AS deployId, s.spec_json AS spec,
+      s.image_digest AS imageDigest, s.recipe_revision_id AS pinnedRecipeRevisionId,
+      CASE WHEN u.observed_unconfirmed = 0 AND applied.id IS NOT NULL
+        AND ${sql.in("u.observed_state", CONTAINED_STATES)}
+        THEN coalesce(json_extract(applied.spec_json, '$.console'), 0) END AS appliedConsole,
+      (SELECT json_group_array(json_object('volumeId', v.id, 'volumeName', v.name,
+          'target', m.target, 'readOnly', m.read_only) ORDER BY m.target)
+        FROM mount m JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
+        WHERE m.unit_id = u.id) AS mounts,
+      (SELECT json_group_array(a.id) FROM unit_dependency d
+        JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
+        WHERE d.unit_id = u.id) AS startsAfter
     FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
     LEFT JOIN effective_spec s ON s.id = coalesce(u.desired_spec_id, u.applied_spec_id)
     LEFT JOIN effective_spec applied ON applied.id = u.applied_spec_id
     LEFT JOIN run r ON r.id = u.observed_run_id
     LEFT JOIN unit_source src ON src.unit_id = u.id AND src.place = 'current'
-    ${setupJoin(sql)}
     WHERE u.deleted_at IS NULL AND ${where} ORDER BY u.name
   `.pipe(Rows.all(UnitRow));
-  const all = yield* edges;
-  const mounts = yield* mountsOf(Arr.map(rows, (row) => row.id));
-  const found = yield* differences(rows);
-  const checks = yield* checksOf(rows);
-  return Arr.map(rows, (row): Located => ({
-    organisationId: row.organisation_id,
-    unconfirmed: row.observed_unconfirmed === 1,
-    unit: {
-      ...summaryOf(row),
-      bridgeIp: row.bridge_ip,
-      setup: setupOf(row),
-      runtime: {
-        ...(row.applied_console === null ? {} : { console: row.applied_console === 1 }),
-        ...runOf(row),
-        startedAt: row.run_started_at === null ? null : DateTime.makeUnsafe(row.run_started_at),
-        observedAt: row.observed_at === null ? null : DateTime.makeUnsafe(row.observed_at),
-        ...readinessOf(row),
-        deployId: row.deploy_id,
-      },
-      config: {
-        process: processOf(row, checks.get(row.id) ?? RUNNING),
-        pinnedRecipeRevisionId: row.recipe_revision_id,
-        mounts: Arr.map(
-          Arr.filter(mounts, (mount) => mount.unit_id === row.id),
-          (mount) => ({
-            volumeId: mount.volume_id,
-            volumeName: mount.volume_name,
-            target: mount.target,
-            readOnly: mount.read_only === 1,
-          }),
-        ),
-        ...restartOf(found.get(row.id) ?? IN_SYNC),
-      },
-      startsAfter: Arr.map(
-        Arr.filter(all, ([unit]) => unit === row.id),
-        ([, after]) => after,
-      ),
-      revision: row.revision,
-      createdAt: DateTime.makeUnsafe(row.created_at),
-    },
-  }));
+  return yield* Effect.forEach(rows, locatedOf, { concurrency: 1 });
 });
 
 export const fetchUnit = (id: Ids.UnitId) =>
@@ -409,26 +314,20 @@ export const fetchUnit = (id: Ids.UnitId) =>
     Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: id }))),
   );
 
+const PortRow = Schema.Struct({
+  ...Catalog.UnitPort.fields,
+  http: Schema.BooleanFromBit,
+  createdAt: Millis,
+});
+
 export const selectPorts = (unit: Ids.UnitId) =>
   ReadSql.use((sql) =>
     sql`
-    SELECT p.id, p.unit_id, p.container_port, p.protocol, p.http, c.host_port, p.created_at
-    FROM unit_port p LEFT JOIN port_claim c ON c.port_id = p.id
-    WHERE p.unit_id = ${unit} ORDER BY p.container_port, p.protocol
-  `.pipe(
-      Rows.all(PortRow),
-      Effect.map(
-        Arr.map((row): Catalog.UnitPort => ({
-          id: row.id,
-          unitId: row.unit_id,
-          containerPort: row.container_port,
-          protocol: row.protocol,
-          http: row.http === 1,
-          hostPort: row.host_port,
-          createdAt: DateTime.makeUnsafe(row.created_at),
-        })),
-      ),
-    ),
+      SELECT p.id, p.unit_id AS unitId, p.container_port AS containerPort, p.protocol, p.http,
+        c.host_port AS hostPort, p.created_at AS createdAt
+      FROM unit_port p LEFT JOIN port_claim c ON c.port_id = p.id
+      WHERE p.unit_id = ${unit} ORDER BY p.container_port, p.protocol
+    `.pipe(Rows.all(PortRow)),
   );
 
 export const unitIn = (scope: Access.TenantScope) => {

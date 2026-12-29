@@ -34,43 +34,29 @@ export interface Options {
   readonly level?: (() => LogLevel.LogLevel) | undefined;
 }
 
-/** Parses comma-separated `Key=Value` pairs. Values may contain `=`; errors report only the pair index to avoid leaking secrets. */
-export const parseHeaders = (text: string): Result.Result<Headers, string> => {
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u;
+// oxlint-disable-next-line no-control-regex -- what `fetch` refuses in a header's value.
+const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f]/u;
+
+/**
+ * Parses comma-separated `Key=Value` pairs, whose values may hold `=`, and refuses what `fetch`
+ * would. An error names only the index of a pair: it may hold a secret.
+ */
+export const parseHeadersStrictly = (text: string): Result.Result<Headers, string> => {
   const pairs = Arr.filter(Arr.map(Str.split(text, ","), Str.trim), Str.isNonEmpty);
+  if (pairs.length === 0) return Result.fail("no Key=Value pair");
   const headers: Record<string, string> = {};
   for (const [index, pair] of pairs.entries()) {
     const at = pair.indexOf("=");
     const key = at < 0 ? "" : Str.trim(pair.slice(0, at));
+    const value = Str.trim(pair.slice(at + 1));
     if (key === "") return Result.fail(`pair ${index + 1} is not Key=Value`);
-    headers[key] = Str.trim(pair.slice(at + 1));
+    if (!HEADER_NAME.test(key)) return Result.fail(`pair ${index + 1} has no valid header name`);
+    if (CONTROL.test(value)) return Result.fail(`pair ${index + 1} holds a control character`);
+    headers[key] = value;
   }
   return Result.succeed(headers);
 };
-
-const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u;
-
-const isControl = (text: string) => {
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if ((code < 32 && code !== 9) || code === 127) return true;
-  }
-  return false;
-};
-
-/**
- * `parseHeaders`, also refusing what `fetch` would: a name that is not an HTTP token, a value
- * holding control characters. Errors name only the pair's index, never what it holds.
- */
-export const parseHeadersStrictly = (text: string): Result.Result<Headers, string> =>
-  Result.flatMap(parseHeaders(text), (headers) => {
-    const entries = Object.entries(headers);
-    if (entries.length === 0) return Result.fail("no Key=Value pair");
-    for (const [index, [key, value]] of entries.entries()) {
-      if (!HEADER_NAME.test(key)) return Result.fail(`pair ${index + 1} has no valid header name`);
-      if (isControl(value)) return Result.fail(`pair ${index + 1} holds a control character`);
-    }
-    return Result.succeed(headers);
-  });
 
 /** Why `text` is no OTLP collector URL, never echoing it: it may hold credentials. */
 export const endpointProblem = (text: string): string | undefined => {
@@ -111,24 +97,24 @@ export const SECRET_QUERY_PARAMS: ReadonlyArray<string> = [
 export const layer = (
   options: Options,
 ): Layer.Layer<OtlpExporter.Flusher, never, HttpClient.HttpClient> => {
-  const exporter = Layer.merge(
-    Otlp.layer({
-      baseUrl: options.baseUrl,
-      ...(options.headers === undefined ? {} : { headers: Redacted.value(options.headers) }),
-      resource: {
-        serviceName: "alloco",
-        serviceVersion: options.serviceVersion,
-        attributes: {
-          "service.instance.id": options.instanceId,
-          "host.name": options.nodeName,
+  const exporter = Layer.provideMerge(
+    TraceBudget.layer,
+    Layer.merge(
+      Otlp.layer({
+        baseUrl: options.baseUrl,
+        ...(options.headers === undefined ? {} : { headers: Redacted.value(options.headers) }),
+        resource: {
+          serviceName: "alloco",
+          serviceVersion: options.serviceVersion,
+          attributes: {
+            "service.instance.id": options.instanceId,
+            "host.name": options.nodeName,
+          },
         },
-      },
-      loggerMergeWithExisting: true,
-    }).pipe(Layer.provide(OtlpSerialization.layerJson)),
-    Layer.succeed(UrlParams.CurrentRedactedNames, SECRET_QUERY_PARAMS),
-  ).pipe(
-    // A trace past what the collector accepts would be dropped whole: split it before it gets there.
-    (exported) => TraceBudget.layer().pipe(Layer.provideMerge(exported)),
+        loggerMergeWithExisting: true,
+      }).pipe(Layer.provide(OtlpSerialization.layerJson)),
+      Layer.succeed(UrlParams.CurrentRedactedNames, SECRET_QUERY_PARAMS),
+    ),
   );
   return options.level === undefined
     ? exporter

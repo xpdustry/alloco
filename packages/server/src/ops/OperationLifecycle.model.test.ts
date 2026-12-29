@@ -6,8 +6,7 @@ import * as Option from "effect/Option";
 
 import * as Journal from "./Journal.ts";
 import { canTake } from "./Locks.ts";
-import { releaseRequest } from "./OperationExecution.ts";
-import { Operation, type State } from "./OperationLifecycle.ts";
+import { Operation, releaseRequest, type State } from "./OperationLifecycle.ts";
 
 interface Snapshot {
   readonly phase: State;
@@ -32,7 +31,6 @@ const copyStep = (step: Snapshot["step"], copied: boolean): Journal.StepRecord =
   checkpoint: { input: {}, state: { phase: copied ? "copied" : "measured" } },
   writers: [],
   attempts: 1,
-  deadlineAt: null,
   startedAt: null,
   finishedAt: null,
 });
@@ -44,11 +42,8 @@ const drive = (snapshot: Snapshot): Snapshot => {
   switch (action._tag) {
     case "Wait":
       return snapshot;
-    case "Verify":
-      return { ...snapshot, progress: "verified" };
     case "RunStep":
       assert.isFalse(discarded, "a step needs its inputs");
-      assert.strictEqual(progress, "verified");
       assert.strictEqual(step, "running");
       return { ...snapshot, step: "done" };
     case "Complete":
@@ -114,7 +109,7 @@ interface World {
 
 const restart = (snapshot: Snapshot | null): Snapshot | null => {
   if (snapshot === null) return null;
-  const phase = Journal.phaseOf(Journal.storedPhase(snapshot.phase, 1));
+  const phase = Journal.phaseOf(Journal.storedPhase(snapshot.phase));
   assert.deepStrictEqual(phase, snapshot.phase);
   return { ...snapshot, phase, progress: "fresh" };
 };
@@ -175,7 +170,7 @@ it("keeps a shared volume exclusive across copy, restore, cleanup and restart", 
         for (const [name, next] of advance(actor, op)) {
           const release =
             (!op.protectedCopy && next.protectedCopy) ||
-            Journal.storedPhase(next.phase, 1).finished_at !== null;
+            Journal.isFinal(Journal.storedPhase(next.phase).state);
           const owner = release && world.owner === ids[actor] ? null : world.owner;
           yield [`${actor}: ${name}`, { ...world, [actor]: next, owner }];
         }
@@ -187,5 +182,5 @@ it("keeps a shared volume exclusive across copy, restore, cleanup and restart", 
       "restore owns the volume through cleanup": (world) => valid(world, "restore"),
     },
   });
-  assert.strictEqual(count, 1025);
+  assert.strictEqual(count, 804);
 });

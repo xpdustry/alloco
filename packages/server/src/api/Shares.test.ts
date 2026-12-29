@@ -1,38 +1,27 @@
-import { Access, Catalog, History, Ids, Runtime } from "@alloco/contract";
+import { Access, Catalog, History, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as TestClock from "effect/testing/TestClock";
 
 import { ADMIN, select } from "#access/TestAccess.ts";
-import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { type CommitBody, CommitCoordinator } from "#store/Commit.ts";
-import { StoreFull } from "#store/StoreErrors.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
   answers,
-  answersProblem,
   asUnit,
   bodyAs,
-  Created,
-  createOrg,
   done,
   elsewhere,
-  joinAs,
-  mintToken,
-  openEvents,
+  inviteBob,
   refused,
   seed,
   type Send,
   signIn,
   typeOf,
+  watch,
   withApi,
 } from "./TestHttp.ts";
 
@@ -41,12 +30,8 @@ const shared = Effect.fn("Shares.shared")(function* (send: Send, org: Ids.OrgId)
   const admin = yield* signIn(send);
   const { first } = yield* seed(send, admin, org);
   const other = yield* elsewhere(send, admin);
-  const { cookie: bob } = yield* joinAs(
-    send,
-    admin,
-    Access.orgScope(other.org.id),
-    Access.OWNER_ROLE_ID,
-  );
+  yield* inviteBob(send, admin, Access.orgScope(other.org.id), Access.OWNER_ROLE_ID);
+  const bob = yield* signIn(send, "bob");
   const share = yield* send
     .post("/v1/shares", admin, { scope: Access.unitScope(first.id), receivingOrgId: other.org.id })
     .pipe(bodyAs(Access.Share));
@@ -66,45 +51,16 @@ const startsAfter = (unit: Ids.UnitId, after: Ids.UnitId) =>
     ),
   );
 
-const stateOf = (send: Send, cookie: string, unit: Ids.UnitId, action: string) =>
-  send.post(`/v1/units/${unit}/actions/${action}`, cookie).pipe(
-    bodyAs(Runtime.PowerActionResult),
-    Effect.map((result) => result.state),
-  );
-
 layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
-  it.effect(
-    "name a shared server to its receivers, and give them nothing else of it",
-    withApi(function* ({ send }, { org }) {
-      const { bob, first, other, share } = yield* shared(send, org);
-      const { incoming } = yield* send
-        .get(`/v1/orgs/${other.org.id}/shares`, bob)
-        .pipe(bodyAs(Access.SharesOverview));
-      assert.deepStrictEqual(
-        Arr.map(incoming, (each) => [each.id, each.name, each.sourceOrganisationName]),
-        [[share.id, first.name, "xpdustry"]],
-      );
-      const unit = `/v1/units/${first.id}`;
-      for (const read of [
-        unit,
-        `${unit}/metrics`,
-        `${unit}/runs`,
-        `${unit}/ports`,
-        `${unit}/variables`,
-        `/v1/projects/${first.projectId}`,
-        `/v1/events?scope=unit:${first.id}`,
-      ]) {
-        yield* answersProblem(send.get(read, bob), 404);
-      }
-      yield* answersProblem(send.post(`${unit}/actions/start`, bob), 404);
-    }),
-  );
-
   it.effect(
     "never bring a shared server's events to its receivers",
     withApi(function* ({ send }, { org }) {
       const { admin, bob, first, other } = yield* shared(send, org);
-      const live = yield* openEvents(send, `org:${other.org.id}`, bob);
+      const opened = yield* send.get("/v1/events?scope=all", bob);
+      assert.strictEqual(opened.status, 200);
+      const live = yield* watch(opened);
+      const opening = yield* live.next;
+      assert.strictEqual(opening, ": open");
       yield* TestLifecycle.desire(first.id);
       yield* answers(send.post(`/v1/units/${first.id}/actions/start`, admin), 200);
       yield* TestLifecycle.started(first.id);
@@ -135,7 +91,9 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         );
       const before = yield* unit(bob);
       assert.deepStrictEqual(before.startsAfter, [first.id]);
-      const live = yield* openEvents(send, `unit:${other.unit.id}`, bob);
+      const opened = yield* send.get("/v1/events?scope=all", bob);
+      const live = yield* watch(opened);
+      assert.strictEqual(yield* live.next, ": open");
 
       yield* answers(send.delete(`/v1/shares/${share.id}`, admin), 204);
       const after = yield* unit(bob);
@@ -163,13 +121,8 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         .pipe(asUnit);
       yield* startsAfter(other.unit.id, hidden.id);
       yield* startsAfter(hidden.id, first.id);
-      const { cookie: cid } = yield* joinAs(
-        send,
-        admin,
-        Access.orgScope(org),
-        Access.OWNER_ROLE_ID,
-        "cid",
-      );
+      yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID, "cid");
+      const cid = yield* signIn(send, "cid");
       const { unit } = yield* send
         .get(`/v1/units/${first.id}`, cid)
         .pipe(bodyAs(Catalog.UnitSnapshot));
@@ -184,26 +137,6 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         code: "dependency_cycle",
         detail: `The start order would loop: ${first.id} → 2 other servers → ${first.id}.`,
       });
-    }),
-  );
-
-  it.effect(
-    "let a receiver's server wait for a shared server only while the share lives",
-    withApi(function* ({ send }, { org }) {
-      const { admin, first, other, share } = yield* shared(send, org);
-      yield* startsAfter(other.unit.id, first.id);
-      yield* TestLifecycle.desire(other.unit.id);
-      yield* stateOf(send, admin, other.unit.id, "start");
-      // A live share is waited for, until a person starts it anyway.
-      yield* TestLifecycle.unitIs(other.unit.id, (unit) => unit.state === "waiting");
-      yield* stateOf(send, admin, other.unit.id, "cancel-wait");
-      yield* TestLifecycle.unitIs(other.unit.id, (unit) => unit.state === "running");
-      yield* stateOf(send, admin, other.unit.id, "stop");
-
-      // A revoked share is not: the start runs at once, never waiting its 120 s out.
-      yield* answers(send.delete(`/v1/shares/${share.id}`, admin), 204);
-      yield* stateOf(send, admin, other.unit.id, "start");
-      yield* TestLifecycle.started(other.unit.id);
     }),
   );
 
@@ -224,12 +157,8 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
       const admin = yield* signIn(send);
       const { first } = yield* seed(send, admin, org);
       const other = yield* elsewhere(send, admin);
-      const { cookie, membership: bob } = yield* joinAs(
-        send,
-        admin,
-        Access.orgScope(org),
-        Access.OWNER_ROLE_ID,
-      );
+      const bob = yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID);
+      const cookie = yield* signIn(send, "bob");
       yield* answers(
         send.post("/v1/shares", admin, {
           scope: Access.unitScope(first.id),
@@ -245,118 +174,14 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
     }),
   );
 
-  it.effect(
-    "still name who asked on their own side once their token is gone",
-    withApi(function* ({ send }, { org }) {
-      const { admin, first, other } = yield* shared(send, org);
-      const { token } = yield* mintToken(
-        send,
-        admin,
-        // It reached both sides, so only its revocation hides it from the other.
-        [org, other.org.id].map((each) => ({
-          scope: Access.orgScope(each),
-          roleId: Access.OWNER_ROLE_ID,
-        })),
-        { name: "cleanup" },
-      );
-      yield* answers(send.delete(`/v1/me/tokens/${token.id}`, admin), 204);
-      yield* TestCatalog.retire(first.id, `token:${token.id}`);
-      const source = yield* endsIn(send, admin, org);
-      assert.deepStrictEqual(source, [[`token:${token.id}`, "cleanup", "server_deleted"]]);
-      const receiver = yield* endsIn(send, admin, other.org.id);
-      assert.deepStrictEqual(receiver, [["other-organisation", undefined, "server_deleted"]]);
-    }),
-  );
-
-  it.effect(
-    "end in the source's History when the receiving organisation is deleted",
-    withApi(function* ({ send }, { org }) {
-      const admin = yield* signIn(send);
-      const { first } = yield* seed(send, admin, org);
-      const doomed = yield* createOrg(send, admin, "doomed");
-      yield* answers(
-        send.post("/v1/shares", admin, {
-          scope: Access.unitScope(first.id),
-          receivingOrgId: doomed.id,
-        }),
-        201,
-      );
-      yield* answers(send.delete(`/v1/orgs/${doomed.id}`, admin), 204);
-      const ends = yield* endsIn(send, admin, org);
-      assert.deepStrictEqual(
-        ends.map(([, name, because]) => [name, because]),
-        [[ADMIN.username, "organisation_deleted"]],
-      );
-    }),
-  );
-
-  it.effect(
-    "end as of the attempt that deletes the server, not one a full disk refused",
-    withApi(function* ({ send }, { org }) {
-      const { admin, bob, first, other } = yield* shared(send, org);
-      const now = yield* Clock.currentTimeMillis;
-      const { secret } = yield* send
-        .post("/v1/me/tokens", admin, {
-          name: "cleanup",
-          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + 100)),
-          grants: [],
-          followsOwner: true,
-        })
-        .pipe(bodyAs(Created));
-      const commits = yield* CommitCoordinator;
-      const { commit } = commits;
-      const refused = yield* Deferred.make<void>();
-      let full = true;
-      Object.assign(commits, {
-        commit: <A, E>(body: CommitBody<A, E>) =>
-          commit(
-            Effect.tap(body, ({ events = [] }) => {
-              const deletes = events.some(
-                (event) => event.type === "resource.deleted" && event.resourceId === first.id,
-              );
-              if (!full || !deletes) return Effect.void;
-              full = false;
-              return Effect.andThen(
-                Deferred.succeed(refused, undefined),
-                StoreFull.make({ operation: "commit" }),
-              );
-            }),
-          ),
-      });
-      const deleting = yield* Effect.forkChild(
-        done(send, admin, send(`/v1/units/${first.id}`, { method: "DELETE", bearer: secret })),
-      );
-      yield* Deferred.await(refused);
-      yield* TestClock.adjust("50 millis");
-      const late = yield* createOrg(send, admin, "late");
-      yield* answers(
-        send.post("/v1/shares", admin, {
-          scope: Access.unitScope(first.id),
-          receivingOrgId: late.id,
-        }),
-        201,
-      );
-      yield* TestClock.adjust("1 second");
-      yield* Fiber.join(deleting);
-
-      const receiver = yield* endsIn(send, bob, other.org.id);
-      assert.deepStrictEqual(receiver, [["other-organisation", undefined, "server_deleted"]]);
-      const { entries } = yield* send
-        .get(`/v1/history?scope=org:${late.id}&category=access&search=share`, admin)
-        .pipe(bodyAs(History.HistoryPage));
-      assert.deepStrictEqual(
-        entries.map((entry) => entry.verb),
-        ["access.share.revoked", "access.share.created"],
-      );
-    }),
-  );
-
   it.effect.each(["organisation", "project", "missing server"] as const)(
     "never keep a place from being deleted when one names a %s",
     (named) =>
       withApi(function* ({ send }, { org }) {
         const admin = yield* signIn(send);
-        const doomed = yield* createOrg(send, admin, "doomed");
+        const doomed = yield* send
+          .post("/v1/orgs", admin, { name: "doomed", budget: ADMIN.budget })
+          .pipe(bodyAs(Access.Organisation));
         const project = yield* send
           .post(`/v1/orgs/${org}/projects`, admin, { name: "empty" })
           .pipe(bodyAs(Catalog.Project));

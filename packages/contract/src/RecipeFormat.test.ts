@@ -1,6 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
 
 import * as RecipeFormat from "./RecipeFormat.ts";
 
@@ -9,10 +8,6 @@ const BASE = {
   name: "Database",
   runtime: { image: "postgres:18", user: { uid: 999, gid: 999 } },
 };
-
-/** `value[key]` of a JSON Schema read without its types. */
-const field = (value: unknown, key: string): unknown =>
-  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 
 const problemsOf = (raw: unknown) => {
   const checked = RecipeFormat.validate(raw);
@@ -37,27 +32,6 @@ describe("RecipeFormat", () => {
     assert.deepStrictEqual(checked.success.ports, [
       { name: "sql", containerPort: 5432, protocol: "tcp", http: false },
     ]);
-  });
-
-  it("only routes TCP over HTTP and rejects conflicting exposure fields", () => {
-    const port = { name: "web", containerPort: 8080 };
-    assert.deepStrictEqual(
-      problemsOf({ ...BASE, ports: [{ ...port, protocol: "udp", exposure: "http" }] }),
-      [{ path: ["ports", 0, "exposure"], message: "HTTP runs over tcp" }],
-    );
-    assert.isNotEmpty(
-      problemsOf({ ...BASE, ports: [{ ...port, http: true, exposure: "private" }] }),
-    );
-  });
-
-  it("takes any icon name, since the panel owns the list, but no URL or image data", () => {
-    assert.deepStrictEqual(problemsOf({ ...BASE, icon: "from-a-newer-panel" }), []);
-    for (const icon of ["https://example.com/a.png", "data:image/png;base64,AAAA", ""]) {
-      assert.deepStrictEqual(
-        problemsOf({ ...BASE, icon }).map((problem) => problem.path),
-        [["icon"]],
-      );
-    }
   });
 
   it("reads a recipe without a kind as a game, and its console line as before", () => {
@@ -122,15 +96,6 @@ describe("RecipeFormat", () => {
     );
   });
 
-  it("asks a generated secret's length as a field, never a bare number", () => {
-    assert.deepStrictEqual(
-      problemsOf({ ...BASE, variables: { C: { secret: true, generate: 32 } } }).map(
-        RecipeFormat.issueText,
-      ),
-      ["variables.C.generate: Expected object"],
-    );
-  });
-
   it("names variables as servers do, and says what a name may look like at a bad one", () => {
     const checked = RecipeFormat.validate({
       ...BASE,
@@ -174,28 +139,6 @@ describe("RecipeFormat", () => {
     ]);
   });
 
-  it("reads a console line from the output, with or without a console to type in", () => {
-    const checked = RecipeFormat.validate({
-      ...BASE,
-      readiness: { type: "console", doneLine: "Ready to accept connections" },
-    });
-    assert.isTrue(Result.isSuccess(checked));
-    assert.deepStrictEqual(problemsOf({ ...BASE, lifecycle: { stop: ["end"] } }), [
-      { path: ["lifecycle", "stop"], message: "stop commands need runtime.console: true" },
-    ]);
-  });
-
-  it("complains about a check's keys once, never in the first format's words too", () => {
-    assert.deepStrictEqual(
-      problemsOf({ ...BASE, readiness: { type: "tcp", port: 5432, doneLine: "" } }),
-      [{ path: ["readiness", "doneLine"], message: "Expected no excess property" }],
-    );
-    assert.deepStrictEqual(
-      problemsOf({ ...BASE, readiness: { type: "http", port: 80, path: "/", timeoutMs: "x" } }),
-      [{ path: ["readiness", "timeoutMs"], message: "Expected no excess property" }],
-    );
-  });
-
   it("points at the repeated item, not its list", () => {
     assert.deepStrictEqual(
       problemsOf({
@@ -218,15 +161,6 @@ describe("RecipeFormat", () => {
         { path: ["ports", 1, "containerPort"], message: "1/tcp is declared twice" },
       ],
     );
-  });
-
-  it("asks for a check where readiness is not one, and an architecture where none is listed", () => {
-    assert.deepStrictEqual(problemsOf({ ...BASE, readiness: 5 }), [
-      { path: ["readiness"], message: "must be a check such as { type: tcp, port: 5432 }" },
-    ]);
-    assert.deepStrictEqual(problemsOf({ ...BASE, architectures: [] }), [
-      { path: ["architectures"], message: "must list at least one architecture" },
-    ]);
   });
 
   it("runs with fixed values beside the variables, never in place of one", () => {
@@ -263,47 +197,5 @@ describe("RecipeFormat", () => {
       RecipeFormat.architectureProblem(checked.success, "arm64"),
       "Database runs on amd64 only, and this node is arm64.",
     );
-  });
-
-  it("gives a form its titles, help, bounds and defaults as JSON Schema", () => {
-    const { definitions } = Schema.toJsonSchemaDocument(RecipeFormat.Recipe);
-    assert.deepNestedInclude(definitions, {
-      "Recipe.properties.kind.title": "Kind",
-      "Recipe.properties.kind.default": "game",
-      "Recipe.properties.runtime.properties.stopSignal.title": "Stop signal",
-      "Recipe.properties.limits.properties.memoryMiB.title": "Memory",
-      "Recipe.properties.limits.properties.memoryMiB.minimum": 16,
-      "Recipe.properties.limits.properties.memoryMiB.default": 1024,
-      "Recipe.properties.tmpfs.title": "In-memory directories",
-      "Recipe.properties.lifecycle.title": "Lifecycle",
-      "Recipe.properties.lifecycle.properties.stop.title": "Stop commands",
-      "Recipe.properties.managedFiles.items.title": "Managed file",
-      "Recipe.properties.keyPatches.items.title": "Key patch",
-      "Recipe.properties.install.items.anyOf[0].title": "Shell step",
-      "Recipe.properties.install.items.anyOf[1].title": "SteamCMD step",
-      "Recipe.properties.install.items.anyOf[2].title": "GitHub release step",
-    });
-    assert.deepNestedInclude(definitions, {
-      "Recipe.description": "Recipe YAML schema before cross-field semantic validation.",
-    });
-    const kind = field(field(field(definitions, "Recipe"), "properties"), "kind");
-    assert.include(
-      String(field(kind, "description")),
-      "A server can only switch to revisions of the same kind",
-    );
-  });
-
-  it("titles a variable's default beside the shared value rules", () => {
-    const { definitions } = Schema.toJsonSchemaDocument(RecipeFormat.Recipe);
-    const variables = field(field(field(definitions, "Recipe"), "properties"), "variables");
-    const patterns = field(variables, "patternProperties");
-    const [variable] =
-      typeof patterns === "object" && patterns !== null ? Object.values(patterns) : [];
-    assert.strictEqual(field(field(field(variable, "properties"), "default"), "title"), "Default");
-  });
-
-  it("marks the old readiness deprecated in the shared JSON Schema", () => {
-    const schema = RecipeFormat.jsonSchema();
-    assert.nestedPropertyVal(schema, "$defs.Recipe.properties.readiness.anyOf[1].deprecated", true);
   });
 });

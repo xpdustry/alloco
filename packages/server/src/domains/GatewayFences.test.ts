@@ -2,8 +2,8 @@
  * Nothing alloco told the outside world about is handed out while the outside world may still
  * point at it: an address or hostname Caddy may still route, a `/24` the engine still has a bridge on.
  */
-import { Ids } from "@alloco/contract";
-import { assert, describe, it as plain, layer } from "@effect/vitest";
+import { type Catalog, Ids } from "@alloco/contract";
+import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -14,14 +14,12 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { select } from "#access/TestAccess.ts";
 import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { TestProjectNetworks } from "#catalog/TestProjectNetworks.ts";
 import { Units } from "#catalog/Units.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as GatewayConfig from "./CaddyConfig.ts";
-import { lifted, names } from "./CaddyLoads.ts";
 import { CaddySync } from "./CaddySync.ts";
 import { Domains } from "./Domains.ts";
 import * as FakeCaddy from "./FakeCaddy.ts";
@@ -55,10 +53,24 @@ const refuseDropping = (hostname: string) =>
     ),
   );
 
+/**
+ * Caddy is replaced by one that runs `config` and refuses to drop `hostname`: it could not save the
+ * later config it took, which it only logs.
+ */
+const replacedBy = Effect.fn("GatewayFenceTest.replacedBy")(function* (
+  config: unknown,
+  hostname: string,
+) {
+  const control = yield* FakeCaddy.FakeCaddyControl;
+  yield* control.tamper(GatewayConfig.canonical(config));
+  yield* refuseDropping(hostname);
+  yield* (yield* CaddySync).forget;
+});
+
 /** Caddy takes configs again, and the Caddy sync sends the one it refused. */
 const accepting = Effect.gen(function* () {
   yield* (yield* FakeCaddy.FakeCaddyControl).rejectWhen(undefined);
-  const status = yield* (yield* CaddySync).resync;
+  const status = yield* (yield* CaddySync).reconcileNow;
   assert.strictEqual(stateOf(status), "synced");
   return status;
 });
@@ -121,33 +133,6 @@ const conflictDetail = <A, R>(call: Effect.Effect<A, { readonly _tag: string }, 
     code: "code" in error ? error.code : undefined,
     detail: "detail" in error ? error.detail : undefined,
   }));
-
-describe("domains/CaddySync fence reading", () => {
-  plain("names an address or hostname only as a whole", () => {
-    const config = '{"dial":"10.42.1.25:8080","host":["app.example.com","*.zone.example.org"]}';
-    assert.isTrue(names(config, "10.42.1.25"));
-    assert.isFalse(names(config, "10.42.1.2"));
-    assert.isFalse(names(config, "0.42.1.25"));
-    assert.isTrue(names(config, "app.example.com"));
-    assert.isTrue(names(config, "APP.example.com"), "Caddy matches hosts in any case");
-    assert.isFalse(names(config, "example.com"));
-    assert.isFalse(names(config, "app.example.co"));
-    assert.isTrue(names(config, "*.zone.example.org"));
-    assert.isFalse(names(config, "zone.example.org"));
-  });
-
-  plain("lifts only what the pass's render left out and Caddy runs nowhere", () => {
-    const fence = (value: string, revision: number) =>
-      ({ kind: "address", value, revision }) as const;
-    const running = '{"dial":"10.42.1.3:80"}';
-    assert.deepStrictEqual(
-      lifted([fence("10.42.1.2", 4), fence("10.42.1.3", 4), fence("10.42.1.4", 5)], 4, running),
-      [fence("10.42.1.2", 4)],
-      "one named by what runs stays; one dropped after the pass's snapshot stays",
-    );
-    assert.deepStrictEqual(lifted([fence("10.42.1.3", 4)], 4, null), [fence("10.42.1.3", 4)]);
-  });
-});
 
 layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
   describe("addresses", () => {
@@ -218,18 +203,24 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
     );
 
     it.effect(
-      "keeps an address fenced when the gateway restarts during a read that left it out",
+      "keeps an address fenced when the gateway is replaced during a read that left it out",
       onGateway(function* (scene) {
         const caddySync = yield* CaddySync;
         const control = yield* FakeCaddy.FakeCaddyControl;
         const old = yield* httpUnit(scene.admin, scene.org, "old");
         yield* served(scene, old, "old.example.com");
-        yield* refuseDropping("old.example.com");
+        const before = yield* TestCatalog.lastAppliedCaddyConfig;
+        const replace = yield* Effect.context<CaddySync | FakeCaddy.FakeCaddyControl>().pipe(
+          Effect.map((context) =>
+            Effect.provideContext(replacedBy(before, "old.example.com"), context),
+          ),
+        );
         yield* TestCatalog.retire(old.unit.id);
-        // The gateway stops routing the address, and its restart resumes the config that does.
-        yield* control.tamper("{}");
-        yield* control.duringRead(Effect.andThen(control.resume, caddySync.forget));
+        // The load that drops the route loses its answer, and the read that settles it is the second.
+        yield* control.loseReplyWhen(() => "connection reset");
+        yield* control.duringRead(control.duringRead(replace));
         const status = yield* caddySync.reconcileNow;
+        assert.strictEqual(stateOf(status), "rejected", "the replacing gateway was asked as well");
         assert.deepStrictEqual(status.fenced, { addresses: 1, hostnames: 1 });
         const next = yield* httpUnit(scene.admin, scene.org, "next", old.unit.projectId);
         assert.notStrictEqual(next.unit.bridgeIp, old.unit.bridgeIp);
@@ -240,15 +231,18 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
     );
 
     it.effect(
-      "keeps an address fenced when the gateway restarts while its release waits to be saved",
+      "keeps an address fenced when the gateway is replaced while its release waits to be saved",
       onGateway(function* (scene) {
         const caddySync = yield* CaddySync;
         const control = yield* FakeCaddy.FakeCaddyControl;
         const commits = yield* CommitCoordinator;
         const old = yield* httpUnit(scene.admin, scene.org, "old");
         yield* served(scene, old, "old.example.com");
-        yield* refuseDropping("old.example.com");
+        const before = yield* TestCatalog.lastAppliedCaddyConfig;
+        yield* control.hold;
         yield* TestCatalog.retire(old.unit.id);
+        const passing = yield* Effect.forkChild(caddySync.reconcileNow);
+        yield* control.nextStart;
         const holding = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
         const holder = yield* Effect.forkChild(
@@ -260,12 +254,10 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
           ),
         );
         yield* Deferred.await(holding);
-        yield* control.tamper("{}");
-        const passing = yield* Effect.forkChild(caddySync.reconcileNow);
-        // The pass read what the gateway runs, and now waits for its turn to write.
+        // Caddy took the config without the route, and the pass waits for its turn to write.
+        yield* control.release;
         yield* TestClock.adjust("1 millis");
-        yield* control.resume;
-        yield* caddySync.forget;
+        yield* replacedBy(before, "old.example.com");
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(holder);
         const status = yield* Fiber.join(passing);
@@ -443,27 +435,28 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
       "hands a deleted project's /24 on only once the engine let go of its bridge",
       TestCatalog.catalogTest(function* (world) {
         const projects = yield* Projects;
-        const bridges = yield* TestProjectNetworks;
+        const node = yield* TestCatalog.TestNode;
         const make = (name: string) => projects.create(world.admin, world.org, { name });
+        const bridge = ({ id, subnet }: Catalog.Project) =>
+          node.bridges.set(id, { id, project: id, subnets: [subnet] });
 
         const gone = yield* make("gone");
-        yield* bridges.make(gone.id, gone.subnet);
+        bridge(gone);
         yield* projects.delete(world.admin, gone.id);
         const reused = yield* make("reused");
         assert.strictEqual(reused.subnet, gone.subnet, "an empty bridge goes, its /24 with it");
-        const left = yield* bridges.bridges;
-        assert.deepStrictEqual(left, []);
+        assert.strictEqual(node.bridges.size, 0);
 
         const busy = yield* make("busy");
-        yield* bridges.make(busy.id, busy.subnet);
-        yield* bridges.attach(busy.id);
+        bridge(busy);
+        node.attached.add(busy.id);
         yield* projects.delete(world.admin, busy.id);
         const beside = yield* make("beside");
         assert.notStrictEqual(beside.subnet, busy.subnet, "a container still sits on it");
 
         const unread = yield* make("unread");
         yield* projects.delete(world.admin, unread.id);
-        yield* bridges.setOffline(true);
+        node.isOffline = true;
         const blind = yield* make("blind");
         assert.notStrictEqual(blind.subnet, unread.subnet, "the engine may still have its bridge");
 
@@ -476,7 +469,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
             "No network is available on this node. The engine is not answering, so 2 from deleted " +
             "projects cannot be checked.",
         });
-        yield* bridges.setOffline(false);
+        node.isOffline = false;
         const last = yield* make("last");
         assert.strictEqual(
           last.subnet,

@@ -1,6 +1,5 @@
-import { Access, Backups, Catalog, Gateway, type Ids, Pairings, System } from "@alloco/contract";
+import { Access, Backups, Catalog, Gateway, type Ids, Pairings } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import { NOWHERE } from "#access/TestAccess.ts";
@@ -8,39 +7,23 @@ import * as TestBuilds from "#builds/TestBuilds.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import { REQUEST_ID_POLICIES } from "./RequestResourceReferences.ts";
-import { operations } from "./TestContract.ts";
+import { FILTERS, namedIds, UNOWNED } from "./TestContract.ts";
 import {
-  answers,
   answerText,
   asUnit,
   bodyAs,
-  Created,
   elsewhere,
   headerLines,
   inviteBob,
   makeVolume,
-  PASSWORD,
   type Request,
   seed,
   type Send,
   signIn,
   withApi,
+  mint,
+  holding,
 } from "./TestHttp.ts";
-
-/** Every operation whose body or query names an id, with each field that does. */
-const contractFields = () => {
-  const found: Record<string, ReadonlyArray<string>> = {};
-  for (const { id, fields } of operations) {
-    const paths = fields.flatMap(({ path, isId }) =>
-      isId && (path.startsWith("body.") || path.startsWith("query.")) ? [path] : [],
-    );
-    if (paths.length > 0) found[id] = [...new Set(paths)].toSorted();
-  }
-  return found;
-};
-
-const Order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 // ── a node with one of each kind in two organisations ───────────────────────────────────────
 
@@ -97,16 +80,12 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
     name: "Theirs",
     permissions: [],
   }).pipe(bodyAs(Access.Role));
-  const erin = yield* post("/v1/people", { username: "erin", password: PASSWORD }).pipe(
-    bodyAs(System.Person),
-  );
-  yield* answers(
-    post("/v1/memberships", {
-      personId: erin.id,
-      scope: Access.orgScope(theirs.org.id),
-      roleId: Access.VIEWER_ROLE_ID,
-    }),
-    201,
+  const erin = yield* holding(
+    send,
+    admin,
+    "erin",
+    Access.orgScope(theirs.org.id),
+    Access.VIEWER_ROLE_ID,
   );
   const b = {
     org: theirs.org.id,
@@ -114,7 +93,7 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
     unitScope: Access.unitScope(theirs.unit.id),
     project: theirs.project.id,
     role: foreignRole.id,
-    person: erin.id,
+    person: erin.personId,
     sibling: theirs.unit.id,
     volume: theirVolume.id,
     port: (yield* portOf(theirs.unit.id)).id,
@@ -126,23 +105,15 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
   };
   yield* inviteBob(send, admin, Access.orgScope(a.org), Access.OWNER_ROLE_ID);
   const bob = yield* signIn(send, "bob");
-  const token = yield* send
-    .post("/v1/me/tokens", bob, {
-      expiresAt: null,
-      name: "agent",
-      grants: [{ scope: `org:${org}`, roleId: Access.VIEWER_ROLE_ID }],
-    })
-    .pipe(bodyAs(Created));
+  const token = yield* mint(send, bob, [{ scope: `org:${org}`, roleId: Access.VIEWER_ROLE_ID }]);
   // Owner of the app server alone: it reaches the project's volumes, and may not change them.
-  const carol = yield* post("/v1/people", { username: "carol", password: PASSWORD }).pipe(
-    bodyAs(System.Person),
+  const carol = yield* holding(
+    send,
+    admin,
+    "carol",
+    Access.unitScope(app.id),
+    Access.OWNER_ROLE_ID,
   );
-  const held = yield* post("/v1/memberships", {
-    personId: carol.id,
-    scope: Access.unitScope(app.id),
-    roleId: Access.OWNER_ROLE_ID,
-  }).pipe(bodyAs(Access.Membership));
-  const unitOwner = yield* signIn(send, "carol");
   const pairing = yield* send("/v1/auth/pairings", {
     method: "POST",
     json: { name: "agent" },
@@ -152,29 +123,31 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
     name: "Observer",
     permissions: [],
   }).pipe(bodyAs(Access.Role));
-  const dave = yield* post("/v1/people", { username: "dave", password: PASSWORD }).pipe(
-    bodyAs(System.Person),
-  );
-  yield* answers(
-    post("/v1/memberships", {
-      personId: dave.id,
-      scope: Access.orgScope(a.org),
-      roleId: observerRole.id,
-    }),
-    201,
-  );
-  const observer = yield* signIn(send, "dave");
+  const dave = yield* holding(send, admin, "dave", Access.orgScope(org), observerRole.id);
+  // Makes builds and servers there, and reads neither the project's builds nor its settings.
+  const builderRole = yield* post(`/v1/orgs/${org}/roles`, {
+    name: "Builder",
+    permissions: ["servers.create", "servers.custom"],
+  }).pipe(bodyAs(Access.Role));
+  const frank = yield* holding(send, admin, "frank", Access.orgScope(org), builderRole.id);
   const ours = {
     ...a,
     orgScope: Access.orgScope(org),
     unitScope: Access.unitScope(app.id),
     role: observerRole.id,
-    person: carol.id,
-    membership: held.id,
+    person: carol.personId,
+    membership: carol.membership.id,
     token: token.token.id,
     pairing: pairing.code,
   };
-  return { a: ours, b, bob, agent: token.secret, unitOwner, observer };
+  return {
+    a: ours,
+    b,
+    bob,
+    agent: token.secret,
+    unitOwner: carol.cookie,
+    outsiders: { observer: dave.cookie, builder: frank.cookie, neighbour: carol.cookie },
+  };
 });
 
 type Fixture = Effect.Success<ReturnType<typeof fixture>>;
@@ -182,15 +155,15 @@ type Ours = Fixture["a"];
 type Theirs = Fixture["b"];
 
 interface Row {
-  readonly operation: keyof typeof REQUEST_ID_POLICIES;
+  readonly operation: string;
   readonly field: string;
   /** Which fixture id to substitute in the request, in our org or theirs. */
   readonly id: keyof Theirs;
   readonly call: (a: Ours, id: string) => readonly [route: string, request: Request];
-  /** An observer reaches the org, but this kind of resource must still look absent. */
+  /** An outsider reaches the org, but this kind of resource must still look absent. */
   readonly hidden?: boolean;
   /** A caller who can see this id but can't use it. The engine check must come after the 403. */
-  readonly forbidden: "agent" | "unitOwner" | null;
+  readonly forbidden: "agent" | null;
 }
 
 const unitRows = (
@@ -198,7 +171,7 @@ const unitRows = (
   id: keyof Theirs,
   edit: (id: string) => object,
 ): ReadonlyArray<Row> => {
-  const common = { field, id, hidden: id === "build" };
+  const common = { field, id, hidden: id !== "sibling" };
   return [
     {
       ...common,
@@ -216,7 +189,7 @@ const unitRows = (
         `/v1/units/${a.unit}`,
         { method: "PATCH", json: { revision: a.revision, ...edit(value) } },
       ],
-      forbidden: id === "volume" ? "unitOwner" : "agent",
+      forbidden: "agent",
     },
   ];
 };
@@ -376,7 +349,7 @@ type Json = (a: Ours, id: string) => unknown;
  */
 const on =
   (
-    operation: keyof typeof REQUEST_ID_POLICIES,
+    operation: string,
     method: NonNullable<Request["method"]>,
     route: (a: Ours, id: string) => string,
   ) =>
@@ -531,19 +504,19 @@ const leaks = Effect.fn("NamedIds.leaks")(function* (send: Send, fixture: Fixtur
     }
     if (row.hidden === true) {
       const ours = fixture.a[row.id];
-      const seenOurs = yield* learned(send, fixture, row, ours, fixture.observer);
-      const seenNone = yield* learned(send, fixture, row, absentLike(ours), fixture.observer);
-      if (seenOurs !== seenNone) {
-        found.push(
-          `${row.operation} ${row.field} (${engine}) as observer: ${seenOurs} | ${seenNone}`,
-        );
+      for (const [who, cookie] of Object.entries(fixture.outsiders)) {
+        const seenOurs = yield* learned(send, fixture, row, ours, cookie);
+        const seenNone = yield* learned(send, fixture, row, absentLike(ours), cookie);
+        if (seenOurs !== seenNone) {
+          found.push(
+            `${row.operation} ${row.field} (${engine}) as ${who}: ${seenOurs} | ${seenNone}`,
+          );
+        }
       }
     }
     if (row.forbidden === null) continue;
     const [route, request] = row.call(fixture.a, fixture.a[row.id]);
-    const credential =
-      row.forbidden === "agent" ? { bearer: fixture.agent } : { cookie: fixture.unitOwner };
-    const sent = yield* send(route, { ...request, ...credential });
+    const sent = yield* send(route, { ...request, bearer: fixture.agent });
     if (sent.status !== 403) {
       const text = yield* answerText(sent.json);
       found.push(`${row.operation} ${row.field} (${engine}) as ${row.forbidden}: ${text}`);
@@ -553,36 +526,26 @@ const leaks = Effect.fn("NamedIds.leaks")(function* (send: Send, fixture: Fixtur
 });
 
 layer(TestStore.platform, { buildPerTest: true })("api/NamedIds", (it) => {
-  it("lists every id field the contract's requests carry, and only those", () => {
-    const listed = Object.fromEntries(
-      Object.entries(REQUEST_ID_POLICIES).map(([operation, fields]) => [
-        operation,
-        Arr.sort(Object.keys(fields), Order),
-      ]),
-    );
-    assert.deepStrictEqual(listed, contractFields());
+  it("probes every id a request names beside its route that an organisation owns", () => {
+    const probed = [...ROWS, ...TARGETS]
+      .map((row) => `${row.operation} ${row.field}`)
+      .filter((key) => !key.endsWith("path.backupId"));
+    // A filter is probed in Permissions.test.ts.
+    assert.sameMembers([...new Set([...probed, ...UNOWNED, ...FILTERS])], [...namedIds]);
   });
 
-  it("probes every id a request names beside its route that an organisation owns", () => {
-    const probed = Arr.dedupe(
-      Arr.map([...ROWS, ...TARGETS], (row) => `${row.operation} ${row.field}`),
-    );
-    // A filter lists only what the caller reads, and is probed in Permissions.test.ts.
-    const declared = Arr.flatMap(Object.entries(REQUEST_ID_POLICIES), ([operation, fields]) =>
-      Arr.flatMap(Object.entries(fields), ([field, policy]) =>
-        typeof policy === "string" && policy !== "shared" && policy !== "target"
-          ? []
-          : [`${operation} ${field}`],
-      ),
-    );
-    assert.deepStrictEqual(
-      Arr.sort(
-        Arr.filter(probed, (key) => !key.endsWith("path.backupId")),
-        Order,
-      ),
-      Arr.sort(declared, Order),
-    );
-  });
+  it.effect(
+    "hides a sibling server from whoever asks to verify a domain on it",
+    withApi(function* ({ send }, { org }) {
+      const { a, unitOwner: cookie } = yield* fixture(send, org);
+      const asked = Effect.fnUntraced(function* (unit: string) {
+        const route = `/v1/units/${unit}/domains/${a.domain}/verify`;
+        const sent = yield* send(route, { method: "POST", cookie });
+        return `${sent.status} ${yield* answerText(sent.json)}`.replaceAll(unit, "<id>");
+      });
+      assert.strictEqual(yield* asked(a.sibling), yield* asked(absentLike(a.sibling)));
+    }),
+  );
 
   it.effect(
     "answers another organisation's id exactly as one that never existed, engine up or down",

@@ -2,27 +2,20 @@ import { Access, type Events, FileMode, Ids, OperationSteps, Runtime } from "@al
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { Preparation as MountPreparation } from "@alloco/runtime/engine/VolumePresence.ts";
-import {
-  type ContainerGid,
-  type ContainerUid,
-  containerGid,
-  containerUid,
-} from "@alloco/runtime/host/Ownership.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { type Statement } from "effect/sql";
 
-import { BudgetExceeded } from "#ops/OperationErrors.ts";
-import { freeUnder, joinBytes, SplitSum } from "#store/ByteTotals.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound, Conflict } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
+
+import { VolumeBudgetExceeded } from "./StorageErrors.ts";
 
 export const DEFAULT_VOLUMES_DIR = "/srv/alloco/volumes";
 
@@ -49,121 +42,89 @@ const SHARED_DIRECTORY = FileMode.dirOf({
 
 export const directoryModeOf = (shared: boolean) => (shared ? SHARED_DIRECTORY : DIRECTORY_MODE);
 
-/** Fallback block size (ext4/XFS default) when the filesystem cannot be queried. */
+/** The usual block of ext4 and XFS, for a filesystem that cannot be asked. */
 export const DEFAULT_BLOCK_BYTES = 4096;
 
-/**
- * Computes byte and inode headroom for an empty volume (caps minus the root directory's block and
- * inode). Soft quotas enforce inode caps too so zero-byte files cannot exhaust filesystem inodes.
- */
+/** What fits in an empty volume, whose root directory takes one block and one inode. */
 export const emptyRoomOf = (volume: VolumeRecord, blockBytes: number) => ({
   bytes: Math.max(0, volume.capBytes - blockBytes),
   inodes: inodeCapOf(volume.capBytes) - 1,
   blockBytes,
 });
 
-/** Completed preparation phases for an allocation; each phase runs once and is never undone. */
-export const PreparationSchema = Schema.Struct({
+/** What preparing an allocation has done so far. Each phase runs once and is never undone. */
+const PreparationSchema = Schema.Struct({
   directory: Schema.optionalKey(Schema.Boolean),
-  /** `soft` when project quotas are unavailable; usage is walked and enforced at start/write time. */
+  /** `soft` without project quotas: alloco then measures the files itself. */
   quota: Schema.optionalKey(Schema.Literals(["hard", "soft"])),
-  /** Last byte cap applied to the kernel quota; differs from `volumes.cap_bytes` until `reconcileQuota` runs. */
+  /** The cap and the volume revision the kernel was last given. */
   appliedCapBytes: Schema.optionalKey(Schema.Int),
-  /** Volume revision last confirmed applied to the kernel quota (catches A -> B -> A bounce-backs). */
   appliedCapRevision: Schema.optionalKey(Schema.Int),
   ...MountPreparation.fields,
 });
 export type Preparation = typeof PreparationSchema.Type;
+const PreparationJson = Schema.fromJsonString(PreparationSchema);
 
-export interface Allocation {
-  readonly id: Ids.AllocationId;
-  readonly directory: string;
-  readonly quotaProjectId: number | null;
-  readonly preparation: Preparation;
-  readonly createdAt: DateTime.Utc;
-}
+const Allocation = Schema.Struct({
+  id: Ids.AllocationId,
+  directory: Schema.String,
+  quotaProjectId: Schema.NullOr(Schema.Int),
+  preparation: PreparationJson,
+  createdAt: Schema.DateTimeUtcFromMillis,
+});
 
-export interface Mounter {
-  readonly unitId: Ids.UnitId;
-  readonly unitName: string;
-  readonly wantsRun: boolean;
-  readonly projectId: Ids.ProjectId;
-  readonly target: string;
-  readonly readOnly: boolean;
-}
+const Mounter = Schema.Struct({
+  unitId: Ids.UnitId,
+  unitName: Schema.String,
+  wantsRun: Schema.BooleanFromBit,
+  projectId: Ids.ProjectId,
+  target: Schema.String,
+  readOnly: Schema.BooleanFromBit,
+});
+export type Mounter = typeof Mounter.Type;
 
-export interface VolumeOwner {
-  readonly uid: ContainerUid;
-  readonly gid: ContainerGid;
-}
+const VolumeOwner = Schema.Struct({ uid: Runtime.ContainerUid, gid: Runtime.ContainerGid });
+export type VolumeOwner = typeof VolumeOwner.Type;
 
-export interface VolumeRecord {
-  readonly incomplete: Runtime.Volume["incomplete"];
-  /** The restore that holds the volume now, which can be a later one than `incomplete` names. */
-  readonly restoring: Ids.OperationId | null;
-  readonly id: Ids.VolumeId;
-  readonly projectId: Ids.ProjectId;
-  readonly organisationId: Ids.OrgId;
-  readonly name: string;
-  readonly capBytes: number;
-  /** `null` until adopted by the first mounting unit. */
-  readonly owner: VolumeOwner | null;
-  readonly shareGroupGid: ContainerGid | null;
-  readonly backupPolicyId: Ids.BackupPolicyId | null;
+const VolumeRow = Schema.Struct({
+  id: Ids.VolumeId,
+  projectId: Ids.ProjectId,
+  organisationId: Ids.OrgId,
+  name: Schema.String,
+  capBytes: Schema.Int,
+  /** `null` until the first server that mounts it adopts it. */
+  owner: Schema.NullOr(Schema.fromJsonString(VolumeOwner)),
+  shareGroupGid: Schema.NullOr(Runtime.ContainerGid),
+  backupPolicyId: Schema.NullOr(Ids.BackupPolicyId),
   /** Why it has no policy on purpose. Always `null` while it has one. */
-  readonly backupsSkipped: Runtime.BackupsSkipped | null;
-  /** Whether volume backups include managed files (including rendered secrets). */
-  readonly includeManagedFiles: boolean;
-  readonly revision: number;
-  readonly createdAt: DateTime.Utc;
-  readonly allocation: Allocation | null;
+  backupsSkipped: Schema.NullOr(Runtime.BackupsSkipped),
+  includeManagedFiles: Schema.BooleanFromBit,
+  revision: Schema.Int,
+  createdAt: Schema.DateTimeUtcFromMillis,
+  interrupted: Schema.NullOr(
+    Schema.fromJsonString(
+      Schema.Struct({
+        operation: Schema.NullOr(Ids.OperationId),
+        safety: Schema.NullOr(Ids.BackupId),
+        safetyAt: Schema.NullOr(Schema.Int),
+      }),
+    ),
+  ),
+  /** The restore that holds the volume now, which can be a later one than `incomplete` names. */
+  restoring: Schema.NullOr(Ids.OperationId),
+});
+
+export interface VolumeRecord extends Omit<typeof VolumeRow.Type, "interrupted"> {
+  readonly incomplete: Runtime.Volume["incomplete"];
+  readonly allocation: typeof Allocation.Type | null;
   readonly mounters: ReadonlyArray<Mounter>;
 }
 
-const VolumeRow = Schema.Struct({
-  interrupted_write: Schema.NullOr(
-    Schema.fromJsonString(Schema.Struct({ operation: Schema.NullOr(Ids.OperationId) })),
-  ),
-  restore_safety_id: Schema.NullOr(Ids.BackupId),
-  safety_at: Schema.NullOr(Schema.Int),
-  restoring: Schema.NullOr(Ids.OperationId),
-  id: Ids.VolumeId,
-  project_id: Ids.ProjectId,
-  organisation_id: Ids.OrgId,
-  name: Schema.String,
-  cap_bytes: Schema.Int,
-  owner_uid: Schema.NullOr(Schema.Int),
-  owner_gid: Schema.NullOr(Schema.Int),
-  share_group_gid: Schema.NullOr(Schema.Int),
-  backup_policy_id: Schema.NullOr(Ids.BackupPolicyId),
-  backups_skipped: Schema.NullOr(Runtime.BackupsSkipped),
-  backup_managed_files: Schema.Literals([0, 1]),
-  revision: Schema.Int,
-  created_at: Schema.Int,
-});
-
-const AllocationRow = Schema.Struct({
-  id: Ids.AllocationId,
-  directory: Schema.String,
-  quota_project_id: Schema.NullOr(Schema.Int),
-  preparation_json: Schema.fromJsonString(PreparationSchema),
-  created_at: Schema.Int,
-});
-
-const MountRow = Schema.Struct({
-  unit_id: Ids.UnitId,
-  unit_name: Schema.String,
-  wants_run: Schema.Int,
-  project_id: Ids.ProjectId,
-  target: Schema.String,
-  read_only: Schema.Literals([0, 1]),
-});
-
-const PreparationRow = Schema.Struct({
-  preparation_json: Schema.fromJsonString(PreparationSchema),
-});
+const VolumeIdRow = Schema.Struct({ id: Ids.VolumeId });
+const PreparationRow = Schema.Struct({ preparation: PreparationJson });
 const BudgetRow = Schema.Struct({ budget: Schema.NullOr(Schema.Int) });
-const HeldRow = Schema.Struct({ mib: SplitSum, rest: SplitSum });
+const HeldRow = Schema.Struct({ held: Schema.Finite });
+const MountingUnitRow = Schema.Struct({ unitId: Ids.UnitId });
 const encodePreparation = Schema.encodeEffect(Schema.fromJsonString(PreparationSchema));
 
 export const volumeChanged = (
@@ -183,29 +144,18 @@ export const volumeChanged = (
 const mountersOf = (volume: Ids.VolumeId, writableOnly: boolean) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT m.unit_id, u.name AS unit_name, u.project_id, m.target, m.read_only,
-        u.wanted_state = 'running' AND u.observed_state IS NOT 'halted' AS wants_run
+      SELECT m.unit_id AS "unitId", u.name AS "unitName", u.project_id AS "projectId", m.target,
+        m.read_only AS "readOnly",
+        u.wanted_state = 'running' AND u.observed_state IS NOT 'halted' AS "wantsRun"
       FROM mount m JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
       WHERE m.volume_id = ${volume} ${writableOnly ? sql`AND m.read_only = 0` : sql``}
       ORDER BY u.name, m.target
-    `.pipe(
-      Rows.all(MountRow),
-      Effect.map(
-        Arr.map((row): Mounter => ({
-          unitId: row.unit_id,
-          unitName: row.unit_name,
-          wantsRun: row.wants_run === 1,
-          projectId: row.project_id,
-          target: row.target,
-          readOnly: row.read_only === 1,
-        })),
-      ),
-    ),
+    `.pipe(Rows.all(Mounter)),
   );
 
 export const writersOf = (volume: Ids.VolumeId) => mountersOf(volume, true);
 
-export const affectedMountersOf = (volume: Ids.VolumeId) => mountersOf(volume, false);
+const affectedMountersOf = (volume: Ids.VolumeId) => mountersOf(volume, false);
 
 /** Until when a server that writes to `volume` may still be starting; null if none is. */
 export const startingUntil = (sql: Query, volume: Statement.Fragment) => sql`(
@@ -213,8 +163,6 @@ export const startingUntil = (sql: Query, volume: Statement.Fragment) => sql`(
   WHERE m.volume_id = ${volume} AND m.read_only = 0
     AND r.exited_at IS NULL AND r.ready_at IS NULL
 )`;
-
-const MountingUnitRow = Schema.Struct({ unit_id: Ids.UnitId });
 
 /**
  * Where the work on a volume is filed: its backups and restores, their history and events. On the
@@ -224,11 +172,11 @@ const MountingUnitRow = Schema.Struct({ unit_id: Ids.UnitId });
  */
 export const workScopeOf = (volume: Ids.VolumeId, project: Ids.ProjectId) =>
   ReadSql.use((sql) =>
-    sql`SELECT DISTINCT unit_id FROM mount WHERE volume_id = ${volume}`.pipe(
+    sql`SELECT DISTINCT unit_id AS "unitId" FROM mount WHERE volume_id = ${volume}`.pipe(
       Rows.all(MountingUnitRow),
       Effect.map(([only, ...rest]): Access.TenantScope =>
         only !== undefined && rest.length === 0
-          ? Access.unitScope(only.unit_id)
+          ? Access.unitScope(only.unitId)
           : Access.projectScope(project),
       ),
     ),
@@ -237,100 +185,70 @@ export const workScopeOf = (volume: Ids.VolumeId, project: Ids.ProjectId) =>
 export const activeAllocation = (volume: Ids.VolumeId) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT id, directory, quota_project_id, preparation_json, created_at FROM volume_allocation
-      WHERE volume_id = ${volume} AND released_at IS NULL
-    `.pipe(
-      Rows.oneOption(AllocationRow),
-      Effect.map(
-        Option.match({
-          onNone: () => null,
-          onSome: (row): Allocation => ({
-            id: row.id,
-            directory: row.directory,
-            quotaProjectId: row.quota_project_id,
-            preparation: row.preparation_json,
-            createdAt: DateTime.makeUnsafe(row.created_at),
-          }),
-        }),
-      ),
-    ),
+      SELECT id, directory, quota_project_id AS "quotaProjectId", preparation_json AS preparation,
+        created_at AS "createdAt"
+      FROM volume_allocation WHERE volume_id = ${volume} AND released_at IS NULL
+    `.pipe(Rows.oneOption(Allocation), Effect.map(Option.getOrNull)),
   );
 
-/** Merges completed preparation phases monotonically; only `appliedCapBytes`/`appliedCapRevision` update later. */
 export const recordPreparation = Effect.fn("Volumes.recordPreparation")(function* (
   allocation: Ids.AllocationId,
   done: Preparation,
 ) {
   const sql = yield* WriteSql;
   const row = yield* sql`
-    SELECT preparation_json FROM volume_allocation WHERE id = ${allocation}
+    SELECT preparation_json AS preparation FROM volume_allocation WHERE id = ${allocation}
   `.pipe(Rows.oneOption(PreparationRow));
-  const recorded = Option.match(row, { onNone: () => ({}), onSome: (r) => r.preparation_json });
+  const recorded = Option.isSome(row) ? row.value.preparation : {};
   const merged = yield* Effect.orDie(encodePreparation({ ...recorded, ...done }));
   yield* sql`UPDATE volume_allocation SET preparation_json = ${merged} WHERE id = ${allocation}`;
 });
 
+/** With `preview`, also what a person needs to judge the files an interrupted restore left. */
 export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
-  where: ReturnType<Query["and"]>,
+  where: Statement.Fragment,
   preview = false,
 ) {
   const sql = yield* ReadSql;
   const rows = yield* sql`
-    SELECT v.id, v.project_id, p.organisation_id, v.name, v.cap_bytes, v.owner_uid, v.owner_gid,
-      v.share_group_gid, v.backup_policy_id, CASE
+    SELECT v.id, v.project_id AS "projectId", p.organisation_id AS "organisationId", v.name,
+      v.cap_bytes AS "capBytes", iif(v.owner_uid IS NULL OR v.owner_gid IS NULL, NULL,
+        json_object('uid', v.owner_uid, 'gid', v.owner_gid)) AS owner,
+      v.share_group_gid AS "shareGroupGid", v.backup_policy_id AS "backupPolicyId", CASE
         WHEN v.backups_elsewhere THEN 'elsewhere' WHEN v.backups_not_needed THEN 'not_needed'
-      END AS backups_skipped, v.backup_managed_files,
-      iif(v.interrupted_write IS NULL, NULL, json_object('operation',
-        (SELECT id FROM operation WHERE id = v.interrupted_write ->> '$.operation')
-      )) AS interrupted_write, v.restore_safety_id,
-      (SELECT created_at FROM backup WHERE id = v.restore_safety_id AND state = 'done') AS safety_at,
+      END AS "backupsSkipped", v.backup_managed_files AS "includeManagedFiles",
+      iif(v.interrupted_write IS NULL, NULL, json_object(
+        'operation', (SELECT id FROM operation WHERE id = v.interrupted_write ->> '$.operation'),
+        'safety', v.restore_safety_id,
+        'safetyAt',
+          (SELECT created_at FROM backup WHERE id = v.restore_safety_id AND state = 'done')
+      )) AS interrupted,
       (SELECT o.id FROM operation_lock l JOIN operation o ON o.id = l.operation_id
         WHERE l.resource_key = 'vol:' || v.id AND o.kind = 'volume.restore') AS restoring,
-      v.revision, v.created_at
+      v.revision, v.created_at AS "createdAt"
     FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
     WHERE v.deleted_at IS NULL AND ${where} ORDER BY v.name
   `.pipe(Rows.all(VolumeRow));
-  return yield* Effect.forEach(
-    rows,
-    (row) =>
-      Effect.map(
-        Effect.all([activeAllocation(row.id), affectedMountersOf(row.id)], { concurrency: 1 }),
-        ([allocation, mounters]): VolumeRecord => ({
-          id: row.id,
-          projectId: row.project_id,
-          organisationId: row.organisation_id,
-          name: row.name,
-          capBytes: row.cap_bytes,
-          owner:
-            row.owner_uid === null || row.owner_gid === null
-              ? null
-              : { uid: containerUid(row.owner_uid), gid: containerGid(row.owner_gid) },
-          shareGroupGid: row.share_group_gid === null ? null : containerGid(row.share_group_gid),
-          incomplete:
-            row.interrupted_write === null
-              ? undefined
-              : {
-                  ...row.interrupted_write,
-                  held: row.restoring !== null,
-                  safety: row.restore_safety_id,
-                  available: row.safety_at !== null,
-                  ...(preview && {
-                    safetyAt: row.safety_at,
-                    starts: Arr.dedupe(mounters.filter((m) => m.wantsRun).map((m) => m.unitName)),
-                  }),
-                },
-          restoring: row.restoring,
-          backupPolicyId: row.backup_policy_id,
-          backupsSkipped: row.backups_skipped,
-          includeManagedFiles: row.backup_managed_files === 1,
-          revision: row.revision,
-          createdAt: DateTime.makeUnsafe(row.created_at),
-          allocation,
-          mounters,
-        }),
-      ),
-    { concurrency: 1 },
-  );
+  const volumes: Array<VolumeRecord> = [];
+  for (const { interrupted, ...volume } of rows) {
+    const allocation = yield* activeAllocation(volume.id);
+    const mounters = yield* affectedMountersOf(volume.id);
+    const incomplete =
+      interrupted === null
+        ? undefined
+        : {
+            operation: interrupted.operation,
+            safety: interrupted.safety,
+            available: interrupted.safetyAt !== null,
+            held: volume.restoring !== null,
+            ...(preview && {
+              safetyAt: interrupted.safetyAt,
+              starts: Arr.dedupe(mounters.filter((m) => m.wantsRun).map((m) => m.unitName)),
+            }),
+          };
+    volumes.push({ ...volume, incomplete, allocation, mounters });
+  }
+  return volumes;
 });
 
 export const requireComplete = Effect.fn("Volumes.requireComplete")(function* (
@@ -343,7 +261,7 @@ export const requireComplete = Effect.fn("Volumes.requireComplete")(function* (
       : sql`v.id IN (SELECT volume_id FROM mount WHERE unit_id = ${target.unit})`;
   const found = yield* sql`
     SELECT id FROM volume v WHERE ${where} AND interrupted_write IS NOT NULL LIMIT 1
-  `.pipe(Rows.oneOption(Schema.Struct({ id: Ids.VolumeId })), Effect.orDie);
+  `.pipe(Rows.oneOption(VolumeIdRow), Effect.orDie);
   if (Option.isSome(found)) return yield* incompleteFiles(found.value.id);
 });
 
@@ -354,7 +272,7 @@ export const incompleteFiles = (volume: Ids.VolumeId) =>
   });
 
 export const fetchVolume = (id: Ids.VolumeId, preview = false) =>
-  ReadSql.use((sql) => selectVolumes(sql.and([sql`v.id = ${id}`]), preview)).pipe(
+  ReadSql.use((sql) => selectVolumes(sql`v.id = ${id}`, preview)).pipe(
     Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: id }))),
   );
 
@@ -412,37 +330,26 @@ export const checkBudget = Effect.fn("Volumes.checkBudget")(function* (
   except: Ids.VolumeId | null,
 ) {
   const sql = yield* ReadSql;
-  const found = yield* sql`
+  const [found] = yield* sql`
     SELECT budget_disk_bytes AS budget FROM organisation WHERE id = ${org}
-  `.pipe(Rows.oneOption(BudgetRow));
-  const budget = Option.match(found, { onNone: () => 0, onSome: (row) => row.budget });
+  `.pipe(Rows.all(BudgetRow));
+  const budget = found === undefined ? 0 : found.budget;
   if (budget === null) return;
-  const held = yield* sql`
-    SELECT coalesce(sum(v.cap_bytes >> 20), 0) AS mib, coalesce(sum(v.cap_bytes & 1048575), 0) AS rest
+  const { held } = yield* sql`
+    SELECT total(v.cap_bytes) AS held
     FROM volume v JOIN project p ON p.id = v.project_id
     WHERE p.organisation_id = ${org} AND p.deleted_at IS NULL AND v.deleted_at IS NULL
       AND v.id IS NOT ${except}
   `.pipe(Rows.one(HeldRow));
-  const available = freeUnder(budget, joinBytes(held.mib, held.rest));
+  const available = Math.max(0, budget - held);
   if (capBytes > available) {
-    return yield* BudgetExceeded.make({
-      resource: "disk",
-      requested: capBytes,
-      available,
-      budget,
+    return yield* VolumeBudgetExceeded.make({
+      requestedBytes: capBytes,
+      availableBytes: available,
+      budgetBytes: budget,
     });
   }
 });
-
-/**
- * Where a new allocation keeps its files; the row keeps the path. The random part keeps it apart
- * from a directory this node made for the same IDs before a rollback.
- */
-export const allocationDirectoryOf = (
-  volumesDir: string,
-  volume: Ids.VolumeId,
-  allocation: Ids.AllocationId,
-) => Effect.map(Ids.nonce, (nonce) => `${volumesDir}/${volume}.${allocation}.${nonce}`);
 
 export const refuseTakenName = Effect.fn("Volumes.refuseTakenName")(function* (
   project: Ids.ProjectId,
