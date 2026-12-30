@@ -1,4 +1,5 @@
 import { Bytes } from "@alloco/contract";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -24,8 +25,8 @@ const ChartLine = Schema.Struct({
 });
 export type ChartLine = typeof ChartLine.Type;
 
-const Stamp = Schema.Literals(["seconds", "minutes", "days"]);
-export type Stamp = typeof Stamp.Type;
+const Stamp = Schema.Literals(["seconds", "minutes"]);
+type Stamp = typeof Stamp.Type;
 
 const ChartArgs = {
   lines: Schema.Array(ChartLine),
@@ -57,9 +58,12 @@ const stampOf = (stamp: Stamp) => {
     hourCycle: "h23",
   });
   const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
-  return stamp === "days"
-    ? (at: number) => `${day.format(at)} ${time.format(at)}`
-    : (at: number) => time.format(at);
+  return (at: number) => {
+    const date = day.format(at);
+    return date === day.format(DateTime.toEpochMillis(DateTime.nowUnsafe()))
+      ? time.format(at)
+      : `${date} ${time.format(at)}`;
+  };
 };
 
 const chartOf = ({ lines, stamp, ...rest }: Args) => ({
