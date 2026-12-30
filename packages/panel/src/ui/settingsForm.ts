@@ -196,10 +196,11 @@ export const settingsForm = <Saved, Draft extends object, R, RowsR>(options: {
       Ordered: ($, { order }) => {
         if (order === "discard") return $.set({ held: null, frozen: false, problem: null });
         if (order === "freeze") return $.evolve({ frozen: true });
+        if (order === "release") return $.evolve({ frozen: false });
         const { base, draft, dirty, blocked } = current($.props.saved, $.model.held);
         if ($.props.locked || !dirty || blocked !== null)
           return $.evolve({ held: (held) => (dirty ? held : null), frozen: false }).run(
-            SettleUnsaved.make({ name: options.what }).pipe(Command.asNoop),
+            SettleUnsaved.make({ name: options.what, saved: !dirty }).pipe(Command.asNoop),
           );
         return $.evolve({ held: { base, draft, notice: null }, frozen: true, problem: null }).run(
           options.save(base, draft).pipe(
@@ -219,7 +220,7 @@ export const settingsForm = <Saved, Draft extends object, R, RowsR>(options: {
           $.model.held !== null && isOver($.props.saved, $.model.held)
             ? { held: null, frozen: false, problem: null }
             : { frozen: false, problem },
-        ).run(SettleUnsaved.make({ name: options.what }).pipe(Command.asNoop)),
+        ).run(SettleUnsaved.make({ name: options.what, saved: false }).pipe(Command.asNoop)),
     },
     subscriptions: ({ model, props }) => {
       const { dirty, blocked } = current(props.saved, model.held);

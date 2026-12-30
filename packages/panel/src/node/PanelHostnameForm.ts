@@ -238,6 +238,7 @@ export const PanelHostnameForm = Html.component({
     Ordered: ($, { order }) => {
       if (order === "discard") return $.set({ held: null, frozen: false, problem: null });
       if (order === "freeze") return $.evolve({ frozen: true });
+      if (order === "release") return $.evolve({ frozen: false });
       const { base, draft, dirty, blocked, payload } = formOf($.props.saved, $.model, $.queries);
       if (!dirty || blocked !== null)
         return $.evolve({ held: (held) => (dirty ? held : null), frozen: false }).run(settled);
