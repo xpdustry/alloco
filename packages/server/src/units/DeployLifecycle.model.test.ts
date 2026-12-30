@@ -4,7 +4,7 @@ import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 
-import { Deploy } from "./DeployLifecycle.ts";
+import { Deploy, Watch } from "./DeployLifecycle.ts";
 
 interface State {
   readonly checkpoint: Machine.State<typeof Deploy>;
@@ -82,4 +82,54 @@ it("keeps the first image pin and saves only a deploy still wanted at commit", (
       }
     },
   });
+});
+
+interface Watched {
+  readonly watch: Machine.State<typeof Watch>;
+  readonly undone: number;
+}
+
+const looks = pipe(
+  Arr.Do,
+  Arr.bind("ours", () => [true, false]),
+  Arr.bind("wanted", () => [true, false]),
+  Arr.bind("proven", () => [true, false]),
+  Arr.bind("trouble", () => [null, "crashed"]),
+  Arr.bind("canUndo", () => [true, false]),
+);
+
+it("goes back at most once, and never over someone else's change", () => {
+  const seen = new Set<string>();
+  explore<Watched>({
+    initial: [{ watch: { _tag: "watching" }, undone: 0 }],
+    maxStates: 64,
+    *steps({ watch, undone }) {
+      seen.add(watch._tag);
+      assert.isAtMost(undone, 1);
+      for (const look of looks) {
+        const next = Watch.transition(watch, { _tag: "Look", ...look });
+        if (next._tag === "undoing" && watch._tag === "watching") {
+          assert.isTrue(look.ours && look.wanted && look.canUndo && look.trouble !== null);
+        }
+        if (next._tag === "passed" && watch._tag === "watching") {
+          assert.isNull(look.trouble, "a failed image never passes");
+        }
+        if (watch._tag === "undoing" && !(look.ours && look.wanted)) {
+          assert.include(["replaced", "failed"], next._tag);
+        }
+        yield [Object.values(look).join(" "), { watch: next, undone }];
+      }
+      if (watch._tag === "undoing") {
+        const next = Watch.transition(watch, { _tag: "PutBack", image: "a" });
+        yield ["put back", { watch: next, undone: undone + 1 }];
+      }
+      if (watch._tag === "restored") {
+        yield ["restart", { watch: Watch.transition(watch, { _tag: "Restarted" }), undone }];
+      }
+    },
+  });
+  assert.sameMembers(
+    [...seen],
+    ["watching", "undoing", "restored", "passed", "left", "replaced", "failed", "returned"],
+  );
 });

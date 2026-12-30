@@ -80,6 +80,7 @@ const UnitRow = Schema.Struct({
   observedAt: Schema.NullOr(Millis),
   spec: Schema.NullOr(Schema.fromJsonString(UnitSpec)),
   imageDigest: Schema.NullOr(Schema.String),
+  rollbackSeconds: Schema.NullOr(Schema.Int),
   pinnedRecipeRevisionId: Schema.NullOr(Ids.RecipeRevisionId),
   appliedConfig: Schema.NullOr(Schema.String),
   setup: Schema.NullOr(
@@ -272,6 +273,7 @@ const locatedOf = Effect.fn("UnitRows.locatedOf")(function* (row: typeof UnitRow
         pendingRestart: reasons.length > 0,
         pendingRestartReasons: reasons,
         restartNotes: notes,
+        rollback: row.rollbackSeconds === null ? null : { watchSeconds: row.rollbackSeconds },
       },
     },
   };
@@ -284,7 +286,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
   const sql = yield* ReadSql;
   const rows = yield* sql`
     SELECT ${fleetColumns(sql)}, p.organisation_id AS organisationId, u.bridge_ip AS bridgeIp,
-      u.revision, u.created_at AS createdAt, u.observed_at AS observedAt,
+      u.revision, u.rollback_watch_seconds AS rollbackSeconds, u.created_at AS createdAt, u.observed_at AS observedAt,
       u.observed_unconfirmed AS unconfirmed, u.applied_config AS appliedConfig,
       r.started_at AS startedAt, r.ready_at AS readyAt, r.ready_late_at IS NOT NULL AS readyLate,
       r.ready_probe_json AS probe, src.deploy_id AS deployId, s.spec_json AS spec,

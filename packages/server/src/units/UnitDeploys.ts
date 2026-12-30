@@ -18,6 +18,7 @@ import * as Struct from "effect/Struct";
 import { type Check, Authorizer } from "#access/Authorizer.ts";
 import { refuseCustomProcess } from "#access/Organisations.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import { backupSteps, isFresh } from "#backups/BackupPlans.ts";
 import { BuildKit, imageTag, usable } from "#builds/BuildKit.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import { Builds } from "#builds/Builds.ts";
@@ -27,6 +28,7 @@ import { fetchUnit, unitIn } from "#catalog/UnitRows.ts";
 import * as Journal from "#ops/Journal.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
+import { fetchVolume } from "#storage/VolumeRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Conflict, NotFound } from "#store/StoreErrors.ts";
@@ -115,7 +117,14 @@ export const make = Effect.fnUntraced(function* ({
     }
     if (current === null) return yield* invalid(`${unitId} runs no image yet.`);
     yield* refuseCustomProcess(organisationId);
-    return { projectId: unit.projectId, current, previous, held };
+    const writable = unit.config.mounts.filter(({ readOnly }) => !readOnly);
+    const volumes = yield* Effect.forEach(writable, ({ volumeId }) => fetchVolume(volumeId), {
+      concurrency: 1,
+    });
+    const { rollback } = unit.config;
+    // One no server has filled yet has nothing to back up.
+    const kept = volumes.filter((volume) => !isFresh(volume)).map(({ id }) => id);
+    return { projectId: unit.projectId, current, previous, held, rollback, kept };
   });
 
   const buildFor = Effect.fn("UnitDeploys.buildFor")(function* (
@@ -144,7 +153,9 @@ export const make = Effect.fnUntraced(function* ({
     unitId: Ids.UnitId,
     input: Sources.DeployRequest,
   ) {
-    const { projectId, current, previous, held } = yield* readDb.read(followed(unitId));
+    const { projectId, current, previous, held, rollback, kept } = yield* readDb.read(
+      followed(unitId),
+    );
     const { source: asked, undo = false } = input;
     if (asked !== undefined && (asked.kind === "image") !== (current.buildId === null)) {
       return yield* invalid(
@@ -166,6 +177,14 @@ export const make = Effect.fnUntraced(function* ({
       undo || current.buildId === null ? undefined : yield* buildFor(current.buildId, held, asked);
     const target = undo ? previous : null;
     const image = asked?.kind === "image" ? asked.image : current.image;
+    const watched = undo ? null : rollback;
+    const backups = yield* readDb.read(
+      Effect.forEach(
+        watched === null ? [] : kept,
+        (volume) => backupSteps(volume, "safety", workerImage, false),
+        { concurrency: 1 },
+      ),
+    );
     const put: Arr.NonEmptyReadonlyArray<StepDefinitions.StepDefinition> = [
       {
         tag: UNIT_STEPS.deploy,
@@ -181,7 +200,27 @@ export const make = Effect.fnUntraced(function* ({
         },
       },
       { tag: UNIT_STEPS.restart, input: { unitId, mode: "resume" } },
+      ...(watched === null
+        ? []
+        : [
+            {
+              tag: UNIT_STEPS.watch,
+              input: {
+                unitId,
+                workerImage,
+                watchMs: watched.watchSeconds * 1000,
+                undo: input.rollback !== false,
+              },
+            } as const,
+          ]),
     ];
+    const before: ReadonlyArray<StepDefinitions.StepDefinition> =
+      backups.length === 0
+        ? []
+        : [
+            { tag: UNIT_STEPS.hold, input: { unitId, volumes: kept } },
+            ...backups.flatMap(({ steps }) => steps),
+          ];
     if (build !== undefined) yield* usable(buildKit);
     const limits = yield* readDb.read(BuildSettings.read);
     const operationId = yield* submit(principal, {
@@ -196,10 +235,11 @@ export const make = Effect.fnUntraced(function* ({
       locks: [],
       steps:
         build === undefined
-          ? put
+          ? [...before, ...put]
           : [
               { tag: BuildSteps.specs.turn.tag, input: { buildId } },
               ...BuildSteps.stepsOf(buildId, limits),
+              ...before,
               ...put,
             ],
       input: { undo },

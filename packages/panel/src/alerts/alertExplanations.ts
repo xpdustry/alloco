@@ -41,6 +41,8 @@ export const explanationOf = (alert: Alerts.Alert, subject: string): string => {
         ? "The server runs, but did not become ready in time. Check its logs."
         : `${probe} The server runs, so check its logs.`;
     }
+    case "deploy_rolled_back":
+      return `The new image ${text(alert.detail["why"]) ?? "failed"}, so Alloco put the previous one back. Volumes keep what the new image wrote. This clears at the next deploy.`;
     case "dependency_ready_timeout": {
       const who = startedWithout(alert);
       const count = alert.detail["dependencies"];

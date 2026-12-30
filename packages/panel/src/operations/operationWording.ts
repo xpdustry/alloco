@@ -22,6 +22,8 @@ const STEP_LABELS: Readonly<Record<OperationSteps.Tag, string>> = {
   "lifecycle.unit.deploy": "Put the new image on the server",
   "lifecycle.unit.delete": "Delete the server and its container",
   "lifecycle.unit.restart": "Start the server",
+  "lifecycle.unit.hold": "Reserve the server",
+  "lifecycle.unit.watch": "Watch the new image",
   "lifecycle.recipe.check": "Check the recipe's values",
   "lifecycle.recipe.stopWriters": "Stop servers using the volumes",
   "lifecycle.recipe.wipe": "Wipe the volumes",

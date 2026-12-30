@@ -8,6 +8,8 @@ export const UNIT = {
   repin: "lifecycle.unit.repin",
   repinned: "lifecycle.unit.repinned",
   deploy: "lifecycle.unit.deploy",
+  hold: "lifecycle.unit.hold",
+  watch: "lifecycle.unit.watch",
   delete: "lifecycle.unit.delete",
   restart: "lifecycle.unit.restart",
 } as const;

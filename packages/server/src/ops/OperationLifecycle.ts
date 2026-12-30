@@ -66,7 +66,11 @@ const lifecycle = Machine.define({
   },
   signals: {
     Resume: {},
-    ReleaseLocks: { standalone: Schema.Boolean, copied: Schema.Boolean },
+    ReleaseLocks: {
+      standalone: Schema.Boolean,
+      copied: Schema.Boolean,
+      watching: Schema.Boolean,
+    },
     Started: {},
     Verified: {},
     Failed: { destructive: Schema.Boolean },
@@ -91,6 +95,11 @@ const lifecycle = Machine.define({
         {
           if: "a standalone backup has its own copy",
           when: (_, event) => event.standalone && event.copied,
+          to: "running",
+        },
+        {
+          if: "a deploy only watches its server",
+          when: (_, event) => event.watching,
           to: "running",
         },
         { stay: "the operation still needs its locks" },
@@ -185,11 +194,19 @@ const hasCopied = Schema.is(
   }),
 );
 
+const isWatching = Schema.is(
+  Schema.Struct({
+    tag: Schema.Literal(OperationSteps.UNIT.watch),
+    state: Schema.Literal("running"),
+  }),
+);
+
 export const releaseRequest = (kind: string, step: Option.Option<Journal.StepRecord>) =>
   ({
     _tag: "ReleaseLocks",
     standalone: kind === "volume.backup",
     copied: Option.exists(step, hasCopied),
+    watching: Option.exists(step, isWatching),
   }) as const;
 
 export const recoveryOf = (operation: Journal.OperationRecord) => {

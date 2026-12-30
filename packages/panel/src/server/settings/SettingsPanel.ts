@@ -32,6 +32,7 @@ import { PlainValue } from "../../ui/PlainValue.ts";
 import { ReadState, sectionColumn } from "../../ui/ReadState.ts";
 import { RelativeTime } from "../../ui/RelativeTime.ts";
 import { RestartNotes } from "../RestartNotes.ts";
+import { RollbackDialog, rollbackWords } from "./RollbackDialog.ts";
 import { sharedServers } from "./serverPicks.ts";
 import { SourceSection } from "./SourceSection.ts";
 import { type KnownServer, StartOrderNames } from "./StartOrderNames.ts";
@@ -39,7 +40,7 @@ import { LimitsDialog, ProcessDialog, StartOrderDialog } from "./unitEditDialogs
 import { QuietValue } from "./unitFormFields.ts";
 import { SaveUnit, UnitContextLive, UnitSectionsClient } from "./unitSectionsApi.ts";
 
-const Editing = Schema.Literals(["limits", "process", "start-order"]);
+const Editing = Schema.Literals(["limits", "process", "start-order", "rollback"]);
 
 const UnitSettingsMessage = UiSchema.TaggedEnum({
   ClickedEdit: { editing: Editing },
@@ -184,6 +185,19 @@ const ProcessRows = (h: H, process: Catalog.UnitProcess) => {
         }),
   ];
 };
+
+const DeploysGroup = (h: H, rollback: Catalog.UnitRollback | null, edit: Gate) =>
+  Group(h, {
+    id: h.id("deploys"),
+    title: "Deploys",
+    icon: "refresh",
+    actions: [EditButton(h, "Edit automatic rollback", "rollback", edit)],
+    children: [
+      Row(h, "Automatic rollback", [
+        rollback === null ? QuietValue(h, "Off") : rollbackWords(rollback),
+      ]),
+    ],
+  });
 
 const RuntimeGroup = (h: H, unit: Catalog.Unit) =>
   Group(h, {
@@ -498,6 +512,9 @@ const UnitSettingsPanelNoDeps = Html.component({
               ),
               h.div.class("flex min-w-0 flex-col gap-7").children(
                 RuntimeGroup(h, unit),
+                unit.config === null || unit.config.process === null || unit.recipeId !== null
+                  ? null
+                  : DeploysGroup(h, unit.config.rollback, gate("update")),
                 unit.config === null
                   ? null
                   : MountsGroup(
@@ -525,6 +542,11 @@ const UnitSettingsPanelNoDeps = Html.component({
             ProcessDialog(h, {
               key: "process",
               props: { open: model.editing === "process", subject: unit, mayRestart },
+              onEmit: { Closed: () => UnitSettingsMessage.ClosedEdit() },
+            }),
+            RollbackDialog(h, {
+              key: "rollback",
+              props: { open: model.editing === "rollback", subject: { unit }, mayRestart: false },
               onEmit: { Closed: () => UnitSettingsMessage.ClosedEdit() },
             }),
             StartOrderDialog(h, {

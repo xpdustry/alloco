@@ -40,6 +40,7 @@ const LOOKS: Readonly<Record<Alerts.AlertKind, FaultLook>> = {
   volume_near_full: { group: "full", icon: "storage" },
   ready_timeout: { group: "timeout", icon: "clock" },
   dependency_ready_timeout: { group: "timeout", icon: "clock" },
+  deploy_rolled_back: { group: "failed", icon: "package" },
   token_expiring: { group: "tokens", icon: "key" },
   token_expired: { group: "tokens", icon: "key" },
 };
@@ -94,6 +95,7 @@ const subjectOf = (alert: Alert, places: Places): string => {
       return text(alert.detail["token"]) ?? "An agent token";
     case "crash_loop_halted":
     case "ready_timeout":
+    case "deploy_rolled_back":
     case "dependency_ready_timeout": {
       const unit = unitOf(alert);
       const known = unit === null ? null : placeById(places, unit);
@@ -116,6 +118,8 @@ const whatOf = (alert: Alert): string => {
       return "nearly full";
     case "ready_timeout":
       return "not ready in time";
+    case "deploy_rolled_back":
+      return "deploy rolled back";
     case "dependency_ready_timeout":
       return `started without ${startedWithout(alert)}`;
     case "token_expiring":

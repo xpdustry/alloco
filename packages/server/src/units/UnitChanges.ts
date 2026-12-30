@@ -114,6 +114,12 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     const keys = Arr.map(plan.values, ({ key }) => key);
     const setsSecret =
       plan.values.some(({ secret }) => secret) || (yield* holdsSecret(unit.id, keys));
+    // From then on each deploy backs its volumes up, which pauses all that write to them.
+    const turnsOn = plan.rollback !== null && unit.config.rollback === null;
+    const backedUp = turnsOn
+      ? unit.config.mounts.filter(({ readOnly }) => !readOnly).map(({ volumeId }) => volumeId)
+      : [];
+    const writers = yield* Submissions.otherWriters(unit.id, backedUp);
     const touched = Arr.dedupe([
       ...Arr.map(plan.mounts?.attach ?? [], ({ volumeId }) => volumeId),
       ...(plan.mounts?.detach ?? []),
@@ -129,6 +135,14 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
       ...when(plan.spec !== null && unit.recipeId === null, [
         { action: "unit.custom" as const, targets: { project: unit.projectId } },
       ]),
+      ...Arr.map(backedUp, (volume) => ({
+        action: "backup.create" as const,
+        targets: { volume },
+      })),
+      ...Arr.map(writers, (writer) => ({
+        action: "power.restart" as const,
+        targets: { unit: writer },
+      })),
       ...Arr.map(touched, (volume) => ({ action: "volume.update" as const, targets: { volume } })),
     ];
     return { checks, touched };

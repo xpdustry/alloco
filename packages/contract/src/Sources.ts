@@ -41,13 +41,15 @@ export const DeployState = Schema.Literals([
   "waiting",
   "building",
   "deploying",
+  "watching",
   "needs_attention",
   "done",
   "failed",
   "cancelled",
 ]).annotate({
   identifier: "DeployState",
-  description: "`waiting`: build slot busy. `deploying`: switching server to built image.",
+  description:
+    "`waiting`: build slot busy. `deploying`: switching server to built image. `watching`: the new image runs, and must stay ready.",
 });
 
 export const UnitDeploy = Schema.Struct({
@@ -110,6 +112,12 @@ export const DeployRequest = Schema.Struct({
   undo: Schema.optionalKey(
     Schema.Literal(true).annotate({
       description: "Roll back to `previous`. Volumes stay.",
+    }),
+  ),
+  rollback: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "`false` leaves a failed deploy in place on a server that rolls back, such as when the previous image cannot read the new one's data.",
     }),
   ),
 })

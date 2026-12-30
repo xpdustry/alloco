@@ -229,6 +229,7 @@ export const planEdit = Effect.fn("UnitEdits.planEdit")(function* (
     revision,
     spec,
     values,
+    rollback: input.rollback === undefined ? unit.config.rollback : input.rollback,
     mounts: edited === null || edited.attach.length + edited.detach.length === 0 ? null : edited,
     /** The volumes the unit mounts after the edit. */
     mounted: Arr.map(mounted, ({ volumeId }) => volumeId),
@@ -348,7 +349,12 @@ const revisionNumber = (id: Ids.RecipeRevisionId | null) =>
  */
 const changesOf = Effect.fn("UnitEdits.changesOf")(function* (
   { located: { unit }, before, from, toRecipe, revision, spec, mounts }: EditPlan,
-  { name = unit.name, limits = unit.limits, startsAfter = unit.startsAfter }: Catalog.UnitUpdate,
+  {
+    name = unit.name,
+    limits = unit.limits,
+    startsAfter = unit.startsAfter,
+    rollback = unit.config.rollback,
+  }: Catalog.UnitUpdate,
   image: string | undefined,
 ) {
   const moved = toRecipe !== null;
@@ -370,6 +376,11 @@ const changesOf = Effect.fn("UnitEdits.changesOf")(function* (
     image: spec !== null && before !== null && image !== before.image ? true : undefined,
     startOrder: sameUnits(startsAfter, unit.startsAfter) ? undefined : true,
     mounts: mounts === null ? undefined : true,
+    rollback: Equal.equals(rollback, unit.config.rollback)
+      ? undefined
+      : rollback === null
+        ? "off"
+        : "on",
   };
   return Record.filter(detail, Predicate.isNotUndefined);
 });
@@ -387,7 +398,7 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
   const changed = yield* updateRecord(
     applying.sees,
     located,
-    Struct.pick(input, ["name", "revision", "limits", "startsAfter"]),
+    Struct.pick(input, ["name", "revision", "limits", "startsAfter", "rollback"]),
     plan.spec !== null || plan.mounts !== null,
   );
   if (!changed) return [];

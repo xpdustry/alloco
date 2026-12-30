@@ -126,6 +126,8 @@ The [`xpdustry/alloco` action](action.yml) deploys a server and waits until it i
 
 This pulls the server's image tag again. The action can also deploy a new image tag or build from Git. [`action.yml`](action.yml) lists its inputs and the permissions its token needs.
 
+A server can go back by itself when a new image crashes or is not ready in time. Turn it on under **Deploys** in the server's settings. Each deploy then backs up the server's volumes first, and one that goes back still fails the job. Only the image goes back: the volumes keep what the new one wrote, so the previous image must be able to read it.
+
 ## Look after the node
 
 Update Alloco under **Node → System** or with `alloco update node`, and see problems under **Node → Health**. When the panel does not open, run these on the host:

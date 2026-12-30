@@ -1,5 +1,5 @@
 /** Puts a deploy's image on the server, unless its source changed since or a newer deploy did. */
-import { Ids, OperationSteps } from "@alloco/contract";
+import { Access, Ids, OperationSteps } from "@alloco/contract";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -9,6 +9,7 @@ import { refuseCustomProcess } from "#access/Organisations.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import { UnitSpec } from "#catalog/UnitRows.ts";
 import { fetchUnit } from "#catalog/UnitRows.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import { appendHistory } from "#ops/HistoryEntries.ts";
 import * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -23,6 +24,7 @@ import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import { Deploy, pinnedData, savedData } from "./DeployLifecycle.ts";
+import { SYSTEM } from "./reconciler/ReconcileRows.ts";
 import { digestIn, UnitContainers, writeDesired } from "./UnitContainers.ts";
 import * as UnitSources from "./UnitSources.ts";
 import { recordedProcess } from "./UnitSpecs.ts";
@@ -96,6 +98,39 @@ const observe = Effect.fn("DeployStep.observe")(function* (
 
 const calledOff = (reason: string) => StepCancelled.make({ reason });
 
+/** Puts an image on the server, in the commit of the step that does. */
+const writeImage = Effect.fn("DeployStep.writeImage")(function* (put: {
+  readonly unitId: Ids.UnitId;
+  readonly operationId: Ids.OperationId;
+  readonly spec: UnitSpec;
+  readonly imageDigest: string;
+  readonly followsBuild: boolean;
+  readonly undo: boolean;
+  readonly actor: string;
+  readonly now: number;
+}) {
+  const sql = yield* WriteSql;
+  const { unitId, operationId, spec: process, imageDigest, undo, actor, now } = put;
+  if (undo) yield* UnitSources.restorePrevious(unitId, operationId, now);
+  yield* writeDesired({
+    unitId,
+    recipeRevisionId: null,
+    imageDigest,
+    spec: process,
+    followsBuild: put.followsBuild,
+    deploy: operationId,
+    now,
+  });
+  const adopted = yield* mutateInTx(unitId, settleOwnership(unitId, process.user, now));
+  yield* sql`UPDATE unit SET revision = revision + 1, updated_at = ${now} WHERE id = ${unitId}`;
+  const { current } = yield* UnitSources.read(unitId);
+  const commit = current?.commit ?? null;
+  const detail = { ...(undo ? { undo } : {}), ...(commit === null ? {} : { commit }) };
+  const entry = { unitId, actor, verb: "unit.deploy", detail, at: now, operationId } as const;
+  const filed = yield* appendHistory(entry);
+  return [unitChanged(unitId, now), ...adopted, filed];
+});
+
 export const make = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const containers = yield* UnitContainers;
@@ -116,7 +151,6 @@ export const make = Effect.gen(function* () {
     state: Ready,
   ) {
     const now = yield* Clock.currentTimeMillis;
-    const sql = yield* WriteSql;
     const { unitId, image, undo } = input;
     const { current: held, facts } = yield* observe(operationId, input);
     const upToDate = held?.image === image && held.imageDigest === state.imageDigest;
@@ -132,30 +166,67 @@ export const make = Effect.gen(function* () {
     }
     const user =
       before.userFromImage === true && state._tag === "resolved" ? state.user : before.user;
-    if (undo) yield* UnitSources.restorePrevious(unitId, operationId, now);
-    yield* writeDesired({
+    const operation = yield* Journal.readOperation(operationId);
+    const actor = Option.match(operation, { onNone: () => SYSTEM, onSome: (op) => op.actor });
+    const written = yield* writeImage({
       unitId,
-      recipeRevisionId: null,
-      imageDigest,
+      operationId,
       spec: { ...before, image, user },
+      imageDigest,
       followsBuild: input.given.length > 0,
-      deploy: operationId,
+      undo,
+      actor,
       now,
     });
-    const adopted = yield* mutateInTx(unitId, settleOwnership(unitId, user, now));
-    yield* sql`UPDATE unit SET revision = revision + 1, updated_at = ${now} WHERE id = ${unitId}`;
-    const operation = yield* Journal.readOperation(operationId);
-    const actor = Option.match(operation, { onNone: () => "system", onSome: (op) => op.actor });
-    const { current } = yield* UnitSources.read(unitId);
-    const commit = current?.commit ?? null;
-    const detail = { ...(undo ? { undo } : {}), ...(commit === null ? {} : { commit }) };
-    const entry = { unitId, actor, verb: "unit.deploy", detail, at: now, operationId } as const;
-    const filed = yield* appendHistory(entry);
-    const events = [unitChanged(unitId, now), ...adopted, filed];
+    const settled = yield* Alerts.resolve("deploy_rolled_back", Access.unitScope(unitId), now);
+    const events = [...written, ...settled];
     return { result: undefined, checkpoint, events };
   });
 
-  return StepDefinitions.define(spec, {
+  /**
+   * Makes the previous image ready to run and takes the server, while `wanted` holds. Answers what
+   * puts the image on it, for the caller's commit.
+   */
+  const putBack = Effect.fn("DeployStep.putBack")(function* <E>(
+    context: StepDefinitions.StepContext,
+    { unitId, workerImage }: Pick<Input, "unitId" | "workerImage">,
+    wanted: Effect.Effect<unknown, E, ReadSql>,
+  ) {
+    const { operationId } = context;
+    const { located } = yield* readDb.read(processNow(unitId));
+    const { projectId } = located.unit;
+    const { previous } = yield* readDb.read(UnitSources.read(unitId));
+    if (previous === null) return yield* refused("There is no earlier image to go back to.");
+    const { image, imageDigest } = previous;
+    yield* containers.ensure(projectId, image, imageDigest);
+    yield* Locks.waitFor(context, [Locks.unitLock(unitId)], wanted, "500 millis").pipe(
+      Effect.provideService(ReadDb, readDb),
+    );
+    const { before } = yield* readDb.read(processNow(unitId));
+    const user =
+      before.userFromImage === true
+        ? (yield* containers.withUser(context, projectId, { image }, imageDigest, workerImage)).user
+        : before.user;
+    const write = Effect.gen(function* () {
+      yield* wanted;
+      const now = yield* Clock.currentTimeMillis;
+      const { before: held } = yield* processNow(unitId);
+      const pinned = yield* digestIn(projectId, image, imageDigest);
+      return yield* writeImage({
+        unitId,
+        operationId,
+        spec: { ...held, image, user },
+        imageDigest: pinned,
+        followsBuild: false,
+        undo: true,
+        actor: SYSTEM,
+        now,
+      });
+    });
+    return { image, write };
+  });
+
+  const step = StepDefinitions.define(spec, {
     run: Effect.fn("DeployStep.run")(
       function* (context, input, checkpoint) {
         const progress = yield* checkpoint.read;
@@ -184,7 +255,7 @@ export const make = Effect.gen(function* () {
           state = next;
         }
         yield* containers.ensure(projectId, image, state.imageDigest);
-        yield* Locks.waitFor(context, Locks.unitLock(unitId), wanted, "500 millis").pipe(
+        yield* Locks.waitFor(context, [Locks.unitLock(unitId)], wanted, "500 millis").pipe(
           Effect.provideService(ReadDb, readDb),
         );
         const { before } = yield* readDb.read(processNow(unitId));
@@ -209,4 +280,5 @@ export const make = Effect.gen(function* () {
       }),
     ),
   });
+  return { step, putBack };
 });

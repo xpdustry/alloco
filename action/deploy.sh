@@ -18,6 +18,11 @@ case ${INPUT_BUILD:-false} in
   false | '') build=0 ;;
   *) die "build: expected true or false, not '$INPUT_BUILD'" ;;
 esac
+case ${INPUT_ROLLBACK:-true} in
+  true | '') rollback=() ;;
+  false) rollback=(--no-rollback) ;;
+  *) die "rollback: expected true or false, not '$INPUT_ROLLBACK'" ;;
+esac
 [[ -z $image || $build -eq 0 ]] || die "set image or build, not both"
 
 summary() { [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || printf '%s\n' "$*" >>"$GITHUB_STEP_SUMMARY"; }
@@ -58,10 +63,10 @@ if [[ $build -eq 1 ]]; then
   echo "::endgroup::"
   summary "Deployed build \`$build_id\` ($INPUT_REF) to \`$unit\`."
 elif [[ -n $image ]]; then
-  alloco unit deploy "$unit" --image "$image" --timeout "$timeout"
+  alloco unit deploy "$unit" --image "$image" --timeout "$timeout" "${rollback[@]}"
   summary "Deployed \`$image\` to \`$unit\`."
 else
-  alloco unit deploy "$unit" --timeout "$timeout"
+  alloco unit deploy "$unit" --timeout "$timeout" "${rollback[@]}"
   summary "Deployed \`$unit\`."
 fi
 

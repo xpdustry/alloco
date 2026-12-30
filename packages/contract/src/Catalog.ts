@@ -228,6 +228,17 @@ export const RestartNote = Schema.Struct({
 });
 export type RestartNote = typeof RestartNote.Type;
 
+export const UnitRollback = Schema.Struct({
+  watchSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 900 })).annotate({
+    description: "How long the new image must stay ready before the deploy succeeds.",
+  }),
+}).annotate({
+  identifier: "UnitRollback",
+  description:
+    "Each deploy backs up the writable volumes first, then goes back to the previous image once if the new one crashes or is not ready in time. Volumes keep what the new image wrote.",
+});
+export type UnitRollback = typeof UnitRollback.Type;
+
 export const UnitConfig = Schema.Struct({
   process: Schema.NullOr(UnitProcess),
   pinnedRecipeRevisionId: Schema.NullOr(Ids.RecipeRevisionId),
@@ -235,6 +246,7 @@ export const UnitConfig = Schema.Struct({
   pendingRestart: Schema.Boolean,
   pendingRestartReasons: Schema.Array(PendingRestartReason),
   restartNotes: Schema.Array(RestartNote),
+  rollback: Schema.NullOr(UnitRollback),
 }).annotate({
   identifier: "UnitConfig",
   description:
@@ -824,6 +836,7 @@ export const UnitUpdate = Schema.Struct({
   ),
   startsAfter: Ids.UnitId.pipe(Schema.Array, Schema.optionalKey),
   mounts: MountInput.pipe(Schema.Array, Schema.check(Schema.isMaxLength(64)), Schema.optionalKey),
+  rollback: Schema.optionalKey(Schema.NullOr(UnitRollback)),
 }).annotate({
   identifier: "UnitUpdate",
   description:
