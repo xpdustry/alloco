@@ -27,6 +27,7 @@ const NAMES = [
   ["nginx.site.conf", "Nginx"],
   ["Caddyfile", "Caddyfile"],
   ["blog.caddyfile", "Caddyfile"],
+  ["config.alloy", "Alloy"],
   ["bot.py", "Python"],
   ["Main.java", "Java"],
   ["main.rs", "Rust"],

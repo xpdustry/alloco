@@ -30,6 +30,11 @@ const LANGUAGES: ReadonlyArray<CodeLanguage> = [
     load: legacy(() => import("./caddyfile.ts").then(({ caddyfile }) => caddyfile)),
   },
   {
+    name: "Alloy",
+    extensions: ["alloy"],
+    load: legacy(() => import("./alloy.ts").then(({ alloy }) => alloy)),
+  },
+  {
     name: "Nginx",
     filename: /nginx.*\.conf$/iu,
     load: legacy(() => import("@codemirror/legacy-modes/mode/nginx").then(({ nginx }) => nginx)),
