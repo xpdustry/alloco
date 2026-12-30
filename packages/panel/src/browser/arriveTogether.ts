@@ -1,23 +1,27 @@
+const AWAITED = "[data-screen] [data-awaited], [data-shown] [data-awaited]";
+
 /**
- * Marks sections as arriving until none of them awaits its first read, so that they show at once instead
- * of pushing each other down. Happens once: what loads later, such as in a dialog, shows as usual.
+ * Marks a screen as arriving until neither it nor the sidebar beside it awaits a first read, so that
+ * they show at once, or until it is told to stop. Happens once: what loads later, such as in a dialog, shows as usual.
  */
-export const arriveTogether = (sections: HTMLElement) => {
-  const arrived = () => sections.querySelector("[data-awaited]") === null;
-  sections.toggleAttribute("data-arriving", !arrived());
+export const arriveTogether = (screen: HTMLElement, shell: HTMLElement) => {
+  const arrived = () => shell.querySelector(AWAITED) === null;
   // Hears of new content before it is painted.
   const arrivals = new MutationObserver(() => {
     if (arrived()) stop();
   });
   const stop = () => {
     arrivals.disconnect();
-    sections.removeAttribute("data-arriving");
+    delete screen.dataset["arriving"];
   };
-  if (!arrived())
-    arrivals.observe(sections, {
+  if (arrived()) stop();
+  else {
+    screen.dataset["arriving"] = "";
+    arrivals.observe(shell, {
       childList: true,
       subtree: true,
       attributeFilter: ["data-awaited"],
     });
+  }
   return stop;
 };

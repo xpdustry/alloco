@@ -1,6 +1,7 @@
 import { Backups, Ids } from "@alloco/contract";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { Command } from "effect/ui";
+import { Command, Mount } from "effect/ui";
 
 import { draftsOf } from "../browser/keptDraft.ts";
 import { PolicyDraft } from "./backupPolicyDraft.ts";
@@ -18,10 +19,14 @@ const drafts = draftsOf(KeptPolicy);
 
 const keyOf = (organisationId: Ids.OrgId) => `alloco_draft_next-policy_${organisationId}`;
 
-export const ReadPolicyDraft = Command.make(
+/** A rehearsed screen leaves the draft alone: it would open a dialog, which takes the next Back. */
+export const ReadPolicyDraft = Mount.make(
   "ReadPolicyDraft",
   { args: { organisationId: Ids.OrgId } },
-  ({ organisationId }) => drafts.read(keyOf(organisationId)),
+  (tab: HTMLElement, { organisationId }) =>
+    tab.closest("[data-rehearsal]") === null
+      ? drafts.read(keyOf(organisationId))
+      : Effect.succeed(null),
 );
 
 export const KeepPolicyDraft = Command.make(

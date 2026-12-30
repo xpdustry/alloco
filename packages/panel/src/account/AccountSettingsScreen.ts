@@ -10,7 +10,6 @@ import { paths } from "../navigation/routes.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { PickTheme } from "../ui/panelTheme.ts";
 import { IdRow, ScopedPage } from "../ui/ScopedPage.ts";
-import { Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { RevokeSession, RevokeToken, TokenDialogCommandsLive } from "./accountCommands.ts";
 import { ActiveSessionsSection } from "./ActiveSessionsSection.ts";
@@ -50,14 +49,14 @@ const AccountSettingsScreenNoDeps = Html.component({
               title: "Only for them",
               description: `${person.username}’s agent tokens and sessions are theirs alone to see.`,
             }).key("private"),
-        Together(h, {
-          key: "yours",
-          children: [
+        h.div
+          .key("yours")
+          .class("contents")
+          .children(
             viewing === null ? AgentTokensTab(h, { key: "tokens" }) : null,
             viewing === null ? ActiveSessionsSection(h, { key: "sessions" }) : null,
             IdRow(h, { shell: h.reads.viewport.shell, id: { text: person.id, what: "Person ID" } }),
-          ],
-        }),
+          ),
       ],
     });
   },

@@ -32,7 +32,7 @@ export const atRest = (root: Locator, within: string | null = null) =>
 export const waitUntilSettled = async (page: Page) => {
   // A read that failed keeps a spinner at hand for when the connection is cut.
   const loading = page
-    .locator('main [data-slot="spinner"], main [data-slot="skeleton"]')
+    .locator('main [data-slot="spinner"], main [data-slot="untitled"], [data-arriving]')
     .and(page.locator(":not(.lost-read-wait > *)"));
   await expect(loading).toHaveCount(0, { timeout: 15_000 });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));

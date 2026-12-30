@@ -3,6 +3,7 @@ import { expect, type Page } from "@playwright/test";
 
 import { test } from "./harness.ts";
 import { ADMIN } from "./nodes.ts";
+import { waitUntilSettled } from "./visualHelpers.ts";
 
 const rail = (page: Page) => page.getByRole("navigation", { name: "Settings" });
 /** Settings in the app's sidebar, not a server's own Settings tab. */
@@ -46,6 +47,42 @@ test("swaps the sidebar for Settings without moving the page, and leaves for whe
   await expect(page).toHaveURL(/\/servers\//u);
   await expect(rail(page)).toBeHidden();
   await expect(entry(page)).toBeVisible();
+});
+
+test("changes the sidebar and the page beside it at once, both complete", async ({
+  page,
+  node,
+}) => {
+  await page.goto(node.paperPath);
+  await waitUntilSettled(page);
+  await page.route("**/api/**", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await route.continue().catch(() => {});
+  });
+  const seen = page.evaluate(
+    () =>
+      new Promise<ReadonlyArray<string>>((resolve) => {
+        const looks: Array<string> = [];
+        const shown = (what: string) =>
+          document.querySelector(what)?.checkVisibility({ visibilityProperty: true }) === true;
+        const look = () => {
+          const now = [
+            shown('[data-sidebar-panel="settings"]') ? "settings" : "app",
+            shown('[data-sidebar-panel="settings"] li') ? "listed" : "",
+            document.querySelector("main h1")?.textContent === "General" ? "General" : "",
+            shown('main [data-slot="spinner"]') ? "spinner" : "",
+          ].join(" ");
+          if (now !== looks.at(-1)) looks.push(now);
+          const settled = document.querySelector("[aria-busy], [data-arriving]") === null;
+          if (now.startsWith("settings") && settled) resolve(looks);
+          else requestAnimationFrame(look);
+        };
+        look();
+      }),
+  );
+  await entry(page).click();
+  const looks = await seen;
+  expect(looks.map((look) => look.trim())).toEqual(["app", "settings listed General"]);
 });
 
 test("gives Escape to a filter, then a dialog or menu, then Settings", async ({ page, node }) => {

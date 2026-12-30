@@ -3,6 +3,7 @@ import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -93,5 +94,5 @@ export class UnitMetrics extends Query.StreamService<UnitMetrics>()("panel/UnitM
         );
       };
     }),
-  );
+  ).pipe(Layer.provide(ServerClient.layer));
 }

@@ -10,7 +10,6 @@ import { SignOut } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
 import { Install, InstallApp, InstallWay } from "../browser/installApp.ts";
 import { GoTo } from "../navigation/Navigation.ts";
-import { OrgTab } from "../navigation/routes.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Card } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";
@@ -42,8 +41,6 @@ const HubMessage = UiSchema.TaggedEnum({
 const CARD = "rounded-xl bg-card ring-1 ring-foreground/10";
 const ROW =
   "flex min-h-13 w-full items-center gap-3 px-4 py-2 text-left text-sm font-medium focus-ring-inset active:bg-accent";
-
-const SKELETON = "animate-pulse rounded-md bg-muted motion-reduce:animate-none";
 
 const isTheme = Schema.is(PanelTheme);
 
@@ -229,28 +226,12 @@ const SettingsHubNoDeps = Html.component({
           pending
             ? h.div
                 .key("pending")
-                .attrs({ role: "status", "data-slot": "skeleton" })
+                .attrs({ role: "status", "data-awaited": "" })
                 .children(
                   h.span.class("sr-only").children("Loading the organisation's settings…"),
-                  h.div.class("flex h-6 px-4").children(h.div.class(SKELETON, "h-4 w-28")),
-                  Card(h).children(
-                    h.div
-                      .class("divide-y divide-border/60")
-                      .children(
-                        OrgTab.literals.map((tab) =>
-                          h.div
-                            .key(tab)
-                            .children(
-                              h.div
-                                .class("flex min-h-13 items-center gap-3 px-4 py-2")
-                                .children(
-                                  h.div.class(SKELETON, "size-8 rounded-lg"),
-                                  h.div.class(SKELETON, "h-4 w-24"),
-                                ),
-                            ),
-                        ),
-                      ),
-                  ),
+                  h.div.class("h-6"),
+                  // As tall as the six rows and the lines between them.
+                  h.div.class("grid min-h-79.25 place-items-center").children(Spinner(h)),
                 )
             : null,
           groups.map(({ scope, pages }) =>

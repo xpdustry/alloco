@@ -7,7 +7,7 @@ import { CheckAccess } from "../api/sharedQueries.ts";
 import { LeaveSettings } from "../navigation/Navigation.ts";
 import { inSettings, paths, Route } from "../navigation/routes.ts";
 import { PlainButton } from "../ui/Button.ts";
-import { Icon } from "../ui/Icons.ts";
+import { Icon, Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { ScrollFade } from "../ui/ScrollFade.ts";
 import {
@@ -131,9 +131,10 @@ export const SettingsNav = Html.component({
             .children(
               groups === null && inSettings(h.props.route)
                 ? h.div
-                    .class("mx-2 my-1 text-sm text-muted-foreground")
-                    .attr("role", "status")
-                    .children("Loading settings…")
+                    .key("pending")
+                    .class("grid place-items-center py-6 text-muted-foreground")
+                    .attrs({ "data-awaited": "", "data-under-bar": "" })
+                    .children(Spinner(h))
                 : null,
               (groups ?? []).map(({ scope, pages }) =>
                 h.section

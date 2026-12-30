@@ -42,6 +42,7 @@ const findAction = (bar: HTMLElement, event: KeyboardEvent): LogAction | null =>
   const { target, key } = event;
   if (event.defaultPrevented || event.isComposing || !(target instanceof Element)) return null;
   if (target.closest("[role=menu], [role=combobox]") !== null) return null;
+  if (bar.closest("[inert]") !== null) return null;
   if (target.closest("[role=dialog]") !== bar.closest("[role=dialog]")) return null;
   const input = bar.querySelector<HTMLInputElement>("[data-log-find]");
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey;

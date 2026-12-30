@@ -356,7 +356,7 @@ export const holdLonger = () => {
   const wait = globalThis.setTimeout.bind(globalThis);
   Object.assign(globalThis, {
     setTimeout: (act: TimerHandler, ms?: number, ...args: ReadonlyArray<unknown>) =>
-      ms === 500 ? 0 : wait(act, ms, ...args),
+      ms === 1_800 ? 0 : wait(act, ms, ...args),
   });
 };
 export const holdForever = (page: Page) => page.addInitScript(holdLonger);

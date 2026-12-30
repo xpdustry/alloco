@@ -15,7 +15,7 @@ import { SignOut } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
 import { Install, InstallApp, InstallWay } from "../browser/installApp.ts";
 import { GoTo } from "../navigation/Navigation.ts";
-import { inSettings, paths, Route } from "../navigation/routes.ts";
+import { paths, Route } from "../navigation/routes.ts";
 import { ProjectGlyph } from "../projects/projectGlyphs.ts";
 import { ProjectMenu } from "../projects/ProjectMenu.ts";
 import { AllocoLogo } from "../ui/AllocoLogo.ts";
@@ -300,6 +300,8 @@ export const Sidebar = Html.component({
     me: SessionEndpoints.MeSnapshot,
     orgId: Schema.NullOr(Ids.OrgId),
     route: Route,
+    /** Settings stands in for the navigation. */
+    settings: Schema.Boolean,
     open: Schema.Boolean,
     status: ShellStatus,
   }),
@@ -407,8 +409,7 @@ export const Sidebar = Html.component({
     ),
   ],
   view: (h, model) => {
-    const { me, orgId, route, open, status } = h.props;
-    const settings = inSettings(route);
+    const { me, orgId, route, settings, open, status } = h.props;
     const collapsed = !open;
     const { organisations } = me;
     const organisation = organisations.find(({ id }) => id === orgId);

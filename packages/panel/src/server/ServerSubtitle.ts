@@ -9,6 +9,7 @@ import { Gate } from "../api/accessGates.ts";
 import { ListRecipes } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetNodeIdentity, ListPorts } from "../api/sharedQueries.ts";
+import { Awaited } from "../ui/Awaited.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
@@ -146,9 +147,7 @@ export const ServerSubtitle = Html.component({
       });
       const address = primaryAddress(addresses);
       return h.div.class("flex min-w-0 flex-1 items-center gap-3 text-xs").children(
-        loading
-          ? h.span.key("loading").class("h-4 w-32 rounded-sm bg-muted").attr("aria-hidden", "true")
-          : MainAddress(h, addresses, failure),
+        loading ? Awaited(h, true) : MainAddress(h, addresses, failure),
         h.div
           .key("runs")
           .class(

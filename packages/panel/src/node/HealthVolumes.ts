@@ -16,11 +16,11 @@ import {
 } from "../backups/VolumePolicyPicker.ts";
 import { paths } from "../navigation/routes.ts";
 import { ChoiceField } from "../operations/ChoiceField.ts";
+import { Awaited } from "../ui/Awaited.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { Disclosure } from "../ui/Disclosure.ts";
 import { plural } from "../ui/format.ts";
 import { Link } from "../ui/Link.ts";
-import { Awaited } from "../ui/Together.ts";
 
 type Volume = Catalog.HealthVolume;
 

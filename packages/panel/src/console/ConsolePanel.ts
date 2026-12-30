@@ -807,7 +807,7 @@ export const PreviewPlaceholder = <M>(h: Html.H<M>, unit: Catalog.Unit) =>
           .class("flex h-8 items-center gap-2")
           .children(Icon(h, "console", "text-muted-foreground"), consoleOf(unit).label),
       ),
-      h.div.class("h-44 bg-background/50 sm:h-96").attr("data-slot", "skeleton"),
+      h.div.class("h-44 bg-background/50 sm:h-96"),
       consoleOf(unit).canType ? h.div.class("h-13.25 border-t pointer-coarse:h-16.25") : null,
     );
 
@@ -844,7 +844,7 @@ export const PhoneConsolePreview = Html.component({
             : h.div
                 .key("lines")
                 .class(
-                  "flex min-h-0 flex-1 animate-in flex-col justify-end overflow-x-auto overflow-y-hidden duration-200 fade-in motion-reduce:animate-none [&>*]:shrink-0",
+                  "flex min-h-0 flex-1 flex-col justify-end overflow-x-auto overflow-y-hidden [&>*]:shrink-0",
                 )
                 .children(recent.map((line) => PlainLine(h, line, log).key(`${line.seq}`))),
         closed === null && attempt > 0 ? Connection(h, output) : null,

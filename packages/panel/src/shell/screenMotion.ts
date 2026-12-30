@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { Mount } from "effect/ui";
 
+import { arriveTogether } from "../browser/arriveTogether.ts";
 import { keepInView } from "../browser/reveal.ts";
 import { Navigation, Place } from "../navigation/Navigation.ts";
 import { pathOf, searchOf } from "../navigation/routes.ts";
@@ -47,9 +48,19 @@ const focusHeading = (view: HTMLElement, from: Element | null) => {
   return () => observer.disconnect();
 };
 
+/** Someone who waited this long would rather read what is there. */
+const FIRST_WAITS = "2 seconds";
+/** A later screen had its time while the one before stayed, and mostly has everything by now. */
+const NEXT_WAITS = "300 millis";
+
 const SCREEN = "[data-screen]";
 /** Without tabs to go on with, the whole screen. */
 const SECTION = `${SCREEN}:not(:has([data-section-nav])), [data-page-content]`;
+
+const sameView = (from: Place, to: Place) => !isHeld(from, to, readShell());
+
+/** The next screen is drawn ahead without its open file, which only starts to load once it shows. */
+const opensFile = ({ search }: Place) => new URLSearchParams(search).has("file");
 
 const sectionOf = ({ search }: Place) => new URLSearchParams(search).get("section");
 
@@ -62,6 +73,8 @@ export const attach = (
   let stopScroll = () => {};
   let focused: Element | null = null;
   let stopFocus = () => {};
+  /** Shows what there is of the screen, whole or not. */
+  let stopArriving = () => {};
   const forget = onLeave((entry) => {
     focused = document.activeElement;
     if (shown?.entry === entry) scrolled.set(entry, view.scrollTop);
@@ -90,6 +103,12 @@ export const attach = (
     shown = to;
     free();
     setArriving(isElsewhere(to, headed()));
+    if (from === undefined || !sameView(from, to)) {
+      stopArriving();
+      const screen = view.querySelector<HTMLElement>(SCREEN);
+      const shell = screen?.closest<HTMLElement>("[data-slot=sidebar-wrapper]") ?? null;
+      if (screen !== null && shell !== null) stopArriving = arriveTogether(screen, shell);
+    }
     const kept = to.kind === "pop" ? scrolled.get(to.entry) : undefined;
     if (from !== undefined && (from.path !== to.path || tabIn(from) !== tabIn(to))) {
       stopScroll();
@@ -112,8 +131,9 @@ export const attach = (
     setArriving(false);
     stopScroll();
     stopFocus();
+    stopArriving();
   };
-  return { show, detach };
+  return { show, stopWaiting: () => stopArriving(), detach };
 };
 
 export const FollowPlaces = Mount.makeStream(
@@ -123,11 +143,24 @@ export const FollowPlaces = Mount.makeStream(
     Stream.unwrap(
       Effect.gen(function* () {
         const navigation = yield* Navigation;
-        const { show } = yield* Effect.acquireRelease(
+        const { show, stopWaiting } = yield* Effect.acquireRelease(
           Effect.sync(() => attach(view, navigation)),
           ({ detach }) => Effect.sync(detach),
         );
-        return Stream.drain(Stream.tap(changes, (to) => Effect.sync(() => show(to))));
+        const arriving = Stream.changesWith(
+          Stream.tap(changes, (to) => Effect.sync(() => show(to))),
+          sameView,
+        );
+        return Stream.drain(
+          Stream.switchMap(Stream.zipWithIndex(arriving), ([to, index]) =>
+            Stream.fromEffectDrain(
+              Effect.andThen(
+                Effect.sleep(index === 0 || opensFile(to) ? FIRST_WAITS : NEXT_WAITS),
+                Effect.sync(stopWaiting),
+              ),
+            ),
+          ),
+        );
       }),
     ),
 );

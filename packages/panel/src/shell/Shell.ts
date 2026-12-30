@@ -2,6 +2,7 @@ import { Ids, SessionEndpoints } from "@alloco/contract";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Component, Head, Subscription, UiSchema } from "effect/ui";
@@ -12,6 +13,7 @@ import { AccountOrgNodeClient, GetSystemUpdate, ListTokens } from "../access/acc
 import { UpdatePin } from "../account/accountCommands.ts";
 import { ViewAsBanner } from "../account/ViewAsBanner.ts";
 import { AlertBanner } from "../alerts/AlertBanner.ts";
+import { ConsoleFeed } from "../api/ConsoleFeed.ts";
 import { CONNECTING, Liveness, LiveEvents } from "../api/LiveEvents.ts";
 import { GetUnit, QueriesLive } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
@@ -26,6 +28,8 @@ import {
   ListVolumes,
   ResolveLink,
 } from "../api/sharedQueries.ts";
+import { UnitMetrics } from "../api/UnitMetrics.ts";
+import { ListUnitRuns } from "../api/unitRuns.ts";
 import { EscapeLayers } from "../browser/escapeLayers.ts";
 import { KeepChoice, ReadChoice } from "../browser/localChoices.ts";
 import { FileTransfers } from "../files/fileTransfers.ts";
@@ -39,15 +43,17 @@ import { Announcer } from "../ui/Announcer.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { arrivalAt } from "./arrivals.ts";
-import { crumbsOf, labelOf, titleOf } from "./crumbs.ts";
+import { arrivalAt, heldTooLong } from "./arrivals.ts";
+import { crumbsOf, labelOf, type Names, titleOf } from "./crumbs.ts";
 import { Dock } from "./Dock.ts";
 import { backupsOpsAlertsHistoryLayer } from "./feedLayer.ts";
 import { isCut, LivePill } from "./LivePill.ts";
 import { PanelPalette } from "./PanelPalette.ts";
+import { Rehearsal, rehearsed } from "./Rehearsal.ts";
 import { FollowPlaces } from "./screenMotion.ts";
 import { screenOf } from "./screens.ts";
 import { ServerJump } from "./ServerJump.ts";
+import { settingsGroups, type SettingsGroup } from "./settingsPages.ts";
 import { ShellDialogs } from "./ShellDialogs.ts";
 import type { ShellStatus } from "./shellStatus.ts";
 import { Sidebar } from "./Sidebar.ts";
@@ -63,11 +69,20 @@ const AskedDialogs = Component.lazy("AskedDialogs", () =>
 const LAST_ORG = "alloco_last_org";
 const RAIL = "alloco_sidebar";
 
+/** What the next screen has: its heading and code, and the rest that it loads first. */
+const READY = { heading: Schema.Boolean, rest: Schema.Boolean };
+
 const ShellMessage = UiSchema.TaggedEnum({
   ChangedLiveness: { live: Liveness },
   WaitedLiveness: {},
   Moved: { place: Place },
-  Arrived: { place: Place },
+  Readied: {
+    place: Place,
+    part: Schema.Struct({
+      heading: Schema.optionalKey(Schema.Boolean),
+      rest: Schema.optionalKey(Schema.Boolean),
+    }),
+  },
   ReadLastOrg: { value: Schema.NullOr(Schema.String) },
   ReadRail: { value: Schema.NullOr(Schema.String) },
   ToggledSidebar: {},
@@ -95,13 +110,18 @@ const follow = Subscription.make(
   ),
 );
 
-const arrive = (shown: Place, place: Place) => {
+const arrive = (shown: Place, place: Place, rail: ReadonlyArray<SettingsGroup>) => {
   const within = screenIn(place) === screenIn(shown);
   return Subscription.make("arrival", [place.path, place.search, place.entry], () =>
     samePlace(shown, place)
       ? Stream.never
-      : arrivalAt(routeOf(place), { within }).pipe(
-          Stream.map(() => ShellMessage.Arrived({ place })),
+      : arrivalAt(routeOf(place), { within, rail }).pipe(
+          Stream.map(() => ShellMessage.Readied({ place, part: { heading: true } })),
+          Stream.merge(
+            Stream.map(heldTooLong, () =>
+              ShellMessage.Readied({ place, part: { heading: true, rest: true } }),
+            ),
+          ),
         ),
   );
 };
@@ -145,6 +165,77 @@ const homeOf = (
     ? null
     : ((organisations.find(({ id }) => id === last) ?? organisations[0])?.id ?? null);
 
+const orgOfPlace = (
+  route: Route,
+  me: typeof SessionEndpoints.MeSnapshot.Type,
+  project: { readonly organisationId: Ids.OrgId } | null,
+  last: Ids.OrgId | null | undefined,
+) =>
+  orgOf(route) ??
+  (route._tag === "Server" || projectIdOf(route) !== null ? project?.organisationId : null) ??
+  homeOf(me.organisations, last);
+
+const shownOrgOf = (
+  { shown, shownOrg }: { readonly shown: Place; readonly shownOrg: Ids.OrgId | null | undefined },
+  me: typeof SessionEndpoints.MeSnapshot.Type,
+  project: { readonly organisationId: Ids.OrgId } | null,
+) => orgOf(routeOf(shown)) ?? project?.organisationId ?? homeOf(me.organisations, shownOrg);
+
+type Read<A> = AsyncResult.AsyncResult<A, unknown>;
+
+/** The names that a route's heading and crumbs show, as far as they are read. */
+const namesOf = (
+  route: Route,
+  reads: {
+    readonly project: Read<{ readonly project: NonNullable<Names["project"]> }>;
+    readonly unit: Read<{ readonly unit: { readonly name: string } }>;
+    readonly recipe: Read<{ readonly recipe: { readonly name: string } }>;
+    readonly tokens: Read<{
+      readonly tokens: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    }>;
+  },
+): Names => {
+  const token =
+    route._tag === "AgentToken"
+      ? retainedQueryValue(reads.tokens)?.tokens.find(({ id }) => id === route.tokenId)
+      : undefined;
+  return {
+    project: retainedQueryValue(reads.project)?.project ?? null,
+    unit: retainedQueryValue(reads.unit)?.unit.name ?? null,
+    recipe: retainedQueryValue(reads.recipe)?.recipe.name ?? null,
+    token: token?.name ?? null,
+  };
+};
+
+const isWithinOrg = (route: Route) =>
+  !inSettings(route) && "orgId" in route && !(route._tag === "Fleet" && route.orgId === null);
+
+const statusOf = (
+  live: Liveness,
+  identity: Read<{
+    readonly node: {
+      readonly name: string;
+      readonly version: string;
+      readonly availableVersion: string | null;
+    };
+  }>,
+): ShellStatus => {
+  const node = retainedQueryValue(identity)?.node;
+  return {
+    live,
+    node: node?.name ?? null,
+    version: node?.version ?? null,
+    update: node?.availableVersion ?? null,
+  };
+};
+
+const showsAlerts = (me: typeof SessionEndpoints.MeSnapshot.Type) =>
+  me.viewing === null && me.node.includes("node.settings");
+
+/** Nothing is asked, or the shell itself shows it. */
+const isAskedHere = (asked: { readonly _tag: string } | null) =>
+  asked === null || asked._tag === "SwitchServer" || asked._tag === "SwitchWorkspace";
+
 const SkipLink = (h: Html.H<typeof ShellMessage.Type>) =>
   h.a
     .key("skip")
@@ -161,6 +252,8 @@ const ShellNoDeps = Html.component({
   model: Schema.Struct({
     /** The place on screen: the one before the address until that one is ready. */
     shown: Place,
+    /** What the place in the address already has while it is not on screen. */
+    ready: Schema.Struct(READY),
     live: Liveness,
     noticed: Schema.Boolean,
     /** The organisation this browser showed last, undefined until it is read. */
@@ -213,6 +306,7 @@ const ShellNoDeps = Html.component({
     const visited = orgOf(parseRoute($.props.place.path));
     const next = $.set({
       shown: $.props.place,
+      ready: { heading: false, rest: false },
       live: CONNECTING,
       noticed: false,
       lastOrg: visited ?? undefined,
@@ -249,8 +343,10 @@ const ShellNoDeps = Html.component({
       const waits = !place.deserted && isHeld(shown, place, $.reads.viewport.shell);
       const next = $.evolve({
         jump: (jump) => jump && place.path === shown.path,
-        away: (away) => away && inSettings(route),
+        // Settings that someone leaves stay folded for as long as they show.
+        away: (away) => away && inSettings(routeOf(shown)),
         lastOrg: visited ?? lastOrg,
+        ready: { heading: false, rest: rehearsed(route, $.reads.viewport.shell) === null },
         ...(waits ? {} : { shown: place, shownOrg: visited ?? lastOrg }),
       });
       // The remembered organisation belongs to the person signed in, not to the one they view as.
@@ -258,11 +354,16 @@ const ShellNoDeps = Html.component({
         ? next
         : next.run(KeepChoice.make({ key: LAST_ORG, value: visited }).pipe(Command.asNoop));
     },
-    Arrived: ($, { place }) => {
+    Readied: ($, { place, part }) => {
       const { shown, lastOrg } = $.model;
       if (samePlace(place, shown) || !samePlace(place, $.props.place)) return $.model;
+      const ready = { ...$.model.ready, ...part };
+      if (!ready.heading || !ready.rest) return $.evolve({ ready });
       const next = $.evolve({ shown: place, shownOrg: lastOrg });
-      return !place.animated ? next.viewTransition([moveBetween(shown, place)]) : next;
+      const move = moveBetween(shown, place);
+      return $.reads.viewport.shell === "phone" && !place.animated && move !== "across"
+        ? next.viewTransition([move])
+        : next;
     },
     ReadLastOrg: ($, { value }) => {
       const org = isOrgId(value) ? value : null;
@@ -270,7 +371,7 @@ const ShellNoDeps = Html.component({
     },
     ReadRail: ($, { value }) => $.evolve({ rail: (rail) => rail ?? value !== "off" }),
     ToggledSidebar: ($) => {
-      if (inSettings(parseRoute($.props.place.path))) return $.evolve({ away: (away) => !away });
+      if (inSettings(routeOf($.model.shown))) return $.evolve({ away: (away) => !away });
       const rail = $.model.rail === false;
       return $.evolve({ rail }).run(
         KeepChoice.make({ key: RAIL, value: rail ? "on" : "off" }).pipe(Command.asNoop),
@@ -281,53 +382,44 @@ const ShellNoDeps = Html.component({
     JumpedToPalette: ($) => $.evolve({ jump: false, palette: true }),
     PressedSkip: ($) => $.run(FocusMain.make().pipe(Command.asNoop)),
   },
-  subscriptions: ({ model, props }) => [follow, arrive(model.shown, props.place)],
+  subscriptions: ({ model, props: { place, me }, queries }) => {
+    const route = routeOf(place);
+    const project = retainedQueryValue(queries.project)?.project ?? null;
+    const orgId = orgOfPlace(route, me, project, model.lastOrg);
+    const enters =
+      inSettings(route) &&
+      (!inSettings(routeOf(model.shown)) || orgId !== shownOrgOf(model, me, project));
+    return [follow, arrive(model.shown, place, enters ? settingsGroups(me, orgId) : [])];
+  },
   view: (h, model) => {
     const { place, me, mac } = h.props;
     const { live, noticed, away } = model;
-    const rail = model.rail ?? true;
     const { queries } = h;
     const { shell } = h.reads.viewport;
     const phone = shell === "phone";
     const route = routeOf(place);
     const { shown } = model;
     const shownRoute = routeOf(shown);
-    const leaving = shown.path !== place.path;
+    const leaving = !samePlace(shown, place);
+    /** The sidebar changes together with the screen beside it. */
+    const settings = inSettings(shownRoute);
+    const open = settings ? !away : (model.rail ?? true);
 
     const { organisations } = me;
     const waiting = model.lastOrg === undefined;
     const project = retainedQueryValue(queries.project)?.project ?? null;
-    const home = homeOf(organisations, model.lastOrg);
-    const inProject = route._tag === "Server" || projectIdOf(route) !== null;
-    const orgId = orgOf(route) ?? (inProject ? project?.organisationId : null) ?? home;
-    const shownOrgId =
-      orgOf(shownRoute) ?? project?.organisationId ?? homeOf(organisations, model.shownOrg);
+    const orgId = orgOfPlace(route, me, project, model.lastOrg);
+    const shownOrgId = shownOrgOf(model, me, project);
+    /** Another organisation's sidebar comes with its screen. */
+    const beside =
+      orgId === shownOrgId ? { orgId, route } : { orgId: shownOrgId, route: shownRoute };
 
-    const names = {
-      project,
-      unit: retainedQueryValue(queries.unit)?.unit.name ?? null,
-      recipe: retainedQueryValue(queries.recipe)?.recipe.name ?? null,
-      token:
-        shownRoute._tag === "AgentToken"
-          ? (retainedQueryValue(queries.tokens)?.tokens.find(({ id }) => id === shownRoute.tokenId)
-              ?.name ?? null)
-          : null,
-    };
-    const crumbs = crumbsOf(shownRoute, me, names);
-    const within =
-      inSettings(shownRoute) ||
-      !("orgId" in shownRoute) ||
-      (shownRoute._tag === "Fleet" && shownRoute.orgId === null)
-        ? null
-        : (organisations.find(({ id }) => id === shownOrgId) ?? null);
+    const crumbs = crumbsOf(shownRoute, me, namesOf(shownRoute, queries));
+    const within = isWithinOrg(shownRoute)
+      ? (organisations.find(({ id }) => id === shownOrgId) ?? null)
+      : null;
 
-    const identity = retainedQueryValue(queries.identity);
-    const status: ShellStatus = {
-      live,
-      node: identity?.node.name ?? null,
-      version: identity?.node.version ?? null,
-      update: identity?.node.availableVersion ?? null,
-    };
+    const status = statusOf(live, queries.identity);
 
     const screen = h.div
       .class("flex min-w-0 flex-1 flex-col")
@@ -348,6 +440,8 @@ const ShellNoDeps = Html.component({
           status,
         }),
       );
+
+    const frame = { path: place.path + place.search, me, orgId, waiting, shell, status };
 
     return Toaster(h, [
       ShellDialogs(h, {
@@ -374,8 +468,9 @@ const ShellNoDeps = Html.component({
               phone
                 ? null
                 : Sidebar(h, {
-                    key: "sidebar",
-                    props: { me, orgId, route, open: inSettings(route) ? !away : rail, status },
+                    // What one organisation's sidebar read is not for the next one's links.
+                    key: `sidebar:${beside.orgId ?? ""}`,
+                    props: { me, ...beside, settings, open, status },
                   }),
               h.div
                 .key("inset")
@@ -386,9 +481,7 @@ const ShellNoDeps = Html.component({
                 .onMount(EscapeLayers({}))
                 .children(
                   me.viewing === null ? null : ViewAsBanner(h, { key: "view-as" }),
-                  me.viewing === null &&
-                    me.node.includes("node.settings") &&
-                    (orgId !== null || !waiting)
+                  showsAlerts(me) && (orgId !== null || !waiting)
                     ? AlertBanner(h, { key: "alert-banner", props: { orgId } })
                     : null,
                   phone
@@ -403,7 +496,7 @@ const ShellNoDeps = Html.component({
                         crumbs,
                         within,
                         orgId,
-                        open: inSettings(route) ? !away : rail,
+                        open,
                         mac,
                         live,
                         onToggleSidebar: ShellMessage.ToggledSidebar(),
@@ -418,6 +511,11 @@ const ShellNoDeps = Html.component({
                       leaving
                         ? h.div.key("going").attrs({ "data-going": "", "aria-hidden": "true" })
                         : null,
+                      h.span
+                        .key("arriving")
+                        .class("sr-only")
+                        .attrs({ role: "status", "data-slot": "arriving" })
+                        .children("Loading…"),
                       ScrollArea(h, {
                         key: "screen",
                         view: ({ root, viewport, content, scrollbar }) =>
@@ -456,6 +554,13 @@ const ShellNoDeps = Html.component({
                       })
                     : null,
                 ),
+              samePlace(shown, place)
+                ? null
+                : Rehearsal(h, {
+                    key: `rehearsal:${place.entry}:${frame.path}`,
+                    frame: { ...frame, route, headed: route },
+                    onWhole: ShellMessage.Readied({ place, part: { rest: true } }),
+                  }),
               orgId === null
                 ? null
                 : ServerJump(h, {
@@ -488,11 +593,7 @@ const ShellNoDeps = Html.component({
               AskedDialogs(h, {
                 key: "asked",
                 fallback: (result) =>
-                  asked === null ||
-                  asked._tag === "SwitchServer" ||
-                  asked._tag === "SwitchWorkspace"
-                    ? h.div.attr("hidden", "")
-                    : LazyPending(h, result, true),
+                  isAskedHere(asked) ? h.div.attr("hidden", "") : LazyPending(h, result, true),
               }),
             ),
       }),
@@ -501,22 +602,7 @@ const ShellNoDeps = Html.component({
   head: ({ model, props, queries }) => {
     const route = routeOf(model.shown);
     return [
-      Head.title(
-        titleOf(
-          route,
-          props.me,
-          crumbsOf(route, props.me, {
-            project: retainedQueryValue(queries.project)?.project ?? null,
-            unit: retainedQueryValue(queries.unit)?.unit.name ?? null,
-            recipe: retainedQueryValue(queries.recipe)?.recipe.name ?? null,
-            token:
-              route._tag === "AgentToken"
-                ? (retainedQueryValue(queries.tokens)?.tokens.find(({ id }) => id === route.tokenId)
-                    ?.name ?? null)
-                : null,
-          }),
-        ),
-      ),
+      Head.title(titleOf(route, props.me, crumbsOf(route, props.me, namesOf(route, queries)))),
     ];
   },
 });
@@ -549,6 +635,8 @@ export const Shell = ShellNoDeps.pipe(
       ExpandAddress.layer,
       LeaveSettings.layer,
     ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
+    // A screen takes over what its rehearsal still reads, which ends with the last to provide it.
+    Layer.mergeAll(ConsoleFeed.layer, UnitMetrics.layer, ListUnitRuns.layerLive),
     QueriesLive,
   ]),
 );

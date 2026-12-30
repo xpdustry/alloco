@@ -7,13 +7,13 @@ import { GetDockerHubCredential } from "../access/accountOrgNodeApi.ts";
 import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
+import { Awaited } from "../ui/Awaited.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
-import { Awaited } from "../ui/Together.ts";
 import { DOCKER_HUB_CHECK, DockerHubDialog } from "./DockerHubDialog.ts";
 import { UpdateDockerHubCredential } from "./nodeCommands.ts";
 

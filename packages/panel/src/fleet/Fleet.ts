@@ -27,7 +27,7 @@ import { Page } from "../ui/Page.ts";
 import { ViewPicker } from "../ui/ViewPicker.ts";
 import { type ShellKind, Viewport } from "../ui/Viewport.ts";
 import { countStates, narrow, STATE_FILTERS, StateFilter, type Summary } from "./fleetView.ts";
-import { FleetPlaceholder, IncidentStrip, PhoneCounts, PhoneProjects } from "./PhoneFleet.ts";
+import { IncidentStrip, PhoneCounts, PhoneProjects } from "./PhoneFleet.ts";
 import { ProjectCard, ProjectList, type ProjectOptions } from "./ProjectEntry.ts";
 import { StateMenu } from "./StateMenu.ts";
 
@@ -183,7 +183,7 @@ const countWords = (label: string, count: number) =>
   `${count} ${label === "Unexpected stop" && count > 1 ? "unexpected stops" : label.toLowerCase()}`;
 
 const ServerCounts = (h: H, summaries: ReadonlyArray<Summary> | null) => {
-  if (summaries === null) return ["Loading servers…"];
+  if (summaries === null) return ["\u00a0"];
   const counts = countStates(summaries.flatMap(({ units }) => units));
   if (counts.length === 0) return ["No servers yet"];
   return counts.map(({ label, tone, count }) =>
@@ -194,6 +194,14 @@ const ServerCounts = (h: H, summaries: ReadonlyArray<Summary> | null) => {
   );
 };
 
+/** Nothing to read or press shows before incidents are known, because they push the rest down. */
+const Loading = (h: H) =>
+  h.div
+    .key("loading")
+    .class("grid place-items-center py-24")
+    .attrs({ role: "status", "aria-label": "Loading servers", "data-awaited": "" })
+    .children(Spinner(h, "text-muted-foreground"));
+
 const NoOrgFleet = (h: H, shell: ShellKind, waiting: boolean) => {
   const phone = shell === "phone";
   return Page(h, {
@@ -201,8 +209,8 @@ const NoOrgFleet = (h: H, shell: ShellKind, waiting: boolean) => {
     title: waiting && phone ? undefined : "Fleet",
     printed: true,
     artwork: undefined,
-    meta: waiting ? (phone ? PhoneCounts(h, null) : ["Loading servers…"]) : [],
-    children: [waiting ? (phone ? FleetPlaceholder(h) : null) : NoOrganisation(h)],
+    meta: waiting ? ["\u00a0"] : [],
+    children: [waiting ? Loading(h) : NoOrganisation(h)],
   });
 };
 
@@ -220,13 +228,7 @@ const Projects = (h: H, { model, read, summaries, entries, phone }: Section) => 
   const failed = AsyncResult.isFailure(read);
   const empty = summaries.length === 0;
   const projects = () => {
-    if (fleet === null)
-      return failed
-        ? null
-        : h.div
-            .key("loading")
-            .class("grid place-items-center py-24")
-            .children(Spinner(h, "text-muted-foreground"));
+    if (fleet === null) return failed ? null : Loading(h);
     if (empty) return NoProjects(h, fleet.canCreateProject);
     if (entries.length === 0) return NoProjectMatch(h, model);
     if (!phone) return Entries(h, entries, model.layout);
@@ -339,7 +341,7 @@ export const Fleet = Html.component({
     });
     const content = () => {
       if (!phone) return section;
-      if (fleet === null && !failed) return FleetPlaceholder(h);
+      if (fleet === null && !failed) return Loading(h);
       return h.div.key("phone").children(
         IncidentStrip(h, {
           orgId,

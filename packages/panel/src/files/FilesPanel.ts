@@ -181,7 +181,9 @@ const landing = ({ landed }: FilesModel, paths: ReadonlyArray<string>) => ({
 });
 
 const FilePlaceholder = (h: H) =>
-  Pane(h, "grid place-items-center p-6").children(Spinner(h, "text-muted-foreground"));
+  Pane(h, "grid place-items-center p-6")
+    .attr("data-awaited", "")
+    .children(Spinner(h, "text-muted-foreground"));
 
 const NoVolumes = (
   h: H,

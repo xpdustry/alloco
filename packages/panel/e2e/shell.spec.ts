@@ -235,10 +235,8 @@ test.describe("with motion", () => {
                 animation instanceof CSSAnimation ? animation.animationName : "",
               );
             const side = names.find((each) => each.startsWith("screen-from-"));
-            if (shown && names.length > 0)
-              resolve(
-                side === undefined ? "in place" : `from the ${side.slice("screen-from-".length)}`,
-              );
+            if (shown && side !== undefined)
+              resolve(`from the ${side.slice("screen-from-".length)}`);
             else if (performance.now() > end) resolve("still");
             else requestAnimationFrame(look);
           };
@@ -248,6 +246,24 @@ test.describe("with motion", () => {
     );
     await act();
     return watched;
+  };
+
+  /** Runs `act`, then tells whether the screen was there without a transition. */
+  const cuts = async (page: Page, act: () => Promise<unknown>) => {
+    await page.evaluate(() => {
+      const start = document.startViewTransition.bind(document);
+      delete document.documentElement.dataset["moved"];
+      document.startViewTransition = (...args) => {
+        document.documentElement.dataset["moved"] = "";
+        return start(...args);
+      };
+    });
+    const before = page.url();
+    await act();
+    await expect(page).not.toHaveURL(before);
+    await expect(page.locator("[data-going]")).toHaveCount(0);
+    await expect(page.locator("[data-screen]:not([aria-busy])")).toHaveCount(1);
+    return page.evaluate(() => document.documentElement.dataset["moved"] === undefined);
   };
 
   test("moves a phone's places by where they sit, and keeps up with quick taps @phone", async ({
@@ -266,12 +282,12 @@ test.describe("with motion", () => {
     const survival = main.getByRole("link", { name: /^survival\b/u });
     expect(await entrance(page, "survival", () => survival.click())).toBe("from the right");
     const volumes = main.getByRole("link", { name: "Volumes" });
-    expect(await entrance(page, "survival", () => volumes.click())).toBe("in place");
+    expect(await cuts(page, () => volumes.click())).toBe(true);
     expect(await entrance(page, "Fake Games", () => back("Fleet").click())).toBe("from the left");
     const recipes = page.getByRole("navigation", { name: "Main" }).getByRole("link", {
       name: "Recipes",
     });
-    expect(await entrance(page, "Recipes", () => recipes.click())).toBe("in place");
+    expect(await cuts(page, () => recipes.click())).toBe(true);
     const { recipe } = await node.call<{ recipe: { name: string } }>(
       "GET",
       `/api/recipes/${node.recipe}`,
@@ -279,7 +295,7 @@ test.describe("with motion", () => {
     const row = main.getByRole("link").filter({ hasText: recipe.name }).first();
     expect(await entrance(page, recipe.name, () => row.click())).toBe("from the right");
     const revisions = main.getByRole("link", { name: "Revisions" });
-    expect(await entrance(page, recipe.name, () => revisions.click())).toBe("in place");
+    expect(await cuts(page, () => revisions.click())).toBe(true);
 
     await page.goto(`${node.paperPath}/files`);
     const folder = main.getByRole("button", { name: "world", exact: true });

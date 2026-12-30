@@ -26,7 +26,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 | Screen frame, header, section tabs     | `Page`, `ScreenHeader` (`src/ui/Page.ts`), `SectionNav`                                                                           |
 | Card group, header & rows              | `Group` / `GroupHead` (`src/ui/Group.ts`), `Card` (`src/ui/Card.ts`)                                                              |
 | Full-bleed tool (console, logs, files) | `Pane` + `PaneBar` (`src/ui/Card.ts`), `Page` with `pane`                                                                         |
-| Sections that each load by themselves  | `Together`, and `Awaited` for one that waits for a permission (`src/ui/Together.ts`)                                              |
+| Part of a screen that is still loading | `ReadState`, `PendingBlock`, `LazyPending`, or `Awaited` (`src/ui/Awaited.ts`) for a permission. Each sets `data-awaited`         |
 | Edits of something already saved       | `settingsForm`, `makeFormDialog`, or `formDraft` (`src/ui/formDraft.ts`) in your own                                              |
 | Settings forms & rows                  | `TextRow`, `SwitchRow`, `SelectRow`, `ControlRow`, `WideRow` (`src/ui/FormRows.ts`), `holdUnsaved`                                |
 | Typed multi-value inputs               | `ValueList` (`src/ui/ValueList.ts`)                                                                                               |
@@ -46,7 +46,8 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 - **Reads:** a read goes stale only through events. Spread `follows(...topics)` in the query, or `followsUnit` when it is about one server (`src/api/follows.ts`). `LiveEvents` turns events into those keys, so never invalidate by hand for a change on the node.
 - **Failed reads:** failed or loading is not empty. Keep the last value with `retainedQueryValue`, and show failures with `ProblemBanner`.
 - **Edits:** a form does not block because someone else saved. `formDraft` keeps the typed fields on top of the latest value and says what changed. Only an edit that is one whole thing blocks (a source, port ranges, a backup policy, the grants of a token).
-- **Going places:** the shell keeps the last screen for up to 500 ms, until the next one can show its heading. List what a heading reads in `src/shell/arrivals.ts`, and provide those reads in `src/shell/Shell.ts`, not in the screen.
+- **Going places:** the shell keeps the last screen for up to 1.8 seconds, until the next one is whole. Meanwhile `src/shell/Rehearsal.ts` draws the next one out of sight, which fills the cache. A screen that does more than read when it opens stays out of `rehearsed`. List what a heading reads in `src/shell/arrivals.ts`, and provide those reads in `src/shell/Shell.ts`, not in the screen.
+- **Loading:** a screen shows whole or not at all. The bar at the top runs until nothing in the screen or the sidebar has `data-awaited`, so set it on what a screen loads first. A node that takes longer than that gets spinners. Never draw a skeleton. Other spinners answer a press.
 - **Phone or desktop:** `public/boot.js` picks the shell. Use `phone:` and `desk:` for the frame, never `md:`. Use `sm:`, `lg:` and container queries for how dense the content is. Keep one component tree, so a draft survives a rotation.
 - **New pages:** the phone's dock has destinations only, and there is no menu drawer. Give a feature a place on a screen. Settings pages have no tabs of their own.
 - **Layout:** a card holds rows only. Its title, count, filters and actions go above it, in `GroupHead`.
@@ -60,7 +61,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 - **Text from the node:** a health check's `fix` is a list of steps, each a `text` or a `command`. Only our own code writes a `command`, with `InstallSettings.shellQuote` around what it fills in. A step that fails says what happened in `reason`, in a few words, and what to do in `rest`. What a program printed goes through `Printable.quoted`.
 - **Beside an unfolding value:** a label on its line takes `copy-line`, and a table cell its own padding. Mark figures that repeat in every row with `data-columns`, so that the rhythm check compares them.
 - **Folds:** put padding and borders inside the `Disclosure` panel, or the header row jumps.
-- **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop. Height moves only through `Fold`, `Disclosure` and `Glide`.
+- **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop. Never fade a screen, a tab or a section: a desktop cuts, a phone slides to a deeper screen and back. Height moves only through `Fold`, `Disclosure` and `Glide`.
 - **What a press brings:** put fields and rows that come and go in a `Glide`, each with a key, and never one `Glide` inside another that changes with it. Set `reveals` on a control that should scroll to what it opens; folds already do. Give the focus a new place when the pressed button goes away. Sorts, filters, logs and errors show at once.
 - **Imprimé:** keep the print off tables, logs and form fields. State and project colours do not follow the palette.
 

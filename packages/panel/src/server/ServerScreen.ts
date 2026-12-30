@@ -242,7 +242,10 @@ const retryOf = ({ waiting }: UnitRead) => ({
 });
 
 const Waiting = (h: H) =>
-  h.div.class("grid flex-1 place-items-center py-24").children(Spinner(h, "text-muted-foreground"));
+  h.div
+    .class("grid flex-1 place-items-center py-24")
+    .attr("data-awaited", "")
+    .children(Spinner(h, "text-muted-foreground"));
 
 const Unread = (h: H, read: UnitRead) => {
   if (!AsyncResult.isFailure(read)) return Waiting(h);
