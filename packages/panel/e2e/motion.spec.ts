@@ -24,18 +24,23 @@ test.beforeEach(({ page }) => stepsAnimations(page));
 const TRIGGERS =
   "button[aria-expanded]:not([aria-haspopup], [role=combobox], [disabled]), [role=treeitem][aria-expanded]";
 
-/** Once a dialog has finished coming in. */
+/** Once a dialog, and what opens in it, has come to rest. */
 const shown = async (dialog: Locator) => {
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('[data-slot="waiting"]')).toHaveCount(0);
-  await dialog.evaluate((each) =>
-    Promise.allSettled(
-      each
-        .getAnimations({ subtree: true })
-        .filter(({ effect }) => effect?.getComputedTiming().iterations !== Infinity)
-        .map(({ finished }) => finished),
-    ),
-  );
+  // A fold has no animation yet while it has its starting style, a frame or more.
+  await expect
+    .poll(() =>
+      dialog.evaluate(
+        (each) =>
+          each.querySelector('[data-slot="disclosure-panel"][data-open][data-starting-style]') !==
+            null ||
+          each
+            .getAnimations({ subtree: true })
+            .some(({ effect }) => effect?.getComputedTiming().iterations !== Infinity),
+      ),
+    )
+    .toBe(false);
 };
 
 /** Opens and closes `trigger`, and what is folded inside it, and says what moved badly. */
