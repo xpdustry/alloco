@@ -9,6 +9,7 @@ import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -309,11 +310,14 @@ export const keepsItsVolume = (slug: string, options: Parameters<typeof madeFrom
       yield* fs.writeFileString(kept, slug);
       const keeps = (after: string) =>
         Effect.map(fs.readFileString(kept), (text) => assert.strictEqual(text, slug, after));
-      yield* stoppedRun(made.scene, made.unit.id);
+      const [stopping] = yield* Effect.timed(stoppedRun(made.scene, made.unit.id));
       yield* keeps("after a stop");
-      yield* startedAgain(made);
-      yield* updated(made);
+      const [starting] = yield* Effect.timed(startedAgain(made));
+      const [updating] = yield* Effect.timed(updated(made));
       yield* keeps("after an update");
+      yield* Console.log(
+        `recipe: ${slug} stopped in ${Duration.format(stopping)}, started in ${Duration.format(starting)}, updated in ${Duration.format(updating)}`,
+      );
       yield* Lab.noLockOrderViolations;
     }),
   );

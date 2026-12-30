@@ -200,28 +200,28 @@ jobs:
 
       - uses: ./.github/actions/install
 
-      # WebKit runs the touch contract as an iPhone, and Firefox the idle checks, so only that shard
-      # installs them.
+      # The runner image ships Chrome and Firefox, so it has the system libraries of every browser
+      # but WebKit. Downloads take about two seconds, no slower than restoring a cache.
       - name: Install browsers
-        run: bun --cwd packages/panel --bun playwright install --with-deps --only-shell chromium ${{ matrix.shard == 'touch' && 'webkit firefox' || '' }}
+        run: bun --cwd packages/panel --bun playwright install --only-shell ${{ matrix.shard == 'webkit' && '--with-deps webkit' || matrix.shard == 'firefox' && 'firefox' || 'chromium' }}
 
       # The built panel against the node over fakes, at desktop and phone widths.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
-        if: matrix.shard != 'touch'
+        if: contains(matrix.shard, '/')
         env:
-          # Playwright splits by test count, and desktop's slowest specs come first.
-          PWTEST_SHARD_WEIGHTS: "17:23:25:35"
+          # Playwright splits by test count. These even out the time each shard takes.
+          PWTEST_SHARD_WEIGHTS: "22:24:24:30"
         run: bun run test:e2e --project desktop --project phone --shard=${{ matrix.shard }}
 
       # The panel that suite built stays within its size budget.
       - name: Bundle size
-        if: matrix.shard != 'touch'
+        if: contains(matrix.shard, '/')
         run: bun run check:bundle
 
-      # The touch contract on an iPhone, and what the panel does left alone in Firefox.
+      # The touch contract in an iPhone's WebKit, and the idle, motion and message checks in Firefox.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
-        if: matrix.shard == 'touch'
-        run: bun run test:e2e --project iphone --project firefox
+        if: ${{ !contains(matrix.shard, '/') }}
+        run: bun run test:e2e --project ${{ matrix.shard }}
 
       - name: Upload traces
         if: failure()
@@ -345,7 +345,7 @@ jobs:
       # InstallDrill builds the gateway image, which compiles Caddy.
       - name: Restore the gateway build
         id: gateway
-        if: matrix.shard == '4/6' || contains(needs.plan.outputs.labs, 'InstallDrill')
+        if: matrix.shard == '6/6' || contains(needs.plan.outputs.labs, 'InstallDrill')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/gateway-build

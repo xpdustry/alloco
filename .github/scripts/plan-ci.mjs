@@ -86,7 +86,7 @@ export const RULES = [
   [/^packages\/panel\/playwright\.config\.ts$/u, () => ({ smoke: true })],
   [/^packages\/panel\/src\//u, panelSource],
   [/^packages\/panel\/public\//u, panelSource],
-  // InstallDrill and Updater run the unified CLI in the checkout image, including
+  // InstallDrill and the Updater labs run the unified CLI in the checkout image, including
   // command registration. Commands made from the contract's endpoints change with
   // packages/contract, which runs everything.
   [
@@ -104,7 +104,7 @@ export const RULES = [
       // It has tests that only run as root.
       root: true,
       cli: true,
-      labs: [lab("InstallDrill"), lab("Updater")],
+      labs: ["InstallDrill", "Updater", "UpdaterKills", "UpdaterRestarts"].map(lab),
       image_alloco: true,
     }),
   ],
@@ -189,8 +189,8 @@ export function checkpoint(cwd) {
 const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
 const unitShards = shards(3);
 export const labShards = shards(6);
-// The touch project (a WebKit iPhone) runs apart so only it installs WebKit.
-const browserShards = [...shards(4), "touch"];
+// These Playwright projects run apart, so each job installs only its own browser.
+const browserShards = [...shards(4), "webkit", "firefox"];
 
 export function matrices(jobs) {
   return {

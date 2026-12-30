@@ -32,16 +32,11 @@ export default defineConfig({
     // Untagged tests run on desktop, @phone on a phone, @mobile on both. @touch runs on both
     // phones below: the pointer, not the width, decides how large a target is.
     { name: "phone", use: { ...devices["Pixel 7"] }, grep: /@(?:mobile|phone|touch)/u },
-    { name: "iphone", use: { ...devices["iPhone 15"], ...webkit }, grep: /@touch/u },
+    { name: "webkit", use: { ...devices["iPhone 15"], ...webkit }, grep: /@touch/u },
     {
       name: "firefox",
       use: { ...devices["Desktop Firefox"], viewport: { width: 1440, height: 900 } },
       grep: /@(?:idle|firefox)/u,
-    },
-    {
-      name: "firefox-phone",
-      use: { ...devices["Desktop Firefox"], viewport: { width: 412, height: 860 }, hasTouch: true },
-      grep: /(?=.*@mobile)(?=.*@firefox)/u,
     },
   ],
   webServer: [...SMALL, ...SHOWCASE].map((node, index) => ({

@@ -217,7 +217,7 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
   NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
   NodeAssert.deepEqual(matrices(plan([])), {
     unit_shards: ["1/3", "2/3", "3/3"],
-    browser_shards: ["1/4", "2/4", "3/4", "4/4", "touch"],
+    browser_shards: ["1/4", "2/4", "3/4", "4/4", "webkit", "firefox"],
     lab_shards: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   });
   const selected = matrices(
@@ -226,6 +226,19 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
   NodeAssert.deepEqual(selected.unit_shards, ["selected"]);
   NodeAssert.deepEqual(selected.lab_shards, ["selected"]);
   NodeAssert.equal(workflow("release").jobs.verify.permissions.actions, "read");
+});
+
+await NodeTest.test("the browser shards run every Playwright project", async () => {
+  const { default: config } = await import("../../packages/panel/playwright.config.ts");
+  const runs = workflow("ci").jobs.browser.steps.flatMap((step) => step.run ?? []);
+  const named = runs.flatMap((run) =>
+    [...run.matchAll(/--project ([\w-]+)/gu)].map(([, name]) => name),
+  );
+  const apart = matrices(plan([])).browser_shards.filter((shard) => !shard.includes("/"));
+  NodeAssert.deepEqual(
+    new Set([...named, ...apart]),
+    new Set(config.projects.map(({ name }) => name)),
+  );
 });
 
 await NodeTest.test("the names GitHub reports unlock reuse only with every shard", () => {
@@ -313,7 +326,9 @@ await NodeTest.test("every path that starts a workflow names files that exist", 
 await NodeTest.test("a lab that changes containerd for the whole host never shares it", () => {
   const labs = NodeFS.globSync(`packages/labs/src/containerd/*${LAB_SUFFIX}`);
   const disruptive = labs.filter((file) =>
-    /restartContainerd|systemctl|buildCheckoutImage/u.test(NodeFS.readFileSync(file, "utf8")),
+    /restartContainerd|systemctl|buildCheckoutImage|buildNode/u.test(
+      NodeFS.readFileSync(file, "utf8"),
+    ),
   );
   NodeAssert.ok(disruptive.length >= 3);
   NodeAssert.deepEqual(disruptive.filter(canShareEngine), []);
@@ -389,12 +404,11 @@ await NodeTest.test("stable browser and lab gates require the entire matrix to s
 await NodeTest.test("recipe shards all have work, and cover every shipped recipe", () => {
   const { recipes } = workflow("recipes").jobs;
   const { shard } = recipes.strategy.matrix;
-  NodeAssert.deepEqual(
-    shard,
-    shard.map((_, index) => `${index + 1}/${shard.length}`),
-  );
   const files = Array.from(NodeFS.globSync("packages/labs/src/containerd/*.recipes.test.ts"));
-  NodeAssert.ok(files.length >= shard.length);
+  NodeAssert.deepEqual(
+    new Set(shard.flatMap((names) => names.split(" "))),
+    new Set(files.map((file) => NodePath.basename(file, ".recipes.test.ts"))),
+  );
 
   // A recipe shipped without a live check would pass this gate unseen, and so would a skipped one.
   const sources = files.map((file) => NodeFS.readFileSync(file, "utf8")).join("\n");

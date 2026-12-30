@@ -31,7 +31,7 @@ await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected
   // The CLI has tests that only run as root.
   NodeAssert.ok(mixed.root);
   NodeAssert.equal(plan([panel]).root, false);
-  const cliLabs = ["InstallDrill", "Updater"].map(
+  const cliLabs = ["InstallDrill", "Updater", "UpdaterKills", "UpdaterRestarts"].map(
     (name) => `packages/labs/src/containerd/${name}.containerd.test.ts`,
   );
   NodeAssert.deepEqual(mixed.labs, cliLabs);
@@ -208,7 +208,8 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
     "Browser (2/4)",
     "Browser (3/4)",
     "Browser (4/4)",
-    "Browser (touch)",
+    "Browser (webkit)",
+    "Browser (firefox)",
     ...labShards.map((shard) => `Labs (${shard})`),
     "Unit tests (1/3)",
     "Unit tests (2/3)",
@@ -286,7 +287,8 @@ await NodeTest.test("a README follow-up reuses the tested CI tree even on a work
     "Browser (2/4)",
     "Browser (3/4)",
     "Browser (4/4)",
-    "Browser (touch)",
+    "Browser (webkit)",
+    "Browser (firefox)",
     ...labShards.map((shard) => `Labs (${shard})`),
   ]);
   const previous = { before, passed, green: true };
@@ -402,7 +404,8 @@ await NodeTest.test("a squash merge reruns only what changed since the PR's test
     "Browser (2/4)",
     "Browser (3/4)",
     "Browser (4/4)",
-    "Browser (touch)",
+    "Browser (webkit)",
+    "Browser (firefox)",
     ...labShards.map((shard) => `Labs (${shard})`),
   ]);
   const previous = { before: tested, passed: all, green: true, url: "run", pr: 7 };
