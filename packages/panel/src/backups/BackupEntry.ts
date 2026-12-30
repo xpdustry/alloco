@@ -19,7 +19,7 @@ export const BackupEntry = <M, const T extends View.Children<M>, const A extends
 ) =>
   h.li
     .key(options.id)
-    .class("flex min-h-14 items-center gap-3 px-4 py-2.5")
+    .class("flex items-center gap-3 px-4 py-3")
     .children(
       InfoNote(h, {
         key: `kind:${options.id}`,

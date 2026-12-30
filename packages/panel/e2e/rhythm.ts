@@ -48,7 +48,9 @@ export function probeRhythm(): ReadonlyArray<string> {
     const edge = edgeOf(card);
     const parts = boxes(
       [...head.children].flatMap((part) =>
-        part.matches('[data-slot="group-toolbar"]') ? [...part.children] : [part],
+        part.matches('[data-slot="group-toolbar"]') || getComputedStyle(part).display === "contents"
+          ? [...part.children]
+          : [part],
       ),
     );
     // Buttons that share a frame, such as the views of a list, are one control as tall as it.
