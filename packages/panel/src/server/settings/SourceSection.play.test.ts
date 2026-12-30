@@ -105,7 +105,7 @@ const serveGit = Effect.fn("serveGit")(function* (build: Builds.Build, status = 
     }),
   );
   yield* answer(
-    `GET /v1/builds/${build.id}`,
+    `GET /api/builds/${build.id}`,
     status === 200
       ? replyWith(Schema.Struct({ cursor: Schema.String, build: Builds.Build }), {
           cursor: "boot:1",
@@ -152,7 +152,7 @@ layer(PanelTest, { buildPerTest: true })("SourceSection", (it) => {
       const node = yield* TestNode;
       yield* serveUnit(unit);
       yield* node.answer(
-        "POST /v1/checks",
+        "POST /api/checks",
         replyJson({
           cursor: "boot:1",
           decisions: Array.from({ length: 24 }, () => ({

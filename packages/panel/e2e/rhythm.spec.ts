@@ -82,12 +82,12 @@ for (const [area, screens] of Object.entries(AREAS)) {
     const { width = 0, height = 0 } = page.viewportSize() ?? {};
     const widths = width < 768 ? [width, 360, 320] : [1920, 1024, 800];
     // A server says so above its tabs while a restart is due, which the seed never has.
-    await patchJson<{ unit: Schemas["Unit"] }>(page, "**/v1/units/*", ({ unit }) => {
+    await patchJson<{ unit: Schemas["Unit"] }>(page, "**/api/units/*", ({ unit }) => {
       if (unit.config !== null)
         Object.assign(unit.config, { pendingRestart: true, pendingRestartReasons: ["image"] });
     });
     // Nor does it have agent tokens, whose columns take names once there are two.
-    await patchJson<{ tokens: Array<Schemas["AgentToken"]> }>(page, "**/v1/me/tokens", (data) => {
+    await patchJson<{ tokens: Array<Schemas["AgentToken"]> }>(page, "**/api/me/tokens", (data) => {
       data.tokens = [
         tokenNamed("tok_dep10y", "deploy-bot"),
         tokenNamed("tok_n1ght1", "nightly-backup-of-every-server"),
@@ -103,14 +103,14 @@ for (const [area, screens] of Object.entries(AREAS)) {
       prefix: "",
       accessKeyId: "AKIAEXAMPLE",
     };
-    await patchJson<Schemas["NodeSettings"]>(page, "**/v1/system/settings", (settings) => {
+    await patchJson<Schemas["NodeSettings"]>(page, "**/api/system/settings", (settings) => {
       settings.systemBackupS3 = bucket;
     });
-    await patchJson<Schemas["OffsiteBackups"]>(page, "**/v1/system/backups/offsite", (offsite) => {
+    await patchJson<Schemas["OffsiteBackups"]>(page, "**/api/system/backups/offsite", (offsite) => {
       offsite.destination = bucket;
     });
     // Nor a release on offer, or a gateway that runs an image of that release.
-    await patchJson<Schemas["SystemUpdateStatus"]>(page, "**/v1/system/update", (status) => {
+    await patchJson<Schemas["SystemUpdateStatus"]>(page, "**/api/system/update", (status) => {
       Object.assign(status, {
         supported: true,
         available: { ...RELEASE, checkedAt: new Date().toISOString() },
@@ -126,7 +126,7 @@ for (const [area, screens] of Object.entries(AREAS)) {
     });
     await patchJson<{ gateway: { container: { image: string | null } } }>(
       page,
-      "**/v1/system/status",
+      "**/api/system/status",
       ({ gateway }) => {
         gateway.container.image = `ghcr.io/xpdustry/alloco-gateway@sha256:${"a2".repeat(32)}`;
       },
@@ -183,10 +183,10 @@ test(
       ["managed-files", "files"],
       ["key-patches", "patches"],
     ] as const)
-      await patchJson<Record<string, unknown>>(page, `**/v1/units/*/${list}`, (json) => {
+      await patchJson<Record<string, unknown>>(page, `**/api/units/*/${list}`, (json) => {
         json[key] = [];
       });
-    await patchJson<{ pins: { files: Array<unknown> } }>(page, "**/v1/me", (json) => {
+    await patchJson<{ pins: { files: Array<unknown> } }>(page, "**/api/me", (json) => {
       json.pins.files = [];
     });
     const { width = 0, height = 0 } = page.viewportSize() ?? {};
@@ -220,7 +220,7 @@ test(
   async ({ page, node }) => {
     // Six screens at four widths: more than a busy machine measures in the usual time.
     test.slow();
-    await patchJson<{ roles: Array<Schemas["Role"]> }>(page, "**/v1/orgs/*/roles", ({ roles }) => {
+    await patchJson<{ roles: Array<Schemas["Role"]> }>(page, "**/api/orgs/*/roles", ({ roles }) => {
       const [first] = roles;
       if (first === undefined) throw new Error("no role to repeat");
       const name = "Community moderator for the survival and testing servers";
@@ -263,7 +263,7 @@ test("keeps the words of an activity row as clear under the pointer", async ({ p
   // An entry about a crash leads to the console.
   await patchJson<{ entries: Array<Schemas["HistoryEntry"]> }>(
     page,
-    /\/v1\/history\?/u,
+    /\/api\/history\?/u,
     ({ entries }) => {
       for (const entry of entries) Object.assign(entry, { verb: "unit.halted", operationId: null });
     },
@@ -291,30 +291,30 @@ const fill = async (page: Page) => {
       list.push({ ...first, id: `${first.id.slice(0, -2)}${n + 10}`, ...rest(n) });
     }
   };
-  await patchJson<{ recipes: Array<Schemas["Recipe"]> }>(page, "**/v1/recipes", (json) =>
+  await patchJson<{ recipes: Array<Schemas["Recipe"]> }>(page, "**/api/recipes", (json) =>
     twelve(json.recipes, (n) => ({ slug: `postgres-${n}`, name: `PostgreSQL ${n}` })),
   );
-  await patchJson<{ people: Array<Schemas["Person"]> }>(page, "**/v1/people", (json) =>
+  await patchJson<{ people: Array<Schemas["Person"]> }>(page, "**/api/people", (json) =>
     twelve(json.people, (n) => ({ username: `person-${n}` })),
   );
-  await patchJson<{ roles: Array<Schemas["Role"]> }>(page, "**/v1/orgs/*/roles", (json) =>
+  await patchJson<{ roles: Array<Schemas["Role"]> }>(page, "**/api/orgs/*/roles", (json) =>
     twelve(json.roles, (n) => ({ name: `role-${n}`, builtIn: false, holders: 0 })),
   );
   let real = "";
-  await patchJson<Schemas["VolumeList"]>(page, "**/v1/projects/*/volumes", (json) => {
+  await patchJson<Schemas["VolumeList"]>(page, "**/api/projects/*/volumes", (json) => {
     real = json.volumes[0]?.id ?? "";
     twelve(json.volumes, (n) => ({ name: `volume-${n}`, mounters: [] }));
   });
   let own: ReadonlyArray<string> = [];
   await patchJson<{ projects: Array<Schemas["Project"]> }>(
     page,
-    "**/v1/orgs/*/projects",
+    "**/api/orgs/*/projects",
     (json) => {
       own = json.projects.map((project) => project.id);
       twelve(json.projects, (n) => ({ name: `project-${n}` }));
     },
   );
-  await page.route("**/v1/projects/*/units", async (route) => {
+  await page.route("**/api/projects/*/units", async (route) => {
     const asked = route.request().url();
     const real = own.length === 0 || own.some((id) => asked.includes(`/${id}/`));
     // A project that was made up has the servers of a real one.
@@ -325,7 +325,7 @@ const fill = async (page: Page) => {
     if (real && json.units.length > 0) twelve(json.units, (n) => ({ name: `server-${n}` }));
     await route.fulfill({ response, json });
   });
-  await page.route("**/v1/volumes/*/usage", async (route) => {
+  await page.route("**/api/volumes/*/usage", async (route) => {
     const url = route
       .request()
       .url()
@@ -371,7 +371,7 @@ for (const [search, pathOf] of Object.entries(FILTERED)) {
 
 for (const [search, pathOf] of Object.entries(FILTERED).slice(0, 1)) {
   test(`holds still as a state empties “${search}”`, { tag: "@mobile" }, async ({ page, node }) => {
-    await patchJson<{ units: Array<Schemas["Unit"]> }>(page, "**/v1/projects/*/units", (json) => {
+    await patchJson<{ units: Array<Schemas["Unit"]> }>(page, "**/api/projects/*/units", (json) => {
       json.units = json.units.filter(({ observedState }) => observedState === "running");
     });
     await page.goto(pathOf(node));
@@ -428,8 +428,8 @@ test(
     await expect(page.getByText("Exit code 1, restarted")).toBeVisible();
     await measure("a crashed run");
 
-    const { person } = await node.call<{ person: { id: string } }>("GET", "/v1/me");
-    const { id } = await node.call<{ id: string }>("POST", "/v1/memberships", {
+    const { person } = await node.call<{ person: { id: string } }>("GET", "/api/me");
+    const { id } = await node.call<{ id: string }>("POST", "/api/memberships", {
       personId: person.id,
       scope: `project:${node.project}`,
       roleId: BuiltInRoles.OPERATOR_ROLE_ID,
@@ -444,17 +444,17 @@ test(
       await expect(page.getByText("Added in 2 places")).toBeVisible();
       await measure("a person added twice");
     } finally {
-      await node.call("DELETE", `/v1/memberships/${id}`);
+      await node.call("DELETE", `/api/memberships/${id}`);
     }
 
     await patchJson<{ mounts: Array<{ volumeName: string }> }>(
       page,
-      "**/v1/units/*/files/roots",
+      "**/api/units/*/files/roots",
       ({ mounts }) => {
         for (const mount of mounts) mount.volumeName = "chaotic-attack-data";
       },
     );
-    await patchJson<{ usage: object }>(page, "**/v1/volumes/*/usage", ({ usage }) => {
+    await patchJson<{ usage: object }>(page, "**/api/volumes/*/usage", ({ usage }) => {
       Object.assign(usage, { bytesUsed: 130_652_570, capBytes: 1_073_741_824 });
     });
     await page.goto(`${node.paperPath}/files`);
@@ -475,12 +475,12 @@ test(
   async ({ page, node }) => {
     const { backupId, operationId } = await node.call<{ backupId: string; operationId: string }>(
       "POST",
-      `/v1/volumes/${node.world}/backups`,
+      `/api/volumes/${node.world}/backups`,
     );
     await node.wait(operationId);
     await patchJson<{ backups: Array<Schemas["Backup"]> }>(
       page,
-      "**/v1/projects/*/backups",
+      "**/api/projects/*/backups",
       ({ backups }) => {
         for (const backup of backups)
           backup.destination = {
@@ -510,7 +510,7 @@ test(
         await expect(name).toHaveCount(0);
       }
     } finally {
-      await node.call("DELETE", `/v1/backups/${backupId}`);
+      await node.call("DELETE", `/api/backups/${backupId}`);
     }
   },
 );
@@ -535,7 +535,7 @@ test(
   async ({ page, node }) => {
     await patchJson<{ entries: Array<Schemas["HistoryEntry"]>; nextBefore: string | null }>(
       page,
-      /\/v1\/history\?/u,
+      /\/api\/history\?/u,
       (json) => {
         json.nextBefore = json.entries.at(-1)?.id ?? null;
       },
@@ -601,9 +601,9 @@ const cardsOn = (page: Page) =>
   );
 
 for (const [name, late, path] of [
-  ["the settings", "**/v1/checks", () => "/settings"],
-  ["the recipes", "**/v1/checks", () => "/recipes"],
-  ["a server", "**/v1/checks", (node: WorkerNode) => node.paperPath],
+  ["the settings", "**/api/checks", () => "/settings"],
+  ["the recipes", "**/api/checks", () => "/recipes"],
+  ["a server", "**/api/checks", (node: WorkerNode) => node.paperPath],
 ] as const)
   test(`loads ${name} at the size it keeps`, { tag: "@mobile" }, async ({ page, node }) => {
     const gate = Promise.withResolvers<void>();
@@ -628,7 +628,7 @@ for (const [name, late, path] of [
   });
 
 test("loads the fleet where it stays", { tag: "@phone" }, async ({ page, node }) => {
-  const answer = await holdRoute(page, "**/v1/orgs/*/fleet");
+  const answer = await holdRoute(page, "**/api/orgs/*/fleet");
   const top = async () => (await cardsOn(page))[0]?.[0];
   await page.goto(node.orgPath);
   await expect(page.locator('main [data-slot="skeleton"]').first()).toBeVisible();
@@ -649,7 +649,7 @@ for (const [name, path] of [
 ] as const)
   test(`shows ${name} at once`, { tag: "@mobile" }, async ({ page, node }) => {
     let asked = 0;
-    await page.route("**/v1/**", async (route) => {
+    await page.route("**/api/**", async (route) => {
       // Answers come one after another, in no useful order.
       asked += 1;
       await new Promise((resolve) => setTimeout(resolve, 40 + (asked % 4) * 60));
@@ -688,7 +688,7 @@ for (const [name, path] of [
   });
 
 test("does not hold a page back for one slow section", async ({ page }) => {
-  await page.route("**/v1/system/starts", () => {});
+  await page.route("**/api/system/starts", () => {});
   await page.goto("/node/system");
   const updates = page.locator("main h2", { hasText: "Updates" });
   await expect(updates).toBeAttached();
@@ -727,13 +727,13 @@ test("opens the workspaces on the sheet's margins", { tag: "@phone" }, async ({ 
 });
 
 test("scrolls the workspaces with a finger", { tag: "@phone" }, async ({ page, node }) => {
-  await patchJson<{ organisations: Array<{ readonly id: string }> }>(page, "**/v1/me", (json) => {
+  await patchJson<{ organisations: Array<{ readonly id: string }> }>(page, "**/api/me", (json) => {
     const [first] = json.organisations;
     if (first === undefined) throw new Error("no organisation");
     for (let index = 10; index < 40; index += 1)
       json.organisations.push({ ...first, id: `${first.id.slice(0, -2)}${index}` });
   });
-  await page.route("**/v1/orgs/*/projects", (route) =>
+  await page.route("**/api/orgs/*/projects", (route) =>
     route.request().url().includes(node.org)
       ? route.continue()
       : route.fulfill({ json: { projects: [], cursor: null } }),
@@ -799,10 +799,10 @@ test(
 const LISTS: Readonly<
   Record<string, readonly [path: (node: WorkerNode) => string, request: string]>
 > = {
-  Members: [(node) => `${node.orgPath}/members`, "**/v1/memberships?*"],
-  Roles: [(node) => `${node.orgPath}/roles`, "**/v1/orgs/*/roles"],
-  "Node people": [() => "/node/people", "**/v1/people"],
-  "Node roles": [() => "/node/roles", "**/v1/node/roles"],
+  Members: [(node) => `${node.orgPath}/members`, "**/api/memberships?*"],
+  Roles: [(node) => `${node.orgPath}/roles`, "**/api/orgs/*/roles"],
+  "Node people": [() => "/node/people", "**/api/people"],
+  "Node roles": [() => "/node/roles", "**/api/node/roles"],
 };
 
 test(

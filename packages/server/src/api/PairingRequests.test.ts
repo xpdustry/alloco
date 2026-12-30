@@ -1,4 +1,4 @@
-/** Pairing over `/v1`: who may decide, what the minted token may do, and what never leaves. */
+/** Pairing over `/api`: who may decide, what the minted token may do, and what never leaves. */
 import { Access, Pairings } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -23,19 +23,19 @@ import {
 } from "./TestHttp.ts";
 
 const start = (send: Send) =>
-  send("/v1/auth/pairings", { method: "POST", json: { name: "mcp@laptop" } }).pipe(
+  send("/api/auth/pairings", { method: "POST", json: { name: "mcp@laptop" } }).pipe(
     bodyAs(Pairings.PairingStarted),
   );
 
 const claim = (send: Send, pollKey: string) =>
-  send("/v1/auth/pairings/claim", { method: "POST", json: { pollKey } });
+  send("/api/auth/pairings/claim", { method: "POST", json: { pollKey } });
 
 const decide = (
   send: Send,
   how: "preview" | "approve" | "deny",
   json: object,
   caller: { readonly cookie?: string; readonly bearer?: string },
-) => send(`/v1/me/pairings/${how}`, { method: "POST", json, ...caller });
+) => send(`/api/me/pairings/${how}`, { method: "POST", json, ...caller });
 
 const LATER = "2099-01-01T00:00:00.000Z";
 
@@ -69,12 +69,12 @@ layer(TestStore.platform, { buildPerTest: true })("pairing routes", (it) => {
       assert.notInclude(answered, secret);
       yield* answersProblem(claim(send, pollKey), 404);
 
-      yield* answers(send(`/v1/orgs/${org}`, { bearer: secret }), 200);
+      yield* answers(send(`/api/orgs/${org}`, { bearer: secret }), 200);
       yield* answersProblem(
-        send(`/v1/orgs/${org}/projects`, { method: "POST", bearer: secret, json: { name: "x" } }),
+        send(`/api/orgs/${org}/projects`, { method: "POST", bearer: secret, json: { name: "x" } }),
         403,
       );
-      const listed = yield* send.get("/v1/me/tokens", cookie).pipe(bodyAs(Access.TokenList));
+      const listed = yield* send.get("/api/me/tokens", cookie).pipe(bodyAs(Access.TokenList));
       assert.isTrue(Arr.some(listed.tokens, (each) => each.id === outcome.created.token.id));
 
       const logs = yield* Effect.map(logged, Arr.join("\n"));
@@ -86,7 +86,7 @@ layer(TestStore.platform, { buildPerTest: true })("pairing routes", (it) => {
     "is decided by a signed-in person only, never by a token or no one",
     withAdmin(function* ({ send, cookie }, { org }) {
       const token = viewer(Access.orgScope(org));
-      const agent = yield* send.post("/v1/me/tokens", cookie, token).pipe(bodyAs(Created));
+      const agent = yield* send.post("/api/me/tokens", cookie, token).pipe(bodyAs(Created));
       const { code, pollKey } = yield* start(send);
       for (const how of ["preview", "approve", "deny"] as const) {
         const json = how === "approve" ? { code, token } : { code };

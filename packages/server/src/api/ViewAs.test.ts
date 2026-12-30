@@ -29,26 +29,26 @@ import {
 const Refused = Schema.Struct({ detail: Schema.String });
 
 const meOf = (send: Send, cookie: string) =>
-  send.get("/v1/me", cookie).pipe(bodyAs(SessionEndpoints.MeSnapshot));
+  send.get("/api/me", cookie).pipe(bodyAs(SessionEndpoints.MeSnapshot));
 
 /** Who a session sees the node as, and whose it is. */
 const eyesOf = (send: Send, cookie: string) =>
   Effect.map(meOf(send, cookie), (me) => [me.person.username, me.viewing?.by.username ?? null]);
 
 const orgsOf = (send: Send, cookie: string) =>
-  send.get("/v1/orgs", cookie).pipe(
+  send.get("/api/orgs", cookie).pipe(
     bodyAs(Access.OrganisationList),
     Effect.map((list) => Arr.map(list.organisations, (org) => org.name)),
   );
 
 const view = (send: Send, cookie: string, person: string) =>
-  send.post(`/v1/people/${person}/view`, cookie);
+  send.post(`/api/people/${person}/view`, cookie);
 
-const stop = (send: Send, cookie: string) => send("/v1/me/view", { method: "DELETE", cookie });
+const stop = (send: Send, cookie: string) => send("/api/me/view", { method: "DELETE", cookie });
 
 /** The views filed in the node's history, oldest first: who, what, and as whom. */
 const filed = (send: Send, cookie: string) =>
-  send.get("/v1/history?scope=node", cookie).pipe(
+  send.get("/api/history?scope=node", cookie).pipe(
     bodyAs(History.HistoryPage),
     Effect.map((list) =>
       Arr.reverse(
@@ -84,14 +84,14 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       assert.deepStrictEqual(me.organisations, (yield* meOf(send, bob)).organisations);
       assert.deepStrictEqual(yield* orgsOf(send, cookie), yield* orgsOf(send, bob));
       assert.isBelow((yield* orgsOf(send, cookie)).length, mine.length);
-      yield* answersProblem(send.get("/v1/people", cookie), 403);
+      yield* answersProblem(send.get("/api/people", cookie), 403);
 
       // Bob, a Viewer, is refused for his own sake; what he may do is refused for the view's.
       const start = yield* send
-        .post(`/v1/units/${first.id}/actions/start`, cookie)
+        .post(`/api/units/${first.id}/actions/start`, cookie)
         .pipe(bodyAs(Refused));
       assert.strictEqual(start.detail, "Missing rights.");
-      const mint = yield* send.post("/v1/me/tokens", cookie, {
+      const mint = yield* send.post("/api/me/tokens", cookie, {
         name: "x",
         grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
         expiresAt: null,
@@ -100,8 +100,8 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       assert.include((yield* as(Refused)(mint.json)).detail, "read-only");
 
       // Where Bob is signed in, and his tokens, stay his.
-      yield* answersProblem(send.get("/v1/me/sessions", cookie), 403);
-      yield* answersProblem(send.get("/v1/me/tokens", cookie), 403);
+      yield* answersProblem(send.get("/api/me/sessions", cookie), 403);
+      yield* answersProblem(send.get("/api/me/tokens", cookie), 403);
       assert.deepStrictEqual(yield* eyesOf(send, bob), ["bob", null]);
 
       yield* answers(stop(send, cookie), 204);
@@ -109,7 +109,7 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       assert.deepStrictEqual(yield* eyesOf(send, cookie), ITSELF);
       assert.deepStrictEqual(yield* orgsOf(send, cookie), mine);
       yield* send
-        .patch(`/v1/projects/${project.id}`, cookie, { name: "mine again", revision: 1 })
+        .patch(`/api/projects/${project.id}`, cookie, { name: "mine again", revision: 1 })
         .pipe(bodyAs(Catalog.Project));
       assert.deepStrictEqual(yield* filed(send, cookie), SEEN, "once each, under the admin's name");
     }),
@@ -121,7 +121,7 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
       const bob = yield* signIn(send, "bob");
       const steward = yield* send
-        .post("/v1/node/roles", cookie, {
+        .post("/api/node/roles", cookie, {
           name: "Steward",
           permissions: [
             "members.read",
@@ -137,7 +137,7 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       const sam = yield* holding(send, cookie, "sam", Access.NODE_SCOPE, steward.id);
       const admin = (yield* meOf(send, cookie)).person.id;
       const token = yield* send
-        .post("/v1/me/tokens", cookie, {
+        .post("/api/me/tokens", cookie, {
           name: "root",
           grants: [],
           followsOwner: true,
@@ -148,10 +148,10 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       yield* answersProblem(view(send, yield* signIn(send, "sam"), person.id), 403);
       yield* answersProblem(view(send, cookie, admin), 403);
       yield* answersProblem(
-        send(`/v1/people/${person.id}/view`, { method: "POST", bearer: token.secret }),
+        send(`/api/people/${person.id}/view`, { method: "POST", bearer: token.secret }),
         403,
       );
-      yield* answers(send.patch(`/v1/people/${sam.personId}`, cookie, { disabled: true }), 200);
+      yield* answers(send.patch(`/api/people/${sam.personId}`, cookie, { disabled: true }), 200);
       yield* answersProblem(view(send, cookie, sam.personId), 403);
       assert.deepStrictEqual(yield* eyesOf(send, cookie), ITSELF);
       assert.deepStrictEqual(yield* filed(send, cookie), []);
@@ -178,8 +178,8 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       assert.deepStrictEqual(yield* eyesOf(send, cookie), ITSELF);
 
       yield* answers(view(send, cookie, person.id), 204);
-      yield* answers(send.post("/v1/auth/logout", cookie), 204);
-      yield* answersProblem(send.get("/v1/me", cookie), 401);
+      yield* answers(send.post("/api/auth/logout", cookie), 204);
+      yield* answersProblem(send.get("/api/me", cookie), 401);
       assert.deepStrictEqual(yield* filed(send, other), [SEEN[0], SEEN[0], SEEN[1]]);
     }),
   );
@@ -201,14 +201,14 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       const other = yield* signIn(send);
 
       yield* answers(
-        send.patch(`/v1/memberships/${nora.membership.id}`, other, {
+        send.patch(`/api/memberships/${nora.membership.id}`, other, {
           roleId: Access.NODE_VIEWER_ROLE_ID,
         }),
         200,
       );
       assert.deepStrictEqual(yield* eyesOf(send, hers), ["nora", null]);
       assert.deepStrictEqual(yield* eyesOf(send, cookie), AS_BOB);
-      yield* answers(send.patch(`/v1/people/${person.id}`, other, { disabled: true }), 200);
+      yield* answers(send.patch(`/api/people/${person.id}`, other, { disabled: true }), 200);
       assert.deepStrictEqual(yield* eyesOf(send, cookie), ITSELF);
     }),
   );
@@ -218,7 +218,7 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
     withSeed(function* ({ send, cookie }, { org }) {
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
       yield* answers(view(send, cookie, person.id), 204);
-      const live = yield* Effect.flatMap(send.get("/v1/events?scope=all", cookie), watch);
+      const live = yield* Effect.flatMap(send.get("/api/events?scope=all", cookie), watch);
       yield* live.next;
       yield* TestClock.adjust("1 hour");
       const rest = yield* live.rest;

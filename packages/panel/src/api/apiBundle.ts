@@ -6,12 +6,12 @@ import type { Command } from "effect/ui";
 
 import { lasting, type Outcome } from "./Mutations.ts";
 
-/** Applies the shared `/v1` prefix, problem middleware, and strict parse options to a feature's `HttpApi`. */
+/** Applies the shared `/api` prefix, problem middleware, and strict parse options to a feature's `HttpApi`. */
 export const panelApi = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,
 ) =>
   api
-    .prefix("/v1")
+    .prefix("/api")
     .middleware(HttpApiMiddleware.ProblemDetails)
     .middleware(Undeclared)
     .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })

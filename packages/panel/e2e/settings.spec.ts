@@ -149,7 +149,7 @@ test("saves two forms that share a revision, and holds a leave until both land @
     (
       await node.call<{ organisation: { name: string; recipePolicy: { recipesOnly: boolean } } }>(
         "GET",
-        `/v1/orgs/${node.org}`,
+        `/api/orgs/${node.org}`,
       )
     ).organisation;
   const { name } = await read();

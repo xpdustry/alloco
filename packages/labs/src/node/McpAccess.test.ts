@@ -43,12 +43,12 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Access integration"
         ),
       ]);
       const roleId = Access.OPERATOR_ROLE_ID;
-      const grant = yield* send("/v1/memberships", {
+      const grant = yield* send("/api/memberships", {
         method: "POST",
         bearer: limited.secret,
         json: { scope: other, personId: bob.person.id, roleId },
       });
-      const invite = yield* send("/v1/invites", {
+      const invite = yield* send("/api/invites", {
         method: "POST",
         bearer: limited.secret,
         json: { scope, additionalScopes: [other], roleId },
@@ -74,7 +74,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Access integration"
       const administrator = yield* mintToken(cookie, "admin", adminGrants);
       const admin = yield* mcpFor(administrator.secret);
       yield* admin("alloco_member_update", { membershipId: bob.id, roleId: Access.VIEWER_ROLE_ID });
-      const denied = yield* send("/v1/invites", {
+      const denied = yield* send("/api/invites", {
         method: "POST",
         bearer: owner.secret,
         json: { scope, roleId: Access.VIEWER_ROLE_ID },
@@ -89,7 +89,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Access integration"
         scope,
       });
       const { invites } = yield* send
-        .get(`/v1/orgs/${org}/invites`, cookie)
+        .get(`/api/orgs/${org}/invites`, cookie)
         .pipe(bodyAs(Access.InviteList));
       assert.isFalse(invites.some((invite) => invite.state === "pending"));
     }),
@@ -115,19 +115,22 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Access integration"
         const admin = yield* mcpFor(administrator.secret);
         // Bob may be known over there; a token that cannot reach it is still none of its business.
         if (scoped) {
-          yield* send.post("/v1/memberships", cookie, {
+          yield* send.post("/api/memberships", cookie, {
             personId: bob.person.id,
             scope: Access.unitScope(side === "source" ? abroad.id : second.id),
             roleId: Access.VIEWER_ROLE_ID,
           });
         }
         const share = yield* send
-          .post("/v1/shares", cookie, {
+          .post("/api/shares", cookie, {
             scope: Access.unitScope(first.id),
             receivingOrgId: receiver.id,
           })
           .pipe(bodyAs(Access.Share));
-        const revoked = yield* send(`/v1/shares/${share.id}`, { method: "DELETE", bearer: secret });
+        const revoked = yield* send(`/api/shares/${share.id}`, {
+          method: "DELETE",
+          bearer: secret,
+        });
         assert.isBelow(revoked.status, 300);
         const revocation = Effect.fn("McpAccess.test.revocation")(function* (orgId: typeof org) {
           const [{ entries }] = yield* admin("alloco_history_list", {

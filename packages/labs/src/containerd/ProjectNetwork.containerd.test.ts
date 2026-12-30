@@ -145,12 +145,12 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: network isolation", (it
     Lab.live(() =>
       Effect.gen(function* () {
         const scene = yield* Lab.setUp("/etc/eula.txt");
-        yield* post(scene, `/v1/orgs/${scene.org}/port-ranges`, {
+        yield* post(scene, `/api/orgs/${scene.org}/port-ranges`, {
           fromPort: PUBLISHED_PORT,
           toPort: PUBLISHED_PORT,
         });
         const other = yield* Effect.flatMap(
-          post(scene, `/v1/orgs/${scene.org}/projects`, { name: "elsewhere" }),
+          post(scene, `/api/orgs/${scene.org}/projects`, { name: "elsewhere" }),
           as(Catalog.Project),
         );
         const a1 = yield* Lab.probeServer(scene, { name: "a1" });
@@ -185,11 +185,11 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: network isolation", (it
 
         // A share orders starts across organisations and opens no network.
         const theirs = yield* Effect.flatMap(
-          post(scene, "/v1/orgs", { name: "neighbours", budget: BUDGET }),
+          post(scene, "/api/orgs", { name: "neighbours", budget: BUDGET }),
           as(Access.Organisation),
         );
         const project = yield* Effect.flatMap(
-          post(scene, `/v1/orgs/${theirs.id}/projects`, { name: "theirs" }),
+          post(scene, `/api/orgs/${theirs.id}/projects`, { name: "theirs" }),
           as(Catalog.Project),
         );
 
@@ -202,7 +202,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: network isolation", (it
         );
         assert.isTrue(unshared._tag === "Failure", "no share, no start-after across organisations");
 
-        yield* post(scene, "/v1/shares", {
+        yield* post(scene, "/api/shares", {
           scope: Access.unitScope(a1.unitId),
           receivingOrgId: theirs.id,
         });

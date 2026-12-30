@@ -202,7 +202,7 @@ export const VolumeUpload = Schema.Uint8Array.pipe(
 
 export const OperationAccepted = Schema.Struct({ operationId: Ids.OperationId }).annotate({
   identifier: "OperationAccepted",
-  description: "Poll `/v1/operations/:operationId` for status.",
+  description: "Poll `/api/operations/:operationId` for status.",
 });
 export type OperationAccepted = typeof OperationAccepted.Type;
 

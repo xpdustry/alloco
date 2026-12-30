@@ -60,7 +60,7 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
   it.effect("creates, installs and starts a game through the assembled router", () =>
     onNode(function* (node) {
       const sent = yield* node.send.post(
-        `/v1/projects/${node.project.id}/units`,
+        `/api/projects/${node.project.id}/units`,
         node.cookie,
         game(node),
       );
@@ -80,7 +80,7 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
         ],
       );
       const variables = yield* node.send
-        .get(`/v1/units/${change.unit.id}/variables`, node.cookie)
+        .get(`/api/units/${change.unit.id}/variables`, node.cookie)
         .pipe(Effect.flatMap((read) => jsonText(read.json)));
       assert.include(variables, "RCON_PASSWORD");
       const stored =

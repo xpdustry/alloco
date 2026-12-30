@@ -39,8 +39,11 @@ layer(
     Effect.gen(function* () {
       const node = yield* TestNode;
       const { unit } = yield* node.served;
-      yield* node.answer(`PATCH /v1/units/${unit.id}`, bodyOf(Saved, { unit, operationId }));
-      yield* node.answer(`GET /v1/operations/${operationId}`, Effect.succeed(refusal(503, "Down")));
+      yield* node.answer(`PATCH /api/units/${unit.id}`, bodyOf(Saved, { unit, operationId }));
+      yield* node.answer(
+        `GET /api/operations/${operationId}`,
+        Effect.succeed(refusal(503, "Down")),
+      );
       const save = yield* SaveUnit;
       const saving = yield* Effect.forkChild(
         Effect.flip(

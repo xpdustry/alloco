@@ -74,7 +74,7 @@ layer(TestStore.platform, { buildPerTest: true })("deploys across a crash", (it)
           yield* control.addImage("registry.example/web:0");
           const build = Effect.gen(function* () {
             const sent = yield* node.send.post(
-              `/v1/projects/${node.project.id}/builds`,
+              `/api/projects/${node.project.id}/builds`,
               node.cookie,
               SOURCE,
             );
@@ -96,7 +96,7 @@ layer(TestStore.platform, { buildPerTest: true })("deploys across a crash", (it)
           const before = yield* stateOf(unit.id);
           yield* arm;
           const sent = yield* node.send.post(
-            `/v1/units/${unit.id}/actions/deploy`,
+            `/api/units/${unit.id}/actions/deploy`,
             node.cookie,
             of.request,
           );

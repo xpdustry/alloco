@@ -19,7 +19,7 @@ const Token = at("");
 const Request = at(`?add=console.send:${orgId}&add=files.write:${orgId}&reason=To+fix+the+config`);
 const Broken = at("?add=nonsense");
 
-const UPDATE = `PATCH /v1/me/tokens/${tokenId}`;
+const UPDATE = `PATCH /api/me/tokens/${tokenId}`;
 const button = (name: string | RegExp) => HtmlLocator.role("button", { name });
 
 layer(PanelTest, { buildPerTest: true })("AgentTokenScreen", (it) => {

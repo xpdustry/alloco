@@ -57,7 +57,7 @@ export const json = <S extends Schema.Top & { readonly EncodingServices: never }
 export const answerOperation = (operation: Runtime.Operation, seq = 1) =>
   Effect.flatMap(TestNode, ({ answer }) =>
     answer(
-      `GET /v1/operations/${operation.id}`,
+      `GET /api/operations/${operation.id}`,
       json(Runtime.OperationSnapshot, { cursor: Events.formatCursor("boot", seq), operation }),
     ),
   );
@@ -69,7 +69,7 @@ export const answerEvents = Effect.fnUntraced(function* (
   const node = yield* TestNode;
   const sent = yield* Ref.make(false);
   yield* node.answer(
-    "GET /v1/events",
+    "GET /api/events",
     Effect.gen(function* () {
       if (yield* Ref.getAndSet(sent, true)) return yield* Effect.never;
       yield* wait;

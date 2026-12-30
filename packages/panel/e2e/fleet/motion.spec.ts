@@ -81,7 +81,7 @@ for (const motion of ["no-preference", "reduce"] as const) {
       problems,
     }) => {
       const { id, path } = await node.unit("survival");
-      await page.route(`**/v1/units/${id}`, (route) =>
+      await page.route(`**/api/units/${id}`, (route) =>
         route.request().method() === "PATCH" ? route.abort() : route.continue(),
       );
       await page.goto(path);

@@ -45,9 +45,9 @@ const editProcess = Effect.fn("editProcess")(function* (
   unitId: string,
   process: object,
 ) {
-  const read = send.get(`/v1/units/${unitId}`, cookie).pipe(bodyAs(Catalog.UnitSnapshot));
+  const read = send.get(`/api/units/${unitId}`, cookie).pipe(bodyAs(Catalog.UnitSnapshot));
   const { unit } = yield* read;
-  const sent = yield* send.patch(`/v1/units/${unitId}`, cookie, {
+  const sent = yield* send.patch(`/api/units/${unitId}`, cookie, {
     revision: unit.revision,
     process,
   });
@@ -57,7 +57,7 @@ const editProcess = Effect.fn("editProcess")(function* (
     const runner = yield* OperationRunner;
     yield* Effect.orDie(runner.awaitOperation(operationId));
     const ended = yield* send
-      .get(`/v1/operations/${operationId}`, cookie)
+      .get(`/api/operations/${operationId}`, cookie)
       .pipe(bodyAs(Runtime.OperationSnapshot));
     assert.deepStrictEqual([ended.operation.state, ended.operation.error], ["done", null]);
   }
@@ -66,7 +66,7 @@ const editProcess = Effect.fn("editProcess")(function* (
 });
 
 layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
-  describe("PATCH /v1/units/:unitId process", () => {
+  describe("PATCH /api/units/:unitId process", () => {
     it.effect(
       "keeps what the edit leaves out, replaces what it names, and resets null",
       withSeed(function* ({ send, cookie, first }) {
@@ -146,65 +146,65 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     );
   });
 
-  describe("GET /v1/units/:unitId", () => {
+  describe("GET /api/units/:unitId", () => {
     it.effect(
       "keeps the configuration from whoever cannot read it, in a list too",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
         yield* TestLifecycle.desire(first.id);
         const role = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, WATCHER)
+          .post(`/api/orgs/${org}/roles`, cookie, WATCHER)
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.projectScope(project.id), role.id);
         const bob = yield* signIn(send, "bob");
 
         const seen = yield* send
-          .get(`/v1/units/${first.id}`, bob)
+          .get(`/api/units/${first.id}`, bob)
           .pipe(bodyAs(Catalog.UnitSnapshot));
         assert.strictEqual(seen.unit.id, first.id);
         assert.isNull(seen.unit.config);
         const listed = yield* send
-          .get(`/v1/projects/${project.id}/units`, bob)
+          .get(`/api/projects/${project.id}/units`, bob)
           .pipe(bodyAs(Catalog.UnitList));
         assert.lengthOf(listed.units, 2);
         assert.isTrue(Arr.every(listed.units, (unit) => unit.config === null));
 
         const mine = yield* send
-          .get(`/v1/projects/${project.id}/units`, cookie)
+          .get(`/api/projects/${project.id}/units`, cookie)
           .pipe(bodyAs(Catalog.UnitList));
         assert.isTrue(Arr.every(mine.units, (unit) => unit.config !== null));
       }),
     );
   });
 
-  describe("GET /v1/projects/:projectId for whoever reaches it", () => {
+  describe("GET /api/projects/:projectId for whoever reaches it", () => {
     it.effect(
       "shows a console-only member the project and their server, nothing more",
       withSeed(function* ({ send, cookie, project, first }, { org }) {
         yield* TestLifecycle.desire(first.id);
-        yield* send.post(`/v1/units/${first.id}/actions/start`, cookie);
+        yield* send.post(`/api/units/${first.id}/actions/start`, cookie);
         yield* TestLifecycle.started(first.id);
         const other = yield* send
-          .post(`/v1/orgs/${org}/projects`, cookie, { name: "elsewhere" })
+          .post(`/api/orgs/${org}/projects`, cookie, { name: "elsewhere" })
           .pipe(bodyAs(Catalog.Project));
         const role = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, CONSOLE_ONLY)
+          .post(`/api/orgs/${org}/roles`, cookie, CONSOLE_ONLY)
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.unitScope(first.id), role.id);
         const bob = yield* signIn(send, "bob");
 
         const seen = yield* send
-          .get(`/v1/projects/${project.id}`, bob)
+          .get(`/api/projects/${project.id}`, bob)
           .pipe(bodyAs(Catalog.ProjectSnapshot));
         assert.strictEqual(seen.project.name, project.name);
         const listed = yield* send
-          .get(`/v1/orgs/${org}/projects`, bob)
+          .get(`/api/orgs/${org}/projects`, bob)
           .pipe(bodyAs(Catalog.ProjectList));
         assert.deepStrictEqual(
           Arr.map(listed.projects, (found) => found.id),
           [project.id],
         );
         const units = yield* send
-          .get(`/v1/projects/${project.id}/units`, bob)
+          .get(`/api/projects/${project.id}/units`, bob)
           .pipe(bodyAs(Catalog.UnitList));
         assert.isNull(units.units[0]?.config);
         assert.isTrue(units.units[0]?.runtime.console);
@@ -213,7 +213,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           [first.id],
         );
         const fleet = (who: string) =>
-          send.get(`/v1/orgs/${org}/fleet`, who).pipe(bodyAs(Catalog.Fleet));
+          send.get(`/api/orgs/${org}/fleet`, who).pipe(bodyAs(Catalog.Fleet));
         const limited = yield* fleet(bob);
         assert.isFalse(limited.canCreateProject);
         assert.lengthOf(limited.projects, 1);
@@ -238,20 +238,20 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           [],
         );
         const volumes = yield* send
-          .get(`/v1/projects/${project.id}/volumes`, bob)
+          .get(`/api/projects/${project.id}/volumes`, bob)
           .pipe(bodyAs(Runtime.VolumeList));
         assert.deepStrictEqual(
           volumes.volumes,
           [],
           "none through a server whose settings are hidden",
         );
-        yield* answersProblem(send.get(`/v1/projects/${project.id}/variables`, bob), 403);
-        yield* answersProblem(send.get(`/v1/projects/${other.id}`, bob), 404);
+        yield* answersProblem(send.get(`/api/projects/${project.id}/variables`, bob), 403);
+        yield* answersProblem(send.get(`/api/projects/${other.id}`, bob), 404);
       }),
     );
   });
 
-  describe("GET /v1/units/:unitId/runs/:runId/logs", () => {
+  describe("GET /api/units/:unitId/runs/:runId/logs", () => {
     it.effect(
       "reads a crashed run's own output back, to console readers of its unit only",
       withSeed(function* ({ send, cookie, project, first, second }, { org }) {
@@ -265,11 +265,11 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           yield* broker.waitForLine(first.id, text, { timeoutMs: 5000, afterSeq: 0 });
         });
         const logs = (runId: string, query = "", who = cookie, unitId: string = first.id) =>
-          send.get(`/v1/units/${unitId}/runs/${runId}/logs${query}`, who);
+          send.get(`/api/units/${unitId}/runs/${runId}/logs${query}`, who);
         const read = (runId: string, query = "") =>
           logs(runId, query).pipe(bodyAs(Runtime.RunLogs));
 
-        yield* answers(send.post(`/v1/units/${first.id}/actions/start`, cookie), 200);
+        yield* answers(send.post(`/api/units/${first.id}/actions/start`, cookie), 200);
         const container = yield* TestLifecycle.started(first.id);
         yield* TestLifecycle.consoleAttached(first.id);
         yield* printed("booting");
@@ -281,7 +281,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         yield* TestLifecycle.recorded;
 
         const { runs } = yield* send
-          .get(`/v1/units/${first.id}/runs`, cookie)
+          .get(`/api/units/${first.id}/runs`, cookie)
           .pipe(bodyAs(Runtime.UnitRunList));
         const [current, crashed] = runs;
         if (current === undefined || crashed === undefined) return assert.fail("two runs");
@@ -320,11 +320,11 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         assert.deepStrictEqual([unplaced.lines, unplaced.available], [[], false]);
 
         const role = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, WATCHER)
+          .post(`/api/orgs/${org}/roles`, cookie, WATCHER)
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.projectScope(project.id), role.id);
         const bob = yield* signIn(send, "bob");
-        yield* answers(send.get(`/v1/units/${first.id}/runs`, bob), 200);
+        yield* answers(send.get(`/api/units/${first.id}/runs`, bob), 200);
         yield* answersProblem(logs(current.id, "", bob), 403);
       }),
     );

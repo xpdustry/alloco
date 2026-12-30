@@ -119,7 +119,7 @@ export class TestNode extends Context.Service<
       });
 
       const usual = (request: HttpClientRequest.HttpClientRequest, path: string) => {
-        if (path === "/v1/recipes") return Effect.succeed(`{"cursor":"boot:1","recipes":[]}`);
+        if (path === "/api/recipes") return Effect.succeed(`{"cursor":"boot:1","recipes":[]}`);
         if (request.method === "PATCH" && request.body._tag === "Uint8Array")
           return writeUnit(new TextDecoder().decode(request.body.body));
         return readUnit;
@@ -147,7 +147,7 @@ export class TestNode extends Context.Service<
           const type = status < 400 ? "application/json" : "application/problem+json";
           return new Response(body, { status, headers: { "content-type": type } });
         }
-        if (path === "/v1/events") return new Response(Stream.toReadableStream(stream));
+        if (path === "/api/events") return new Response(Stream.toReadableStream(stream));
         const body = yield* usual(request, path);
         return new Response(body, { headers: { "content-type": "application/json" } });
       });

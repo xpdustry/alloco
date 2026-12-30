@@ -6,7 +6,7 @@ import { Command, Component } from "effect/ui";
 import { nameOf } from "./filePaths.ts";
 
 const hrefOf = (unitId: Ids.UnitId, route: "download" | "media", path: string) =>
-  `/v1/units/${encodeURIComponent(unitId)}/files/${route}?${new URLSearchParams({ path })}`;
+  `/api/units/${encodeURIComponent(unitId)}/files/${route}?${new URLSearchParams({ path })}`;
 
 export const mediaHref = (unitId: Ids.UnitId, path: string) => hrefOf(unitId, "media", path);
 

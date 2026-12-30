@@ -16,8 +16,8 @@ test("shows a change made elsewhere without a reload @mobile", async ({ page, no
   await page.goto(path);
   await expect(title(page)).toContainText(name);
   const renameTo = async (next: string) => {
-    const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/v1/units/${id}`);
-    await node.call("PATCH", `/v1/units/${id}`, { name: next, revision: unit.revision });
+    const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/api/units/${id}`);
+    await node.call("PATCH", `/api/units/${id}`, { name: next, revision: unit.revision });
   };
   await renameTo("creative-two");
   await expect(title(page)).toContainText("creative-two");
@@ -64,7 +64,7 @@ test("deletes a server once someone types its name @mobile", async ({ page, node
   const name = fresh("doomed", project.name);
   const { id, path, projectPath } = await node.create(name);
   // Its page is still open while the server goes, and reads it once more.
-  refusals.push({ method: "GET", path: new RegExp(`^/v1/units/${id}(?:/|$)`, "u"), status: 404 });
+  refusals.push({ method: "GET", path: new RegExp(`^/api/units/${id}(?:/|$)`, "u"), status: 404 });
   await page.goto(projectPath);
   await page.locator(`main a[href="${path}"]`).first().click();
   await openTab(page, "Settings");
@@ -86,7 +86,7 @@ test("does not show a deleted server again on the way forward @mobile", async ({
 }, { project }) => {
   const name = fresh("gone", project.name);
   const { id, path, projectPath } = await node.create(name);
-  refusals.push({ method: "GET", path: new RegExp(`^/v1/units/${id}(?:/|$)`, "u"), status: 404 });
+  refusals.push({ method: "GET", path: new RegExp(`^/api/units/${id}(?:/|$)`, "u"), status: 404 });
   await page.goto(projectPath);
   await page.locator(`main a[href="${path}"]`).first().click();
   await openTab(page, "Settings");
@@ -94,7 +94,7 @@ test("does not show a deleted server again on the way forward @mobile", async ({
   const remove = page.getByRole("alertdialog", { name: `Delete ${name}?` });
   await remove.getByRole("textbox").fill(name);
   // Slow enough that the read after the delete is still out when its page closes.
-  await page.route(new RegExp(`/v1/units/[^/]+$`, "u"), async (route) => {
+  await page.route(new RegExp(`/api/units/[^/]+$`, "u"), async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     await route.continue();
   });
@@ -116,7 +116,7 @@ test("keeps up with a console that floods and finds a line in it @mobile", async
   const log = page.getByRole("log", { name: "Console output" });
   await expect(log.locator("[data-seq]").first()).toBeVisible();
   const flood = Array.from({ length: 300 }, (_, index) =>
-    node.call("POST", `/v1/units/${id}/console/commands`, { command: `say line ${index}` }),
+    node.call("POST", `/api/units/${id}/console/commands`, { command: `say line ${index}` }),
   );
   await Promise.all(flood);
   const command = page.getByRole("textbox", { name: "Command" });
@@ -139,7 +139,7 @@ test("keeps up with a console that floods and finds a line in it @mobile", async
 
 test("edits and saves a file @mobile", async ({ page, node }, { project }) => {
   const { id, path } = await node.unit("survival");
-  const content = `/v1/units/${id}/files/content?path=/data/${project.name}.yaml`;
+  const content = `/api/units/${id}/files/content?path=/data/${project.name}.yaml`;
   const headers = { origin: node.url, "content-type": "application/octet-stream", "if-match": "*" };
   await page.request.put(content, { data: "motd: hello\n", headers });
 
@@ -170,7 +170,7 @@ test("keeps what someone types right before they close a step", async ({ page, n
     "  - shell: { script: echo }",
     "",
   ].join("\n");
-  const { id } = await node.call<{ id: string }>("POST", "/v1/recipes", {
+  const { id } = await node.call<{ id: string }>("POST", "/api/recipes", {
     slug,
     name: "Hasty",
     yaml,
@@ -196,7 +196,7 @@ test("keeps what someone types right before they close a step", async ({ page, n
   await expect(step).toHaveCount(0);
   await page.getByRole("button", { name: "YAML", exact: true }).click();
   await expect(page.locator(".cm-content")).toContainText("echo every letter");
-  await node.call("DELETE", `/v1/recipes/${id}`);
+  await node.call("DELETE", `/api/recipes/${id}`);
 });
 
 test("goes back to where a server was opened from @mobile", async ({ page, node }) => {

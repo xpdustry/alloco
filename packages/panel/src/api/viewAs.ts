@@ -10,15 +10,15 @@ const READ_ONLY = "Viewing is read-only. Exit the view to make changes.";
 
 /** Requests that change nothing although they are not GETs, and the ways out of a view. */
 const ALLOWED: ReadonlySet<string> = new Set([
-  "/v1/me/view",
-  "/v1/auth/logout",
-  "/v1/checks",
-  "/v1/recipe-checks",
-  "/v1/me/pairings/preview",
-  "/v1/system/update/check",
+  "/api/me/view",
+  "/api/auth/logout",
+  "/api/checks",
+  "/api/recipe-checks",
+  "/api/me/pairings/preview",
+  "/api/system/update/check",
 ]);
 
-const PREVIEW = /^\/v1\/units\/[^/]+\/managed-files\/preview$/u;
+const PREVIEW = /^\/api\/units\/[^/]+\/managed-files\/preview$/u;
 
 const REFUSAL = {
   type: "https://alloco.dev/problems/forbidden",
@@ -73,7 +73,7 @@ const isHeldBack = (method: string, path: string) => {
   return !(method === "POST" && PREVIEW.test(path));
 };
 
-const isAboutSession = (path: string) => /^\/v1\/(?:events|me)(?:\/|$)/u.test(path);
+const isAboutSession = (path: string) => /^\/api\/(?:events|me)(?:\/|$)/u.test(path);
 
 const pathOf = (url: string) => new URL(url, globalThis.location.href).pathname;
 

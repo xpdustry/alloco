@@ -83,7 +83,7 @@ const richGame = (node: Node, revision: Ids.RecipeRevisionId, extra: object = {}
 });
 
 const create = (node: Node, json: unknown) =>
-  node.send.post(`/v1/projects/${node.project.id}/units`, node.cookie, json);
+  node.send.post(`/api/projects/${node.project.id}/units`, node.cookie, json);
 
 const envOf = (made: Effect.Success<typeof serversMade>[number] | undefined) =>
   made === undefined ? [] : [...envLines(made.resolved.process)];
@@ -120,10 +120,10 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit recipes", (it)
       const revision = yield* recipeOf(node, RECIPE);
       const unit = yield* created(node, richGame(node, revision));
       const listed = yield* node.send
-        .get(`/v1/units/${unit.id}/variables`, node.cookie)
+        .get(`/api/units/${unit.id}/variables`, node.cookie)
         .pipe(bodyAs(Catalog.VariableList));
       const read = listed.variables.find((each) => each.key === "RCON_PASSWORD")?.revision ?? null;
-      const rotated = yield* node.send.post(`/v1/units/${unit.id}/variables`, node.cookie, {
+      const rotated = yield* node.send.post(`/api/units/${unit.id}/variables`, node.cookie, {
         edits: [
           {
             op: "set",
@@ -154,7 +154,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit recipes", (it)
       const plain = { key: "RCON_PASSWORD", kind: "value", value: "hunter2", revision: 1 };
       const unit = yield* created(node, richGame(node, revision));
       const edits = yield* refused(
-        node.send.post(`/v1/units/${unit.id}/variables`, node.cookie, {
+        node.send.post(`/api/units/${unit.id}/variables`, node.cookie, {
           edits: [{ op: "set", ...plain }],
         }),
         422,
@@ -187,12 +187,12 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit recipes", (it)
       const unit = yield* created(node, richGame(node, revision, { values: { SLOTS: "20" } }));
 
       const listed = yield* node.send
-        .get(`/v1/units/${unit.id}/variables`, node.cookie)
+        .get(`/api/units/${unit.id}/variables`, node.cookie)
         .pipe(bodyAs(Catalog.VariableList));
       const revisionOf = (key: string) =>
         listed.variables.find((each) => each.key === key)?.revision ?? null;
       const edit = (key: string, value: string) =>
-        node.send.post(`/v1/units/${unit.id}/variables`, node.cookie, {
+        node.send.post(`/api/units/${unit.id}/variables`, node.cookie, {
           edits: [{ op: "set", key, kind: "value", value, revision: revisionOf(key) }],
         });
       const caseFolded = yield* refused(edit("PVP", "True"), 422);
@@ -212,7 +212,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit recipes", (it)
       const narrower = TYPED.replace("[survival, creative], default: survival", "[hard]");
       const next = yield* revise(node, unit.recipeId ?? "", narrower);
       const move = yield* refused(
-        node.send.patch(`/v1/units/${unit.id}`, node.cookie, {
+        node.send.patch(`/api/units/${unit.id}`, node.cookie, {
           revision: unit.revision,
           recipeRevisionId: next,
         }),

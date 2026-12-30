@@ -36,7 +36,7 @@ const projectIn = Effect.fn("FenceLab.projectIn")(function* (
   org: Ids.OrgId,
   name: string,
 ) {
-  const sent = yield* node.send.post(`/v1/orgs/${org}/projects`, node.cookie, { name });
+  const sent = yield* node.send.post(`/api/orgs/${org}/projects`, node.cookie, { name });
   assert.strictEqual(sent.status, 201);
   return yield* as(Catalog.Project)(sent.json);
 });
@@ -66,7 +66,7 @@ const httpUnit = Effect.fn("FenceLab.httpUnit")(function* (
     project,
   );
   const ports = yield* node.send
-    .get(`/v1/units/${unit.id}/ports`, node.cookie)
+    .get(`/api/units/${unit.id}/ports`, node.cookie)
     .pipe(bodyAs(Catalog.PortList));
   const [port] = ports.ports;
   if (port === undefined) return yield* Effect.die("the unit has no port");
@@ -185,8 +185,8 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: gateway fences", (it) =
 
             // Caddy's admin socket answers nothing: it runs on with the old route.
             proxy.cut(true);
-            yield* deleted(node, `/v1/units/${old.unit.id}`);
-            yield* deleted(node, `/v1/projects/${oldProject.id}`);
+            yield* deleted(node, `/api/units/${old.unit.id}`);
+            yield* deleted(node, `/api/projects/${oldProject.id}`);
             const stale = yield* syncUntil(
               (status) => stateOf(status) === "unreachable" && status.fenced.addresses === 1,
             );

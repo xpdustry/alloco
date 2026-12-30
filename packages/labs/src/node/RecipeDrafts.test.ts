@@ -34,7 +34,7 @@ const PLANTED = "planted-7f3c9e1d-never-leaves";
 const PROJECT_PLANTED = "planted-project-4b2a-never-leaves";
 
 const draftOf = (node: Node, unit: Ids.UnitId) =>
-  node.send.get(`/v1/units/${unit}/recipe-draft`, node.cookie);
+  node.send.get(`/api/units/${unit}/recipe-draft`, node.cookie);
 
 /** Every line the node logged meanwhile, through Effect's logger and its own event log. */
 const logged: Array<string> = [];
@@ -81,7 +81,7 @@ const claimed = Effect.fn("claimed")(function* (unit: Ids.UnitId, hostname: stri
 });
 
 const succeededBuild = Effect.fn("succeededBuild")(function* (node: Node) {
-  const sent = yield* node.send.post(`/v1/projects/${node.project.id}/builds`, node.cookie, {
+  const sent = yield* node.send.post(`/api/projects/${node.project.id}/builds`, node.cookie, {
     repository: "https://github.com/acme/app",
     ref: "main",
   });
@@ -107,7 +107,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Recipe drafts", (it
               toPort: 32010,
             });
             const shared = yield* node.send.post(
-              `/v1/projects/${node.project.id}/variables`,
+              `/api/projects/${node.project.id}/variables`,
               node.cookie,
               {
                 edits: [

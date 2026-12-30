@@ -9,9 +9,9 @@ import { refusal, TestNode } from "./api/TestNode.ts";
 import { PanelTest, pass } from "./api/TestPanel.ts";
 import { App } from "./App.ts";
 
-const ME = "GET /v1/me";
-const ORGS = "GET /v1/orgs";
-const EVENTS = "GET /v1/events";
+const ME = "GET /api/me";
+const ORGS = "GET /api/orgs";
+const EVENTS = "GET /api/events";
 
 const signedOut = Effect.succeed(refusal(401, "Sign in to continue"));
 
@@ -180,7 +180,7 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
         body: grace.body.replace(`"viewing":null`, `"viewing":${viewing}`),
       };
       yield* node.answer(ME, Effect.succeed(asGrace));
-      yield* node.answer("DELETE /v1/me/view", () =>
+      yield* node.answer("DELETE /api/me/view", () =>
         Effect.as(node.answer(ME, Effect.succeed(refusal(503, "The node is starting"))), {
           status: 204,
           body: "",

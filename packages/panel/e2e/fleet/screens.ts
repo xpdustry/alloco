@@ -7,7 +7,7 @@ const failedDeploy = async (node: FleetNode) => {
   const server = await node.createFromGit(`git-${Date.now().toString(36)}`);
   const { operationId } = await node.call<{ operationId: string }>(
     "POST",
-    `/v1/units/${server.id}/actions/deploy`,
+    `/api/units/${server.id}/actions/deploy`,
     { source: { kind: "git", dockerfile: "web.broken.Dockerfile" } },
   );
   expect(await node.ended(operationId)).toBe("failed");

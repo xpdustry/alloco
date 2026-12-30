@@ -1,5 +1,5 @@
 /**
- * RFC 9457 wire errors returned by `/v1` endpoints.
+ * RFC 9457 wire errors returned by `/api` endpoints.
  * Clients discriminate on `type`, so `type` and extension fields stay required in generated types.
  */
 import { HttpApiError } from "effect/http-api";

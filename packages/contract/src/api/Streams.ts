@@ -112,8 +112,8 @@ export const withStreams = ({
   ...spec,
   paths: {
     ...paths,
-    "/v1/events": EVENTS,
-    "/v1/units/{unitId}/console": CONSOLE,
+    "/api/events": EVENTS,
+    "/api/units/{unitId}/console": CONSOLE,
   },
   components: {
     ...components,

@@ -45,19 +45,19 @@ const listed = (alerts: ReadonlyArray<Alerts.Alert>, nextBefore: Ids.AlertId | n
   json(Alerts.AlertList, { cursor: Events.formatCursor("boot", 1), alerts, nextBefore });
 
 const button = (name: string | RegExp) => HtmlLocator.role("button", { name });
-const LIST = "GET /v1/alerts";
+const LIST = "GET /api/alerts";
 
 const signedIn = Effect.gen(function* () {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/events", Effect.never);
-  yield* node.answer("GET /v1/me", Effect.succeed(refusal(403, "Hidden")));
+  yield* node.answer("GET /api/events", Effect.never);
+  yield* node.answer("GET /api/me", Effect.succeed(refusal(403, "Hidden")));
   yield* node.answer(
-    "GET /v1/operations",
+    "GET /api/operations",
     json(Runtime.OperationList, { cursor: "boot:1", operations: [], nextBefore: null }),
   );
   const allow = { status: "allow", reason: null, missing: [], extendUrl: null } as const;
   yield* node.answer(
-    "POST /v1/checks",
+    "POST /api/checks",
     json(Access.CheckResult, { cursor: "boot:1", decisions: [allow, allow] }),
   );
   return node;
@@ -71,11 +71,11 @@ layer(PanelTest, { buildPerTest: true })("AlertsCenter", (it) => {
       const seen = alertWith({ acknowledgedAt: AT, acknowledgedBy: "system" });
       yield* node.answer(LIST, listed([open]));
       yield* node.answer(
-        `POST /v1/alerts/${open.id}/acknowledge`,
+        `POST /api/alerts/${open.id}/acknowledge`,
         Effect.andThen(node.answer(LIST, listed([seen])), json(Alerts.Alert, seen)),
       );
       yield* node.answer(
-        `POST /v1/alerts/${open.id}/resolve`,
+        `POST /api/alerts/${open.id}/resolve`,
         Effect.andThen(
           node.answer(LIST, listed([])),
           json(Alerts.Alert, { ...seen, resolvedAt: AT }),

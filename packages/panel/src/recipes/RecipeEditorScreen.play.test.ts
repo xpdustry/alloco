@@ -43,19 +43,19 @@ const yaml =
   "slug: web\nname: Web\nkind: app\nruntime:\n  image: nginx:1.27\n  user: { uid: 1000, gid: 1000 }\n";
 const create = HtmlLocator.role("button", { name: "Create recipe" });
 const dialog = HtmlLocator.role("alertdialog", { name: "Discard this recipe?" });
-const creation = "POST /v1/recipes";
+const creation = "POST /api/recipes";
 
 const answers = Effect.gen(function* () {
   const node = yield* TestNode;
   yield* node.answer(
-    "POST /v1/checks",
+    "POST /api/checks",
     Effect.succeed({
       status: 200,
       body: `{"cursor":"boot:1","decisions":[{"status":"allow","reason":null,"missing":[],"extendUrl":null}]}`,
     }),
   );
   yield* node.answer(
-    "POST /v1/recipe-checks",
+    "POST /api/recipe-checks",
     Effect.succeed({ status: 200, body: `{"problems":[]}` }),
   );
   yield* node.answer(

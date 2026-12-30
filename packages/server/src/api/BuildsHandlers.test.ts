@@ -14,7 +14,8 @@ layer(TestStore.platform, { buildPerTest: true })("build routes", (it) => {
   it.effect(
     "checks a build's source, then refuses it on a node without BuildKit",
     withSeed(function* ({ send, cookie, project }, { org }) {
-      const create = (json: object) => send.post(`/v1/projects/${project.id}/builds`, cookie, json);
+      const create = (json: object) =>
+        send.post(`/api/projects/${project.id}/builds`, cookie, json);
 
       yield* (yield* FakeBuildKitControl).setProbe({
         usable: false,
@@ -39,7 +40,7 @@ layer(TestStore.platform, { buildPerTest: true })("build routes", (it) => {
 
       yield* inviteBob(send, cookie, Access.orgScope(org));
       const bob = yield* signIn(send, "bob");
-      yield* answersProblem(send.post(`/v1/projects/${project.id}/builds`, bob, SOURCE), 403);
+      yield* answersProblem(send.post(`/api/projects/${project.id}/builds`, bob, SOURCE), 403);
     }),
   );
 });

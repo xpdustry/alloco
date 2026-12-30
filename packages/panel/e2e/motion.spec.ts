@@ -99,7 +99,7 @@ const AREAS: Readonly<Record<string, (node: WorkerNode) => ReadonlyArray<string>
 
 /** What the seed never shows: a repeated action, a failed check, crashed servers and alerts. */
 const showTrouble = async (page: Page) => {
-  await patchJson<{ entries: Array<Schemas["HistoryEntry"]> }>(page, "**/v1/history?*", (json) => {
+  await patchJson<{ entries: Array<Schemas["HistoryEntry"]> }>(page, "**/api/history?*", (json) => {
     const last = json.entries[0];
     if (last === undefined) return;
     const again = (n: number): Schemas["HistoryEntry"] => ({
@@ -113,7 +113,7 @@ const showTrouble = async (page: Page) => {
     });
     json.entries.unshift(again(1), again(2), again(3));
   });
-  await patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/v1/node/health", ({ report }) => {
+  await patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/api/node/health", ({ report }) => {
     const [first] = report.checks;
     if (first !== undefined)
       Object.assign(first, {
@@ -123,12 +123,12 @@ const showTrouble = async (page: Page) => {
   });
   await patchJson<{ units: Array<Schemas["Unit"]> }>(
     page,
-    "**/v1/projects/*/units",
+    "**/api/projects/*/units",
     ({ units }) => {
       for (const unit of units) unit.observedState = "halted";
     },
   );
-  await patchJson<Schemas["Notifications"]>(page, "**/v1/notifications?*", (json) => {
+  await patchJson<Schemas["Notifications"]>(page, "**/api/notifications?*", (json) => {
     json.unseen = 2;
     json.alerts = ["1", "2"].map((n) => ({
       id: `alr_01m83gn9e8ef7bz15dxksj99s${n}`,
@@ -150,7 +150,7 @@ const showTrouble = async (page: Page) => {
 
 /** Two domains on the seeded map server, for `run` alone. */
 const withDomains = async (node: WorkerNode, run: () => Promise<void>) => {
-  const unit = `/v1/units/${node.map}`;
+  const unit = `/api/units/${node.map}`;
   const port = await node.call<{ id: string }>("POST", `${unit}/ports`, {
     containerPort: 8182,
     protocol: "tcp",
@@ -182,7 +182,7 @@ for (const motion of ["no-preference", "reduce"] as const) {
         test.slow();
         const seen = new Set<string>();
         // Late enough to land in a fold that is still opening.
-        await page.route("**/v1/operations/*", async (route) => {
+        await page.route("**/api/operations/*", async (route) => {
           await new Promise((resolve) => setTimeout(resolve, 150));
           await route.continue();
         });
@@ -661,7 +661,7 @@ test.describe("scrolls to what a press opens", () => {
         // The entire fold must fit between its trigger and the unsaved pill.
         await patchJson<{ recipes: Array<Schemas["Recipe"]> }>(
           page,
-          "**/v1/recipes",
+          "**/api/recipes",
           ({ recipes }) => {
             recipes.splice(3);
           },
@@ -696,7 +696,7 @@ test.describe("scrolls to what a press opens", () => {
       width: isCompactViewport(page) ? 390 : 1280,
       height: isCompactViewport(page) ? 540 : 420,
     });
-    await page.route("**/v1/operations/*", async (route) => {
+    await page.route("**/api/operations/*", async (route) => {
       await new Promise((done) => setTimeout(done, 180));
       await route.continue();
     });
@@ -786,7 +786,7 @@ test.describe("scrolls to what a press opens", () => {
 
   test("but not to what nobody opened", EVERYWHERE, async ({ page, refusals }) => {
     await page.setViewportSize({ width: isCompactViewport(page) ? 390 : 1280, height: 360 });
-    const path = "/v1/me/tokens";
+    const path = "/api/me/tokens";
     refusals.push({ method: "POST", path, status: 500 });
     const answer = Promise.withResolvers<void>();
     await page.route(`**${path}`, async (route) => {
@@ -894,10 +894,10 @@ const later = (page: Page, url: string | RegExp, wait: number) =>
     await route.continue();
   });
 
-const READS = /\/v1\/(?!events)/u;
+const READS = /\/api\/(?!events)/u;
 
 /** Reads that no heading waits for. */
-const UNNAMED = /\/v1\/(?!events|(?:projects|units|recipes)\/[^/]+$)/u;
+const UNNAMED = /\/api\/(?!events|(?:projects|units|recipes)\/[^/]+$)/u;
 
 const settledOn = (page: Page) =>
   expect(page.locator("[data-screen]:not([aria-busy])")).toHaveCount(1);
@@ -1245,7 +1245,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
   test("asks once for what cannot be read", async ({ page, node, refusals }) => {
     await page.goto(node.projectPath);
     await waitUntilSettled(page);
-    const path = `/v1/units/${node.paper}`;
+    const path = `/api/units/${node.paper}`;
     let asked = 0;
     refusals.push({ method: "GET", path, status: 403 });
     await page.route(`**${path}`, (route) => {
@@ -1330,7 +1330,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     await waitUntilSettled(page);
     let down = true;
     await page.route(/RecipeCatalogScreen-[^/]*\.js|\/$|\/recipes$/u, (route) => {
-      if (!down || route.request().url().includes("/v1/")) return route.continue();
+      if (!down || route.request().url().includes("/api/")) return route.continue();
       refusals.push({ method: "GET", path: pathOf(route.request().url()), status: 503 });
       return route.fulfill({ status: 503, contentType: "text/javascript", body: "" });
     });
@@ -1365,7 +1365,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     await page.goto(node.orgPath);
     await waitUntilSettled(page);
     const other = "org_9kzmcc";
-    await page.route(new RegExp(`/v1/orgs/${other}/`, "u"), (route) =>
+    await page.route(new RegExp(`/api/orgs/${other}/`, "u"), (route) =>
       route.fulfill({ json: { cursor: "0", projects: [] } }),
     );
     const letGo = await holdRoute(page, /OrgScreen-[^/]*\.js/u);

@@ -19,7 +19,7 @@ test.use({ contextOptions: { reducedMotion: "reduce" } });
 const orgScreens = async (node: FleetNode) => {
   const { organisations } = await node.call<{
     readonly organisations: ReadonlyArray<{ readonly id: string }>;
-  }>("GET", "/v1/orgs");
+  }>("GET", "/api/orgs");
   const org = organisations[0];
   if (org === undefined) throw new Error("The fleet does not have an organisation");
   return [

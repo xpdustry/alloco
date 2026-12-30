@@ -11,7 +11,7 @@ describe("DomainRouting", () => {
   it("takes path prefixes ending in /*, one or more segments deep", () => {
     for (const path of [
       "/api/*",
-      "/v1/users/*",
+      "/api/users/*",
       "/a.b-c_d~e/*",
       "/@scope/pkg/*",
       "/:id/*",

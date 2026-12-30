@@ -176,7 +176,7 @@ const backupOf = Effect.fn("Recipes.backupOf")(function* (
   volumeId: Ids.VolumeId,
 ) {
   const listed = yield* scene.send
-    .get(`/v1/projects/${scene.project.id}/backups`, scene.cookie)
+    .get(`/api/projects/${scene.project.id}/backups`, scene.cookie)
     .pipe(bodyAs(Backups.BackupList));
   const mine = Arr.filter(
     listed.backups,

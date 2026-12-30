@@ -76,19 +76,19 @@ const answerHealth = Effect.fn("answerHealth")(function* (
     volumeWith({ id, name, projectId: PROJECT }),
   );
   yield* node.answer(
-    "GET /v1/node/health",
+    "GET /api/node/health",
     bodyOf(Catalog.NodeHealthSnapshot, { cursor, report: { checks } }),
   );
   yield* node.answer(
-    `GET /v1/projects/${PROJECT}/volumes`,
+    `GET /api/projects/${PROJECT}/volumes`,
     bodyOf(Runtime.VolumeList, { cursor, volumes }),
   );
   yield* node.answer(
-    `GET /v1/orgs/${orgId}/backup-policies`,
+    `GET /api/orgs/${orgId}/backup-policies`,
     bodyOf(Backups.BackupPolicyList, { cursor, policies: [POLICY] }),
   );
   yield* node.answer(
-    "POST /v1/checks",
+    "POST /api/checks",
     bodyOf(Access.CheckResult, {
       cursor,
       decisions: Array.from({ length: 100 }, (_, index) => decisionOf(index)),
@@ -96,11 +96,11 @@ const answerHealth = Effect.fn("answerHealth")(function* (
   );
   for (const volume of volumes) {
     yield* node.answer(
-      `GET /v1/volumes/${volume.id}`,
+      `GET /api/volumes/${volume.id}`,
       bodyOf(Runtime.VolumeSnapshot, { cursor, volume }),
     );
     yield* node.answer(
-      `PUT /v1/volumes/${volume.id}/backup-policy`,
+      `PUT /api/volumes/${volume.id}/backup-policy`,
       bodyOf(Runtime.Volume, { ...volume, backupPolicyId: POLICY.id }),
     );
   }
@@ -139,7 +139,7 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
       yield* play.click(option(POLICY.name));
       yield* pass(60);
       const asked = yield* node.asked;
-      assert.include(asked, `PUT /v1/volumes/${idOf(2)}/backup-policy`);
+      assert.include(asked, `PUT /api/volumes/${idOf(2)}/backup-policy`);
     }),
   );
 
@@ -152,7 +152,7 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
       yield* play.expect(link(nameOf(2))).toHaveCount(1);
       yield* play.expect(HtmlLocator.role("combobox")).toHaveCount(0);
       const asked = yield* node.asked;
-      assert.notInclude(asked, `GET /v1/orgs/${orgId}/backup-policies`);
+      assert.notInclude(asked, `GET /api/orgs/${orgId}/backup-policies`);
     }),
   );
 
@@ -164,9 +164,9 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
       );
       yield* play.expect(picker(3)).toHaveCount(1);
       yield* play.expect(picker(2)).toHaveCount(0);
-      yield* node.answer("POST /v1/checks", Effect.never);
+      yield* node.answer("POST /api/checks", Effect.never);
       yield* node.answer(
-        "GET /v1/node/health",
+        "GET /api/node/health",
         bodyOf(Catalog.NodeHealthSnapshot, {
           cursor: "boot:2",
           report: { checks: [check({ volumes: [second, first] })] },
@@ -193,7 +193,7 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
   });
   const readAs = (index: number, changes: Partial<Runtime.Volume>) =>
     [
-      `GET /v1/volumes/${idOf(index)}`,
+      `GET /api/volumes/${idOf(index)}`,
       bodyOf(Runtime.VolumeSnapshot, {
         cursor,
         volume: volumeWith({ id: idOf(index), name: nameOf(index), ...changes }),
@@ -226,7 +226,7 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
       const { node, play } = health;
       const answer = yield* Deferred.make<void>();
       yield* node.answer(
-        `PUT /v1/volumes/${idOf(2)}/backup-policy`,
+        `PUT /api/volumes/${idOf(2)}/backup-policy`,
         Effect.andThen(
           Deferred.await(answer),
           bodyOf(Runtime.Volume, volumeWith({ id: idOf(2), backupPolicyId: POLICY.id })),
@@ -236,7 +236,7 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
       yield* play.click(button("Set all 7"));
       yield* pass(20);
       yield* node.answer(
-        "GET /v1/node/health",
+        "GET /api/node/health",
         bodyOf(Catalog.NodeHealthSnapshot, { cursor: "boot:2", report: { checks: [] } }),
       );
       yield* node.changedOnNode("node_health");
@@ -256,7 +256,7 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
       const { node, play } = health;
       yield* node.answer(...readAs(2, { backupsSkipped: "not_needed" }));
       yield* node.answer(
-        `PUT /v1/volumes/${idOf(3)}/backup-policy`,
+        `PUT /api/volumes/${idOf(3)}/backup-policy`,
         Effect.succeed(refusal(409, "Changed meanwhile")),
       );
       yield* pickForAll(health, 3, POLICY.name);
@@ -265,11 +265,11 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
       const asked = yield* node.asked;
       assert.sameMembers(
         putsOf(asked),
-        [3, 4].map((index) => `PUT /v1/volumes/${idOf(index)}/backup-policy`),
+        [3, 4].map((index) => `PUT /api/volumes/${idOf(index)}/backup-policy`),
       );
       yield* play.expect(toast("1 of 3 volumes changed")).toHaveCount(1);
       yield* play.expect(toast(/^1 already had another choice\. 1 failed/u)).toHaveCount(1);
-      const lists = asked.filter((ask) => ask === `GET /v1/projects/${PROJECT}/volumes`);
+      const lists = asked.filter((ask) => ask === `GET /api/projects/${PROJECT}/volumes`);
       assert.isAbove(lists.length, 1, "the list is read again");
     }),
   );
@@ -351,7 +351,7 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
         "?check=storage-headroom",
       );
       yield* node.answer(
-        "DELETE /v1/system/builds/cache",
+        "DELETE /api/system/builds/cache",
         acceptedBody(Backups.OperationAccepted, { operationId: clearing.id }),
       );
       yield* answerOperation(clearing);

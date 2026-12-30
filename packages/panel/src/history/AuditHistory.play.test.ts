@@ -42,7 +42,7 @@ const Stage = Html.component({
     ),
   );
 
-const LIST = "GET /v1/history";
+const LIST = "GET /api/history";
 const listed = (
   entries: ReadonlyArray<History.HistoryEntry>,
   nextBefore: Ids.HistoryEntryId | null = null,
@@ -52,17 +52,17 @@ const button = (name: string | RegExp) => HtmlLocator.role("button", { name });
 
 const signedIn = Effect.gen(function* () {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/events", Effect.never);
-  yield* node.answer("GET /v1/me", Effect.succeed(refusal(403, "Hidden")));
+  yield* node.answer("GET /api/events", Effect.never);
+  yield* node.answer("GET /api/me", Effect.succeed(refusal(403, "Hidden")));
   yield* node.answer(
-    "POST /v1/checks",
+    "POST /api/checks",
     json(Access.CheckResult, {
       cursor: "boot:1",
       decisions: [{ status: "allow", reason: null, missing: [], extendUrl: null }],
     }),
   );
   yield* node.answer(
-    "GET /v1/memberships",
+    "GET /api/memberships",
     json(Access.MembershipList, {
       cursor: "boot:1",
       roles: [],

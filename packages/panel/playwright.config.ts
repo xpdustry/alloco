@@ -53,7 +53,7 @@ export default defineConfig({
     // as once it has. Playwright goes on at the first of `url` and `wait`, so it has only the line.
     ...(SHOWCASE.includes(node)
       ? { wait: { stdout: /sign in as/u } }
-      : { url: `${node.url}/v1/live` }),
+      : { url: `${node.url}/api/live` }),
     timeout: 180_000,
     reuseExistingServer: false,
     gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },

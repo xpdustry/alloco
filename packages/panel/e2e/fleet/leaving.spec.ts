@@ -9,7 +9,7 @@ const holdsTab = (page: Page) =>
 
 const editFile = async (page: Page, node: FleetNode, file: string) => {
   const { id, name, path, projectPath } = await node.unit("survival");
-  const content = `/v1/units/${id}/files/content?path=/data/${file}`;
+  const content = `/api/units/${id}/files/content?path=/data/${file}`;
   await page.request.put(content, {
     data: "motd: hello\n",
     headers: { origin: node.url, "content-type": "application/octet-stream", "if-match": "*" },
@@ -139,7 +139,7 @@ for (const [ends, says] of [
     const file = `${ends}-${project.name}.yaml`;
     const { id } = await editFile(page, node, file);
     if (ends === "refuse")
-      refusals.push({ method: "PUT", path: `/v1/units/${id}/files/content`, status: 409 });
+      refusals.push({ method: "PUT", path: `/api/units/${id}/files/content`, status: 409 });
     const answer = await holdSaves(page);
     const letGo = await holdRoute(page, /RecipeCatalogScreen-[^/]*\.js/u);
     await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -200,11 +200,11 @@ test("keeps an open draft while the node cannot refresh the server @mobile", asy
   problems,
 }, { project }) => {
   const { editor, id, name } = await editFile(page, node, `draft-${project.name}.yaml`);
-  const down = (url: URL) => url.pathname === `/v1/units/${id}`;
+  const down = (url: URL) => url.pathname === `/api/units/${id}`;
   await page.route(down, (route) => route.fulfill({ status: 503 }));
   const renameTo = async (next: string) => {
-    const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/v1/units/${id}`);
-    await node.call("PATCH", `/v1/units/${id}`, { name: next, revision: unit.revision });
+    const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/api/units/${id}`);
+    await node.call("PATCH", `/api/units/${id}`, { name: next, revision: unit.revision });
   };
   await renameTo("survival-two");
   const outdated = page.getByText("Could not refresh this server");
@@ -232,11 +232,11 @@ test("keeps two tabs responsive with six organisations @mobile", async ({
 }) => {
   const { organisations } = await node.call<{ organisations: ReadonlyArray<unknown> }>(
     "GET",
-    "/v1/orgs",
+    "/api/orgs",
   );
   const added: Array<string> = [];
   for (let count = organisations.length; count < 6; count += 1) {
-    const { id } = await node.call<{ id: string }>("POST", "/v1/orgs", {
+    const { id } = await node.call<{ id: string }>("POST", "/api/orgs", {
       name: `Extra ${count}`,
       budget: { cpuMillis: null, memoryMiB: null, diskMiB: null },
     });
@@ -246,7 +246,7 @@ test("keeps two tabs responsive with six organisations @mobile", async ({
   const streams = new Map([page, second].map((tab) => [tab, 0]));
   for (const tab of streams.keys())
     tab.on("request", (request) => {
-      if (new URL(request.url()).pathname === "/v1/events")
+      if (new URL(request.url()).pathname === "/api/events")
         streams.set(tab, (streams.get(tab) ?? 0) + 1);
     });
 
@@ -262,8 +262,8 @@ test("keeps two tabs responsive with six organisations @mobile", async ({
     await expect(tab.getByRole("table")).toBeVisible();
   }
   const renameTo = async (next: string) => {
-    const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/v1/units/${id}`);
-    await node.call("PATCH", `/v1/units/${id}`, { name: next, revision: unit.revision });
+    const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/api/units/${id}`);
+    await node.call("PATCH", `/api/units/${id}`, { name: next, revision: unit.revision });
     for (const tab of streams.keys())
       await expect(tab.getByRole("heading", { level: 1 })).toContainText(next);
   };
@@ -272,5 +272,5 @@ test("keeps two tabs responsive with six organisations @mobile", async ({
   expect([...streams.values()]).toEqual([1, 1]);
 
   await second.close();
-  for (const extra of added) await node.call("DELETE", `/v1/orgs/${extra}`);
+  for (const extra of added) await node.call("DELETE", `/api/orgs/${extra}`);
 });

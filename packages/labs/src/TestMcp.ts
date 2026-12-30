@@ -1,4 +1,4 @@
-/** Run the registered MCP handlers against the authenticated /v1 test router. */
+/** Run the registered MCP handlers against the authenticated /api test router. */
 import * as McpServer from "@alloco/mcp/McpServer.ts";
 import { tools } from "@alloco/mcp/Tools.ts";
 import { bodyAs, Created, harness, ORIGIN } from "@alloco/server/api/TestHttp.ts";
@@ -67,7 +67,7 @@ export const mintToken = Effect.fn("TestMcp.mintToken")(function* (
   grants: ReadonlyArray<unknown>,
 ) {
   const { send } = yield* harness;
-  return yield* send.post("/v1/me/tokens", cookie, { expiresAt: null, name, grants }).pipe(
+  return yield* send.post("/api/me/tokens", cookie, { expiresAt: null, name, grants }).pipe(
     Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
     bodyAs(Created),
   );

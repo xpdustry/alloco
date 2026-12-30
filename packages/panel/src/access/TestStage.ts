@@ -88,7 +88,7 @@ const allowed = { status: "allow", reason: null, missing: [], extendUrl: null } 
 export const answerReads = Effect.gen(function* () {
   const node = yield* TestNode;
   yield* node.answer(
-    "GET /v1/me",
+    "GET /api/me",
     bodyOf(SessionEndpoints.MeSnapshot, {
       ...testMe(),
       organisations: [testOrg],
@@ -102,24 +102,24 @@ export const answerReads = Effect.gen(function* () {
     }),
   );
   yield* node.answer(
-    `GET /v1/orgs/${orgId}/projects`,
+    `GET /api/orgs/${orgId}/projects`,
     bodyOf(Catalog.ProjectList, { cursor, projects: [testProject] }),
   );
   yield* node.answer(
-    `GET /v1/projects/${projectId}/units`,
+    `GET /api/projects/${projectId}/units`,
     bodyOf(Catalog.UnitList, { cursor, units: [unitWith()] }),
   );
   yield* node.answer(
-    `GET /v1/orgs/${orgId}/roles`,
+    `GET /api/orgs/${orgId}/roles`,
     bodyOf(Access.RoleList, { cursor, roles: [testRole()] }),
   );
-  yield* node.answer("GET /v1/node/roles", bodyOf(Access.RoleList, { cursor, roles: [] }));
+  yield* node.answer("GET /api/node/roles", bodyOf(Access.RoleList, { cursor, roles: [] }));
   yield* node.answer(
-    "POST /v1/checks",
+    "POST /api/checks",
     bodyOf(Access.CheckResult, { cursor, decisions: Array.from({ length: 100 }, () => allowed) }),
   );
   yield* node.answer(
-    "GET /v1/me/tokens",
+    "GET /api/me/tokens",
     bodyOf(Access.TokenList, {
       cursor,
       tokens: [
@@ -128,7 +128,7 @@ export const answerReads = Effect.gen(function* () {
       ],
     }),
   );
-  yield* node.answer("GET /v1/me/sessions", bodyOf(Access.SessionList, { cursor, sessions: [] }));
+  yield* node.answer("GET /api/me/sessions", bodyOf(Access.SessionList, { cursor, sessions: [] }));
 
   return node;
 });
@@ -136,7 +136,7 @@ export const answerReads = Effect.gen(function* () {
 export const refuseRefresh = Effect.fn("refuseRefresh")(function* (read: string) {
   const node = yield* TestNode;
   yield* node.answer(read, Effect.succeed(refusal(503, "The node is starting")));
-  yield* node.answer("GET /v1/events", Effect.succeed(refusal(403, "Not allowed")));
+  yield* node.answer("GET /api/events", Effect.succeed(refusal(403, "Not allowed")));
   yield* node.cutEvents;
   yield* pass(60, "50 millis");
 });

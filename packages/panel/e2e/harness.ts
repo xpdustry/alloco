@@ -22,7 +22,7 @@ interface Refusal {
 export const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname : url);
 
 /** Signed out, the identity probe answers `401`: the only refusal a flow expects. */
-const isExpectedProbe = (url: string, status: number) => status === 401 && url.endsWith("/v1/me");
+const isExpectedProbe = (url: string, status: number) => status === 401 && url.endsWith("/api/me");
 
 type Named = { readonly id: string; readonly name: string };
 
@@ -42,18 +42,18 @@ const buildNode = async ({ api, url, call, state }: Session) => {
 
   const { organisations } = await call<{ readonly organisations: ReadonlyArray<Named> }>(
     "GET",
-    "/v1/orgs",
+    "/api/orgs",
   );
   const org = pick(organisations, (each) => each.name === "Fake Games", "organisation");
   const { projects } = await call<{ readonly projects: ReadonlyArray<Named> }>(
     "GET",
-    `/v1/orgs/${org.id}/projects`,
+    `/api/orgs/${org.id}/projects`,
   );
   const project = pick(projects, (each) => each.name === "survival", "project");
   const [{ units }, { volumes }, { recipes }] = await Promise.all([
-    call<{ readonly units: ReadonlyArray<Named> }>("GET", `/v1/projects/${project.id}/units`),
-    call<{ readonly volumes: ReadonlyArray<Named> }>("GET", `/v1/projects/${project.id}/volumes`),
-    call<{ readonly recipes: ReadonlyArray<Named> }>("GET", "/v1/recipes"),
+    call<{ readonly units: ReadonlyArray<Named> }>("GET", `/api/projects/${project.id}/units`),
+    call<{ readonly volumes: ReadonlyArray<Named> }>("GET", `/api/projects/${project.id}/volumes`),
+    call<{ readonly recipes: ReadonlyArray<Named> }>("GET", "/api/recipes"),
   ]);
   const server = pick(units, () => true, "server");
   const paper = pick(units, (each) => each.name === "paper", "paper server");
@@ -65,7 +65,7 @@ const buildNode = async ({ api, url, call, state }: Session) => {
     await expect
       .poll(
         async () =>
-          (await call<{ operation: { state: string } }>("GET", `/v1/operations/${operationId}`))
+          (await call<{ operation: { state: string } }>("GET", `/api/operations/${operationId}`))
             .operation.state,
         { timeout: 20_000 },
       )
@@ -73,7 +73,7 @@ const buildNode = async ({ api, url, call, state }: Session) => {
   };
 
   const content = (path: string) =>
-    `/v1/units/${paper.id}/files/content?path=${encodeURIComponent(path)}`;
+    `/api/units/${paper.id}/files/content?path=${encodeURIComponent(path)}`;
   const orgPath = `/o/${org.id}`;
 
   return {
@@ -96,7 +96,7 @@ const buildNode = async ({ api, url, call, state }: Session) => {
     status,
     wait,
     deleteUnit: async (id: string) => {
-      const { operationId } = await call<{ operationId: string }>("DELETE", `/v1/units/${id}`);
+      const { operationId } = await call<{ operationId: string }>("DELETE", `/api/units/${id}`);
       await wait(operationId);
     },
     read: (path: string) => expectOk<string>(api.get(content(path))),
@@ -110,7 +110,7 @@ const buildNode = async ({ api, url, call, state }: Session) => {
     remove: async (path: string) =>
       wait(
         (
-          await call<{ operationId: string }>("POST", `/v1/units/${paper.id}/files/delete`, {
+          await call<{ operationId: string }>("POST", `/api/units/${paper.id}/files/delete`, {
             path,
           })
         ).operationId,
@@ -119,12 +119,12 @@ const buildNode = async ({ api, url, call, state }: Session) => {
     upload: async (path: string, data: Buffer) => {
       const made = await call<{ id: string; chunkBytes: number }>(
         "POST",
-        `/v1/units/${paper.id}/uploads`,
+        `/api/units/${paper.id}/uploads`,
         { path, totalBytes: data.length, ifMatch: null },
       );
       for (let offset = 0; offset < data.length; offset += made.chunkBytes) {
         await expectOk(
-          api.put(`/v1/uploads/${made.id}/chunks?offset=${offset}`, {
+          api.put(`/api/uploads/${made.id}/chunks?offset=${offset}`, {
             data: data.subarray(offset, offset + made.chunkBytes),
             headers: { "content-type": "application/octet-stream" },
           }),
@@ -132,7 +132,7 @@ const buildNode = async ({ api, url, call, state }: Session) => {
       }
       const { operationId } = await call<{ operationId: string }>(
         "POST",
-        `/v1/uploads/${made.id}/complete`,
+        `/api/uploads/${made.id}/complete`,
       );
       await wait(operationId);
     },
@@ -143,9 +143,9 @@ const buildNode = async ({ api, url, call, state }: Session) => {
             revision: number;
             limits: { cpuMillis: number; memoryMiB: number; pidsLimit: number };
           };
-        }>("GET", `/v1/units/${paper.id}`)
+        }>("GET", `/api/units/${paper.id}`)
       ).unit,
-    patch: (data: unknown) => call("PATCH", `/v1/units/${paper.id}`, data),
+    patch: (data: unknown) => call("PATCH", `/api/units/${paper.id}`, data),
   };
 };
 
@@ -293,7 +293,7 @@ const PROPERTIES = "/data/server.properties";
 
 /** Keys alloco keeps in the seeded properties file, which show beside its text. */
 export const manageKeys = (page: Page) =>
-  patchJson<{ patches: Array<unknown> }>(page, "**/v1/units/*/key-patches", (json) => {
+  patchJson<{ patches: Array<unknown> }>(page, "**/api/units/*/key-patches", (json) => {
     json.patches = [
       {
         target: PROPERTIES,
@@ -337,7 +337,7 @@ export const patchJson = <T>(
 export const withToken = async (node: WorkerNode, run: (path: string) => Promise<void>) => {
   const { token } = await node.call<{ readonly token: { readonly id: string } }>(
     "POST",
-    "/v1/me/tokens",
+    "/api/me/tokens",
     {
       name: "e2e-approval",
       grants: [{ scope: `org:${node.org}`, roleId: BuiltInRoles.VIEWER_ROLE_ID }],
@@ -347,7 +347,7 @@ export const withToken = async (node: WorkerNode, run: (path: string) => Promise
   try {
     await run(`/account/tokens/${token.id}`);
   } finally {
-    await node.call("DELETE", `/v1/me/tokens/${token.id}`);
+    await node.call("DELETE", `/api/me/tokens/${token.id}`);
   }
 };
 

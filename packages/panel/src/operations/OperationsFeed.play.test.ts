@@ -56,7 +56,7 @@ const listed = (
   json(Runtime.OperationList, { cursor: Events.formatCursor("boot", seq), operations, nextBefore });
 
 const button = (name: string | RegExp) => HtmlLocator.role("button", { name });
-const LIST = "GET /v1/operations";
+const LIST = "GET /api/operations";
 
 const changed = Schema.encodeEffect(Schema.fromJsonString(Events.OperationChangedEvent))({
   type: "operation.changed",
@@ -69,7 +69,7 @@ const changed = Schema.encodeEffect(Schema.fromJsonString(Events.OperationChange
 }).pipe(Effect.orDie);
 
 const signedIn = Effect.flatMap(TestNode, ({ answer }) =>
-  answer("GET /v1/me", Effect.succeed(refusal(403, "Hidden"))),
+  answer("GET /api/me", Effect.succeed(refusal(403, "Hidden"))),
 );
 
 layer(PanelTest, { buildPerTest: true })("OperationsFeed", (it) => {
@@ -85,7 +85,7 @@ layer(PanelTest, { buildPerTest: true })("OperationsFeed", (it) => {
           yield* Deferred.await(reported);
           yield* node.answer(LIST, listed([doneOperation], 5));
           yield* node.answer(
-            `GET /v1/operations/${doneOperation.id}`,
+            `GET /api/operations/${doneOperation.id}`,
             json(Runtime.OperationSnapshot, {
               cursor: Events.formatCursor("boot", 5),
               operation: doneOperation,
@@ -115,7 +115,7 @@ layer(PanelTest, { buildPerTest: true })("OperationsFeed", (it) => {
     Effect.gen(function* () {
       const node = yield* TestNode;
       yield* signedIn;
-      yield* node.answer("GET /v1/events", Effect.never);
+      yield* node.answer("GET /api/events", Effect.never);
       yield* node.answer(LIST, listed([operationWith()], 1, operationWith().id));
       const play = yield* HtmlPlay.make(Stage, {});
       yield* pass(100);
@@ -137,7 +137,7 @@ layer(PanelTest, { buildPerTest: true })("OperationsFeed", (it) => {
     Effect.gen(function* () {
       const node = yield* TestNode;
       yield* signedIn;
-      yield* node.answer("GET /v1/events", Effect.never);
+      yield* node.answer("GET /api/events", Effect.never);
       const packing = operationWith({
         kind: "files.helper",
         steps: [stepWith({ tag: "storage.files.archive" })],
@@ -149,7 +149,7 @@ layer(PanelTest, { buildPerTest: true })("OperationsFeed", (it) => {
         finishedAt: DateTime.add(AT, { seconds: 9 }),
         steps: [stepWith({ tag: "storage.files.archive", state: "cancelled", finishedAt: AT })],
       };
-      const cancel = `POST /v1/operations/${packing.id}/cancel`;
+      const cancel = `POST /api/operations/${packing.id}/cancel`;
       yield* node.answer(LIST, listed([packing], 1));
       yield* answerOperation(packing);
       yield* node.answer(

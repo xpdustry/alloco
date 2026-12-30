@@ -56,8 +56,8 @@ export const testProject: Catalog.Project = {
   createdAt: AT,
 };
 
-const UNIT = `/v1/units/${configuredUnit().id}`;
-const PROJECT = `/v1/projects/${testProject.id}`;
+const UNIT = `/api/units/${configuredUnit().id}`;
+const PROJECT = `/api/projects/${testProject.id}`;
 
 export const unitPath = (rest = "") => `${UNIT}${rest}`;
 
@@ -121,7 +121,7 @@ export const serveUnit = Effect.fn("serveUnit")(function* (unit: Catalog.Unit) {
     `GET ${PROJECT}`,
     replyWith(Catalog.ProjectSnapshot, { cursor: "boot:1", project: testProject }),
   );
-  yield* answer("POST /v1/checks", allowEverything);
+  yield* answer("POST /api/checks", allowEverything);
   yield* serveSource(testSource());
 });
 
@@ -242,7 +242,7 @@ export const testMount = (rest: Partial<Catalog.UnitMount> = {}): Catalog.UnitMo
   ...rest,
 });
 
-const ORGANISATION = `/v1/orgs/${testOrganisation.id}`;
+const ORGANISATION = `/api/orgs/${testOrganisation.id}`;
 
 export const serveNetwork = Effect.fn("serveNetwork")(function* (
   unit: Catalog.Unit,
@@ -292,7 +292,7 @@ export const serveNetwork = Effect.fn("serveNetwork")(function* (
     }),
   );
   yield* answer(
-    "GET /v1/node",
+    "GET /api/node",
     replyWith(Catalog.NodeIdentitySnapshot, {
       cursor: "boot:1",
       node: { name: "node", addresses: ["203.0.113.7"], version: "1.0.0", availableVersion: null },
@@ -314,7 +314,7 @@ export const serveVolumes = Effect.fn("serveVolumes")(function* (
     volumes,
     ({ id, capBytes }) =>
       answer(
-        `GET /v1/volumes/${id}/usage`,
+        `GET /api/volumes/${id}/usage`,
         replyWith(Runtime.VolumeUsageSnapshot, {
           cursor: "boot:1",
           usage: {
@@ -416,7 +416,7 @@ export const serveVariables = Effect.fn("serveVariables")(function* (
     [pinnedRevision, newestRevision],
     (revision) =>
       answer(
-        `GET /v1/recipes/${revision.recipeId}/revisions/${revision.id}`,
+        `GET /api/recipes/${revision.recipeId}/revisions/${revision.id}`,
         replyWith(Catalog.RecipeRevisionSnapshot, { cursor: "boot:1", revision }),
       ),
     { concurrency: 1, discard: true },

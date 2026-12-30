@@ -119,7 +119,7 @@ describe("Telemetry", () => {
           yield* Effect.logInfo("telemetry.test", { headers: "none here" });
           yield* Metrics.httpRequest({
             method: "GET",
-            route: "/v1/units/:unitId",
+            route: "/api/units/:unitId",
             status: 404,
             durationMs: 12,
           });
@@ -159,7 +159,7 @@ describe("Telemetry", () => {
         const metricBody = metrics.map((sent) => sent.body).join("\n");
         assert.include(metricBody, '"alloco_http_requests_total"');
         assert.include(metricBody, '"alloco_http_request_duration_ms"');
-        assert.include(metricBody, '"/v1/units/:unitId"');
+        assert.include(metricBody, '"/api/units/:unitId"');
         assert.include(metricBody, '"4xx"');
         assert.include(traces[0]?.body ?? "", '"9.9.9"');
         for (const sent of [...traces, ...metrics]) {

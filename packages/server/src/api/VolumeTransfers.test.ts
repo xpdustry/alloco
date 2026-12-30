@@ -33,7 +33,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
         function* ({ send, cookie, project }, { admin, org }) {
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           yield* TestLifecycle.prepare(admin, volume.id);
-          const path = `/v1/volumes/${volume.id}/uploads`;
+          const path = `/api/volumes/${volume.id}/uploads`;
           const stored = yield* send(path, { method: "POST", cookie, ...sized(ARCHIVE) });
           assert.strictEqual(stored.status, 201);
           const backup = yield* as(Backups.Backup)(stored.json);
@@ -47,7 +47,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
           });
           assert.isNotNull(backup.expiresAt);
           // An upload is what was sent to restore: it never downloads.
-          const download = yield* send.get(`/v1/backups/${backup.id}/archive`, cookie);
+          const download = yield* send.get(`/api/backups/${backup.id}/archive`, cookie);
           yield* answersProblem(Effect.succeed(download), 409);
 
           // A viewer may not; another organisation's volume is not found.
@@ -60,7 +60,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
           const other = yield* elsewhere(send, cookie);
           const theirs = yield* makeVolume(send, cookie, other.project.id, "theirs");
           yield* answersProblem(
-            send(`/v1/volumes/${theirs.id}/uploads`, {
+            send(`/api/volumes/${theirs.id}/uploads`, {
               method: "POST",
               cookie: bob,
               ...sized(ARCHIVE),
@@ -79,7 +79,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           yield* TestLifecycle.prepare(admin, volume.id);
           const upload = (length: string, contentLength?: string) =>
-            send(`/v1/volumes/${volume.id}/uploads`, {
+            send(`/api/volumes/${volume.id}/uploads`, {
               method: "POST",
               cookie,
               stream: lazyBody(1024, 512).stream,
@@ -108,7 +108,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
           yield* TestLifecycle.mount(second.id, volume.id, "/data");
           yield* inviteBob(send, cookie, Access.unitScope(second.id), Access.OWNER_ROLE_ID);
           const bob = yield* signIn(send, "bob");
-          const refused = yield* send(`/v1/volumes/${volume.id}/uploads`, {
+          const refused = yield* send(`/api/volumes/${volume.id}/uploads`, {
             method: "POST",
             cookie: bob,
             ...sized(ARCHIVE),
@@ -129,7 +129,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           yield* TestLifecycle.prepare(admin, volume.id);
           const body = lazyBody(80 * MiB);
-          const refused = yield* send(`/v1/volumes/${volume.id}/uploads`, {
+          const refused = yield* send(`/api/volumes/${volume.id}/uploads`, {
             method: "POST",
             cookie,
             stream: body.stream,
@@ -140,7 +140,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
             type: "https://alloco.dev/problems/payload-too-large",
           });
           assert.isBelow(body.pulled(), MiB);
-          const unsized = yield* send(`/v1/volumes/${volume.id}/uploads`, {
+          const unsized = yield* send(`/api/volumes/${volume.id}/uploads`, {
             method: "POST",
             cookie,
             stream: lazyBody(1024).stream,

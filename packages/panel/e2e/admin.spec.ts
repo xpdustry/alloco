@@ -26,7 +26,7 @@ test("validates backup policy edits and keeps a longest-named policy inside a ph
   node,
 }) => {
   const longest = `${Date.now().toString(36)}-`.padEnd(64, "x");
-  const { id } = await node.call<{ id: string }>("POST", `/v1/orgs/${node.org}/backup-policies`, {
+  const { id } = await node.call<{ id: string }>("POST", `/api/orgs/${node.org}/backup-policies`, {
     name: longest,
     tiers: { daily: 7 },
     destination: { kind: "local" },
@@ -64,7 +64,7 @@ test("validates backup policy edits and keeps a longest-named policy inside a ph
     await expect(form).toHaveCount(0);
     await expect(actions).toBeFocused();
   } finally {
-    await node.call("DELETE", `/v1/backup-policies/${id}`);
+    await node.call("DELETE", `/api/backup-policies/${id}`);
   }
 });
 

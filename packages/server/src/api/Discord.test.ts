@@ -39,7 +39,7 @@ const connect = Effect.fn("connect")(function* (
   org: Ids.OrgId,
   extra: object = {},
 ) {
-  const made = yield* send.post(`/v1/orgs/${org}/integrations`, cookie, {
+  const made = yield* send.post(`/api/orgs/${org}/integrations`, cookie, {
     name: "alerts",
     kind: "discord",
     credential: URL_PASTED,
@@ -90,8 +90,8 @@ const change = Effect.fn("change")(function* (
   id: Ids.IntegrationId,
   changes: object,
 ) {
-  const path = `/v1/orgs/${org}/integrations/${id}`;
-  const listed = yield* send.get(`/v1/orgs/${org}/integrations`, cookie);
+  const path = `/api/orgs/${org}/integrations/${id}`;
+  const listed = yield* send.get(`/api/orgs/${org}/integrations`, cookie);
   const current = (yield* bodyAs(Gateway.IntegrationList)(Effect.succeed(listed))).integrations;
   const revision = current.find((one) => one.id === id)?.revision;
   const answer = yield* send.patch(path, cookie, { revision, ...changes });
@@ -101,7 +101,7 @@ const change = Effect.fn("change")(function* (
 const otherUrl = (id: string) => URL_PASTED.replace("1188000000000000001", id);
 
 const delivery = (send: Send, cookie: string, org: Ids.OrgId) =>
-  send.get(`/v1/orgs/${org}/integrations`, cookie).pipe(
+  send.get(`/api/orgs/${org}/integrations`, cookie).pipe(
     bodyAs(Gateway.IntegrationList),
     Effect.map((list) => list.integrations[0]?.discord),
   );
@@ -125,9 +125,9 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
 
         yield* unitAlert(first.id);
         yield* pass;
-        yield* answers(send.post(`/v1/alerts/${alert}/acknowledge`, cookie), 200);
+        yield* answers(send.post(`/api/alerts/${alert}/acknowledge`, cookie), 200);
         yield* pass;
-        yield* answers(send.post(`/v1/alerts/${alert}/resolve`, cookie), 200);
+        yield* answers(send.post(`/api/alerts/${alert}/resolve`, cookie), 200);
         yield* pass;
         yield* pass;
         assert.deepStrictEqual(yield* calls, [
@@ -166,9 +166,9 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         yield* pass;
         yield* unitAlert(first.id);
         yield* pass;
-        yield* answers(send.post(`/v1/alerts/${alert}/resolve`, cookie), 200);
+        yield* answers(send.post(`/api/alerts/${alert}/resolve`, cookie), 200);
         yield* pass;
-        const path = `/v1/orgs/${org}/integrations/${integration.id}`;
+        const path = `/api/orgs/${org}/integrations/${integration.id}`;
         yield* answers(send.post(`${path}/test`, cookie), 200);
         assert.deepStrictEqual(yield* pinged, [
           ["POST", [`<@${user}>`]],
@@ -204,7 +204,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
     it.effect(
       "refuses to ping anything that is not a Discord ID, or too many of them",
       withSeed(function* ({ send, cookie }, { org }) {
-        const base = `/v1/orgs/${org}/integrations`;
+        const base = `/api/orgs/${org}/integrations`;
         const id = (index: number) => `11880000000000000${index + 10}`;
         for (const pingRoles of [
           ["everyone"],
@@ -258,9 +258,9 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
       "a new webhook sends the problems open now once, and none that ended or were seen before it",
       withSeed(function* ({ send, cookie, first, second }, { org }) {
         const ended = yield* unitAlert(first.id, "backup_failed");
-        yield* answers(send.post(`/v1/alerts/${ended}/resolve`, cookie), 200);
+        yield* answers(send.post(`/api/alerts/${ended}/resolve`, cookie), 200);
         const seenAlready = yield* unitAlert(second.id, "backup_failed");
-        yield* answers(send.post(`/v1/alerts/${seenAlready}/acknowledge`, cookie), 200);
+        yield* answers(send.post(`/api/alerts/${seenAlready}/acknowledge`, cookie), 200);
         const open = yield* unitAlert(first.id);
         yield* connect(send, cookie, org);
         yield* pass;
@@ -291,7 +291,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         assert.include(textOf(summary), "51 problems at once, 51 open");
         assert.include(textOf(summary), "…and 41 more.");
 
-        yield* answers(send.post(`/v1/alerts/${crash}/resolve`, cookie), 200);
+        yield* answers(send.post(`/api/alerts/${crash}/resolve`, cookie), 200);
         yield* pass;
         const [, edited, ...more] = yield* seen;
         assert.isEmpty(more);
@@ -341,7 +341,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         // A new URL is tried again.
         const renewed = URL_PASTED.replace("1188000000000000001", "1188000000000000003");
         const updated = yield* send.patch(
-          `/v1/orgs/${org}/integrations/${integration.id}`,
+          `/api/orgs/${org}/integrations/${integration.id}`,
           cookie,
           {
             revision: integration.revision,
@@ -479,7 +479,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         yield* filed("unit.start", 1);
         yield* pass;
         assert.deepStrictEqual(yield* seen, []);
-        const asked = yield* send.patch(`/v1/orgs/${org}/integrations/${integration.id}`, cookie, {
+        const asked = yield* send.patch(`/api/orgs/${org}/integrations/${integration.id}`, cookie, {
           revision: integration.revision,
           discord: { startsAndStops: true },
         });
@@ -511,14 +511,14 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
       withSeed(function* ({ send, cookie }, { org }) {
         const integration = yield* connect(send, cookie, org);
         const role = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, {
+          .post(`/api/orgs/${org}/roles`, cookie, {
             name: "Manager",
             permissions: ["org.manage"],
           })
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.orgScope(org), role.id);
         const bob = yield* signIn(send, "bob");
-        const base = `/v1/orgs/${org}/integrations`;
+        const base = `/api/orgs/${org}/integrations`;
         yield* forbidden(
           send.post(base, bob, { name: "mine", kind: "discord", credential: URL_PASTED }),
         );
@@ -546,7 +546,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
     it.effect(
       "is sealed and never shown, and a wrong one is refused without being repeated",
       withSeed(function* ({ send, cookie }, { org }) {
-        const base = `/v1/orgs/${org}/integrations`;
+        const base = `/api/orgs/${org}/integrations`;
         const made = yield* send.post(base, cookie, {
           name: "alerts",
           kind: "discord",

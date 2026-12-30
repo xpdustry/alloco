@@ -83,7 +83,7 @@ test("signs in for a short while without Remember me, and keeps that choice @mob
 }) => {
   await signInAt(page, "/", { remember: false });
   await expect(page.getByRole("navigation").first()).toBeVisible();
-  const { sessions } = await (await page.request.get("/v1/me/sessions")).json();
+  const { sessions } = await (await page.request.get("/api/me/sessions")).json();
   const current = sessions.find((session: { current: boolean }) => session.current);
   expect(Date.parse(current.expiresAt) - Date.parse(current.createdAt)).toBe(12 * 3_600_000);
   const cookies = await page.context().cookies();
@@ -362,7 +362,7 @@ test("includes a volume's managed files in its backups only once confirmed @phon
   await tab(page, "Volumes");
   await reveal();
   await page.route(
-    "**/v1/volumes/*/backup-policy",
+    "**/api/volumes/*/backup-policy",
     async (route) => {
       refusals.push({ method: "PUT", path: pathOf(route.request().url()), status: 409 });
       await route.fulfill({
@@ -433,7 +433,7 @@ test("keeps Fleet creation controls aligned @phone", async ({ page }) => {
 });
 
 test("keeps the active Overview height steady as readings arrive", async ({ page, node }) => {
-  const release = await holdRoute(page, "**/v1/units/*/metrics");
+  const release = await holdRoute(page, "**/api/units/*/metrics");
   const usage = page.getByRole("region", { name: "Usage" });
   const height = () => usage.evaluate((element) => element.getBoundingClientRect().height);
   try {
@@ -500,7 +500,7 @@ test(
 const withSavedRun = async (page: Page) => {
   const id = "run_01j0qp00000000000000000000";
   const at = "2026-10-12T10:15:10Z";
-  await patchJson<Schemas["UnitRunList"]>(page, "**/v1/units/*/runs?*", (data) => {
+  await patchJson<Schemas["UnitRunList"]>(page, "**/api/units/*/runs?*", (data) => {
     data.runs.push({
       id,
       startedAt: "2026-10-12T10:11:10Z",
@@ -510,7 +510,7 @@ const withSavedRun = async (page: Page) => {
       hasLogs: true,
     });
   });
-  await page.route(`**/v1/units/*/runs/${id}/logs`, async (route) => {
+  await page.route(`**/api/units/*/runs/${id}/logs`, async (route) => {
     const logs: Schemas["RunLogs"] = {
       lines: [{ seq: 1, stream: "stderr", at, text: "Out of \u001b[31mmemory\u001b[0m" }],
       available: true,
@@ -601,14 +601,14 @@ test("shows who used a console, and narrows Activity to one person @mobile", asy
   page,
   node,
 }) => {
-  await node.call("POST", `/v1/units/${node.paper}/console/commands`, { command: "list" });
+  await node.call("POST", `/api/units/${node.paper}/console/commands`, { command: "list" });
   await page.goto(`${node.paperPath}/history`);
   const sent = page.getByRole("link", { name: "Sent console commands", exact: true }).first();
   await expect(sent).toBeVisible();
   await page.getByRole("button", { name: "Filters", exact: true }).click();
   const person = page.getByRole("combobox", { name: "Person", exact: true });
   await person.click();
-  const narrowed = page.waitForRequest(/\/v1\/history\?.*person=per_/u);
+  const narrowed = page.waitForRequest(/\/api\/history\?.*person=per_/u);
   await page.getByRole("option", { name: ADMIN.username, exact: true }).click();
   await narrowed;
   await expect(page.getByRole("button", { name: "Filters (1)" })).toBeVisible();
@@ -860,7 +860,7 @@ test("shares short panel links and keeps old file bookmarks working", async ({ p
   const lookups: string[] = [];
   page.on("request", (sent) => {
     const path = pathOf(sent.url());
-    if (path.startsWith("/v1/links/")) lookups.push(path);
+    if (path.startsWith("/api/links/")) lookups.push(path);
   });
   await openHome(page);
   await expect(page.getByRole("link", { name: "survival" }).first()).toHaveAttribute(
@@ -886,9 +886,9 @@ test("shares short panel links and keeps old file bookmarks working", async ({ p
   await expect(properties(page)).toBeVisible();
   await expect(page).toHaveURL(files);
   expect(lookups).toEqual([
-    `/v1/links/org/${IdSuffix.linkCodeOf(org)}`,
-    `/v1/links/project/${IdSuffix.linkCodeOf(project)}`,
-    `/v1/links/unit/${IdSuffix.linkCodeOf(paper)}`,
+    `/api/links/org/${IdSuffix.linkCodeOf(org)}`,
+    `/api/links/project/${IdSuffix.linkCodeOf(project)}`,
+    `/api/links/unit/${IdSuffix.linkCodeOf(paper)}`,
   ]);
 });
 
@@ -897,7 +897,7 @@ test("previews an unsaved managed file and saves only its template @mobile", asy
   node,
   refusals,
 }) => {
-  const files = `/v1/units/${node.paper}/managed-files`;
+  const files = `/api/units/${node.paper}/managed-files`;
   const target = "/data/welcome.properties";
   const read = async () =>
     (await node.call<Schemas["ManagedFileList"]>("GET", files)).files.find(
@@ -1007,7 +1007,7 @@ test("shows shell variable hints for an extensionless startup script @mobile", a
   node,
 }) => {
   const target = "/data/run-server";
-  const files = `/v1/units/${node.paper}/managed-files`;
+  const files = `/api/units/${node.paper}/managed-files`;
   await node.write(target, "#!/bin/sh");
   try {
     await page.goto(`${node.paperPath}/files`);
@@ -1043,7 +1043,7 @@ test("shows shell variable hints for an extensionless startup script @mobile", a
 });
 
 test("highlights managed YAML in the read-only preview and the editor", async ({ page, node }) => {
-  const files = `/v1/units/${node.paper}/managed-files`;
+  const files = `/api/units/${node.paper}/managed-files`;
   const target = "/data/application.yaml";
   const content = [
     "server:",
@@ -1114,7 +1114,7 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
     expect(await read()).toMatchObject({ content: `${content} port` });
     const reads: string[] = [];
     page.on("request", (req) => {
-      if (pathOf(req.url()) === `/v1/units/${node.paper}/files/content`) reads.push(req.url());
+      if (pathOf(req.url()) === `/api/units/${node.paper}/files/content`) reads.push(req.url());
     });
     const remove = page.getByRole("button", { name: "Stop managing this file" });
     await remove.click();
@@ -1193,7 +1193,7 @@ test("asks before an upload replaces a file that appeared after the folder was l
   refusals,
 }) => {
   const name = `appeared-${Date.now()}.txt`;
-  refusals.push({ method: "POST", path: `/v1/units/${node.paper}/uploads`, status: 409 });
+  refusals.push({ method: "POST", path: `/api/units/${node.paper}/uploads`, status: 409 });
   await page.goto(`${node.paperPath}/files?path=%2Fdata`);
   await expect(page.getByRole("button", { name: "server.properties", exact: true })).toBeVisible();
   // Someone else writes the same name after the folder was listed here.
@@ -1214,13 +1214,13 @@ test("keeps a batch upload in its original folder after navigation", async ({ pa
   const folder = `batch-${Date.now()}`;
   const path = `/data/${folder}`;
   const target = `${path}/readme.txt`;
-  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path });
+  await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path });
   let release = () => {};
   try {
     await node.write(target, "before");
     await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(path)}`);
     await expect(page.getByRole("button", { name: "Actions for readme.txt" })).toBeVisible();
-    const uploads = `**/v1/units/${node.paper}/uploads`;
+    const uploads = `**/api/units/${node.paper}/uploads`;
     release = await holdRoute(page, uploads, { times: 1 });
     const started = page.waitForRequest(uploads);
     await page.locator("input[type=file]").setInputFiles([
@@ -1296,7 +1296,7 @@ test("keeps unsaved text when the file on disk turns into bytes the editor canno
   refusals,
 }) => {
   const original = await node.read("/data/server.properties");
-  refusals.push({ method: "PUT", path: `/v1/units/${node.paper}/files/content`, status: 409 });
+  refusals.push({ method: "PUT", path: `/api/units/${node.paper}/files/content`, status: 409 });
   try {
     await page.goto(`${node.paperPath}/files`);
     await properties(page).click();
@@ -1380,7 +1380,7 @@ test("saves a variable once however often Save is pressed, never over a change m
   node,
   refusals,
 }) => {
-  const vars = `/v1/units/${node.paper}/variables`;
+  const vars = `/api/units/${node.paper}/variables`;
   const key = `SMOKE_${Date.now()}`;
   type Listed = { variables: Array<{ key: string; value: string | null; revision: number }> };
   const read = async () =>
@@ -1434,7 +1434,7 @@ test("generates a secret, and goes back to a typed value @mobile @idle", async (
   node,
   isMobile,
 }) => {
-  const vars = `/v1/units/${node.paper}/variables`;
+  const vars = `/api/units/${node.paper}/variables`;
   const key = `SMOKE_GENERATED_${Date.now()}`;
   type Listed = { variables: Array<{ key: string; kind: string; revision: number }> };
   const read = async () =>
@@ -1476,8 +1476,8 @@ test("overrides a project secret and restores inheritance without revealing it",
   page,
   node,
 }) => {
-  const project = `/v1/projects/${node.project}/variables`;
-  const unit = `/v1/units/${node.paper}/variables`;
+  const project = `/api/projects/${node.project}/variables`;
+  const unit = `/api/units/${node.paper}/variables`;
   const key = `SMOKE_SECRET_${Date.now()}`;
   type Listed = {
     variables: Array<{ key: string; kind: string; value: string | null; revision: number }>;
@@ -1533,7 +1533,7 @@ test("keeps the page and its unsaved text while the node does not answer, and sa
   node,
   refusals,
 }) => {
-  for (const path of ["/v1/me", "/v1/events", `/v1/orgs/${node.org}`]) {
+  for (const path of ["/api/me", "/api/events", `/api/orgs/${node.org}`]) {
     refusals.push({ method: "GET", path, status: 503 });
   }
   await page.goto(`${node.paperPath}/files`);
@@ -1547,9 +1547,9 @@ test("keeps the page and its unsaved text while the node does not answer, and sa
   // answer 503 until it is back.
   const down = (route: import("@playwright/test").Route) =>
     route.fulfill({ status: 503, contentType: "application/problem+json", body: "{}" });
-  await page.route("**/v1/me", down);
-  await page.route("**/v1/events?**", down);
-  await page.route(`**/v1/orgs/${node.org}`, down);
+  await page.route("**/api/me", down);
+  await page.route("**/api/events?**", down);
+  await page.route(`**/api/orgs/${node.org}`, down);
   // Back online, the streams open again: into the outage.
   await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
   const notice = page.getByRole("status").filter({ hasText: /^Reconnecting$/u });
@@ -1595,7 +1595,7 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
 }) => {
   type Listed = { backups: Array<{ id: string; state: string; volume: { id: string } }> };
   const backupsOf = async () =>
-    (await node.call<Listed>("GET", `/v1/projects/${node.project}/backups`)).backups.filter(
+    (await node.call<Listed>("GET", `/api/projects/${node.project}/backups`)).backups.filter(
       (backup) => backup.volume.id === node.world,
     );
   const waitIdle = () =>
@@ -1608,7 +1608,7 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
   await waitIdle();
   const before = await backupsOf();
   const beforeIds = new Set(before.map((backup) => backup.id));
-  const backupPath = `/v1/volumes/${node.world}/backups`;
+  const backupPath = `/api/volumes/${node.world}/backups`;
   refusals.push({ method: "POST", path: backupPath, status: 0 });
   let posts = 0;
   let committedStatus = 0;
@@ -1657,7 +1657,7 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
     await waitIdle();
     for (const backup of await backupsOf()) {
       if (!beforeIds.has(backup.id)) {
-        await node.call("DELETE", `/v1/backups/${backup.id}`);
+        await node.call("DELETE", `/api/backups/${backup.id}`);
       }
     }
   }
@@ -1722,7 +1722,7 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
   const creation = () =>
     page.waitForResponse(
       (response) =>
-        response.request().method() === "POST" && response.url().endsWith("/v1/recipes"),
+        response.request().method() === "POST" && response.url().endsWith("/api/recipes"),
     );
   const created = creation();
   await main.getByRole("button", { name: "Review and create" }).click();
@@ -1777,7 +1777,7 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
       await expect(main.getByRole("heading", { level: 1, name: `${name} copy` })).toBeVisible();
     } finally {
       await page.goto("about:blank");
-      await node.call("DELETE", `/v1/recipes/${copy.id}`);
+      await node.call("DELETE", `/api/recipes/${copy.id}`);
     }
     await page.goto("/recipes");
     const search = main.getByRole("textbox", { name: "Search recipes" });
@@ -1790,7 +1790,7 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
     // What the recipe says to know before and after it starts is in its notes: Basics shows them.
     await expect(main.getByText("Open the relay port first", { exact: true })).toBeVisible();
   } finally {
-    await node.call("DELETE", `/v1/recipes/${id}`);
+    await node.call("DELETE", `/api/recipes/${id}`);
   }
 });
 
@@ -1883,17 +1883,17 @@ test("reviews the Grafana recipe, resets the new server form, and selects startu
 const dropCreatedServer = async (node: WorkerNode, name: string, volumeName: string) => {
   const { units } = await node.call<{ units: Array<{ id: string; name: string }> }>(
     "GET",
-    `/v1/projects/${node.project}/units`,
+    `/api/projects/${node.project}/units`,
   );
   const made = units.find((unit) => unit.name === name);
   if (made !== undefined) await node.deleteUnit(made.id);
   const { volumes } = await node.call<{ volumes: Array<{ id: string; name: string }> }>(
     "GET",
-    `/v1/projects/${node.project}/volumes`,
+    `/api/projects/${node.project}/volumes`,
   );
   const volume = volumes.find((each) => each.name === volumeName);
   if (volume !== undefined)
-    await node.call("DELETE", `/v1/volumes/${volume.id}?deleteBackups=true`);
+    await node.call("DELETE", `/api/volumes/${volume.id}?deleteBackups=true`);
 };
 
 test(
@@ -1903,7 +1903,7 @@ test(
     const stamp = Date.now().toString(36);
     const slug = `smoke-quick-${stamp}`;
     const name = `quick-${stamp}`;
-    const recipe = await node.call<{ id: string }>("POST", "/v1/recipes", {
+    const recipe = await node.call<{ id: string }>("POST", "/api/recipes", {
       slug,
       name: `Quick ${stamp}`,
       yaml: recipeYaml(
@@ -1922,7 +1922,7 @@ test(
         { console: true },
       ),
     });
-    const range = await node.call<{ id: string }>("POST", `/v1/orgs/${node.org}/port-ranges`, {
+    const range = await node.call<{ id: string }>("POST", `/api/orgs/${node.org}/port-ranges`, {
       fromPort: 45000,
       toPort: 45009,
     });
@@ -1931,7 +1931,7 @@ test(
       const next = page.getByRole("button", { name: "Next", exact: true });
       if (isMobile) {
         // A visible recipe must not seed its default port before the allocations arrive.
-        const releasePorts = await holdRoute(page, `**/v1/orgs/${node.org}`, { times: 1 });
+        const releasePorts = await holdRoute(page, `**/api/orgs/${node.org}`, { times: 1 });
         await page.goto(path);
         const choice = page.getByRole("button", { name: new RegExp(`Quick ${stamp}`, "u") });
         try {
@@ -1941,7 +1941,7 @@ test(
         }
         await choice.click();
       } else {
-        const releaseRecipes = await holdRoute(page, "**/v1/recipes?*", { times: 1 });
+        const releaseRecipes = await holdRoute(page, "**/api/recipes?*", { times: 1 });
         await page.goto(`${path}?recipe=${recipe.id}`);
         await expect(page.getByText("Loading source…")).toBeVisible();
         await expect(page.getByLabel("Image", { exact: true })).toHaveCount(0);
@@ -1973,7 +1973,7 @@ test(
       // The Variables tab edits a recipe's typed variable through its typed control.
       const listed = await node.call<{ units: Array<{ id: string; name: string }> }>(
         "GET",
-        `/v1/projects/${node.project}/units`,
+        `/api/projects/${node.project}/units`,
       );
       const server = listed.units.find((unit) => unit.name === name);
       await page.goto(`${node.orgPath}/servers/${server?.id ?? ""}/variables`);
@@ -1991,14 +1991,14 @@ test(
       await expect(dialog).toBeHidden();
       const vars = await node.call<{ variables: Array<{ key: string; value: string | null }> }>(
         "GET",
-        `/v1/units/${server?.id ?? ""}/variables`,
+        `/api/units/${server?.id ?? ""}/variables`,
       );
       expect(vars.variables.find((each) => each.key === "SLOTS")?.value).toBe("12");
     } finally {
       await page.goto("about:blank");
       await dropCreatedServer(node, name, `${name}_data`);
-      await node.call("DELETE", `/v1/recipes/${recipe.id}`);
-      await node.call("DELETE", `/v1/orgs/${node.org}/port-ranges/${range.id}`);
+      await node.call("DELETE", `/api/recipes/${recipe.id}`);
+      await node.call("DELETE", `/api/orgs/${node.org}/port-ranges/${range.id}`);
     }
   },
 );
@@ -2017,7 +2017,7 @@ test(
       form.getByRole("treeitem", { name: "View and download files and backups", exact: true }),
     ).toBeVisible();
     const response = page.waitForResponse(
-      (res) => pathOf(res.url()) === "/v1/invites" && res.request().method() === "POST",
+      (res) => pathOf(res.url()) === "/api/invites" && res.request().method() === "POST",
     );
     await form.getByRole("button", { name: "Create invite link", exact: true }).click();
     const { invite }: Schemas["InviteCreated"] = await (await response).json();
@@ -2044,7 +2044,7 @@ test(
       .poll(async () => {
         const { invites } = await node.call<Schemas["InviteList"]>(
           "GET",
-          `/v1/orgs/${node.org}/invites`,
+          `/api/orgs/${node.org}/invites`,
         );
         return invites.find(({ id }) => id === invite.id)?.state;
       })
@@ -2056,10 +2056,10 @@ test("lands a friend invited to one server on that server", async ({ page, node 
   await page.context().clearCookies();
   const roles = await node.call<{ roles: Array<{ id: string; name: string }> }>(
     "GET",
-    `/v1/orgs/${node.org}/roles`,
+    `/api/orgs/${node.org}/roles`,
   );
   const roleId = roles.roles.find((each) => each.name === "Operator")?.id ?? "";
-  const invite = await node.call<{ code: string }>("POST", "/v1/invites", {
+  const invite = await node.call<{ code: string }>("POST", "/api/invites", {
     scope: `unit:${node.paper}`,
     roleId,
   });
@@ -2078,7 +2078,7 @@ test("lands a friend invited to one server on that server", async ({ page, node 
  * (`gateway/FakeCloudflareDns.ts`) knows every zone and admits every token.
  */
 const cloudflareFor = (node: WorkerNode, zone: string) =>
-  node.call<{ id: string }>("POST", `/v1/orgs/${node.org}/integrations`, {
+  node.call<{ id: string }>("POST", `/api/orgs/${node.org}/integrations`, {
     name: `Smoke ${zone}`,
     kind: "cloudflare",
     address: zone,
@@ -2088,7 +2088,7 @@ const cloudflareFor = (node: WorkerNode, zone: string) =>
 /** Removes an integration once alloco has deleted the records it kept through it. */
 const dropIntegration = async (node: WorkerNode, id: string) => {
   await expect
-    .poll(() => node.status("DELETE", `/v1/orgs/${node.org}/integrations/${id}`), {
+    .poll(() => node.status("DELETE", `/api/orgs/${node.org}/integrations/${id}`), {
       timeout: 20_000,
     })
     .toBe(204);
@@ -2185,10 +2185,10 @@ test("claims a domain whose DNS records Alloco keeps at Cloudflare @phone", asyn
     await page.goto("about:blank");
     const claimed = await node.call<{ domains: Array<{ id: string; hostname: string }> }>(
       "GET",
-      `/v1/units/${node.map}/domains`,
+      `/api/units/${node.map}/domains`,
     );
     for (const domain of claimed.domains.filter((each) => each.hostname === hostname)) {
-      await node.call("DELETE", `/v1/units/${node.map}/domains/${domain.id}`);
+      await node.call("DELETE", `/api/units/${node.map}/domains/${domain.id}`);
     }
     await dropIntegration(node, integration.id);
   }
@@ -2200,11 +2200,11 @@ test("makes a direct game domain primary alongside an HTTP domain @mobile", asyn
 }) => {
   const { units } = await node.call<Schemas["UnitList"]>(
     "GET",
-    `/v1/projects/${node.project}/units`,
+    `/api/projects/${node.project}/units`,
   );
   const game = units.find((unit) => unit.name === "lobby");
   if (!game) throw new Error("Missing lobby");
-  const unit = `/v1/units/${game.id}`;
+  const unit = `/api/units/${game.id}`;
   const base = `${node.orgPath}/servers/${game.id}`;
   const { ports } = await node.call<Schemas["PortList"]>("GET", `${unit}/ports`);
   const udp = ports.find((port) => port.protocol === "udp");
@@ -2254,7 +2254,7 @@ test("reports a refused primary domain change and lets the user retry @mobile", 
   node,
   refusals,
 }) => {
-  const unit = `/v1/units/${node.paper}`;
+  const unit = `/api/units/${node.paper}`;
   const port = await node.call<{ id: string }>("POST", `${unit}/ports`, {
     containerPort: 8182,
     protocol: "tcp",
@@ -2306,7 +2306,7 @@ test("reports a refused primary domain change and lets the user retry @mobile", 
 });
 
 test("confirms the domains released when removing a port", async ({ page, node, refusals }) => {
-  const unit = `/v1/units/${node.paper}`;
+  const unit = `/api/units/${node.paper}`;
   const port = await node.call<{ id: string }>("POST", `${unit}/ports`, {
     containerPort: 8181,
     protocol: "tcp",
@@ -2408,7 +2408,7 @@ test("keeps the next build argument's secret masked, and focus in the list, as r
 
 test("opens the new build log and searches its output", async ({ page, node }) => {
   const repo = `acme/log-${Date.now().toString(36)}`;
-  await page.route("**/v1/builds/*/log*", (route) =>
+  await page.route("**/api/builds/*/log*", (route) =>
     route.fulfill({
       json: {
         entries: [
@@ -2492,7 +2492,7 @@ const buildPage = <
 };
 
 const buildsOf = (project: string) => (url: URL) =>
-  url.pathname === `/v1/projects/${project}/builds`;
+  url.pathname === `/api/projects/${project}/builds`;
 
 test("selects a Git repository and uses only its finished build in the wizard @phone", async ({
   page,
@@ -2528,7 +2528,7 @@ test("selects a Git repository and uses only its finished build in the wizard @p
     const url = new URL(route.request().url());
     return route.fulfill({ json: buildPage(submitted ? [build, old] : [old], url) });
   });
-  await page.route(`**/v1/builds/${build.id}`, (route) =>
+  await page.route(`**/api/builds/${build.id}`, (route) =>
     route.fulfill({ json: { cursor: "1:1", build } }),
   );
   await page.goto(`${node.projectPath}/new`);
@@ -2577,7 +2577,7 @@ test("rechecks a saved Git build before opening the new server form", async ({ p
     route.fulfill({ json: buildPage([build], new URL(route.request().url())) }),
   );
   // A saved draft's build is checked by its own ID, not by a list it may have fallen out of.
-  const path = `**/v1/builds/${build.id}`;
+  const path = `**/api/builds/${build.id}`;
   await page.route(path, (route) => route.fulfill({ json: { cursor: "1:1", build } }));
   await page.goto(`${node.projectPath}/new`);
   const main = page.getByRole("main");
@@ -2626,14 +2626,14 @@ test("checks a saved draft's build by its own ID, and tells a refusal from a fai
     await route.fulfill({ json: buildPage(listed, url) });
     answered.add(url.searchParams.get("deployable") ?? "newest");
   });
-  await page.route(`**/v1/builds/${build.id}`, (route) => answer(route));
+  await page.route(`**/api/builds/${build.id}`, (route) => answer(route));
   const problem = (route: Route, status: number) =>
     route.fulfill({
       status,
       contentType: "application/problem+json",
       body: JSON.stringify({ title: status === 404 ? "Not found" : "Unavailable", status }),
     });
-  const path = `/v1/builds/${build.id}`;
+  const path = `/api/builds/${build.id}`;
   for (const status of [503, 429, 404]) refusals.push({ method: "GET", path, status });
   await page.goto(`${node.projectPath}/new`);
   const main = page.getByRole("main");
@@ -2678,7 +2678,7 @@ test("checks a saved draft's build by its own ID, and tells a refusal from a fai
   await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
   // A refusal is one, even over an answer already held: the build is gone or not this person's.
   answer = (route) => problem(route, 404);
-  await node.call("POST", `/v1/projects/${node.project}/builds`, {
+  await node.call("POST", `/api/projects/${node.project}/builds`, {
     repository: "https://github.com/acme/other",
     ref: "main",
   });
@@ -2731,10 +2731,10 @@ test("deploys an older build from its log, however many builds came since", asyn
         })
       : route.fulfill({ json: buildPage(all, url) });
   });
-  await page.route(`**/v1/builds/${oldest.id}`, (route) =>
+  await page.route(`**/api/builds/${oldest.id}`, (route) =>
     route.fulfill({ json: { cursor: "1:1", build: oldest } }),
   );
-  await page.route("**/v1/builds/*/log*", (route) =>
+  await page.route("**/api/builds/*/log*", (route) =>
     route.fulfill({ json: { entries: [], next: 0, epoch: "test", reset: false, done: true } }),
   );
   await page.goto(`${node.projectPath}/builds`);
@@ -2759,7 +2759,7 @@ test("deploys an older build from its log, however many builds came since", asyn
   await expect(main.getByText("None of the builds loaded so far match.")).toBeVisible();
   // A page that does not come says so, beside a way to ask again.
   failPages = true;
-  refusals.push({ method: "GET", path: `/v1/projects/${node.project}/builds`, status: 503 });
+  refusals.push({ method: "GET", path: `/api/projects/${node.project}/builds`, status: 503 });
   await main.getByRole("button", { name: "Load older builds" }).click();
   const lost = main.getByText("Could not load older builds");
   await expect(lost).toBeVisible({ timeout: 15_000 });
@@ -2777,8 +2777,8 @@ test("deploys an older build from its log, however many builds came since", asyn
 test("selects a range of files, downloads it and deletes it @mobile", async ({ page, node }) => {
   const path = `/data/select-${Date.now()}`;
   const names = Array.from({ length: 12 }, (_, index) => `log-${10 + index}.txt`);
-  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path });
-  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: `${path}/plugins` });
+  await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path });
+  await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path: `${path}/plugins` });
   for (const name of [...names, "keep.txt"]) await node.write(`${path}/${name}`, name);
   try {
     await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(path)}`);
@@ -2847,7 +2847,7 @@ test("drags a selection into a folder, through folders and up the path, and undo
 }) => {
   const path = `/data/move-${Date.now()}`;
   for (const folder of [path, `${path}/old`, `${path}/old/deep`]) {
-    await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: folder });
+    await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path: folder });
   }
   for (const name of ["a.txt", "b.txt", "c.txt", "d.txt"])
     await node.write(`${path}/${name}`, name);
@@ -2953,7 +2953,7 @@ test("drags a selection into a folder, through folders and up the path, and undo
 test("moves from a row's menu through the folder picker @mobile", async ({ page, node }) => {
   const path = `/data/pick-${Date.now()}`;
   for (const folder of [path, `${path}/old`]) {
-    await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: folder });
+    await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path: folder });
   }
   await node.write(`${path}/a.txt`, "a");
   const moves = movesOf(page);
@@ -2982,10 +2982,10 @@ test("uploads files dropped on a folder in the list or the path", async ({
   node,
   refusals,
 }) => {
-  refusals.push({ method: "POST", path: `/v1/units/${node.paper}/uploads`, status: 409 });
+  refusals.push({ method: "POST", path: `/api/units/${node.paper}/uploads`, status: 409 });
   const path = `/data/drop-${Date.now()}`;
   for (const folder of [path, `${path}/plugins`]) {
-    await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: folder });
+    await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path: folder });
   }
   await node.write(`${path}/open.txt`, "open");
   await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(path)}`);
@@ -3028,7 +3028,7 @@ test("compresses a selection beside the running server, and cancels one @mobile"
 }) => {
   const path = `/data/pack-${Date.now()}`;
   for (const folder of [path, `${path}/logs`]) {
-    await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: folder });
+    await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path: folder });
   }
   await node.write(`${path}/a.txt`, "a");
   const sent: Array<unknown> = [];
@@ -3078,7 +3078,7 @@ test("compresses a selection beside the running server, and cancels one @mobile"
     { sources, archive: `${path}/first.slow.zip`, replace: false },
     { sources, archive: `${path}/second.slow.zip`, replace: false },
   ]);
-  expect(await node.status("GET", `/v1/units/${node.paper}`)).toBe(200);
+  expect(await node.status("GET", `/api/units/${node.paper}`)).toBe(200);
   await page.goto("about:blank");
   await node.remove(path);
 });
@@ -3129,7 +3129,7 @@ test("says so when a short link's server is gone, with a way home @mobile", asyn
   page,
   refusals,
 }) => {
-  refusals.push({ method: "GET", path: "/v1/links/unit/zzzzzz", status: 404 });
+  refusals.push({ method: "GET", path: "/api/links/unit/zzzzzz", status: 404 });
   await page.goto("/servers/zzzzzz");
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
   await page.getByRole("link", { name: "Go home" }).click();
@@ -3329,7 +3329,7 @@ test("says to check the disk when the node cannot read it, on a screen and on a 
   const words = page.getByText("Check the disk, then reboot the host.");
   const title = page.getByText("Alloco cannot read its data disk");
   await openHome(page);
-  await page.route("**/v1/**", (route) => {
+  await page.route("**/api/**", (route) => {
     const request = route.request();
     refusals.push({ method: request.method(), path: pathOf(request.url()), status: 503 });
     return route.fulfill({

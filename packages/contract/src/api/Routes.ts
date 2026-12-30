@@ -1,14 +1,14 @@
-/** The endpoints of `/v1` by name, for clients that build their commands or tools from them. */
+/** The endpoints of `/api` by name, for clients that build their commands or tools from them. */
 import { HttpApi, type HttpApiClient, type HttpApiEndpoint } from "effect/http-api";
 
 import { Api } from "../Api.ts";
 
-export type V1 = HttpApiClient.ForApi<typeof Api>;
+export type Client = HttpApiClient.ForApi<typeof Api>;
 
 /** An endpoint as `group.endpoint`, such as `catalog.getUnit`. */
 export type Route = {
-  readonly [G in keyof V1]: `${G}.${Extract<keyof V1[G], string>}`;
-}[keyof V1];
+  readonly [G in keyof Client]: `${G}.${Extract<keyof Client[G], string>}`;
+}[keyof Client];
 
 const endpoints = new Map<string, HttpApiEndpoint.Top>();
 

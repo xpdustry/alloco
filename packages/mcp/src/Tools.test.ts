@@ -36,7 +36,7 @@ const over = (
   const sent: Array<readonly [route: string, body?: unknown]> = [];
   const http = HttpClient.make((request, url) =>
     Effect.gen(function* () {
-      const route = `${request.method} ${url.pathname.slice(3)}${url.search}`;
+      const route = `${request.method} ${url.pathname.slice("/api".length)}${url.search}`;
       const text = request.body._tag === "Uint8Array" ? decoder.decode(request.body.body) : "";
       sent.push(text === "" ? [route] : [route, yield* Effect.orDie(readJson(text))]);
       const answer = routes[route] ?? [404, { title: "Resource not found", status: 404 }];

@@ -11,7 +11,7 @@ const unique = (what: string) => `${what}-${Date.now().toString(36)}`;
 const tokenNamed = async (node: WorkerNode, name: string) => {
   const { tokens } = await node.call<{ readonly tokens: ReadonlyArray<Token> }>(
     "GET",
-    "/v1/me/tokens",
+    "/api/me/tokens",
   );
   const found = tokens.find((token) => token.name === name);
   if (found === undefined) throw new Error(`no token ${name}`);
@@ -99,8 +99,8 @@ test("says that permissions could not be checked, and checks them again", async 
   page,
   refusals,
 }) => {
-  refusals.push({ method: "POST", path: "/v1/checks", status: 503 });
-  const checks = "**/v1/checks";
+  refusals.push({ method: "POST", path: "/api/checks", status: 503 });
+  const checks = "**/api/checks";
   await page.goto("/account");
   const open = page.getByRole("button", { name: "New token" });
   await expect(open).toBeVisible();
@@ -121,7 +121,7 @@ test("does not save over a token that changed while it was edited", async ({ pag
   const name = unique("e2e-stale");
   const scope = `org:${node.org}`;
   const viewer = { scope, roleId: BuiltInRoles.VIEWER_ROLE_ID };
-  const { token } = await node.call<{ readonly token: Token }>("POST", "/v1/me/tokens", {
+  const { token } = await node.call<{ readonly token: Token }>("POST", "/api/me/tokens", {
     name,
     grants: [viewer, { scope, permission: "files.write" }],
     expiresAt: null,
@@ -132,7 +132,7 @@ test("does not save over a token that changed while it was edited", async ({ pag
   await tick(page, "Edit settings");
   const save = dialog.getByRole("button", { name: "Save changes" });
   await expect(save).toBeEnabled();
-  await node.call("PATCH", `/v1/me/tokens/${token.id}`, { grants: [viewer] });
+  await node.call("PATCH", `/api/me/tokens/${token.id}`, { grants: [viewer] });
   await expect(dialog.getByText("This token changed while you were editing")).toBeVisible();
   await expect(save).toBeDisabled();
   await dialog.getByRole("button", { name: "Load current" }).click();
@@ -196,7 +196,7 @@ test("counts a permission the token holds through its role on the extend page", 
 }) => {
   const name = unique("e2e-extend");
   const org = `org:${node.org}`;
-  const { token } = await node.call<{ readonly token: Token }>("POST", "/v1/me/tokens", {
+  const { token } = await node.call<{ readonly token: Token }>("POST", "/api/me/tokens", {
     name,
     grants: [{ scope: org, roleId: BuiltInRoles.VIEWER_ROLE_ID }],
     expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
@@ -216,7 +216,7 @@ test("counts a permission the token holds through its role on the extend page", 
 
 test("connects an agent on the Viewer role", async ({ page, node }) => {
   const name = unique("e2e-agent");
-  const { code } = await node.call<{ readonly code: string }>("POST", "/v1/auth/pairings", {
+  const { code } = await node.call<{ readonly code: string }>("POST", "/api/auth/pairings", {
     name,
   });
   await page.goto("/account/connect");
@@ -260,13 +260,13 @@ test("shows a running build's step in its row and open log sheet @mobile", async
   const tags = ["build.prepare", "build.fetch", "build.buildkit", "build.cleanup"];
   let done = 1;
   // The list is read a page at a time, and a running build on its own as well.
-  await page.route(`**/v1/projects/${node.project}/builds?*`, (route) =>
+  await page.route(`**/api/projects/${node.project}/builds?*`, (route) =>
     route.fulfill({ json: { cursor: "1:1", builds: [build], nextBefore: null } }),
   );
-  await page.route(`**/v1/builds/${build.id}`, (route) =>
+  await page.route(`**/api/builds/${build.id}`, (route) =>
     route.fulfill({ json: { cursor: "1:1", build } }),
   );
-  await page.route(`**/v1/builds/${build.id}/log*`, (route) =>
+  await page.route(`**/api/builds/${build.id}/log*`, (route) =>
     route.fulfill({
       json: {
         entries: [{ seq: 1, text: "fetching" }],
@@ -277,7 +277,7 @@ test("shows a running build's step in its row and open log sheet @mobile", async
       },
     }),
   );
-  await page.route(`**/v1/operations/${operationId}`, (route) =>
+  await page.route(`**/api/operations/${operationId}`, (route) =>
     route.fulfill({
       json: {
         cursor: "1:1",

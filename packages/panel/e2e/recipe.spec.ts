@@ -192,7 +192,7 @@ test("saves the text the review showed, written again by the form, through the n
   page,
   node,
 }) => {
-  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+  const made = await node.call<{ readonly id: string }>("POST", "/api/recipes", {
     slug: "hand-written-e2e",
     name: "Hand written",
     yaml: HAND_WRITTEN,
@@ -214,7 +214,7 @@ test("saves the text the review showed, written again by the form, through the n
     await expect(review).toBeHidden();
     const { recipe } = await node.call<{ recipe: { latestRevision: { yaml: string } } }>(
       "GET",
-      `/v1/recipes/${made.id}`,
+      `/api/recipes/${made.id}`,
     );
     // Written again in the form's style: the comment at the top and the CRLF stay.
     expect(recipe.latestRevision.yaml).toBe(HAND_REWRITTEN);
@@ -223,7 +223,7 @@ test("saves the text the review showed, written again by the form, through the n
     await expect(page.locator(".cm-content")).toContainText("echo replacement");
     await expect(page.locator(".cm-content")).not.toContainText("echo step 0");
   } finally {
-    await node.call("DELETE", `/v1/recipes/${made.id}`);
+    await node.call("DELETE", `/api/recipes/${made.id}`);
   }
 });
 
@@ -248,7 +248,7 @@ test("adds to a default of two lines and to a list of options through the form, 
   page,
   node,
 }) => {
-  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+  const made = await node.call<{ readonly id: string }>("POST", "/api/recipes", {
     slug: "lines-e2e",
     name: "Lines",
     yaml: LINES,
@@ -279,7 +279,7 @@ test("adds to a default of two lines and to a list of options through the form, 
     await expect(review).toBeHidden();
     const { recipe } = await node.call<{ recipe: { latestRevision: { yaml: string } } }>(
       "GET",
-      `/v1/recipes/${made.id}`,
+      `/api/recipes/${made.id}`,
     );
     expect(recipe.latestRevision.yaml).toBe(`slug: lines-e2e
 name: Lines
@@ -316,7 +316,7 @@ variables:
       ).toHaveValue(option);
     }
   } finally {
-    await node.call("DELETE", `/v1/recipes/${made.id}`);
+    await node.call("DELETE", `/api/recipes/${made.id}`);
   }
 });
 
@@ -334,7 +334,7 @@ install:
 `;
 
 test("takes what was typed in a script set apart by a comment", async ({ page, node }) => {
-  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+  const made = await node.call<{ readonly id: string }>("POST", "/api/recipes", {
     slug: "set-apart-e2e",
     name: "Set apart",
     yaml: SET_APART,
@@ -362,7 +362,7 @@ test("takes what was typed in a script set apart by a comment", async ({ page, n
     await expect(main.locator(".cm-content")).toContainText("echo first!");
     await expect(main.locator(".cm-content")).not.toContainText("# setup");
   } finally {
-    await node.call("DELETE", `/v1/recipes/${made.id}`);
+    await node.call("DELETE", `/api/recipes/${made.id}`);
   }
 });
 
@@ -382,7 +382,7 @@ test("shows a recipe read-only to someone who may not edit it, without asking th
   node,
 }) => {
   // The node answers recipe.write with deny: the same outline, with nothing to change.
-  await page.route("**/v1/checks", async (route) => {
+  await page.route("**/api/checks", async (route) => {
     const response = await route.fetch();
     const body = route.request().postDataJSON() as { checks: Array<{ action: string }> };
     const data = (await response.json()) as { decisions: Array<Record<string, unknown>> };
@@ -399,7 +399,7 @@ test("shows a recipe read-only to someone who may not edit it, without asking th
   });
   const asked: Array<string> = [];
   page.on("request", (request) => {
-    if (request.url().includes("/v1/recipe-checks")) asked.push(request.url());
+    if (request.url().includes("/api/recipe-checks")) asked.push(request.url());
   });
   await page.goto(`/node/recipes/${node.recipe}`);
   const main = page.getByRole("main");
@@ -458,10 +458,10 @@ test("reads a run's saved logs in the side sheet, focused on the sheet @mobile",
   node,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.route(`**/v1/units/${node.server}/runs*`, (route) =>
+  await page.route(`**/api/units/${node.server}/runs*`, (route) =>
     route.fulfill({ json: { cursor: "1:1", runs: [RUN], nextBefore: null } }),
   );
-  await page.route(`**/v1/units/${node.server}/runs/${RUN.id}/logs*`, (route) =>
+  await page.route(`**/api/units/${node.server}/runs/${RUN.id}/logs*`, (route) =>
     route.fulfill({
       json: {
         lines: Array.from({ length: 200 }, (_, index) => ({
@@ -511,7 +511,7 @@ test("reads a run's saved logs in the side sheet, focused on the sheet @mobile",
 test("restores the script box when a form edit is refused for size", async ({ page, node }) => {
   const base =
     'slug: refused-script-e2e\nname: Refused Script\nkind: app\nruntime: {image: "alpine:3", user: {uid: 1000, gid: 1000}}\nvolumes: [{name: data, target: /data}]\ninstall: [{name: One, shell: {script: echo1}}]\n';
-  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+  const made = await node.call<{ readonly id: string }>("POST", "/api/recipes", {
     slug: "refused-script-e2e",
     name: "Refused Script",
     yaml: base,
@@ -529,7 +529,7 @@ test("restores the script box when a form edit is refused for size", async ({ pa
     await expect(sheet.getByRole("alert")).toHaveCount(0);
     await expect(sheet.locator(".cm-content")).toHaveText("echo1");
   } finally {
-    await node.call("DELETE", `/v1/recipes/${made.id}`);
+    await node.call("DELETE", `/api/recipes/${made.id}`);
   }
 });
 
@@ -539,7 +539,7 @@ test("gives Escape to a tooltip over a revision before the revision @mobile @fir
 }) => {
   const { recipe } = await node.call<{
     recipe: { latestRevision: { id: string; number: number } };
-  }>("GET", `/v1/recipes/${node.recipe}`);
+  }>("GET", `/api/recipes/${node.recipe}`);
   const { id, number } = recipe.latestRevision;
   await page.goto(`/node/recipes/${node.recipe}?tab=revisions&revision=${id}`);
   const revision = page.getByRole("region", { name: new RegExp(`^Revision #${number}`, "u") });

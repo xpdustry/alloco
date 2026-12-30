@@ -71,10 +71,10 @@ const processOf = (unit: Catalog.Unit) =>
 /** Replaces `org`'s recipe policy as the node admin. */
 const setPolicy = Effect.fn("setPolicy")(function* (node: Node, policy: Access.RecipePolicy) {
   const { organisation } = yield* node.send
-    .get(`/v1/orgs/${node.org}`, node.cookie)
+    .get(`/api/orgs/${node.org}`, node.cookie)
     .pipe(bodyAs(Access.OrganisationSnapshot));
   return yield* node.send
-    .put(`/v1/orgs/${node.org}/recipe-policy`, node.cookie, {
+    .put(`/api/orgs/${node.org}/recipe-policy`, node.cookie, {
       ...policy,
       revision: organisation.revision,
     })
@@ -84,12 +84,12 @@ const setPolicy = Effect.fn("setPolicy")(function* (node: Node, policy: Access.R
 /** A second revision of the unit's recipe, and a recipe of its own nobody runs. */
 const moreRecipes = Effect.fn("moreRecipes")(function* (node: Node, recipe: Ids.RecipeId) {
   const { recipe: current } = yield* node.send
-    .get(`/v1/recipes/${recipe}`, node.cookie)
+    .get(`/api/recipes/${recipe}`, node.cookie)
     .pipe(bodyAs(Catalog.RecipeSnapshot));
   const { yaml } = current.latestRevision;
   const next = yield* revise(node, recipe, `${yaml}\n# next`);
   const unused = yield* node.send
-    .post("/v1/recipes", node.cookie, {
+    .post("/api/recipes", node.cookie, {
       slug: "unused",
       name: "Unused",
       yaml: yaml.replace("slug: paper", "slug: unused").replace("name: Paper", "name: Unused"),
@@ -112,7 +112,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
   it.effect("starts a created unit only with power.control on its project", () =>
     onNode(function* (node) {
       const builder = yield* node.send
-        .post(`/v1/orgs/${node.org}/roles`, node.cookie, {
+        .post(`/api/orgs/${node.org}/roles`, node.cookie, {
           name: "Builder",
           permissions: [
             "volumes.manage",
@@ -129,7 +129,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
         { scope: Access.projectScope(node.project.id), roleId: builder.id },
       ]);
       const app = (name: string, start: boolean) =>
-        node.send(`/v1/projects/${node.project.id}/units`, {
+        node.send(`/api/projects/${node.project.id}/units`, {
           method: "POST",
           bearer: agent,
           json: {
@@ -162,7 +162,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
       ]);
       const patch = (json: Readonly<Record<string, unknown>>) =>
         Effect.flatMap(unitOf(node, unit.id), ({ revision }) =>
-          node.send(`/v1/units/${unit.id}`, {
+          node.send(`/api/units/${unit.id}`, {
             method: "PATCH",
             bearer: agent,
             json: { revision, ...json },
@@ -184,7 +184,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
       const host = yield* tokenFor(node, [
         { scope: Access.unitScope(unit.id), roleId: Access.HOST_ROLE_ID },
       ]);
-      const grew = yield* node.send(`/v1/units/${unit.id}`, {
+      const grew = yield* node.send(`/api/units/${unit.id}`, {
         method: "PATCH",
         bearer: host,
         json: { revision: after.revision, limits: grown },
@@ -205,7 +205,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
         after: ReadonlyArray<Ids.UnitId>,
       ) =>
         Effect.flatMap(unitOf(node, paper.id), (unit) =>
-          node.send(`/v1/units/${paper.id}`, {
+          node.send(`/api/units/${paper.id}`, {
             method: "PATCH",
             ...who,
             json: { revision: unit.revision, startsAfter: after },
@@ -243,7 +243,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
           { scope: Access.unitScope(paper.id), roleId: Access.OWNER_ROLE_ID },
         ]);
         const restart = (unit: string) =>
-          node.send(`/v1/units/${unit}/actions/restart`, { method: "POST", bearer: agent });
+          node.send(`/api/units/${unit}/actions/restart`, { method: "POST", bearer: agent });
         const own = yield* restart(paper.id);
         assert.strictEqual(own.status, 200);
         const missing = yield* Ids.make("unt");
@@ -252,7 +252,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
         assert.strictEqual(theirs, nobody);
 
         const edit = (unit: string) =>
-          node.send(`/v1/units/${unit}`, {
+          node.send(`/api/units/${unit}`, {
             method: "PATCH",
             bearer: agent,
             json: { revision: 1, name: "taken" },
@@ -291,12 +291,12 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
             cookie: host.cookie,
             ...(json === undefined ? {} : { json }),
           });
-        const units = `/v1/projects/${node.project.id}/units`;
+        const units = `/api/projects/${node.project.id}/units`;
         const refusals = yield* Effect.forEach(
           [
             send(units, "POST", { name: "raw", ...APP }),
             send(units, "POST", { name: "raw-game", kind: "game", process: APP.process }),
-            send(`/v1/units/${lobby.id}`, "PATCH", {
+            send(`/api/units/${lobby.id}`, "PATCH", {
               revision: kept.revision,
               process: { ...sameProcess, cmd: ["serve", "--other"] },
             }),
@@ -305,11 +305,11 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
               kind: "app",
               process: { ...APP.process, capAdd: ["CHOWN", "SETUID", "SETGID"] },
             }),
-            send(`/v1/units/${lobby.id}`, "PATCH", {
+            send(`/api/units/${lobby.id}`, "PATCH", {
               revision: kept.revision,
               process: { ...sameProcess, capAdd: ["DAC_OVERRIDE"] },
             }),
-            send(`/v1/units/${lobby.id}`, "PATCH", {
+            send(`/api/units/${lobby.id}`, "PATCH", {
               revision: kept.revision,
               process: { ...sameProcess, shmSizeBytes: 256 * MiB },
             }),
@@ -325,7 +325,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
         );
         // Deleting a server takes no more for one that runs a custom image.
         for (const unit of [paper, lobby]) {
-          const removed = yield* send(`/v1/units/${unit.id}`, "DELETE");
+          const removed = yield* send(`/api/units/${unit.id}`, "DELETE");
           yield* status(removed, 202);
         }
       }),
@@ -342,7 +342,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
       const set = yield* setPolicy(node, { recipesOnly: true, allowedRecipeIds: [unused] });
       assert.deepStrictEqual(set.recipePolicy, { recipesOnly: true, allowedRecipeIds: [unused] });
 
-      const units = `/v1/projects/${node.project.id}/units`;
+      const units = `/api/projects/${node.project.id}/units`;
       const fresh = yield* refused(
         node.send.post(units, node.cookie, {
           ...game(node),
@@ -352,7 +352,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
         409,
       );
       const moved = yield* refused(
-        node.send.patch(`/v1/units/${paper.id}`, node.cookie, {
+        node.send.patch(`/api/units/${paper.id}`, node.cookie, {
           revision: paper.revision,
           recipeRevisionId: next,
         }),
@@ -365,7 +365,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
       const custom = yield* forbidden(node.send.post(units, node.cookie, { name: "raw", ...APP }));
       assert.strictEqual(custom.detail, "This organisation only runs recipes.");
       const checked = yield* node.send
-        .post("/v1/checks", node.cookie, {
+        .post("/api/checks", node.cookie, {
           checks: [{ action: "unit.custom", targets: { project: node.project.id } }],
         })
         .pipe(bodyAs(Access.CheckResult));
@@ -379,11 +379,11 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
       ]);
 
       yield* edited(node, paper.id, { name: "paper-kept" });
-      const removed = yield* node.send.delete(`/v1/units/${lobby.id}`, node.cookie);
+      const removed = yield* node.send.delete(`/api/units/${lobby.id}`, node.cookie);
       yield* status(removed, 202);
 
       const slugs = (cookie: string, query = "") =>
-        node.send.get(`/v1/recipes${query}`, cookie).pipe(
+        node.send.get(`/api/recipes${query}`, cookie).pipe(
           bodyAs(Catalog.RecipeList),
           Effect.map((list) => Arr.map(list.recipes, (one) => one.slug)),
         );
@@ -397,7 +397,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
         ["paper"],
         "a recipe a server here still runs, and none the organisation does not allow",
       );
-      const hidden = yield* node.send.get(`/v1/recipes/${unused}`, viewer);
+      const hidden = yield* node.send.get(`/api/recipes/${unused}`, viewer);
       assert.strictEqual(hidden.status, 404);
     }),
   );
@@ -441,15 +441,15 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
       const agent = yield* tokenFor(node, [
         { scope: Access.projectScope(node.project.id), roleId: Access.VIEWER_ROLE_ID },
       ]);
-      const slugs = yield* node.send("/v1/recipes", { bearer: agent }).pipe(
+      const slugs = yield* node.send("/api/recipes", { bearer: agent }).pipe(
         bodyAs(Catalog.RecipeList),
         Effect.map((list) => Arr.map(list.recipes, (one) => one.slug)),
       );
       assert.deepStrictEqual(slugs, ["paper"], "the recipe a server it sees runs, and no other");
-      const hidden = yield* node.send(`/v1/recipes/${unused}`, { bearer: agent });
+      const hidden = yield* node.send(`/api/recipes/${unused}`, { bearer: agent });
       assert.strictEqual(hidden.status, 404);
       const everything = yield* node.send
-        .get("/v1/recipes", node.cookie)
+        .get("/api/recipes", node.cookie)
         .pipe(bodyAs(Catalog.RecipeList));
       assert.strictEqual(everything.recipes.length, 2, "its owner still sees every recipe");
     }),
@@ -458,12 +458,12 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
   it.effect("refuses to mount another project's volume, naming none of its servers", () =>
     onNode(function* (node) {
       const elsewhere = yield* node.send
-        .post(`/v1/orgs/${node.org}/projects`, node.cookie, { name: "elsewhere" })
+        .post(`/api/orgs/${node.org}/projects`, node.cookie, { name: "elsewhere" })
         .pipe(bodyAs(Catalog.Project));
       const shared = yield* volumeIn(node, elsewhere.id, "shared");
       const message = `${shared.id} belongs to another project; a server mounts only its own project's volumes.`;
       const made = yield* refused(
-        node.send.post(`/v1/projects/${node.project.id}/units`, node.cookie, {
+        node.send.post(`/api/projects/${node.project.id}/units`, node.cookie, {
           ...game(node),
           mounts: [{ volumeId: shared.id, target: "/data" }],
         }),
@@ -473,7 +473,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
 
       const unit = yield* created(node, game(node));
       const edited = yield* refused(
-        node.send.patch(`/v1/units/${unit.id}`, node.cookie, {
+        node.send.patch(`/api/units/${unit.id}`, node.cookie, {
           revision: unit.revision,
           mounts: [
             { volumeId: node.volume.id, target: "/data" },
@@ -485,7 +485,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) 
       assert.strictEqual(edited.detail, message);
 
       const listed = yield* node.send
-        .get(`/v1/projects/${elsewhere.id}/volumes`, node.cookie)
+        .get(`/api/projects/${elsewhere.id}/volumes`, node.cookie)
         .pipe(Effect.flatMap((sent) => jsonText(sent.json)));
       assert.notInclude(listed, unit.id, "no server of another project mounts its volumes");
     }),

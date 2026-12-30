@@ -1,6 +1,6 @@
 /**
  * One-click updates and restarts from Node › System. The node checks its release feed, then starts the offline
- * updater (`alloco update node`, `Updater.ts`) from the new release's image in a sibling container
+ * updater (`alloco update node`, `Updater.ts`) from the image it runs itself in a sibling container
  * (`alloco-updater`): the updater stops and replaces this very container, so it never runs in the
  * node process. The sibling mounts what the node mounts, taken from `launch.json`.
  *

@@ -1,4 +1,4 @@
-/** Turns `/v1` endpoints into tool parameters and requests, so no tool repeats their schemas. */
+/** Turns `/api` endpoints into tool parameters and requests, so no tool repeats their schemas. */
 import * as NodeUtil from "node:util";
 
 import { type Files, Routes } from "@alloco/contract";

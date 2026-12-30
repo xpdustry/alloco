@@ -69,7 +69,7 @@ const wav = (seconds: number) => {
 };
 
 test.beforeAll(async ({ node }) => {
-  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: FOLDER });
+  await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path: FOLDER });
   await node.write(IMAGE, png(64, 48));
   await node.write(AUDIO, wav(2));
   await node.write(BROKEN, Buffer.from("not a video at all"));
@@ -101,7 +101,7 @@ test("shows an image, plays audio, and offers a download for what will not play"
   await expect(page.getByText("0:02", { exact: true })).toBeVisible();
   // A player seeks by range.
   const seeked = await page.request.get(
-    `/v1/units/${node.paper}/files/media?path=${encodeURIComponent(AUDIO)}`,
+    `/api/units/${node.paper}/files/media?path=${encodeURIComponent(AUDIO)}`,
     { headers: { range: "bytes=44-99" } },
   );
   expect(seeked.status()).toBe(206);
@@ -131,7 +131,7 @@ test("shows an SVG as a picture that runs no script, its source a menu entry awa
     void dialog.dismiss();
   });
   const response = await page.goto(
-    `/v1/units/${node.paper}/files/media?path=${encodeURIComponent(SVG)}`,
+    `/api/units/${node.paper}/files/media?path=${encodeURIComponent(SVG)}`,
   );
   expect(response?.headers()["content-security-policy"]).toMatch(/^sandbox;/u);
   await page.waitForLoadState("load");

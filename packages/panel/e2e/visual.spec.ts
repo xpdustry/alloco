@@ -129,7 +129,7 @@ test("keeps the first project and server actions reachable with long names @mobi
 }) => {
   if (isCompactViewport(page)) await page.setViewportSize({ width: 320, height: 710 });
   const name = `empty-${Date.now()}`.padEnd(64, "w");
-  const org = await node.call<{ id: string }>("POST", "/v1/orgs", {
+  const org = await node.call<{ id: string }>("POST", "/api/orgs", {
     name,
     budget: { cpuMillis: null, memoryMiB: null, diskMiB: null },
   });
@@ -147,15 +147,15 @@ test("keeps the first project and server actions reachable with long names @mobi
     await expect(main.getByText("No projects yet")).toBeVisible();
     await expect(main.getByRole("button", { name: "New project" }).last()).toBeInViewport();
     await assertCleanLayout(page, "empty organisation");
-    project = await node.call<{ id: string }>("POST", `/v1/orgs/${org.id}/projects`, { name });
+    project = await node.call<{ id: string }>("POST", `/api/orgs/${org.id}/projects`, { name });
     await page.goto(`/o/${org.id}/projects/${project.id}`);
     await expect(main.getByText(`No servers in ${name}`)).toBeVisible();
     await expect(main.getByRole("button", { name: "New server" }).last()).toBeInViewport();
     await assertCleanLayout(page, "empty project");
   } finally {
     await page.goto("about:blank");
-    if (project) await node.call("DELETE", `/v1/projects/${project.id}`);
-    await node.call("DELETE", `/v1/orgs/${org.id}`);
+    if (project) await node.call("DELETE", `/api/projects/${project.id}`);
+    await node.call("DELETE", `/api/orgs/${org.id}`);
   }
 });
 
@@ -195,7 +195,7 @@ test("lists roles, keeps a long name and its button in its row, and unfolds and 
   isMobile,
 }) => {
   const name = "QA".padEnd(60, "x");
-  await patchJson<{ roles: Schemas["Role"][] }>(page, "**/v1/orgs/*/roles", (json) => {
+  await patchJson<{ roles: Schemas["Role"][] }>(page, "**/api/orgs/*/roles", (json) => {
     const viewer = json.roles.find((role) => role.name === "Viewer");
     if (!viewer) throw new Error("Missing Viewer");
     // Twelve roles: the five built in, the long name, and six more.
@@ -282,7 +282,7 @@ test("pending settings keep one review row and stable server controls @mobile", 
     "limits_live_failed",
   ];
   let count = 0;
-  await patchJson<{ unit: { config: Record<string, unknown> } }>(page, "**/v1/units/*", (data) => {
+  await patchJson<{ unit: { config: Record<string, unknown> } }>(page, "**/api/units/*", (data) => {
     Object.assign(data.unit.config, {
       pendingRestart: count > 0,
       pendingRestartReasons: reasons.slice(0, count),
@@ -441,7 +441,7 @@ test("lays out narrow volume details, aligns policy and copy targets, and expand
   const server = "minecraft-survival-production";
   const path = "/data/servers/minecraft/overworld";
   await page.setViewportSize({ width: 320, height: 840 });
-  await patchJson<Schemas["VolumeList"]>(page, "**/v1/projects/*/volumes", (data) => {
+  await patchJson<Schemas["VolumeList"]>(page, "**/api/projects/*/volumes", (data) => {
     const volume = data.volumes.find((v) => v.name === "world");
     if (!volume) throw new Error("Missing world volume");
     volume.name = volumeName;
@@ -708,7 +708,7 @@ test("phone forms meet the keyboard, reveal the focused field and dismiss by swi
     await session.detach();
   }
   // The filter only appears in larger organisations.
-  await patchJson<{ units: Schemas["Unit"][] }>(page, "**/v1/projects/*/units", (data) => {
+  await patchJson<{ units: Schemas["Unit"][] }>(page, "**/api/projects/*/units", (data) => {
     const first = data.units[0];
     if (first) {
       data.units.push(
@@ -1031,7 +1031,7 @@ test("a cut value copies from its text, unfolds from its chevron and holds both 
   page,
   node,
 }) => {
-  const vars = `/v1/units/${node.paper}/variables`;
+  const vars = `/api/units/${node.paper}/variables`;
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const key = "PANEL_WRAP_EXAMPLE";
   const value = "-Xms1g -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled";
@@ -1111,7 +1111,7 @@ test("a cut value copies from its text, unfolds from its chevron and holds both 
 test("copying a clipped redirect leaves domain details closed", async ({ page, node }) => {
   const hostname = "redirect.example.org";
   const to = "https://example.org/" + "long-path/".repeat(12);
-  await page.route(`**/v1/units/${node.paper}/domains`, (route) =>
+  await page.route(`**/api/units/${node.paper}/domains`, (route) =>
     route.fulfill({
       json: {
         cursor: "1:1",

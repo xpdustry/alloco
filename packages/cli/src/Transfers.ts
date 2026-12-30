@@ -67,7 +67,7 @@ export const fileDownload = Calls.command(
   "download",
   "Download a file of any size from a server's volumes",
   { unit: unitArgument, path: pathArgument, out: outFlag },
-  ({ unit, path, out }) => save(`/v1/units/${unit}/files/download`, { path }, out),
+  ({ unit, path, out }) => save(`/api/units/${unit}/files/download`, { path }, out),
 );
 
 export const fileRead = Calls.command(
@@ -158,7 +158,7 @@ export const backupDownload = Calls.command(
     backup: Argument.String("backup").pipe(Argument.withSchema(Ids.BackupId)),
     out: outFlag,
   },
-  ({ backup, out }) => save(`/v1/backups/${backup}/archive`, {}, out),
+  ({ backup, out }) => save(`/api/backups/${backup}/archive`, {}, out),
 );
 
 const volumeArgument = Argument.String("volume").pipe(
@@ -179,7 +179,7 @@ export const volumeExport = Calls.command(
     const operation = yield* Calls.followed(accepted);
     if (operation === null) return yield* Calls.show(accepted, operation);
     const to = Option.getOrElse(out, () => `${volume}.tar.zst`);
-    yield* save(`/v1/backups/${accepted.backupId}/archive`, {}, to);
+    yield* save(`/api/backups/${accepted.backupId}/archive`, {}, to);
   }),
 );
 
@@ -204,7 +204,7 @@ export const volumeImport = Calls.command(
     if (!replace) return yield* usage("import replaces the volume's files; pass --replace");
     const fs = yield* FileSystem.FileSystem;
     const length = yield* sizeOf(file);
-    const response = yield* HttpClientRequest.post(`/v1/volumes/${volume}/uploads`).pipe(
+    const response = yield* HttpClientRequest.post(`/api/volumes/${volume}/uploads`).pipe(
       HttpClientRequest.setHeader(Backups.UPLOAD_LENGTH_HEADER, String(length)),
       HttpClientRequest.bodyStream(fs.stream(file), { contentType: "application/octet-stream" }),
       Client.send,

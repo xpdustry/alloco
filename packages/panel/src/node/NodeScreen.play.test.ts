@@ -104,17 +104,17 @@ const unsaved = Effect.flatMap(UnsavedForms, ({ changes }) => Stream.runHead(cha
 const answerNode = Effect.gen(function* () {
   const node = yield* answerReads;
   yield* node.answer(
-    "GET /v1/node",
+    "GET /api/node",
     bodyOf(Catalog.NodeIdentitySnapshot, {
       cursor,
       node: { name: "eu-1", addresses: [], version: "1.0.0", availableVersion: null },
     }),
   );
-  yield* node.answer("GET /v1/people", people(accounts));
-  yield* node.answer("GET /v1/node/invites", bodyOf(Access.InviteList, { cursor, invites: [] }));
-  yield* node.answer("GET /v1/system/settings", settings());
+  yield* node.answer("GET /api/people", people(accounts));
+  yield* node.answer("GET /api/node/invites", bodyOf(Access.InviteList, { cursor, invites: [] }));
+  yield* node.answer("GET /api/system/settings", settings());
   yield* node.answer(
-    "GET /v1/system/builds",
+    "GET /api/system/builds",
     bodyOf(System.RevisedBuildSettings, {
       cpuMillis: 2000,
       memoryBytes: 4 * Bytes.GiB,
@@ -123,9 +123,9 @@ const answerNode = Effect.gen(function* () {
       revision: 1,
     }),
   );
-  yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, starts));
-  yield* node.answer("GET /v1/system/master-key", masterKey(null));
-  yield* node.answer("GET /v1/system/backups/offsite", offsite());
+  yield* node.answer("GET /api/system/starts", bodyOf(System.RevisedStartSettings, starts));
+  yield* node.answer("GET /api/system/master-key", masterKey(null));
+  yield* node.answer("GET /api/system/backups/offsite", offsite());
   return node;
 });
 
@@ -160,20 +160,20 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
   it.effect("saves one form and leaves the edit in the other", () =>
     Effect.gen(function* () {
       const node = yield* answerNode;
-      const update = "PUT /v1/system/starts";
+      const update = "PUT /api/system/starts";
       const saved = { ...starts, maxConcurrentStarts: 8, revision: 2 };
       yield* node.answer(update, bodyOf(System.RevisedStartSettings, saved));
       const play = yield* HtmlPlay.make(screen("system"), {});
       yield* pass(100);
       yield* play.type(field("Node name"), "eu-2");
       yield* play.type(amount("Starts at once"), "8");
-      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, saved));
+      yield* node.answer("GET /api/system/starts", bodyOf(System.RevisedStartSettings, saved));
       yield* pass(5);
       yield* Effect.flatMap(UnsavedForms, ({ save }) => save(["Starts"]));
       yield* pass(100);
       const asked = yield* node.asked;
       assert.include(asked, update);
-      assert.notInclude(asked, "PATCH /v1/system/settings");
+      assert.notInclude(asked, "PATCH /api/system/settings");
       yield* play.expect(field("Node name")).toHaveValue("eu-2");
       const forms = yield* unsaved;
       assert.deepStrictEqual(
@@ -190,8 +190,8 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       yield* pass(100);
       yield* play.type(amount("Starts at once"), "8");
       const theirs = { ...starts, readyTimeoutSeconds: 600, revision: 2 };
-      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
-      const update = "PUT /v1/system/starts";
+      yield* node.answer("GET /api/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      const update = "PUT /api/system/starts";
       yield* node.answer(update, replyJson(staleRevision, 409));
       yield* Effect.flatMap(UnsavedForms, ({ save }) => save(["Starts"]));
       yield* pass(100);
@@ -217,16 +217,16 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       yield* play.type(amount("Starts at once"), "8");
       yield* pass(5);
       const renamed = settings({ nodeName: "eu-2" });
-      yield* node.answer("PATCH /v1/system/settings", Effect.delay(renamed, "10 seconds"));
+      yield* node.answer("PATCH /api/system/settings", Effect.delay(renamed, "10 seconds"));
       yield* Effect.flatMap(UnsavedForms, ({ save }) => save(null)).pipe(Effect.forkScoped);
       yield* pass(20);
       const theirs = { ...starts, maxConcurrentStarts: 8, revision: 2 };
-      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
-      yield* node.answer("GET /v1/system/settings", renamed);
+      yield* node.answer("GET /api/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      yield* node.answer("GET /api/system/settings", renamed);
       yield* node.changedOnNode("node_health");
       yield* pass(400, "50 millis");
       const asked = yield* node.asked;
-      assert.notInclude(asked, "PUT /v1/system/starts");
+      assert.notInclude(asked, "PUT /api/system/starts");
       const forms = yield* unsaved;
       assert.deepStrictEqual(forms, []);
       yield* play.type(amount("Starts at once"), "9");
@@ -241,7 +241,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       yield* pass(100);
       yield* play.type(amount("Starts at once"), "4.");
       const theirs = { ...starts, readyTimeoutSeconds: 600, revision: 2 };
-      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      yield* node.answer("GET /api/system/starts", bodyOf(System.RevisedStartSettings, theirs));
       yield* node.changedOnNode("node_health");
       yield* pass(60, "50 millis");
       yield* play.expect(amount("Ready timeout")).toHaveValue("600");
@@ -256,11 +256,11 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       yield* pass(100);
       yield* play.type(amount("Starts at once"), "8");
       const refused = replyJson(staleRevision, 409);
-      yield* node.answer("PUT /v1/system/starts", Effect.delay(refused, "3 seconds"));
+      yield* node.answer("PUT /api/system/starts", Effect.delay(refused, "3 seconds"));
       yield* Effect.flatMap(UnsavedForms, ({ save }) => save(["Starts"])).pipe(Effect.forkScoped);
       yield* pass(20);
       const theirs = { ...starts, maxConcurrentStarts: 8, revision: 2 };
-      yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+      yield* node.answer("GET /api/system/starts", bodyOf(System.RevisedStartSettings, theirs));
       yield* node.changedOnNode("node_health");
       yield* pass(200, "50 millis");
       yield* play.expect(Locator.text(/Someone else saved a change first/u)).toHaveCount(0);
@@ -280,7 +280,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
         [6, 3],
       ] as const) {
         const theirs = { ...starts, maxConcurrentStarts, revision };
-        yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, theirs));
+        yield* node.answer("GET /api/system/starts", bodyOf(System.RevisedStartSettings, theirs));
         yield* node.changedOnNode("node_health");
         yield* pass(60, "50 millis");
       }
@@ -296,7 +296,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       const play = yield* HtmlPlay.make(screen("system"), {});
       yield* pass(100);
       yield* play.type(field("Node name"), "eu-2");
-      yield* refuseRefresh("GET /v1/system/settings");
+      yield* refuseRefresh("GET /api/system/settings");
       yield* play.expect(Locator.text("Could not refresh the node settings")).toHaveCount(1);
       yield* play.expect(field("Node name")).toHaveValue("eu-2");
     }),
@@ -305,8 +305,8 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
   it.effect("shows the master key only after the password, and marks it saved", () =>
     Effect.gen(function* () {
       const node = yield* answerNode;
-      const reveal = "POST /v1/system/master-key/export";
-      const confirm = "POST /v1/system/master-key/confirm";
+      const reveal = "POST /api/system/master-key/export";
+      const confirm = "POST /api/system/master-key/confirm";
       yield* node.answer(
         reveal,
         bodyOf(System.MasterKey, { key: KEY, fingerprint: FINGERPRINT, installationId: "ins_1" }),
@@ -328,7 +328,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
 
       const saved = masterKey(at("02"));
       yield* node.answer(confirm, saved);
-      yield* node.answer("GET /v1/system/master-key", saved);
+      yield* node.answer("GET /api/system/master-key", saved);
       yield* play.click(within("I saved it"));
       yield* pass(100);
       const asked = yield* node.asked;
@@ -342,15 +342,15 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
   it.effect("reads the master key status again after a confirm, not after a health check", () =>
     Effect.gen(function* () {
       const node = yield* answerNode;
-      const status = "GET /v1/system/master-key";
+      const status = "GET /api/system/master-key";
       const confirmed = masterKey(at("02"));
-      yield* node.answer("POST /v1/system/master-key/confirm", confirmed);
+      yield* node.answer("POST /api/system/master-key/confirm", confirmed);
       const reads = Effect.map(node.asked, (asked) => asked.filter((ask) => ask === status).length);
       const play = yield* HtmlPlay.make(screen("system"), {});
       yield* pass(100);
       yield* node.changedOnNode("node_health");
       yield* pass(50, "100 millis");
-      const identities = (yield* node.asked).filter((read) => read === "GET /v1/node");
+      const identities = (yield* node.asked).filter((read) => read === "GET /api/node");
       assert.lengthOf(identities, 1);
       yield* play.click(button("Check a saved key"));
       yield* pass(20);
@@ -373,7 +373,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
   it.effect("adds an off-site bucket, and says why its last upload failed", () =>
     Effect.gen(function* () {
       const node = yield* answerNode;
-      const update = "PATCH /v1/system/settings";
+      const update = "PATCH /api/system/settings";
       const play = yield* HtmlPlay.make(screen("system"), {});
       yield* pass(100);
       yield* play.expect(Locator.text("Backups are only on this node")).toHaveCount(1);
@@ -388,9 +388,9 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       yield* play.type(HtmlLocator.label("Secret access key"), "s3cret");
       const saved = settings({ systemBackupS3: BUCKET, revision: 4 });
       yield* node.answer(update, saved);
-      yield* node.answer("GET /v1/system/settings", saved);
+      yield* node.answer("GET /api/system/settings", saved);
       yield* node.answer(
-        "GET /v1/system/backups/offsite",
+        "GET /api/system/backups/offsite",
         offsite({
           destination: BUCKET,
           checkedAt: at("02"),
@@ -411,7 +411,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
   it.effect("adds a person with a password that is long enough", () =>
     Effect.gen(function* () {
       const node = yield* answerNode;
-      const create = "POST /v1/people";
+      const create = "POST /api/people";
       const grace = person("per_5rjwbb", "grace");
       yield* node.answer(create, createdBody(System.Person, grace));
       const play = yield* HtmlPlay.make(screen("people"), {});
@@ -422,7 +422,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       yield* play.type(HtmlLocator.label("Initial password"), "short");
       yield* play.expect(submit).toBeDisabled();
       yield* play.type(HtmlLocator.label("Initial password"), "a-long-password");
-      yield* node.answer("GET /v1/people", people([...accounts, grace]));
+      yield* node.answer("GET /api/people", people([...accounts, grace]));
       yield* play.click(submit);
       yield* pass(100);
       const asked = yield* node.asked;
@@ -437,7 +437,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
     Effect.gen(function* () {
       const node = yield* answerNode;
       yield* node.answer(
-        "GET /v1/node/health",
+        "GET /api/node/health",
         bodyOf(Catalog.NodeHealthSnapshot, {
           cursor,
           report: {
@@ -478,11 +478,11 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
           counts: { debug: 0, info: 2, warn: 0, error: 0 },
           nextCursor,
         });
-      yield* node.answer("GET /v1/system/logs", page("newest line", "1|abcdef01|1"));
+      yield* node.answer("GET /api/system/logs", page("newest line", "1|abcdef01|1"));
       const play = yield* HtmlPlay.make(screen("logs"), {});
       yield* pass(100);
       yield* play.expect(Locator.text("newest line")).toHaveCount(1);
-      yield* node.answer("GET /v1/system/logs", page("older line", null));
+      yield* node.answer("GET /api/system/logs", page("older line", null));
       yield* play.mounted(HtmlMount.OnScreen, true);
       yield* pass(60);
       yield* play.expect(Locator.text("newest line")).toHaveCount(1);

@@ -33,7 +33,7 @@ const LATER = "2099-01-01T00:00:00.000Z";
 /** A token that follows its owner: no grants of its own. */
 const mintAsOwner = (send: Send, cookie: string) =>
   send
-    .post("/v1/me/tokens", cookie, {
+    .post("/api/me/tokens", cookie, {
       expiresAt: LATER,
       name: "laptop",
       grants: [],
@@ -43,7 +43,7 @@ const mintAsOwner = (send: Send, cookie: string) =>
 
 /** The caller's tokens by name: tokens minted in the same millisecond have no order. */
 const tokensOf = (send: Send, cookie: string) =>
-  send.get("/v1/me/tokens", cookie).pipe(
+  send.get("/api/me/tokens", cookie).pipe(
     bodyAs(Access.TokenList),
     Effect.map(({ tokens }) => tokens.toSorted((a, b) => a.name.localeCompare(b.name))),
   );
@@ -53,7 +53,7 @@ const viewerOn = (org: Ids.OrgId): ReadonlyArray<Access.TokenGrant> => [
 ];
 
 const createProject = (send: Send, bearer: string, org: Ids.OrgId) =>
-  send(`/v1/orgs/${org}/projects`, { method: "POST", bearer, json: PROJECT });
+  send(`/api/orgs/${org}/projects`, { method: "POST", bearer, json: PROJECT });
 
 const grantsOf = (missing: ReadonlyArray<Access.MissingRight>) =>
   Arr.flatMap(missing, (right) =>
@@ -94,7 +94,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
 
       // Once granted what the link asks, the same call runs.
       yield* answers(
-        send.patch(`/v1/me/tokens/${viewer.token.id}`, cookie, {
+        send.patch(`/api/me/tokens/${viewer.token.id}`, cookie, {
           grants: [...viewerOn(org), ...grantsOf(after.missing)],
         }),
         200,
@@ -108,7 +108,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
     withAdmin(function* ({ send, cookie }, { admin, org }) {
       const viewer = yield* mint(send, cookie, viewerOn(org));
       const check = () =>
-        send("/v1/checks", {
+        send("/api/checks", {
           method: "POST",
           bearer: viewer.secret,
           json: {
@@ -143,7 +143,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       assert.deepInclude(listed, { id: laptop.token.id, followsOwner: true, grants: [] });
       const bearer = laptop.secret;
       const check = () =>
-        send("/v1/checks", {
+        send("/api/checks", {
           method: "POST",
           bearer,
           json: { checks: [{ action: "project.create", targets: { org } }] },
@@ -151,7 +151,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
 
       // As a viewer, bob may read the organisation and not create in it: nor may the token, and
       // no link can help.
-      yield* answers(send(`/v1/orgs/${org}`, { bearer }), 200);
+      yield* answers(send(`/api/orgs/${org}`, { bearer }), 200);
       const refusal = yield* forbidden(createProject(send, bearer, org));
       assert.isNotEmpty(refusal.missing);
       assert.isUndefined(refusal.extendUrl);
@@ -159,16 +159,16 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
 
       // Made an owner, bob gains it, and the token with him, on its next request.
       yield* answers(
-        send.patch(`/v1/memberships/${membership.id}`, cookie, { roleId: Access.OWNER_ROLE_ID }),
+        send.patch(`/api/memberships/${membership.id}`, cookie, { roleId: Access.OWNER_ROLE_ID }),
         200,
       );
       assert.deepInclude((yield* check()).decisions[0], { status: "allow" });
       yield* answers(createProject(send, bearer, org), 201);
 
       // Removed, he loses everything there, and so does the token.
-      yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
-      yield* answers(send(`/v1/orgs/${org}`, { bearer }), 404);
-      const me = yield* send("/v1/me", { bearer }).pipe(bodyAs(Access.Me));
+      yield* answers(send.delete(`/api/memberships/${membership.id}`, cookie), 204);
+      yield* answers(send(`/api/orgs/${org}`, { bearer }), 404);
+      const me = yield* send("/api/me", { bearer }).pipe(bodyAs(Access.Me));
       assert.deepInclude(me, { tokenId: laptop.token.id, followsOwner: true });
     }),
   );
@@ -182,14 +182,14 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       ]);
       // Revoking another token stays a person's, whatever the token holds.
       const other = yield* forbidden(
-        send(`/v1/me/tokens/${agent.token.id}`, { method: "DELETE", bearer: laptop.secret }),
+        send(`/api/me/tokens/${agent.token.id}`, { method: "DELETE", bearer: laptop.secret }),
       );
       assert.deepStrictEqual(other.missing, [{ kind: "person" }]);
 
-      yield* answers(send("/v1/auth/logout", { method: "POST", bearer: laptop.secret }), 204);
-      yield* answers(send("/v1/me", { bearer: laptop.secret }), 401);
-      yield* answers(send("/v1/me", { bearer: agent.secret }), 200);
-      yield* answers(send.get("/v1/me", cookie), 200);
+      yield* answers(send("/api/auth/logout", { method: "POST", bearer: laptop.secret }), 204);
+      yield* answers(send("/api/me", { bearer: laptop.secret }), 401);
+      yield* answers(send("/api/me", { bearer: agent.secret }), 200);
+      yield* answers(send.get("/api/me", cookie), 200);
       const tokens = yield* tokensOf(send, cookie);
       assert.deepStrictEqual(
         Arr.map(tokens, (token) => [token.name, token.revokedAt === null]),
@@ -199,7 +199,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
         ],
       );
       const history = yield* send
-        .get("/v1/history?scope=node&category=access", cookie)
+        .get("/api/history?scope=node&category=access", cookie)
         .pipe(bodyAs(History.HistoryPage));
       assert.deepInclude(history.entries[0], {
         actor: `token:${laptop.token.id}`,
@@ -215,49 +215,49 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
         { scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID },
       ]);
       const laptop = yield* mintAsOwner(send, cookie);
-      const sessions = yield* send.get("/v1/me/sessions", cookie).pipe(bodyAs(Access.SessionList));
+      const sessions = yield* send.get("/api/me/sessions", cookie).pipe(bodyAs(Access.SessionList));
       const session = sessions.sessions[0];
       if (session === undefined) return assert.fail("signed in");
       const invite = yield* send
-        .post("/v1/invites", cookie, {
+        .post("/api/invites", cookie, {
           scope: Access.orgScope(org),
           roleId: Access.VIEWER_ROLE_ID,
         })
         .pipe(bodyAs(Access.InviteCreated));
-      const me = yield* send.get("/v1/me", cookie).pipe(bodyAs(Access.Me));
+      const me = yield* send.get("/api/me", cookie).pipe(bodyAs(Access.Me));
       const other = yield* send
-        .post("/v1/people", cookie, { username: "otto", password: PASSWORD })
+        .post("/api/people", cookie, { username: "otto", password: PASSWORD })
         .pipe(bodyAs(System.Person));
       for (const bearer of [agent.secret, laptop.secret]) {
         const personOnly = [
           // A new password is a way in as somebody who exists, the owner included.
           ...Arr.map([me.person.id, other.id], (person) =>
-            send(`/v1/people/${person}/reset-password`, {
+            send(`/api/people/${person}/reset-password`, {
               method: "POST",
               bearer,
               json: { password: "another long passphrase" },
             }),
           ),
-          send("/v1/me/tokens", {
+          send("/api/me/tokens", {
             method: "POST",
             bearer,
             json: { expiresAt: null, name: "child", grants: [] },
           }),
-          send(`/v1/me/tokens/${agent.token.id}`, {
+          send(`/api/me/tokens/${agent.token.id}`, {
             method: "PATCH",
             bearer,
             json: { name: "renamed" },
           }),
-          send(`/v1/me/tokens/${agent.token.id}`, { method: "DELETE", bearer }),
-          send(`/v1/me/sessions/${session.id}`, { method: "DELETE", bearer }),
-          send("/v1/me/invites/accept", { method: "POST", bearer, json: { code: invite.code } }),
+          send(`/api/me/tokens/${agent.token.id}`, { method: "DELETE", bearer }),
+          send(`/api/me/sessions/${session.id}`, { method: "DELETE", bearer }),
+          send("/api/me/invites/accept", { method: "POST", bearer, json: { code: invite.code } }),
         ];
         for (const call of personOnly) {
           const refusal = yield* forbidden(call);
           assert.deepStrictEqual(refusal.missing, [{ kind: "person" }]);
           assert.isUndefined(refusal.extendUrl);
         }
-        yield* answers(send("/v1/me", { bearer }), 200);
+        yield* answers(send("/api/me", { bearer }), 200);
       }
       // Nothing was reset: both still sign in with what they had.
       yield* signIn(send);

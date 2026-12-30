@@ -182,7 +182,7 @@ export class LiveEvents extends Context.Service<
         return yield* Ref.set(cursor, event.id);
       });
 
-      const isGone = anyStatus.get("/v1/live").pipe(
+      const isGone = anyStatus.get("/api/live").pipe(
         Effect.timeout(CONNECT),
         Effect.map(({ status }) => isUnreachable(status)),
         Effect.orElseSucceed(() => true),
@@ -230,7 +230,7 @@ export class LiveEvents extends Context.Service<
           );
         const after = yield* Ref.get(cursor);
         const response = yield* http
-          .get("/v1/events", { urlParams: { scope: "all", ...(after === null ? {} : { after }) } })
+          .get("/api/events", { urlParams: { scope: "all", ...(after === null ? {} : { after }) } })
           .pipe(Effect.timeout(CONNECT));
         yield* Ref.set(cutAt, null);
         // The first cursor is that of /me, which every other read waits for, so the node replays what they missed.

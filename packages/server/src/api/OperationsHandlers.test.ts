@@ -47,12 +47,12 @@ const fixtureOf = Effect.fn("Operations.fixtureOf")(function* (
 });
 
 layer(TestStore.platform, { buildPerTest: true })("operation and history routes", (it) => {
-  describe("GET /v1/operations", () => {
+  describe("GET /api/operations", () => {
     it.effect(
       "lists what the caller reads, newest first, a page at a time, filtered",
       withOperations(function* ({ send, cookie, org, project, first, stuck }) {
         const list = (query: string, who = cookie) =>
-          send.get(`/v1/operations?${query}`, who).pipe(bodyAs(Runtime.OperationList));
+          send.get(`/api/operations?${query}`, who).pipe(bodyAs(Runtime.OperationList));
 
         const all = yield* list(`scope=${Access.orgScope(org)}`);
         assert.strictEqual(all.nextBefore, null);
@@ -92,7 +92,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         const onProject = yield* list(`scope=${Access.projectScope(project.id)}`);
         assert.lengthOf(onProject.operations, 2);
         assert.lengthOf((yield* list("scope=node")).operations, 0);
-        yield* answersProblem(send.get("/v1/operations?limit=0", cookie), 400);
+        yield* answersProblem(send.get("/api/operations?limit=0", cookie), 400);
       }),
     );
 
@@ -102,25 +102,27 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         yield* inviteBob(send, cookie, Access.unitScope(second.id));
         const bob = yield* signIn(send, "bob");
         const listed = yield* send
-          .get(`/v1/operations?scope=${Access.orgScope(org)}`, bob)
+          .get(`/api/operations?scope=${Access.orgScope(org)}`, bob)
           .pipe(bodyAs(Runtime.OperationList));
         assert.lengthOf(listed.operations, 0);
         assert.strictEqual(listed.nextBefore, null);
         const probed = yield* send
-          .get(`/v1/operations?scope=${Access.orgScope(org)}&before=${stuck}`, bob)
+          .get(`/api/operations?scope=${Access.orgScope(org)}&before=${stuck}`, bob)
           .pipe(bodyAs(Runtime.OperationList));
         assert.lengthOf(probed.operations, 0);
         assert.strictEqual(probed.nextBefore, null);
-        const anywhere = yield* send.get("/v1/operations", bob).pipe(bodyAs(Runtime.OperationList));
+        const anywhere = yield* send
+          .get("/api/operations", bob)
+          .pipe(bodyAs(Runtime.OperationList));
         assert.lengthOf(anywhere.operations, 0);
         assert.strictEqual(anywhere.nextBefore, null);
-        yield* answersProblem(send.get(`/v1/operations/${stuck}`, bob), 404);
-        yield* answersProblem(send.get(`/v1/operations/${stuck}/log`, bob), 404);
+        yield* answersProblem(send.get(`/api/operations/${stuck}`, bob), 404);
+        yield* answersProblem(send.get(`/api/operations/${stuck}/log`, bob), 404);
       }),
     );
   });
 
-  describe("GET /v1/operations/:operationId/log", () => {
+  describe("GET /api/operations/:operationId/log", () => {
     it.effect(
       "shows whoever started an operation how it went, and its logs only while they read them",
       withOperations(function* ({ send, cookie }) {
@@ -135,14 +137,14 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         const { principal } = yield* authenticator.login("bob", PASSWORD);
         const started = yield* TestLifecycle.stuckOnNode(principal);
         yield* TestLifecycle.recordWorkerLog(started, "reconciled the gateway");
-        const path = `/v1/operations/${started}`;
+        const path = `/api/operations/${started}`;
         const read = (who: string) => send.get(path, who).pipe(bodyAs(Runtime.OperationSnapshot));
         assert.isTrue((yield* read(bob)).operation.steps[0]?.hasLogs);
         yield* answers(send.get(`${path}/log`, bob), 200);
 
         // Still holding something on the node, but none of what its own readers read.
         yield* answers(
-          send.patch(`/v1/memberships/${membership.id}`, cookie, {
+          send.patch(`/api/memberships/${membership.id}`, cookie, {
             roleId: Access.VIEWER_ROLE_ID,
           }),
           200,
@@ -161,11 +163,11 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         // Cid and Bob each hold something elsewhere, and are Operators on a server here.
         const other = yield* elsewhere(send, cookie);
         const third = yield* send
-          .post(`/v1/projects/${project.id}/units`, cookie, { name: "third", kind: "game" })
+          .post(`/api/projects/${project.id}/units`, cookie, { name: "third", kind: "game" })
           .pipe(asUnit);
         const operatorOn = (unit: Ids.UnitId, personId: Ids.PersonId) =>
           send
-            .post("/v1/memberships", cookie, {
+            .post("/api/memberships", cookie, {
               personId,
               scope: Access.unitScope(unit),
               roleId: Access.OPERATOR_ROLE_ID,
@@ -193,15 +195,15 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         );
         const read = (operation: Ids.OperationId, who: string) =>
           send(
-            `/v1/operations/${operation}`,
+            `/api/operations/${operation}`,
             who === agent.secret ? { bearer: who } : { cookie: who },
           );
         yield* answers(read(byCid, cid), 200);
         yield* answers(read(byAgent, agent.secret), 200);
 
-        yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+        yield* answers(send.delete(`/api/memberships/${membership.id}`, cookie), 204);
         yield* answers(
-          send.patch(`/v1/me/tokens/${agent.token.id}`, bob, { grants: elsewhereOnly }),
+          send.patch(`/api/me/tokens/${agent.token.id}`, bob, { grants: elsewhereOnly }),
           200,
         );
         // Each answer names its own request.
@@ -230,7 +232,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
       "reads each step's output after a cursor, and returns null when none was printed",
       withOperations(function* ({ send, cookie, project, stuck }) {
         const listed = yield* send
-          .get(`/v1/operations?scope=${Access.projectScope(project.id)}&state=done`, cookie)
+          .get(`/api/operations?scope=${Access.projectScope(project.id)}&state=done`, cookie)
           .pipe(bodyAs(Runtime.OperationList));
         const prepared = Arr.findFirst(listed.operations, (op) => op.kind === "volume.prepare");
         assert.isTrue(prepared._tag === "Some");
@@ -239,7 +241,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         assert.isNotNull(operation.outputCursor);
 
         const read = yield* send
-          .get(`/v1/operations/${operation.id}`, cookie)
+          .get(`/api/operations/${operation.id}`, cookie)
           .pipe(bodyAs(Runtime.OperationSnapshot));
         const { machine, ...summary } = read.operation;
         assert.deepStrictEqual(summary, operation);
@@ -250,7 +252,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         assert.strictEqual(machine?.history.at(-1)?.event, "Completed");
 
         const log = yield* send
-          .get(`/v1/operations/${operation.id}/log`, cookie)
+          .get(`/api/operations/${operation.id}/log`, cookie)
           .pipe(bodyAs(Runtime.OperationLog));
         assert.isAbove(log.entries.length, 0);
         assert.strictEqual(log.outputCursor, operation.outputCursor);
@@ -264,13 +266,13 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
           assert.include(entry.output, "prepared the volume");
         }
         const since = yield* send
-          .get(`/v1/operations/${operation.id}/log?after=${operation.outputCursor}`, cookie)
+          .get(`/api/operations/${operation.id}/log?after=${operation.outputCursor}`, cookie)
           .pipe(bodyAs(Runtime.OperationLog));
         assert.lengthOf(since.entries, 0);
         assert.strictEqual(since.outputCursor, operation.outputCursor);
 
         const empty = yield* send
-          .get(`/v1/operations/${stuck}/log`, cookie)
+          .get(`/api/operations/${stuck}/log`, cookie)
           .pipe(bodyAs(Runtime.OperationLog));
         assert.deepStrictEqual(empty.entries, []);
         assert.strictEqual(empty.outputCursor, null);
@@ -278,11 +280,11 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
     );
   });
 
-  describe("GET /v1/history", () => {
+  describe("GET /api/history", () => {
     it.effect(
       "filters visible entries before taking each page",
       withOperations(function* ({ send, cookie, org, project, first, second }) {
-        const path = `/v1/history?scope=${Access.orgScope(org)}`;
+        const path = `/api/history?scope=${Access.orgScope(org)}`;
         const page = (query: string, who = cookie) =>
           send.get(path + query, who).pipe(bodyAs(History.HistoryPage));
         const events = yield* page("&category=servers&search=CREATED&limit=1");
@@ -316,13 +318,13 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
     it.effect(
       "keeps the node's own history to node admin persons, a status read apart",
       withOperations(function* ({ send, cookie, org }) {
-        const made = yield* send.post("/v1/people", cookie, {
+        const made = yield* send.post("/api/people", cookie, {
           username: "nina",
           password: "correct horse battery staple",
         });
         assert.strictEqual(made.status, 201);
         const nodeHistory = (who: { readonly cookie?: string; readonly bearer?: string }) =>
-          send("/v1/history?scope=node", who).pipe(bodyAs(History.HistoryPage));
+          send("/api/history?scope=node", who).pipe(bodyAs(History.HistoryPage));
         assert.isAbove((yield* nodeHistory({ cookie })).entries.length, 0);
 
         yield* inviteBob(send, cookie, Access.orgScope(org), Access.OWNER_ROLE_ID);
@@ -336,9 +338,9 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         ];
         for (const who of others) {
           // Each reads the node's status, which shows nothing of what the node did.
-          assert.strictEqual((yield* send("/v1/node/status", who)).status, 200);
+          assert.strictEqual((yield* send("/api/node/status", who)).status, 200);
           assert.lengthOf((yield* nodeHistory(who)).entries, 0);
-          const operations = yield* send("/v1/operations?scope=node", who).pipe(
+          const operations = yield* send("/api/operations?scope=node", who).pipe(
             bodyAs(Runtime.OperationList),
           );
           assert.lengthOf(operations.operations, 0);

@@ -224,4 +224,4 @@ export const uploadRefusal = (
     : null;
 };
 
-export const archiveHref = (backupId: Ids.BackupId) => `/v1/backups/${backupId}/archive`;
+export const archiveHref = (backupId: Ids.BackupId) => `/api/backups/${backupId}/archive`;

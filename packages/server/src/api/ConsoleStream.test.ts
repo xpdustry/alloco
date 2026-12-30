@@ -49,7 +49,7 @@ const attached = Effect.fn("ConsoleTest.attached")(function* (
   const cookie = yield* signIn(http.send);
   const { project, first, second } = yield* seed(http.send, cookie, world.org);
   yield* TestLifecycle.desireSpec(first.id, spec);
-  const start = yield* http.send(`/v1/units/${first.id}/actions/start`, {
+  const start = yield* http.send(`/api/units/${first.id}/actions/start`, {
     method: "POST",
     cookie,
   });
@@ -127,7 +127,7 @@ const senders = Effect.fn("ConsoleTest.senders")(function* (
 ) {
   yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
   const page = yield* scene.send
-    .get(`/v1/history?scope=unit:${scene.unit.id}&search=unit.console.sent`, scene.cookie)
+    .get(`/api/history?scope=unit:${scene.unit.id}&search=unit.console.sent`, scene.cookie)
     .pipe(bodyAs(History.HistoryPage));
   // Only ever a first word: what follows it may hold a secret.
   for (const { detail } of page.entries)
@@ -143,7 +143,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "replays after a cursor or the recent tail, then streams live lines",
       printing(["one", "two", "three"])(function* (scene) {
-        const path = `/v1/units/${scene.unit.id}/console`;
+        const path = `/api/units/${scene.unit.id}/console`;
 
         const tail = yield* open(scene, path, { cookie: scene.cookie });
         const tailed4 = yield* take(tail, 4);
@@ -172,7 +172,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "sends a command to stdin and echoes it to every watcher",
       withConsole(function* (scene) {
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+        const client = yield* open(scene, `/api/units/${scene.unit.id}/console`, {
           cookie: scene.cookie,
         });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
@@ -201,7 +201,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "refuses an oversized message before parsing it, whatever it holds",
       withConsole(function* (scene) {
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+        const client = yield* open(scene, `/api/units/${scene.unit.id}/console`, {
           cookie: scene.cookie,
         });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
@@ -215,7 +215,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "files each command's first word, once per person or token every few minutes",
       withConsole(function* (scene, world) {
-        const path = `/v1/units/${scene.unit.id}/console`;
+        const path = `/api/units/${scene.unit.id}/console`;
         const minted = yield* mint(scene.send, scene.cookie, [
           { scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID },
         ]);
@@ -258,7 +258,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "files no word for a server whose console is off",
       printing([], { ...TestLifecycle.SPEC, console: false })(function* (scene) {
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+        const client = yield* open(scene, `/api/units/${scene.unit.id}/console`, {
           cookie: scene.cookie,
         });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
@@ -273,7 +273,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       "sends a command the store cannot file, and files the next",
       withConsole(function* (scene) {
         const failpoints = yield* FailpointsControl;
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+        const client = yield* open(scene, `/api/units/${scene.unit.id}/console`, {
           cookie: scene.cookie,
         });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
@@ -302,7 +302,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         const bob = yield* signIn(scene.send, "bob");
         const missing = `unt_${NOWHERE}`;
         const refusal = Effect.fn(function* (unit: string) {
-          const connected = yield* scene.connect(`/v1/units/${unit}/console`, {
+          const connected = yield* scene.connect(`/api/units/${unit}/console`, {
             cookie: bob,
             origin: ORIGIN,
           });
@@ -315,7 +315,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         const never = yield* refusal(missing);
         assert.deepStrictEqual(foreign, never);
         // Their own server opens, so the refusal is the server's and not the socket's.
-        const own = yield* open(scene, `/v1/units/${other.unit.id}/console`, {
+        const own = yield* open(scene, `/api/units/${other.unit.id}/console`, {
           cookie: bob,
           origin: ORIGIN,
         });
@@ -326,7 +326,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "refuses a cross-origin cookie upgrade, and needs no Origin for a bearer",
       withConsole(function* (scene, world) {
-        const path = `/v1/units/${scene.unit.id}/console`;
+        const path = `/api/units/${scene.unit.id}/console`;
         const evil = yield* scene.connect(path, {
           cookie: scene.cookie,
           origin: "https://evil.test",
@@ -357,10 +357,10 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           Access.OPERATOR_ROLE_ID,
         );
         const bob = yield* signIn(scene.send, "bob");
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, { cookie: bob });
+        const client = yield* open(scene, `/api/units/${scene.unit.id}/console`, { cookie: bob });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
 
-        yield* scene.send.patch(`/v1/memberships/${membership.id}`, scene.cookie, {
+        yield* scene.send.patch(`/api/memberships/${membership.id}`, scene.cookie, {
           roleId: Access.VIEWER_ROLE_ID,
         });
         yield* client.say({ type: "command", line: "op bob" });
@@ -386,7 +386,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           Access.OPERATOR_ROLE_ID,
         );
         const bob = yield* signIn(scene.send, "bob");
-        const path = `/v1/units/${scene.unit.id}/console`;
+        const path = `/api/units/${scene.unit.id}/console`;
         const client = yield* open(scene, path, { cookie: bob });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
 
@@ -410,7 +410,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           .pipe(Effect.forkScoped);
         yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
 
-        yield* scene.send.patch(`/v1/memberships/${membership.id}`, scene.cookie, {
+        yield* scene.send.patch(`/api/memberships/${membership.id}`, scene.cookie, {
           roleId: Access.VIEWER_ROLE_ID,
         });
         yield* Deferred.succeed(release, undefined);
@@ -432,10 +432,10 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           Access.orgScope(world.org),
           Access.OPERATOR_ROLE_ID,
         );
-        const path = `/v1/units/${scene.unit.id}/console`;
+        const path = `/api/units/${scene.unit.id}/console`;
         const before = yield* open(scene, path, { cookie: scene.cookie });
         yield* expectNext(before, { type: "ready", latestSeq: 0 });
-        yield* answers(scene.send.post(`/v1/people/${person.id}/view`, scene.cookie), 204);
+        yield* answers(scene.send.post(`/api/people/${person.id}/view`, scene.cookie), 204);
         const during = yield* open(scene, path, { cookie: scene.cookie });
         yield* expectNext(during, { type: "ready", latestSeq: 0 });
         for (const client of [before, during]) {
@@ -449,10 +449,10 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "refuses a token beyond its grants, and ends a token's console at its expiry",
       withConsole(function* (scene, world) {
-        const base = `/v1/units/${scene.unit.id}/console`;
+        const base = `/api/units/${scene.unit.id}/console`;
         const mint = (grant: Access.TokenGrant, expiresAt?: string) =>
           scene
-            .send("/v1/me/tokens", {
+            .send("/api/me/tokens", {
               method: "POST",
               cookie: scene.cookie,
               json: {
@@ -497,13 +497,13 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       "shows no line printed after console.read is taken away, and closes",
       withConsole(function* (scene, { org }) {
         const { id } = yield* inviteBob(scene.send, scene.cookie, Access.orgScope(org));
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+        const client = yield* open(scene, `/api/units/${scene.unit.id}/console`, {
           cookie: yield* signIn(scene.send, "bob"),
         });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
         yield* printLine(scene, "public");
         yield* expectNext(client, { type: "line", text: "public" });
-        yield* answers(scene.send.delete(`/v1/memberships/${id}`, scene.cookie), 204);
+        yield* answers(scene.send.delete(`/api/memberships/${id}`, scene.cookie), 204);
         yield* printLine(scene, "secret");
         yield* expectClosed(client, 1008, "forbidden");
       }),
@@ -513,7 +513,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       "shows no line once a loss of console.read is saved, though no event told of it yet",
       withConsole(function* (scene, { org }) {
         const { id } = yield* inviteBob(scene.send, scene.cookie, Access.orgScope(org));
-        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+        const client = yield* open(scene, `/api/units/${scene.unit.id}/console`, {
           cookie: yield* signIn(scene.send, "bob"),
         });
         yield* expectNext(client, { type: "ready", latestSeq: 0 });
@@ -539,13 +539,13 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
             );
             const client = yield* open(
               scene,
-              `/v1/units/${scene.unit.id}/console?after=0`,
+              `/api/units/${scene.unit.id}/console?after=0`,
               { bearer: token.secret },
               1,
             );
             yield* expectNext(client, { type: "line", seq: 1 });
             const end = {
-              forbidden: scene.send.delete(`/v1/memberships/${id}`, scene.cookie),
+              forbidden: scene.send.delete(`/api/memberships/${id}`, scene.cookie),
               expired: TestClock.adjust("50 seconds"),
               overflow: TestCatalog.retire(scene.second.id),
             }[reason];
@@ -565,7 +565,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       "fails closed when its event subscription overflows",
       withConsole(
         function* (scene) {
-          const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          const client = yield* open(scene, `/api/units/${scene.unit.id}/console`, {
             cookie: scene.cookie,
           });
           yield* expectNext(client, { type: "ready", latestSeq: 0 });
@@ -582,7 +582,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       "reads further back a page at a time with before",
       printing(["l1", "l2", "l3", "l4", "l5", "l6"])(function* (scene) {
         const page = (query: string) =>
-          scene.send.get(`/v1/units/${scene.unit.id}/console/output?${query}`, scene.cookie).pipe(
+          scene.send.get(`/api/units/${scene.unit.id}/console/output?${query}`, scene.cookie).pipe(
             bodyAs(Console.ConsoleOutput),
             Effect.map((output) => ({
               ...output,
@@ -613,7 +613,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "sends a command and reads output after a cursor; 409 when nothing is attached",
       printing(["booted"])(function* (scene) {
-        const base = `/v1/units/${scene.unit.id}/console`;
+        const base = `/api/units/${scene.unit.id}/console`;
         const refused = yield* scene.send.post(`${base}/commands`, scene.cookie, {
           command: "é".repeat(2048),
         });
@@ -636,7 +636,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         assert.deepInclude(tail.json, { oldestSeq: 2, latestSeq: 2 });
 
         yield* answers(
-          scene.send.post(`/v1/units/${scene.unit.id}/actions/stop`, scene.cookie),
+          scene.send.post(`/api/units/${scene.unit.id}/actions/stop`, scene.cookie),
           200,
         );
         yield* TestLifecycle.consoleDetached(scene.unit.id);

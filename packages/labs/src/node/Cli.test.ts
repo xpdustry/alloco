@@ -176,7 +176,7 @@ const MISSING_UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
 layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: true })(
   "app/Cli",
   (it) => {
-    describe("alloco over /v1", () => {
+    describe("alloco over /api", () => {
       it.effect("stores a login owner-only and reads through it, in wire shape under --json", () =>
         Effect.gen(function* () {
           const env = yield* environment();
@@ -546,7 +546,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         }).pipe(Effect.scoped),
       );
 
-      it.effect("serves the same tools and refusals over HTTP at /v1/mcp as over stdio", () =>
+      it.effect("serves the same tools and refusals over HTTP at /api/mcp as over stdio", () =>
         Effect.gen(function* () {
           const env = yield* environment();
           const { project, paper } = yield* signedIn(env);
@@ -563,7 +563,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const post = Effect.fn("post")(function* (message: object) {
             const body = yield* encodeJson({ jsonrpc: "2.0", ...message });
             const response = yield* client.execute(
-              HttpClientRequest.post(`${origin}/v1/mcp`).pipe(
+              HttpClientRequest.post(`${origin}/api/mcp`).pipe(
                 HttpClientRequest.setHeaders({
                   accept: "application/json, text/event-stream",
                   authorization: `Bearer ${secret}`,

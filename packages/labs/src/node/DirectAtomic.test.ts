@@ -42,10 +42,11 @@ import {
 const MiB = 1024 * 1024;
 
 const patch = (node: Node, unit: Ids.UnitId, json: unknown) =>
-  node.send.patch(`/v1/units/${unit}`, node.cookie, json);
+  node.send.patch(`/api/units/${unit}`, node.cookie, json);
 const post = (node: Node, path: string, json?: unknown) =>
   node.send(path, { method: "POST", cookie: node.cookie, ...(json === undefined ? {} : { json }) });
-const remove = (node: Node, unit: Ids.UnitId) => node.send.delete(`/v1/units/${unit}`, node.cookie);
+const remove = (node: Node, unit: Ids.UnitId) =>
+  node.send.delete(`/api/units/${unit}`, node.cookie);
 const changeOf = (sent: Sent) => as(Catalog.UnitChange)(sent.json);
 
 /** The answer was 200 and named no operation: the request saved the edit itself. */
@@ -84,15 +85,15 @@ const secretFile = Effect.fn("secretFile")(function* (
   target: string,
   line: string,
 ) {
-  const listed = yield* node.send.get(`/v1/units/${unit}/variables`, node.cookie);
+  const listed = yield* node.send.get(`/api/units/${unit}/variables`, node.cookie);
   const current = yield* as(Catalog.VariableList)(listed.json);
   if (!current.variables.some((one) => one.key === "DB_PASS")) {
-    const secret = yield* post(node, `/v1/units/${unit}/variables`, {
+    const secret = yield* post(node, `/api/units/${unit}/variables`, {
       edits: [{ op: "set", key: "DB_PASS", kind: "secret", value: "top-secret", revision: null }],
     });
     yield* status(secret, 200);
   }
-  const added = yield* post(node, `/v1/units/${unit}/managed-files`, {
+  const added = yield* post(node, `/api/units/${unit}/managed-files`, {
     target,
     content: `${line}={{DB_PASS}}`,
   });
@@ -114,7 +115,7 @@ const app = (name: string, extra: Readonly<Record<string, unknown>> = {}) => ({
 });
 
 const renamed = Effect.fn("renamed")(function* (node: Node, name: string) {
-  const url = `/v1/projects/${node.project.id}`;
+  const url = `/api/projects/${node.project.id}`;
   const read = yield* node.send.get(url, node.cookie);
   const { project } = yield* as(Catalog.ProjectSnapshot)(read.json);
   const sent = yield* node.send.patch(url, node.cookie, { name, revision: project.revision });
@@ -142,8 +143,8 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
       const first = yield* created(node, app("first", mounted));
       const second = yield* created(node, app("second", mounted));
       const file = (unit: Ids.UnitId, target: string, content: string) =>
-        post(node, `/v1/units/${unit}/managed-files`, { target, content });
-      const secret = yield* post(node, `/v1/units/${first.id}/variables`, {
+        post(node, `/api/units/${unit}/managed-files`, { target, content });
+      const secret = yield* post(node, `/api/units/${first.id}/variables`, {
         edits: [{ op: "set", key: "DB_PASS", kind: "secret", value: "top-secret", revision: null }],
       });
       yield* status(secret, 200);
@@ -202,7 +203,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
 
       // Its record is gone, as asked; its secret stays on disk, and out of backups.
       const dropped = yield* node.send.delete(
-        `/v1/units/${unit.id}/managed-files/${file.id}?revision=${file.revision}`,
+        `/api/units/${unit.id}/managed-files/${file.id}?revision=${file.revision}`,
         node.cookie,
       );
       yield* status(dropped, 204);
@@ -238,7 +239,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
       const unit = yield* created(node, app("web", { start: true }));
       const control = yield* FakeEngine.FakeEngineControl;
       const variables = (scope: string, key: string, value: string) =>
-        post(node, `/v1/${scope}/variables`, {
+        post(node, `/api/${scope}/variables`, {
           edits: [{ op: "set", key, kind: "value", value, revision: null }],
         }).pipe(Effect.flatMap((sent) => status(sent, 200)));
       const editing = (json: Readonly<Record<string, unknown>>) =>
@@ -266,7 +267,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         },
         {
           label: "a file whose template fills in the project's name",
-          change: post(node, `/v1/units/${unit.id}/managed-files`, {
+          change: post(node, `/api/units/${unit.id}/managed-files`, {
             target: "/etc/project.conf",
             content: "project={{ALLOCO_PROJECT}}",
           }).pipe(Effect.flatMap((sent) => status(sent, 201))),
@@ -394,7 +395,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         });
         const host = yield* FakeHostControl;
         const doomed = (name: string, hostPort: number) =>
-          post(node, `/v1/projects/${node.project.id}/units`, {
+          post(node, `/api/projects/${node.project.id}/units`, {
             name,
             kind: "app",
             process: { image: NAMED },

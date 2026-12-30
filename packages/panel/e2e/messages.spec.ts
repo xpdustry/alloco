@@ -10,7 +10,7 @@ const TAGS = { tag: ["@mobile", "@firefox"] };
 const AT = "2026-01-01T00:00:00Z";
 
 const patchUnit = (page: Page, change: (unit: Schemas["Unit"]) => void) =>
-  patchJson<{ unit: Schemas["Unit"] }>(page, "**/v1/units/*", ({ unit }) => change(unit));
+  patchJson<{ unit: Schemas["Unit"] }>(page, "**/api/units/*", ({ unit }) => change(unit));
 
 const crash: Schemas["UnitRun"] = {
   id: "run_01m83gn9e8ef7bz15dxksj99sv",
@@ -38,7 +38,7 @@ const STATES: Readonly<Record<string, State>> = {
         unit.observedState = "halted";
         unit.runtime.cause = null;
       });
-      await patchJson<Schemas["UnitRunList"]>(page, "**/v1/units/*/runs*", (list) => {
+      await patchJson<Schemas["UnitRunList"]>(page, "**/api/units/*/runs*", (list) => {
         list.runs = [crash];
       });
     },
@@ -60,7 +60,7 @@ const STATES: Readonly<Record<string, State>> = {
     path: () => "/node?check=volume-caps",
     title: "Volumes can grow past their disk limit",
     arrange: (page) =>
-      patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/v1/node/health", ({ report }) => {
+      patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/api/node/health", ({ report }) => {
         report.checks = [
           {
             id: "volume-caps",
@@ -83,7 +83,7 @@ const STATES: Readonly<Record<string, State>> = {
     path: () => "/node/system?section=updates",
     title: "Alloco takes no changes until you run this as root on the host.",
     arrange: (page) =>
-      patchJson<Schemas["SystemUpdateStatus"]>(page, "**/v1/system/update", (status) => {
+      patchJson<Schemas["SystemUpdateStatus"]>(page, "**/api/system/update", (status) => {
         Object.assign(status, {
           needsRecovery: true,
           record: {
@@ -112,10 +112,10 @@ const STATES: Readonly<Record<string, State>> = {
         prefix: "",
         accessKeyId: "AKIAEXAMPLE",
       };
-      await patchJson<Schemas["NodeSettings"]>(page, "**/v1/system/settings", (settings) => {
+      await patchJson<Schemas["NodeSettings"]>(page, "**/api/system/settings", (settings) => {
         settings.systemBackupS3 = bucket;
       });
-      await patchJson<Schemas["OffsiteBackups"]>(page, "**/v1/system/backups/offsite", (state) => {
+      await patchJson<Schemas["OffsiteBackups"]>(page, "**/api/system/backups/offsite", (state) => {
         state.destination = bucket;
         state.problem = { since: AT, detail: "The bucket refused the access key." };
       });
@@ -149,7 +149,7 @@ for (const [name, [error, headline]] of Object.entries(FAILURES))
   test(`reads at a glance: ${name}`, TAGS, async ({ page, node }) => {
     await patchJson<{ operation: Schemas["Operation"] }>(
       page,
-      "**/v1/operations/*",
+      "**/api/operations/*",
       ({ operation }) => {
         const [step] = operation.steps;
         if (step === undefined) throw new Error("no step to fail");
@@ -168,7 +168,7 @@ for (const [name, [error, headline]] of Object.entries(FAILURES))
   });
 
 test("reads at a glance: a refusal", TAGS, async ({ page, node, refusals }) => {
-  const path = `/v1/projects/${node.project}/volumes`;
+  const path = `/api/projects/${node.project}/volumes`;
   refusals.push({ method: "GET", path, status: 403 });
   await page.route(`**${path}`, (route) =>
     route.fulfill({
@@ -196,7 +196,7 @@ test(
   "reads at a glance: an action that fails for the whole node",
   TAGS,
   async ({ page, node, refusals }) => {
-    const path = `/v1/units/${node.paper}/actions/restart`;
+    const path = `/api/units/${node.paper}/actions/restart`;
     refusals.push({ method: "POST", path, status: 503 });
     await page.route(`**${path}`, (route) =>
       route.fulfill({

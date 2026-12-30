@@ -16,7 +16,7 @@ import { Refused, refused } from "./Refused.ts";
 
 export interface Node {
   readonly http: HttpClient.HttpClient;
-  readonly api: Routes.V1;
+  readonly api: Routes.Client;
   readonly origin: Effect.Effect<string>;
 }
 

@@ -21,7 +21,7 @@ const seconds = (count: number) =>
 
 const following = Effect.gen(function* () {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
+  yield* node.answer("GET /api/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
   const { follow } = yield* LiveEvents;
   const states = yield* Ref.make<ReadonlyArray<string>>([]);
   yield* follow.pipe(
@@ -30,7 +30,7 @@ const following = Effect.gen(function* () {
   );
   const opened = yield* Ref.make<ReadonlyArray<number>>([]);
   const serve = (reply: { readonly status: number; readonly body: string }) =>
-    node.answer("GET /v1/events", () =>
+    node.answer("GET /api/events", () =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         yield* Ref.update(opened, (before) => [...before, now]);
@@ -74,11 +74,11 @@ layer(
         Effect.forkScoped,
       );
       yield* serve(refusal(502, "Down"));
-      yield* node.answer("GET /v1/live", Effect.succeed(refusal(502, "Down")));
+      yield* node.answer("GET /api/live", Effect.succeed(refusal(502, "Down")));
       yield* seconds(20);
       const down = yield* Ref.get(answers);
       assert.isFalse(down);
-      yield* node.answer("GET /v1/live", Effect.succeed({ status: 200, body: "{}" }));
+      yield* node.answer("GET /api/live", Effect.succeed({ status: 200, body: "{}" }));
       yield* seconds(70);
       const up = yield* Ref.get(answers);
       assert.isTrue(up);
@@ -103,7 +103,7 @@ layer(
       const viewed = { ...me, person: { ...me.person, id: Ids.PersonId.make("per_4rjwbb") } };
       const answers = [me, viewed].map((each) => bodyOf(SessionEndpoints.MeSnapshot, each));
       const last = bodyOf(SessionEndpoints.MeSnapshot, me);
-      yield* node.answer("GET /v1/me", () => answers.shift() ?? last);
+      yield* node.answer("GET /api/me", () => answers.shift() ?? last);
       yield* serve({ status: 200, body: RESET });
       yield* seconds(20);
       const attempts = yield* Ref.get(opened);

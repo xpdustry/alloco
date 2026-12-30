@@ -1,6 +1,6 @@
 /**
  * Test harness for `Updater`: pairs a real migrated data directory with in-memory containers and
- * a scripted `/v1/ready` responder that enforces `BootGuard.refusal`. Every handled request is
+ * a scripted `/api/ready` responder that enforces `BootGuard.refusal`. Every handled request is
  * queued so `driver` advances `TestClock` only after the updater is waiting on its next poll.
  */
 import { VERSION } from "@alloco/contract";
@@ -97,7 +97,6 @@ interface Script {
   crashLoop: boolean;
   oldDown: boolean;
   /** The one path at which the old release serves readiness. Its others are 404. */
-  oldReadyPath: string;
   oldBuild: string | undefined;
   oldSurvivesStop: boolean;
   flipAfter: number | undefined;
@@ -243,7 +242,6 @@ const make = Effect.fn("TestUpdater.make")(function* (
     lateStart: undefined,
     newNode: "ready",
     oldDown: false,
-    oldReadyPath: "/v1/readyz",
     oldBuild: undefined,
     oldSurvivesStop: false,
     crashLoop: false,
@@ -327,7 +325,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
   const asPrevious = (request: Incoming, node: SelfContainer) => {
     if (script.oldDown && node.labels[Launch.UPDATE_LABEL] !== undefined)
       return unavailable(request);
-    if (!request.url.endsWith(script.oldReadyPath)) return missing(request);
+    if (!request.url.endsWith("/api/ready")) return missing(request);
     return ready(
       request,
       OLD_VERSION,

@@ -62,8 +62,8 @@ export class Installation extends Context.Service<Installation, Shape>()(
   "alloco/labs/Installation",
 ) {}
 
-/** A `/v1` client as a browser on the node's loopback, signed in with `cookie` when given. */
-export const v1 = (cookie?: string) =>
+/** A `/api` client as a browser on the node's loopback, signed in with `cookie` when given. */
+export const client = (cookie?: string) =>
   HttpApiClient.make(Api, {
     baseUrl: BASE,
     transformClient: HttpClient.mapRequest(
@@ -76,7 +76,7 @@ export const v1 = (cookie?: string) =>
 
 /** Signs the admin in with `password`: the session cookie's value. */
 export const signIn = Effect.fn("Installed.signIn")(function* (password: string) {
-  const api = yield* v1();
+  const api = yield* client();
   const [, response] = yield* api.auth.login({
     payload: { username: ADMIN.username, password },
     responseMode: "decoded-and-response",
@@ -116,7 +116,7 @@ const logFailure = Effect.fn("Installed.logFailure")(function* (root: string) {
 });
 
 /** The node answering ready: containerd may take a while to start it again. */
-export const ready = Effect.flatMap(v1(), (api) =>
+export const ready = Effect.flatMap(client(), (api) =>
   Lab.eventually(api.health.ready(), { within: "4 minutes", every: "1 second" }),
 ).pipe(
   Effect.tapError(() =>
@@ -275,7 +275,7 @@ const make = Effect.gen(function* () {
   if (installed.code !== 0) yield* logFailure(root);
   assert.strictEqual(installed.code, 0, installed.output);
   yield* ready;
-  const readiness = yield* Effect.flatMap(v1(), (api) => api.health.ready());
+  const readiness = yield* Effect.flatMap(client(), (api) => api.health.ready());
   assert.strictEqual(readiness.version, version);
 
   const installation = yield* Effect.flatMap(installationIn(data), (found) =>
@@ -287,7 +287,7 @@ const make = Effect.gen(function* () {
   const written = yield* fs.readFileString(`${data}/bootstrap.code`);
   const bootstrapCode = Str.trim(written);
   const password = `lab-${Crypto.randomBase64Url(18)}`;
-  const anonymous = yield* v1();
+  const anonymous = yield* client();
   const { organisationId } = yield* anonymous.auth.bootstrap({
     payload: {
       token: bootstrapCode,
@@ -298,7 +298,7 @@ const make = Effect.gen(function* () {
     },
   });
   const cookie = yield* signIn(password);
-  const api = yield* v1(cookie);
+  const api = yield* client(cookie);
   yield* api.catalog.createProject({
     params: { orgId: organisationId },
     payload: { name: PROJECT },

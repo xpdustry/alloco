@@ -51,7 +51,7 @@ const mounted = Effect.fn("FilesTest.mounted")(function* (world: TestLifecycle.W
   const volume = yield* makeVolume(http.send, cookie, project.id, "data");
   yield* TestLifecycle.prepare(world.admin, volume.id);
   const directory = yield* TestLifecycle.mount(first.id, volume.id, "/data");
-  return { ...http, cookie, unit: first, directory, base: `/v1/units/${first.id}` };
+  return { ...http, cookie, unit: first, directory, base: `/api/units/${first.id}` };
 });
 
 const withMount = testWith(mounted, { helpers });
@@ -246,7 +246,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
           .pipe(bodyAs(Files.Upload));
         const chunk = lazyBody(32 * MiB);
         yield* answersProblem(
-          send(`/v1/uploads/${upload.id}/chunks?offset=0`, {
+          send(`/api/uploads/${upload.id}/chunks?offset=0`, {
             method: "PUT",
             cookie,
             stream: chunk.stream,
@@ -255,7 +255,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         );
         assert.isBelow(chunk.pulled(), 9 * MiB);
         yield* answersProblem(
-          send(`/v1/uploads/${upload.id}/chunks/?offset=0`, {
+          send(`/api/uploads/${upload.id}/chunks/?offset=0`, {
             method: "PUT",
             cookie,
             bytes: new Uint8Array(8 * MiB + 1),
@@ -436,14 +436,14 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         ) {
           const upload = yield* start(path, over).pipe(bodyAs(Files.Upload));
           yield* answers(
-            send(`/v1/uploads/${upload.id}/chunks?offset=0`, {
+            send(`/api/uploads/${upload.id}/chunks?offset=0`, {
               method: "PUT",
               cookie,
               bytes: encoder.encode("new"),
             }),
             200,
           );
-          return `/v1/uploads/${upload.id}/complete`;
+          return `/api/uploads/${upload.id}/complete`;
         });
         const complete = (url: string) => send.post(url, cookie);
 

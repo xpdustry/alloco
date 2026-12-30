@@ -39,7 +39,7 @@ import {
   mint,
 } from "./TestHttp.ts";
 
-const EVENTS = "/v1/events?scope=all";
+const EVENTS = "/api/events?scope=all";
 
 type Live = Effect.Success<ReturnType<typeof watch>>;
 type Credential = { readonly cookie: string } | { readonly bearer: string };
@@ -103,17 +103,17 @@ const roleOf = (
   org: Ids.OrgId,
   name: string,
   permissions: ReadonlyArray<Access.Permission>,
-) => send.post(`/v1/orgs/${org}/roles`, cookie, { name, permissions }).pipe(bodyAs(Access.Role));
+) => send.post(`/api/orgs/${org}/roles`, cookie, { name, permissions }).pipe(bodyAs(Access.Role));
 
 const renameProject = (send: Send, cookie: string, project: Ids.ProjectId) =>
-  answers(send.patch(`/v1/projects/${project}`, cookie, { name: "renamed", revision: 1 }), 200);
+  answers(send.patch(`/api/projects/${project}`, cookie, { name: "renamed", revision: 1 }), 200);
 
 layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
   it.effect(
     "refuses a caller signed out, and what it does not know",
     withAdmin(function* ({ send, cookie }) {
       yield* answersProblem(send(EVENTS), 401);
-      yield* answersProblem(send.get("/v1/events", cookie), 400);
+      yield* answersProblem(send.get("/api/events", cookie), 400);
       yield* answersProblem(send.get(`${EVENTS}&stray=1`, cookie), 400);
     }),
   );
@@ -140,7 +140,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
         stranger: yield* join("bob", Access.orgScope(other.org.id), Access.OWNER_ROLE_ID),
       };
       const { entries } = yield* send
-        .get(`/v1/history?scope=org:${org}&category=access`, cookie)
+        .get(`/api/history?scope=org:${org}&category=access`, cookie)
         .pipe(bodyAs(History.HistoryPage));
       const grant = entries[0]?.id ?? assert.fail("the grants are in history");
 
@@ -278,7 +278,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
         Access.OWNER_ROLE_ID,
       );
       const bobId = joined.person.id;
-      yield* send.post("/v1/memberships", cookie, {
+      yield* send.post("/api/memberships", cookie, {
         personId: bobId,
         scope: Access.unitScope(first.id),
         roleId: Access.OWNER_ROLE_ID,
@@ -289,7 +289,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
       ]);
       const asToken = yield* listen(send, { bearer: token.secret });
       const asBob = yield* listen(send, { cookie: bob });
-      yield* answers(send.post(`/v1/people/${bobId}/view`, cookie), 204);
+      yield* answers(send.post(`/api/people/${bobId}/view`, cookie), 204);
       const asView = yield* listen(send, { cookie });
 
       yield* publish(
@@ -316,16 +316,16 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
       const live = yield* listen(send, { cookie: yield* signIn(send, "bob") });
       const make = (slug: string) =>
         answers(
-          send.post("/v1/recipes", cookie, { slug, name: slug, yaml: recipeYaml(slug) }),
+          send.post("/api/recipes", cookie, { slug, name: slug, yaml: recipeYaml(slug) }),
           201,
         );
       yield* make("allowed");
       assert.isNotEmpty(yield* heard(live));
       const { organisation } = yield* send
-        .get(`/v1/orgs/${org}`, cookie)
+        .get(`/api/orgs/${org}`, cookie)
         .pipe(bodyAs(Access.OrganisationSnapshot));
       const policy = { recipesOnly: false, allowedRecipeIds: [], revision: organisation.revision };
-      yield* answers(send.put(`/v1/orgs/${org}/recipe-policy`, cookie, policy), 200);
+      yield* answers(send.put(`/api/orgs/${org}/recipe-policy`, cookie, policy), 200);
       yield* heard(live);
       yield* make("refused");
       assert.isEmpty(yield* heard(live));
@@ -339,7 +339,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
       const theirs = yield* listen(send, { cookie: yield* signIn(send, "bob") });
       const ours = yield* listen(send, { cookie });
       const { id } = yield* send
-        .post(`/v1/orgs/${org}/projects`, cookie, { name: "hidden" })
+        .post(`/api/orgs/${org}/projects`, cookie, { name: "hidden" })
         .pipe(bodyAs(Catalog.Project));
       const names = (live: Live) =>
         Effect.map(heard(live), (frames) => frames.some((frame) => frame.includes(id)));
@@ -360,15 +360,15 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
         const operations = yield* OperationRunner;
         const work = Effect.fn(function* () {
           const { volume } = yield* send
-            .get(`/v1/volumes/${shared.id}`, cookie)
+            .get(`/api/volumes/${shared.id}`, cookie)
             .pipe(bodyAs(Runtime.VolumeSnapshot));
           const cap = { capBytes: volume.capBytes + MiB, revision: volume.revision };
-          yield* answers(send.patch(`/v1/volumes/${shared.id}/cap`, cookie, cap), 200);
+          yield* answers(send.patch(`/api/volumes/${shared.id}/cap`, cookie, cap), 200);
           const { operationId, backupId } = yield* send
-            .post(`/v1/volumes/${shared.id}/backups`, cookie)
+            .post(`/api/volumes/${shared.id}/backups`, cookie)
             .pipe(bodyAs(Backups.BackupAccepted));
           yield* operations.awaitOperation(operationId);
-          yield* answers(send.delete(`/v1/backups/${backupId}`, cookie), 204);
+          yield* answers(send.delete(`/api/backups/${backupId}`, cookie), 204);
           const frames = yield* heard(live);
           return Arr.dedupe(
             Arr.map(
@@ -382,7 +382,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
         assert.includeMembers(yield* work(), all, "its only server");
         yield* TestLifecycle.mount(second.id, shared.id, "/shared");
         assert.deepStrictEqual(yield* work(), []);
-        yield* send.post("/v1/memberships", cookie, {
+        yield* send.post("/api/memberships", cookie, {
           personId: invited.person.id,
           scope: Access.unitScope(second.id),
           roleId: Access.HOST_ROLE_ID,
@@ -433,7 +433,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
       const bob = yield* signIn(send, "bob");
       const live = yield* listen(send, { cookie: bob });
       const membership = yield* send
-        .post("/v1/memberships", cookie, {
+        .post("/api/memberships", cookie, {
           personId: joined.person.id,
           scope: Access.orgScope(org),
           roleId: Access.VIEWER_ROLE_ID,
@@ -447,7 +447,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
       // This one pulls nothing yet: what is published before the loss is weighed after it.
       const opened = yield* send(EVENTS, { cookie: bob });
       yield* publish(changed(Access.projectScope(project.id), project.id, "project"));
-      yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+      yield* answers(send.delete(`/api/memberships/${membership.id}`, cookie), 204);
       yield* mark;
       const late = yield* untilMark(yield* watch(opened));
       assert.deepStrictEqual(Arr.map(late, typeOf), [": open", "capabilities.invalidated"]);
@@ -480,7 +480,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
       const receiver = yield* listen(send, { cookie: eve });
       const share = (unit: Ids.UnitId) =>
         send
-          .post("/v1/shares", cookie, {
+          .post("/api/shares", cookie, {
             scope: Access.unitScope(unit),
             receivingOrgId: other.org.id,
           })
@@ -496,7 +496,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
 
       const shared = yield* share(first.id);
       assert.deepStrictEqual(yield* bothTold, [true, true]);
-      yield* answers(send.delete(`/v1/shares/${shared.id}`, cookie), 204);
+      yield* answers(send.delete(`/api/shares/${shared.id}`, cookie), 204);
       assert.deepStrictEqual(yield* bothTold, [true, true]);
       yield* share(first.id);
       yield* bothTold;
@@ -510,9 +510,9 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
     withAdmin(function* ({ send, cookie }, { org }) {
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
       const live = yield* listen(send, { cookie });
-      yield* answers(send.post(`/v1/people/${person.id}/view`, cookie), 204);
+      yield* answers(send.post(`/api/people/${person.id}/view`, cookie), 204);
       assert.include(Arr.map(yield* heard(live), typeOf), "capabilities.invalidated");
-      yield* answers(send.delete("/v1/me/view", cookie), 204);
+      yield* answers(send.delete("/api/me/view", cookie), 204);
       assert.include(Arr.map(yield* heard(live), typeOf), "capabilities.invalidated");
     }),
   );
@@ -520,7 +520,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
   it.effect(
     "resumes after a cursor, Last-Event-ID first, and starts over after one of another boot",
     withSeed(function* ({ send, cookie, first, second }) {
-      const { cursor } = yield* send.get("/v1/me", cookie).pipe(bodyAs(Access.Me));
+      const { cursor } = yield* send.get("/api/me", cookie).pipe(bodyAs(Access.Me));
       yield* TestCatalog.retire(first.id);
       yield* TestCatalog.retire(second.id);
       const deleted = Effect.fnUntraced(function* (live: Live) {
@@ -547,7 +547,7 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
     "starts a reader over that fell behind, from where it does not fall behind again",
     withSeed(
       function* ({ send, cookie, first, second }) {
-        const { cursor } = yield* send.get("/v1/me", cookie).pipe(bodyAs(Access.Me));
+        const { cursor } = yield* send.get("/api/me", cookie).pipe(bodyAs(Access.Me));
         yield* TestCatalog.retire(first.id);
         yield* TestCatalog.retire(second.id);
         const behind = yield* listen(send, { cookie }, cursor);
@@ -576,12 +576,12 @@ layer(TestStore.platform, { buildPerTest: true })("events stream", (it) => {
       const { person } = yield* inviteBob(send, cookie, Access.orgScope(org));
       // Viewing as someone ends an hour after it starts, long before the session would.
       const viewing = yield* listen(send, { cookie });
-      yield* answers(send.post(`/v1/people/${person.id}/view`, cookie), 204);
+      yield* answers(send.post(`/api/people/${person.id}/view`, cookie), 204);
       yield* TestClock.adjust("61 minutes");
       const seen = yield* viewing.rest;
       assert.strictEqual(seen.at(-1), ": ping");
       const bobs = yield* listen(send, { cookie: yield* signIn(send, "bob") });
-      yield* answers(send.patch(`/v1/people/${person.id}`, cookie, { disabled: true }), 200);
+      yield* answers(send.patch(`/api/people/${person.id}`, cookie, { disabled: true }), 200);
       assert.deepStrictEqual(yield* bobs.rest, []);
     }),
   );

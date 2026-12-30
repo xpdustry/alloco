@@ -36,7 +36,7 @@ const read = () => ({
 export const watchIdle = async (page: Page) => {
   let requests = 0;
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname.startsWith("/v1/")) requests += 1;
+    if (new URL(request.url()).pathname.startsWith("/api/")) requests += 1;
   });
   await page.addInitScript(install);
   return async (during: () => Promise<unknown>) => {

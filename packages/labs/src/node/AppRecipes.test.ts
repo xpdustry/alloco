@@ -67,7 +67,7 @@ const ownRowIs = Effect.fn("ownRowIs")(function* (
 
 const reveal = (node: Node, unit: Ids.UnitId, key: string) =>
   node.send
-    .post(`/v1/units/${unit}/variables/${key}/reveal`, node.cookie)
+    .post(`/api/units/${unit}/variables/${key}/reveal`, node.cookie)
     .pipe(bodyAs(Catalog.RevealedSecret));
 
 const IPV4_ONLY = DATABASE.replace("stopSignal: SIGINT", "stopSignal: SIGINT\n  ipv4Only: true");
@@ -97,7 +97,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/App recipes", (it) 
       assert.strictEqual(server?.resolved.process.stopSignal, "SIGINT");
 
       const ports = yield* node.send
-        .get(`/v1/units/${unit.id}/ports`, node.cookie)
+        .get(`/api/units/${unit.id}/ports`, node.cookie)
         .pipe(bodyAs(Catalog.PortList));
       assert.deepStrictEqual(
         Arr.map(ports.ports, (port) => [port.containerPort, port.http]),
@@ -152,7 +152,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/App recipes", (it) 
       const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });
       const make = (extra: object) =>
         node.send.post(
-          `/v1/projects/${node.project.id}/units`,
+          `/api/projects/${node.project.id}/units`,
           node.cookie,
           database(node, revision, extra),
         );
@@ -249,7 +249,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/App recipes", (it) 
       const move = (recipeRevisionId: Ids.RecipeRevisionId) =>
         unitOf(node, unit.id).pipe(
           Effect.flatMap(({ revision }) =>
-            node.send.patch(`/v1/units/${unit.id}`, node.cookie, { revision, recipeRevisionId }),
+            node.send.patch(`/api/units/${unit.id}`, node.cookie, { revision, recipeRevisionId }),
           ),
         );
       const refusedMove = yield* refused(move(asGame), 422);

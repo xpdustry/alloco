@@ -387,7 +387,7 @@ export const signIn = Effect.fn("Api.signIn")(function* (
   send: Send,
   username: string = ADMIN.username,
 ) {
-  const sent = yield* send("/v1/auth/login", {
+  const sent = yield* send("/api/auth/login", {
     method: "POST",
     json: { username, password: PASSWORD },
   });
@@ -432,7 +432,7 @@ const followed = Effect.fn("Api.followed")(function* <E, R>(
   const { operationId } = yield* as(Accepted)(sent.json);
   const operationRunner = yield* OperationRunner;
   yield* Effect.orDie(operationRunner.awaitOperation(operationId));
-  const read = yield* send.get(`/v1/operations/${operationId}`, cookie);
+  const read = yield* send.get(`/api/operations/${operationId}`, cookie);
   return (yield* as(Runtime.OperationSnapshot)(read.json)).operation;
 });
 
@@ -469,9 +469,9 @@ export const inviteBob = Effect.fn("Api.inviteBob")(function* (
   username = "bob",
 ) {
   const invite = yield* send
-    .post("/v1/invites", cookie, { scope, roleId })
+    .post("/api/invites", cookie, { scope, roleId })
     .pipe(bodyAs(Access.InviteCreated));
-  return yield* send("/v1/invites/accept", {
+  return yield* send("/api/invites/accept", {
     method: "POST",
     json: { code: invite.code, username, password: PASSWORD },
   }).pipe(bodyAs(Access.Membership));
@@ -483,7 +483,7 @@ export const mint = (
   cookie: string,
   grants: ReadonlyArray<Access.TokenGrant>,
   { name = "agent", expiresAt = null }: { name?: string; expiresAt?: string | null } = {},
-) => send.post("/v1/me/tokens", cookie, { name, grants, expiresAt }).pipe(bodyAs(Created));
+) => send.post("/api/me/tokens", cookie, { name, grants, expiresAt }).pipe(bodyAs(Created));
 
 /** A person the node's admin makes, holding `roleId` on `scope`, signed in. */
 export const holding = Effect.fn("Api.holding")(function* (
@@ -494,20 +494,20 @@ export const holding = Effect.fn("Api.holding")(function* (
   roleId: Ids.RoleId,
 ) {
   const { id: personId } = yield* send
-    .post("/v1/people", admin, { username, password: PASSWORD })
+    .post("/api/people", admin, { username, password: PASSWORD })
     .pipe(bodyAs(System.Person));
   const membership = yield* send
-    .post("/v1/memberships", admin, { personId, scope, roleId })
+    .post("/api/memberships", admin, { personId, scope, roleId })
     .pipe(bodyAs(Access.Membership));
   return { personId, membership, cookie: yield* signIn(send, username) };
 });
 
 export const seed = Effect.fn("Api.seed")(function* (send: Send, cookie: string, org: Ids.OrgId) {
   const project = yield* send
-    .post(`/v1/orgs/${org}/projects`, cookie, PROJECT)
+    .post(`/api/orgs/${org}/projects`, cookie, PROJECT)
     .pipe(bodyAs(Catalog.Project));
   const unit = (name: string) =>
-    send.post(`/v1/projects/${project.id}/units`, cookie, { name, kind: "game" }).pipe(asUnit);
+    send.post(`/api/projects/${project.id}/units`, cookie, { name, kind: "game" }).pipe(asUnit);
   return { project, first: yield* unit("first"), second: yield* unit("second") };
 });
 
@@ -545,7 +545,7 @@ export const withSeed = testWith(({ org }) => seeded(org));
 
 export const makeVolume = (send: Send, cookie: string, project: Ids.ProjectId, name: string) =>
   send
-    .post(`/v1/projects/${project}/volumes`, cookie, {
+    .post(`/api/projects/${project}/volumes`, cookie, {
       name,
       capBytes: 64 * MiB,
       ownerUid: 1000,
@@ -555,7 +555,7 @@ export const makeVolume = (send: Send, cookie: string, project: Ids.ProjectId, n
 
 export const elsewhere = Effect.fn("Api.elsewhere")(function* (send: Send, cookie: string) {
   const org = yield* send
-    .post("/v1/orgs", cookie, { name: "elsewhere", budget: ADMIN.budget })
+    .post("/api/orgs", cookie, { name: "elsewhere", budget: ADMIN.budget })
     .pipe(bodyAs(Access.Organisation));
   const { project, first } = yield* seed(send, cookie, org.id);
   return { org, project, unit: first };

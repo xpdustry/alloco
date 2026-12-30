@@ -20,7 +20,7 @@ layer(Layer.provideMerge(layerFetch, answering), { buildPerTest: true })("viewAs
       const ending = yield* Effect.forkChild(changeEyes(Effect.sleep("3 seconds")));
       yield* TestClock.adjust("1 millis");
       const http = yield* HttpClient.HttpClient;
-      const read = yield* Effect.forkChild(http.get("http://node.test/v1/units/unt_1"));
+      const read = yield* Effect.forkChild(http.get("http://node.test/api/units/unt_1"));
       yield* TestClock.adjust("2 seconds");
       assert.isUndefined(read.pollUnsafe());
       yield* TestClock.adjust("2 seconds");

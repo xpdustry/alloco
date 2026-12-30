@@ -48,14 +48,14 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
           const admin = yield* signIn(send);
           const { first } = yield* seed(send, admin, org);
           const seat = yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID);
-          const login = yield* send("/v1/auth/login", {
+          const login = yield* send("/api/auth/login", {
             method: "POST",
             json: { username: "bob", password: PASSWORD },
           });
           const session = yield* as(Access.SignedIn)(login.json);
           const cookie = sessionOf(login).value;
           const mint = yield* send
-            .post("/v1/me/tokens", cookie, {
+            .post("/api/me/tokens", cookie, {
               expiresAt: null,
               name: "watcher",
               grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
@@ -73,8 +73,8 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
               ),
             );
           }
-          const sse = "/v1/events?scope=all";
-          const ws = `/v1/units/${first.id}/console`;
+          const sse = "/api/events?scope=all";
+          const ws = `/api/units/${first.id}/console`;
           const opened = yield* send(sse, credential);
           assert.strictEqual(opened.status, 200);
           const { client } = yield* connect(ws, credential);
@@ -87,12 +87,12 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
             yield* TestClock.adjust("10 seconds");
           } else {
             const end = {
-              token: send.delete(`/v1/me/tokens/${mint.token.id}`, cookie),
-              session: send.delete(`/v1/me/sessions/${session.sessionId}`, cookie),
-              "disabled account": send.patch(`/v1/people/${seat.person.id}`, admin, {
+              token: send.delete(`/api/me/tokens/${mint.token.id}`, cookie),
+              session: send.delete(`/api/me/sessions/${session.sessionId}`, cookie),
+              "disabled account": send.patch(`/api/people/${seat.person.id}`, admin, {
                 disabled: true,
               }),
-              membership: send.delete(`/v1/memberships/${seat.id}`, admin),
+              membership: send.delete(`/api/memberships/${seat.id}`, admin),
             }[kind];
             yield* answers(end, kind === "disabled account" ? 200 : 204);
           }
@@ -106,7 +106,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
             assert.deepStrictEqual(tail, []);
           }
           yield* answersProblem(
-            send(`/v1/units/${first.id}`, credential),
+            send(`/api/units/${first.id}`, credential),
             kind === "membership" ? 404 : 401,
           );
         }),
@@ -121,7 +121,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
         const issued = yield* authenticator.createBootstrapToken;
         const token = Redacted.value(issued);
         const setUp = (username: string) =>
-          send("/v1/auth/bootstrap", {
+          send("/api/auth/bootstrap", {
             method: "POST",
             json: {
               token,
@@ -149,15 +149,15 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
         const { send, cookie } = yield* asAdmin;
         const scope = Access.orgScope(org);
         const invite = send
-          .post("/v1/invites", cookie, { scope, roleId: Access.VIEWER_ROLE_ID })
+          .post("/api/invites", cookie, { scope, roleId: Access.VIEWER_ROLE_ID })
           .pipe(bodyAs(Access.InviteCreated));
         const accept = (code: string, username: string) =>
-          send("/v1/invites/accept", {
+          send("/api/invites/accept", {
             method: "POST",
             json: { code, username, password: PASSWORD },
           });
         const signedIn = Effect.fnUntraced(function* (username: string) {
-          yield* answers(send.post("/v1/people", cookie, { username, password: PASSWORD }), 201);
+          yield* answers(send.post("/api/people", cookie, { username, password: PASSWORD }), 201);
           return yield* signIn(send, username);
         });
         const [ada, ben] = [yield* signedIn("ada"), yield* signedIn("ben")];
@@ -166,8 +166,8 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
         const races = [
           [accept(code, "first"), accept(code, "second")],
           [
-            send.post("/v1/me/invites/accept", ada, { code: other }),
-            send.post("/v1/me/invites/accept", ben, { code: other }),
+            send.post("/api/me/invites/accept", ada, { code: other }),
+            send.post("/api/me/invites/accept", ben, { code: other }),
           ],
         ] as const;
         for (const [index, race] of races.entries()) {
@@ -186,17 +186,17 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
       Effect.gen(function* () {
         const { send, cookie: admin, project, first } = yield* seeded(org);
         const sibling = yield* send
-          .post(`/v1/orgs/${org}/projects`, admin, { name: "sibling" })
+          .post(`/api/orgs/${org}/projects`, admin, { name: "sibling" })
           .pipe(bodyAs(Catalog.Project));
         const unit = yield* send
-          .post(`/v1/projects/${sibling.id}/units`, admin, { name: "sibling-unit", kind: "app" })
+          .post(`/api/projects/${sibling.id}/units`, admin, { name: "sibling-unit", kind: "app" })
           .pipe(bodyAs(Catalog.UnitChange));
         const foreign = yield* send
-          .post(`/v1/units/${unit.unit.id}/ports`, admin, { containerPort: 8080, protocol: "tcp" })
+          .post(`/api/units/${unit.unit.id}/ports`, admin, { containerPort: 8080, protocol: "tcp" })
           .pipe(bodyAs(Catalog.UnitPort));
         yield* inviteBob(send, admin, Access.projectScope(project.id), Access.OWNER_ROLE_ID);
         const cookie = yield* signIn(send, "bob");
-        const path = `/v1/units/${first.id}/ports/${foreign.id}`;
+        const path = `/api/units/${first.id}/ports/${foreign.id}`;
         yield* answersProblem(send.patch(path, cookie, { hostPort: null }), 404);
         yield* answersProblem(send.delete(path, cookie), 404);
       }),
@@ -209,16 +209,16 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/AccessBoundaries", 
         const { send, cookie: admin } = yield* asAdmin;
         const recipe = (slug: string) =>
           send
-            .post("/v1/recipes", admin, { slug, name: slug, yaml: recipeYaml() })
+            .post("/api/recipes", admin, { slug, name: slug, yaml: recipeYaml() })
             .pipe(bodyAs(Catalog.Recipe));
         const first = yield* recipe("paper");
         const second = yield* recipe("lobby");
         yield* inviteBob(send, admin, Access.orgScope(org));
         const cookie = yield* signIn(send, "bob");
         const revision = second.latestRevision.id;
-        yield* answers(send.get(`/v1/recipes/${second.id}/revisions/${revision}`, cookie), 200);
+        yield* answers(send.get(`/api/recipes/${second.id}/revisions/${revision}`, cookie), 200);
         yield* answersProblem(
-          send.get(`/v1/recipes/${first.id}/revisions/${revision}`, cookie),
+          send.get(`/api/recipes/${first.id}/revisions/${revision}`, cookie),
           404,
         );
       }),

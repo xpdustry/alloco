@@ -15,8 +15,8 @@ const Invited = stageOf(
   { search: "?code=abc" },
 );
 
-const PREVIEW = "GET /v1/invites/preview";
-const SIGN_UP = "POST /v1/invites/accept";
+const PREVIEW = "GET /api/invites/preview";
+const SIGN_UP = "POST /api/invites/accept";
 const field = (name: string) => HtmlLocator.role("textbox", { name });
 const join = HtmlLocator.role("button", { name: "Create account and join" });
 

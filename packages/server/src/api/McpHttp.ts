@@ -1,7 +1,7 @@
 /**
- * Serve the same tools as stdio at `/v1/mcp`. Limit request sizes, require a bearer token on
+ * Serve the same tools as stdio at `/api/mcp`. Limit request sizes, require a bearer token on
  * every request and bind each session to its opening token. Forward the caller's token to
- * `/v1` so tool calls go through the usual permission checks.
+ * `/api` so tool calls go through the usual permission checks.
  */
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as McpProtocol from "effect/ai/McpProtocol";
@@ -38,7 +38,7 @@ export const PATH = MCP_PATH;
 export const MaxSessions = Context.Reference<number>("alloco/api/MaxSessions", {
   defaultValue: () => 1024,
 });
-/** Above the largest tool argument (a 128 KiB text) and far below `/v1`'s 32 MiB. */
+/** Above the largest tool argument (a 128 KiB text) and far below `/api`'s 32 MiB. */
 const BODY_LIMIT = ByteSize.mebibytes(2);
 /** An `initialize` opens a session, which Effect keeps with its payload. */
 const OPENING_LIMIT = ByteSize.kibibytes(64);
@@ -140,7 +140,7 @@ const sealing = () => {
 };
 
 /**
- * Admits `/v1/mcp` requests: a bearer token on each POST and DELETE (a cookie counts for nothing),
+ * Admits `/api/mcp` requests: a bearer token on each POST and DELETE (a cookie counts for nothing),
  * the session ID of the token that opened it or none, and a body read whole under its cap before
  * Effect reads it, which would answer a larger one as a JSON-RPC parse error.
  */

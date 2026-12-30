@@ -26,14 +26,14 @@ const STOPPED = new Set(["sandbox", "edge-2", "palworld"]);
 
 const seedFleet = async (url: string) => {
   const { api, call } = await signIn(request, url);
-  const { recipes } = await call<{ recipes: ReadonlyArray<Recipe> }>("GET", "/v1/recipes");
+  const { recipes } = await call<{ recipes: ReadonlyArray<Recipe> }>("GET", "/api/recipes");
   for (const [name, projects] of Object.entries(ADDED)) {
-    const org = await call<{ readonly id: string }>("POST", "/v1/orgs", {
+    const org = await call<{ readonly id: string }>("POST", "/api/orgs", {
       name,
       budget: UNLIMITED,
     });
     for (const [title, units] of Object.entries(projects)) {
-      const project = await call<{ readonly id: string }>("POST", `/v1/orgs/${org.id}/projects`, {
+      const project = await call<{ readonly id: string }>("POST", `/api/orgs/${org.id}/projects`, {
         name: title,
       });
       for (const unit of units) {

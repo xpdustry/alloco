@@ -34,19 +34,19 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
   const seeded = yield* seed(send, admin, org);
   const theirs = yield* elsewhere(send, admin);
   const appIn = (project: string) =>
-    post(`/v1/projects/${project}/units`, { name: "app", kind: "app" }).pipe(asUnit);
+    post(`/api/projects/${project}/units`, { name: "app", kind: "app" }).pipe(asUnit);
   const portOf = (unit: string) =>
-    post(`/v1/units/${unit}/ports`, { containerPort: 8080, protocol: "tcp", http: true }).pipe(
+    post(`/api/units/${unit}/ports`, { containerPort: 8080, protocol: "tcp", http: true }).pipe(
       bodyAs(Catalog.UnitPort),
     );
   const policyOf = (owner: string, name: string) =>
-    post(`/v1/orgs/${owner}/backup-policies`, {
+    post(`/api/orgs/${owner}/backup-policies`, {
       name,
       tiers: { daily: 7 },
       destination: { kind: "local" },
     }).pipe(bodyAs(Backups.BackupPolicy));
   const integrationOf = (owner: string) =>
-    post(`/v1/orgs/${owner}/integrations`, {
+    post(`/api/orgs/${owner}/integrations`, {
       name: "dns",
       kind: "cloudflare",
       address: "example.com",
@@ -56,7 +56,7 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
   const volume = yield* makeVolume(send, admin, seeded.project.id, "ours");
   const theirVolume = yield* makeVolume(send, admin, theirs.project.id, "theirs");
   const port = yield* portOf(app.id);
-  const domain = yield* post(`/v1/units/${app.id}/domains`, {
+  const domain = yield* post(`/api/units/${app.id}/domains`, {
     portId: port.id,
     hostname: "play.example.com",
   }).pipe(bodyAs(Gateway.Domain));
@@ -76,7 +76,7 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
     backup: yield* TestLifecycle.backedUp(volume.id),
   };
   const foreignPolicy = yield* policyOf(theirs.org.id, "nightly");
-  const foreignRole = yield* post(`/v1/orgs/${theirs.org.id}/roles`, {
+  const foreignRole = yield* post(`/api/orgs/${theirs.org.id}/roles`, {
     name: "Theirs",
     permissions: [],
   }).pipe(bodyAs(Access.Role));
@@ -114,18 +114,18 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
     Access.unitScope(app.id),
     Access.OWNER_ROLE_ID,
   );
-  const pairing = yield* send("/v1/auth/pairings", {
+  const pairing = yield* send("/api/auth/pairings", {
     method: "POST",
     json: { name: "agent" },
   }).pipe(bodyAs(Pairings.PairingStarted));
   // Holds Org A with nothing but the floor: reaches all of it, reads no build or integration.
-  const observerRole = yield* post(`/v1/orgs/${org}/roles`, {
+  const observerRole = yield* post(`/api/orgs/${org}/roles`, {
     name: "Observer",
     permissions: [],
   }).pipe(bodyAs(Access.Role));
   const dave = yield* holding(send, admin, "dave", Access.orgScope(org), observerRole.id);
   // Makes builds and servers there, and reads neither the project's builds nor its settings.
-  const builderRole = yield* post(`/v1/orgs/${org}/roles`, {
+  const builderRole = yield* post(`/api/orgs/${org}/roles`, {
     name: "Builder",
     permissions: ["servers.create", "servers.custom"],
   }).pipe(bodyAs(Access.Role));
@@ -177,7 +177,7 @@ const unitRows = (
       ...common,
       operation: "catalog.createUnit",
       call: (a, value) => [
-        `/v1/projects/${a.project}/units`,
+        `/api/projects/${a.project}/units`,
         { method: "POST", json: { name: "made", kind: "app", ...edit(value) } },
       ],
       forbidden: "agent",
@@ -186,7 +186,7 @@ const unitRows = (
       ...common,
       operation: "catalog.updateUnit",
       call: (a, value) => [
-        `/v1/units/${a.unit}`,
+        `/api/units/${a.unit}`,
         { method: "PATCH", json: { revision: a.revision, ...edit(value) } },
       ],
       forbidden: "agent",
@@ -204,7 +204,7 @@ const domainRows = (
     field,
     id,
     call: (a, value) => [
-      `/v1/units/${a.unit}/domains`,
+      `/api/units/${a.unit}/domains`,
       { method: "POST", json: { portId: a.port, hostname: "lobby.example.com", ...edit(value) } },
     ],
     forbidden: "agent",
@@ -214,7 +214,7 @@ const domainRows = (
     field,
     id,
     call: (a, value) => [
-      `/v1/units/${a.unit}/domains/${a.domain}`,
+      `/api/units/${a.unit}/domains/${a.domain}`,
       { method: "PATCH", json: edit(value) },
     ],
     forbidden: "agent",
@@ -242,7 +242,7 @@ const ROWS: ReadonlyArray<Row> = [
     field: "body.backupPolicyId",
     id: "policy",
     call: (a, backupPolicyId) => [
-      `/v1/volumes/${a.volume}/backup-policy`,
+      `/api/volumes/${a.volume}/backup-policy`,
       { method: "PUT", json: { backupPolicyId, revision: 1 } },
     ],
     forbidden: "agent",
@@ -252,7 +252,7 @@ const ROWS: ReadonlyArray<Row> = [
     field: "body.portId",
     id: "port",
     call: (a, portId) => [
-      `/v1/units/${a.unit}/domains`,
+      `/api/units/${a.unit}/domains`,
       { method: "POST", json: { portId, hostname: "lobby.example.com" } },
     ],
     forbidden: "agent",
@@ -268,7 +268,7 @@ const ROWS: ReadonlyArray<Row> = [
     field: "body.destination.integrationId",
     id: "integration",
     call: (a, id) => [
-      `/v1/orgs/${a.org}/backup-policies`,
+      `/api/orgs/${a.org}/backup-policies`,
       {
         method: "POST",
         json: { name: "remote", tiers: { daily: 1 }, destination: destination(id) },
@@ -281,7 +281,7 @@ const ROWS: ReadonlyArray<Row> = [
     field: "body.destination.integrationId",
     id: "integration",
     call: (a, id) => [
-      `/v1/backup-policies/${a.policy}`,
+      `/api/backup-policies/${a.policy}`,
       { method: "PATCH", json: { revision: 1, destination: destination(id) } },
     ],
     forbidden: "agent",
@@ -290,7 +290,7 @@ const ROWS: ReadonlyArray<Row> = [
     operation: "backups.deleteBackupPolicy",
     field: "query.replacement",
     id: "spare",
-    call: (a, id) => [`/v1/backup-policies/${a.policy}?replacement=${id}`, { method: "DELETE" }],
+    call: (a, id) => [`/api/backup-policies/${a.policy}?replacement=${id}`, { method: "DELETE" }],
     forbidden: "agent",
   },
   {
@@ -298,7 +298,7 @@ const ROWS: ReadonlyArray<Row> = [
     field: "body.integrationId",
     id: "integration",
     call: (a, integrationId) => [
-      `/v1/projects/${a.project}/builds`,
+      `/api/projects/${a.project}/builds`,
       { method: "POST", json: { repository: TestBuilds.REPOSITORY, ref: "main", integrationId } },
     ],
     forbidden: null,
@@ -308,7 +308,7 @@ const ROWS: ReadonlyArray<Row> = [
     field: "body.argsFrom",
     id: "build",
     call: (a, argsFrom) => [
-      `/v1/projects/${a.project}/builds`,
+      `/api/projects/${a.project}/builds`,
       { method: "POST", json: { repository: TestBuilds.REPOSITORY, ref: "main", argsFrom } },
     ],
     hidden: true,
@@ -319,7 +319,7 @@ const ROWS: ReadonlyArray<Row> = [
     field: "body.source.integrationId",
     id: "integration",
     call: (a, integrationId) => [
-      `/v1/units/${a.unit}/actions/deploy`,
+      `/api/units/${a.unit}/actions/deploy`,
       {
         method: "POST",
         json: { source: { ...DEPLOYED, integrationId } },
@@ -333,7 +333,7 @@ const ROWS: ReadonlyArray<Row> = [
     field: "path.backupId",
     id: "backup",
     call: (a, id) => [
-      `/v1/backups/${id}/restore`,
+      `/api/backups/${id}/restore`,
       { method: "POST", json: { volumeId: a.volume } },
     ],
     forbidden: "agent",
@@ -379,15 +379,15 @@ const grants = (
   row(`${prefix}grants[].roleId`, "role", (a, roleId) => wrap(a, [{ scope: orgOf(a), roleId }])),
 ];
 
-const granting = on("access.grantMembership", "POST", () => "/v1/memberships");
+const granting = on("access.grantMembership", "POST", () => "/api/memberships");
 const grant = (a: Ours) => ({ personId: a.person, scope: orgOf(a), roleId: viewer });
-const moving = on("access.updateMembership", "PATCH", (a) => `/v1/memberships/${a.membership}`);
-const inviting = on("access.createInvite", "POST", () => "/v1/invites");
+const moving = on("access.updateMembership", "PATCH", (a) => `/api/memberships/${a.membership}`);
+const inviting = on("access.createInvite", "POST", () => "/api/invites");
 const invited = (a: Ours) => ({ scope: orgOf(a), roleId: viewer });
-const pinning = on("auth.updatePin", "PUT", () => "/v1/me/pins");
-const sharing = on("access.createShare", "POST", () => "/v1/shares");
-const checking = on("access.check", "POST", () => "/v1/checks");
-/** `/v1/checks` asking `action` on `targets`: unseen targets are denied as missing ones. */
+const pinning = on("auth.updatePin", "PUT", () => "/api/me/pins");
+const sharing = on("access.createShare", "POST", () => "/api/shares");
+const checking = on("access.check", "POST", () => "/api/checks");
+/** `/api/checks` asking `action` on `targets`: unseen targets are denied as missing ones. */
 const check = (
   field: string,
   id: keyof Theirs,
@@ -412,7 +412,7 @@ const TARGETS: ReadonlyArray<Row> = [
   })),
   inviting("body.roleId", "role", (a, roleId) => ({ ...invited(a), roleId })),
   ...grants(
-    on("auth.approvePairing", "POST", () => "/v1/me/pairings/approve"),
+    on("auth.approvePairing", "POST", () => "/api/me/pairings/approve"),
     "body.token.",
     (a, given) => ({
       code: a.pairing,
@@ -420,12 +420,12 @@ const TARGETS: ReadonlyArray<Row> = [
     }),
   ),
   ...grants(
-    on("access.mintToken", "POST", () => "/v1/me/tokens"),
+    on("access.mintToken", "POST", () => "/api/me/tokens"),
     "body.",
     (_, given) => ({ ...token, grants: given }),
   ),
   ...grants(
-    on("access.updateToken", "PATCH", (a) => `/v1/me/tokens/${a.token}`),
+    on("access.updateToken", "PATCH", (a) => `/api/me/tokens/${a.token}`),
     "body.",
     (_, given) => ({ grants: given }),
   ),
@@ -464,12 +464,12 @@ const TARGETS: ReadonlyArray<Row> = [
   check("grants[].roleId", "role", "token.mint", (a, roleId) => ({
     grants: [{ scope: orgOf(a), roleId }],
   })),
-  on("catalog.listRecipes", "GET", (_, org) => `/v1/recipes?organisationId=${org}`)(
+  on("catalog.listRecipes", "GET", (_, org) => `/api/recipes?organisationId=${org}`)(
     "query.organisationId",
     "org",
     () => null,
   ),
-  on("backups.restoreBackup", "POST", (a) => `/v1/backups/${a.backup}/restore`)(
+  on("backups.restoreBackup", "POST", (a) => `/api/backups/${a.backup}/restore`)(
     "body.volumeId",
     "volume",
     (_, volumeId) => ({ volumeId }),
@@ -539,7 +539,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NamedIds", (it) => {
     withApi(function* ({ send }, { org }) {
       const { a, unitOwner: cookie } = yield* fixture(send, org);
       const asked = Effect.fnUntraced(function* (unit: string) {
-        const route = `/v1/units/${unit}/domains/${a.domain}/verify`;
+        const route = `/api/units/${unit}/domains/${a.domain}/verify`;
         const sent = yield* send(route, { method: "POST", cookie });
         return `${sent.status} ${yield* answerText(sent.json)}`.replaceAll(unit, "<id>");
       });

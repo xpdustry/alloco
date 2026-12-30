@@ -154,7 +154,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: build disks", (it) => {
                 const scene = yield* TestNode.signedIn("builds");
                 const builds = yield* Builds;
                 const runner = yield* OperationRunner;
-                const settings = yield* scene.send.put("/v1/system/builds", scene.cookie, {
+                const settings = yield* scene.send.put("/api/system/builds", scene.cookie, {
                   cpuMillis: 2000,
                   memoryBytes: 2 * GiB,
                   diskBytes: DISK,
@@ -163,7 +163,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: build disks", (it) => {
                 });
                 assert.strictEqual(settings.status, 200, canonicalJson(settings.json));
                 const integration = yield* scene.send.post(
-                  `/v1/orgs/${scene.org}/integrations`,
+                  `/api/orgs/${scene.org}/integrations`,
                   scene.cookie,
                   {
                     name: "lab-git",
@@ -260,7 +260,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: build disks", (it) => {
                 assert.strictEqual(again.build.state, "succeeded", again.build.error ?? "");
                 const kept = yield* fs.exists(cacheDir);
                 assert.isTrue(kept);
-                const deleted = yield* scene.send.delete(`/v1/projects/${project}`, scene.cookie);
+                const deleted = yield* scene.send.delete(`/api/projects/${project}`, scene.cookie);
                 assert.isBelow(deleted.status, 300, canonicalJson(deleted.json));
                 yield* (yield* EngineWatcher).reconcile;
                 const deletedCache = yield* fs.exists(cacheDir);

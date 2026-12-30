@@ -10,7 +10,7 @@ const LONG = `# ${"a long comment ".repeat(20)}`;
 const TEXT = `${LONG}\nserver-name: survival\nmax-players: 24\n`;
 
 test.beforeAll(async ({ node }) => {
-  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: FOLDER });
+  await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path: FOLDER });
   await node.write(FILE, TEXT);
 });
 
@@ -226,7 +226,10 @@ test("gives an open file the screen, clears the keyboard for Find, wraps, and di
   await page.getByRole("menuitem", { name: /config\.yaml/u }).click();
   await expect(page.getByRole("heading", { name: "config.yaml", level: 1 })).toBeVisible();
   // The node outlives the test.
-  await node.call("PUT", "/v1/me/pins", { pin: { unitId: node.paper, path: FILE }, pinned: false });
+  await node.call("PUT", "/api/me/pins", {
+    pin: { unitId: node.paper, path: FILE },
+    pinned: false,
+  });
 });
 
 /** A phone's keyboard, open over the lower half. */
@@ -334,10 +337,10 @@ test("opens unsaved text again after its file was deleted and the page reloaded 
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   refusals.push({
     method: "GET",
-    path: `/v1/units/${node.paper}/files/content`,
+    path: `/api/units/${node.paper}/files/content`,
     status: 404,
   });
-  await node.call("POST", `/v1/units/${node.paper}/files/delete`, { path: doomed });
+  await node.call("POST", `/api/units/${node.paper}/files/delete`, { path: doomed });
   await page.reload();
   await expect(editor).toContainText("rescued: yes");
   await page.getByRole("button", { name: "Save as new file" }).click();
