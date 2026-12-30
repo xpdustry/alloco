@@ -6,7 +6,6 @@
  */
 import { Events, Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
-import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
@@ -14,22 +13,17 @@ import * as Metrics from "@alloco/core/observability/Metrics.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
-import { ContainerId, type Freezer } from "@alloco/runtime/engine/EngineTypes.ts";
-import { Label } from "@alloco/runtime/engine/Labels.ts";
+import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as FiberHandle from "effect/FiberHandle";
 import * as FiberMap from "effect/FiberMap";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -58,6 +52,8 @@ import * as EngineTime from "./EngineTime.ts";
 import * as GracefulStop from "./GracefulStop.ts";
 import { DISK_LIMIT_CAUSE, NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
 import * as Decisions from "./reconciler/Decisions.ts";
+import * as EngineEvents from "./reconciler/EngineEvents.ts";
+import * as PausedUnits from "./reconciler/PausedUnits.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 import { SYSTEM, type UnitView } from "./reconciler/ReconcileRows.ts";
 import * as StartSlots from "./reconciler/StartSlots.ts";
@@ -89,22 +85,9 @@ interface Stop extends By {
 
 /** An inspection waits for the container's lock while a start holds it. */
 const INSPECT_TIMEOUT = Duration.seconds(5);
-const EVENTS_OPEN_TIMEOUT = Duration.seconds(5);
 /** A pass that failed is tried again after 1 s, doubling up to 30 s. */
 const RETRY_MS = { base: 1000, max: 30_000 } as const;
 const STORE_REFUSING = "Can't save changes: storage is refusing writes.";
-const HEALTH_STATUS = "health_status: ";
-/** Container events that may change what runs. */
-const WAKES: ReadonlySet<string> = new Set([
-  "create",
-  "start",
-  "die",
-  "pause",
-  "unpause",
-  "destroy",
-]);
-
-const isUnitId = Schema.is(Ids.UnitId);
 const isEventScope = Schema.is(Events.EventScope);
 
 const now = Clock.clockWith((clock) =>
@@ -148,7 +131,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   const starter = yield* StartContainer.make();
   const readinessOf = UnitProbes.make(broker, options.probe ?? UnitProbes.live);
 
-  const eventsEnded = yield* PubSub.unbounded<void>();
   const views = yield* SubscriptionRef.make<ReadonlyMap<Ids.UnitId, UnitView>>(new Map());
   const loops = yield* FiberMap.make<Ids.UnitId>();
   const unitLocks = Lease.keyed(LockOrder.Locks.unit);
@@ -879,74 +861,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     yield* startFor(hold.unitId, hold);
   });
 
-  /**
-   * Runs `use` with the held units paused, for `atMost` in all: `None` once that is over. However
-   * it ends, interrupted too, each container runs again before anything else happens.
-   */
-  const whilePaused = Effect.fn("UnitReconciler.whilePaused")(function* <A, E, R>(
-    holds: ReadonlyArray<{ readonly hold: Holds.OperationUnitHold; readonly freezer: Freezer }>,
-    atMost: Duration.Input,
-    use: Effect.Effect<A, E, R>,
-  ) {
-    const frozen = new Set<Freezer>();
-    const resuming = yield* Deferred.make<void>();
-    const noneFreezing = Latch.makeUnsafe(true);
-    /** `engine.freeze` asks until the kernel confirms it, which would undo a resume that began. */
-    const freeze = (freezer: Freezer) =>
-      Effect.acquireUseRelease(
-        noneFreezing.close,
-        () =>
-          Effect.raceFirst(
-            Effect.as(Deferred.await(resuming), false),
-            Effect.as(engine.freeze(freezer), true),
-          ),
-        () => noneFreezing.open,
-      ).pipe(Effect.flatMap((done) => (done ? Effect.void : Effect.never)));
-    const pause = ({ hold, freezer }: (typeof holds)[number]) =>
-      unitLocks.withKey(
-        hold.unitId,
-        Effect.gen(function* () {
-          yield* readDb.read(Holds.recheck(hold));
-          const { unitId } = hold;
-          const at = yield* Clock.currentTimeMillis;
-          const stopsClock = yield* commits.commit(
-            Effect.map(ReconcileRows.pauseReadiness(unitId, at), (result) => ({ result })),
-          );
-          if (stopsClock && slots.taken.has(unitId))
-            slots.taken.set(unitId, Number.POSITIVE_INFINITY);
-          frozen.add(freezer);
-          yield* freeze(freezer);
-        }),
-      );
-    // Neither the unit's lock nor the store is asked: either may be waiting for a full disk.
-    const thaw = Effect.suspend(() =>
-      Effect.forEach(
-        frozen,
-        (freezer) =>
-          Effect.exit(
-            Effect.tap(engine.thaw(freezer), () => Effect.sync(() => frozen.delete(freezer))),
-          ),
-        { concurrency: "unbounded" },
-      ),
-    ).pipe(Effect.flatMap(Effect.all), Effect.asVoid);
-    const resume = Deferred.succeed(resuming, undefined).pipe(
-      Effect.andThen(noneFreezing.await),
-      Effect.andThen(thaw),
-    );
-    // Beside `use`, not after it: ending a call to an engine that hangs takes longer than `atMost`.
-    const deadline = Effect.sleep(atMost).pipe(
-      Effect.ensuring(Effect.ignore(resume)),
-      Effect.andThen(Effect.succeedNone),
-    );
-    return yield* Effect.forEach(holds, pause, { concurrency: 1, discard: true }).pipe(
-      Effect.andThen(Effect.asSome(use)),
-      Effect.raceFirst(deadline),
-      Effect.onExit(() => resume),
-      Effect.ensuring(
-        Effect.forEach(holds, ({ hold }) => wake(hold.unitId), { concurrency: 1, discard: true }),
-      ),
-    );
-  });
+  const { whilePaused } = yield* PausedUnits.make({ unitLocks, slots, wake });
 
   /** Pauses the unit for good, as whoever had paused it before the operation left it. */
   const pauseFor = (hold: Holds.OperationUnitHold) =>
@@ -1014,46 +929,12 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     yield* logger.emit("unit.stopped.diskLimit", { unitId, volumes }, "warn");
   });
 
-  const events = yield* FiberHandle.make();
-  let watching = false;
-  /** Wakes the unit of each engine event until the stream ends. containerd replays none. */
-  const follow = (opened: Deferred.Deferred<void>) =>
-    engine.events({ type: ["container"], labels: { [Label.kind]: "server" } }).pipe(
-      Effect.timeoutOrElse({
-        duration: EVENTS_OPEN_TIMEOUT,
-        orElse: () => Effect.fail(EngineOffline.make({ operation: "events", cause: "no answer" })),
-      }),
-      Effect.tap(() => Effect.andThen(Deferred.succeed(opened, undefined), wakeAll)),
-      Effect.flatMap(
-        Loops.each(
-          Effect.fnUntraced(function* (event) {
-            const named = event.attributes[Label.unit] ?? null;
-            if (event.action === "oom") yield* logger.emit("unit.oom", { unitId: named }, "warn");
-            const wakes = WAKES.has(event.action) || event.action.startsWith(HEALTH_STATUS);
-            if (wakes && isUnitId(named)) yield* wake(named);
-          }),
-        ),
-      ),
-      Effect.scoped,
-      Effect.match({ onSuccess: () => "closed", onFailure: (error) => error._tag }),
-      Effect.flatMap((reason) =>
-        Effect.sync(() => {
-          watching = false;
-          gathered = false;
-        }).pipe(
-          Effect.andThen(logger.emit("unit.events.ended", { reason }, "warn")),
-          Effect.andThen(PubSub.publish(eventsEnded, undefined)),
-        ),
-      ),
-    );
-
-  /** Follows the engine's events, unless it does. Returns once the stream opened or failed to. */
-  const watchEngine = Effect.gen(function* () {
-    if (watching) return;
-    watching = true;
-    const opened = yield* Deferred.make<void>();
-    const fiber = yield* Background.runOnly(events)(follow(opened));
-    yield* Effect.raceFirst(Deferred.await(opened), Effect.asVoid(Fiber.await(fiber)));
+  const engineEvents = yield* EngineEvents.make({
+    wake,
+    wakeAll,
+    onEnded: () => {
+      gathered = false;
+    },
   });
 
   /** Reads the servers, watches the engine unless it does, and wakes every server. */
@@ -1076,7 +957,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
         (unit) => unit.unitId,
       ),
     );
-    yield* watchEngine;
+    yield* engineEvents.watch;
     yield* wakeAll;
   });
 
@@ -1115,7 +996,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     /** Whether a server this boot found wanted running has yet to be started and ready. */
     startsPending: Effect.sync(() => owed === null || owed.size > 0),
     /** Tells each time the stream of engine events ends. */
-    eventsEnded: PubSub.subscribe(eventsEnded),
+    eventsEnded: engineEvents.ended,
   };
 });
 
