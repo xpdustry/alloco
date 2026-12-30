@@ -95,12 +95,14 @@ const ProjectRow = (
     pinned,
     canCreate,
     canCustomize,
+    canDelete,
   }: {
     readonly orgId: Ids.OrgId;
     readonly active: boolean;
     readonly pinned: boolean;
     readonly canCreate: boolean;
     readonly canCustomize: boolean;
+    readonly canDelete: boolean;
   },
 ) =>
   RowOf(h, project.id, [
@@ -124,6 +126,7 @@ const ProjectRow = (
         pinned,
         canCreate,
         canCustomize,
+        canDelete,
         look: "sidebar",
       },
     }),
@@ -282,8 +285,9 @@ const sidebarProjects = (
     fleet?.projects ??
     listed?.map((project, i) => ({
       project,
-      canCreate: decisions?.[1 + i * 2]?.status === "allow",
-      canCustomize: decisions?.[2 + i * 2]?.status === "allow",
+      canCreate: decisions?.[1 + i * 3]?.status === "allow",
+      canCustomize: decisions?.[2 + i * 3]?.status === "allow",
+      canDelete: decisions?.[3 + i * 3]?.status === "allow",
     }));
   return {
     canCreateProject: fleet?.canCreateProject ?? decisions?.[0]?.status === "allow",
@@ -334,6 +338,7 @@ export const Sidebar = Html.component({
                 [
                   { action: "unit.create", targets: { project: id } },
                   { action: "project.update", targets: { project: id } },
+                  { action: "project.delete", targets: { project: id } },
                 ] as const,
             ),
           ],
@@ -499,13 +504,14 @@ export const Sidebar = Html.component({
                       .class("flex w-full min-w-0 flex-col gap-1 text-sm")
                       .attr("data-sidebar", "menu")
                       .children(
-                        projects.map(({ project, canCreate, canCustomize }) =>
+                        projects.map(({ project, canCreate, canCustomize, canDelete }) =>
                           ProjectRow(h, project, {
                             orgId,
                             active: projectOf(route) === project.id,
                             pinned: pins.includes(project.id),
                             canCreate,
                             canCustomize,
+                            canDelete,
                           }),
                         ),
                         empty ? NoProjects(h) : null,

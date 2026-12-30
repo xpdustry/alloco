@@ -283,7 +283,13 @@ export const serveNetwork = Effect.fn("serveNetwork")(function* (
       cursor: "boot:1",
       canCreateProject: true,
       projects: [
-        { project: testProject, canCreate: true, canCustomize: true, units: [fleetUnitOf(unit)] },
+        {
+          project: testProject,
+          canCreate: true,
+          canCustomize: true,
+          canDelete: true,
+          units: [fleetUnitOf(unit)],
+        },
       ],
     }),
   );

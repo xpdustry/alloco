@@ -165,6 +165,7 @@ const fleetsOf = Effect.fn("Projects.fleetsOf")(function* (
   const scopes = Arr.map(visible, ({ id }) => Access.projectScope(id));
   const creatable = yield* viewer.allowedOn("unit.create", scopes);
   const customizable = yield* viewer.allowedOn("project.update", scopes);
+  const deletable = yield* viewer.allowedOn("project.delete", scopes);
   const extensible = yield* viewer.allowedOn("project.create", orgs.map(Access.orgScope));
   return orgs.map((organisationId) => ({
     organisationId,
@@ -175,6 +176,7 @@ const fleetsOf = Effect.fn("Projects.fleetsOf")(function* (
         project,
         canCreate: creatable.has(Access.projectScope(project.id)),
         canCustomize: customizable.has(Access.projectScope(project.id)),
+        canDelete: deletable.has(Access.projectScope(project.id)),
         units: (unitsAt[project.id] ?? []).map((unit) => ({
           ...unit,
           icon: unit.recipeId === null ? null : (icons.get(unit.recipeId) ?? null),

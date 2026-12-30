@@ -225,17 +225,20 @@ export class UpdateProject extends UiHttpApi.CommandService<UpdateProject>()(
   );
 }
 
-class DeleteProject extends UiHttpApi.CommandService<DeleteProject>()("panel/DeleteProject", {
-  ...contract,
-  group: "catalog",
-  endpoint: "deleteProject",
-  args: { ...ProjectRef, name: Schema.String },
-  request: ({ projectId }) => ({ params: { projectId } }),
-  invalidates: ({ orgId }) => [
-    GetFleet.entry({ params: { orgId } }),
-    ListProjects.entry({ params: { orgId } }),
-  ],
-}) {
+export class DeleteProject extends UiHttpApi.CommandService<DeleteProject>()(
+  "panel/DeleteProject",
+  {
+    ...contract,
+    group: "catalog",
+    endpoint: "deleteProject",
+    args: { ...ProjectRef, name: Schema.String },
+    request: ({ projectId }) => ({ params: { projectId } }),
+    invalidates: ({ orgId }) => [
+      GetFleet.entry({ params: { orgId } }),
+      ListProjects.entry({ params: { orgId } }),
+    ],
+  },
+) {
   static readonly layerLasting = lastingLayer(
     DeleteProject,
     DeleteProject.layer,

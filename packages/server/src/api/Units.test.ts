@@ -221,6 +221,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         assert.strictEqual(visible?.project.id, project.id);
         assert.isFalse(visible?.canCreate);
         assert.isFalse(visible?.canCustomize);
+        assert.isFalse(visible?.canDelete);
         assert.deepStrictEqual(
           visible?.units.map(({ id }) => id),
           [first.id],
@@ -231,7 +232,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         assert.isTrue(admin.canCreateProject);
         assert.lengthOf(admin.projects, 2);
         assert.isTrue(
-          admin.projects.every(({ canCreate, canCustomize }) => canCreate && canCustomize),
+          admin.projects.every((seen) => seen.canCreate && seen.canCustomize && seen.canDelete),
         );
         assert.deepStrictEqual(
           admin.projects.find(({ project }) => project.id === other.id)?.units,

@@ -17,8 +17,9 @@ import { failureNotice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { Viewport } from "../ui/Viewport.ts";
 
-const Action = Schema.Literals(["pin", "server", "customize"]);
+const Action = Schema.Literals(["pin", "server", "customize", "delete"]);
 type Action = typeof Action.Type;
+const isAction = Schema.is(Action);
 
 const ProjectMenuMessage = UiSchema.TaggedEnum({
   Picked: { action: Action },
@@ -51,6 +52,7 @@ const ProjectMenuNoDeps = Html.component({
     pinned: Schema.Boolean,
     canCreate: Schema.Boolean,
     canCustomize: Schema.Boolean,
+    canDelete: Schema.Boolean,
     look: Schema.Literals(["header", "tile", "phone", "sidebar"]),
   }),
   model: Schema.Struct({}),
@@ -63,6 +65,7 @@ const ProjectMenuNoDeps = Html.component({
       const { project, pinned } = $.props;
       if (action === "customize")
         return $.send(ShellDialogs, ask(Asked.CustomizeProject({ project })));
+      if (action === "delete") return $.send(ShellDialogs, ask(Asked.DeleteProject({ project })));
       if (action === "server")
         return $.run(
           GoTo.make({
@@ -89,7 +92,7 @@ const ProjectMenuNoDeps = Html.component({
       ),
   },
   view: (h) => {
-    const { project, pinned, canCreate, canCustomize, look } = h.props;
+    const { project, pinned, canCreate, canCustomize, canDelete, look } = h.props;
     const phone = h.reads.viewport.shell === "phone";
     const sidebar = look === "sidebar";
     const entries: ReadonlyArray<MenuEntry> = [
@@ -97,6 +100,17 @@ const ProjectMenuNoDeps = Html.component({
       ...(canCreate ? [{ value: "server", label: "New server", icon: "plus" } as const] : []),
       ...(canCustomize
         ? [{ value: "customize", label: "Customize…", icon: "palette", separated: true } as const]
+        : []),
+      ...(canDelete
+        ? [
+            {
+              value: "delete",
+              label: "Delete…",
+              icon: "trash",
+              danger: true,
+              separated: true,
+            } as const,
+          ]
         : []),
     ];
     const shortcut = (
@@ -160,7 +174,7 @@ const ProjectMenuNoDeps = Html.component({
         onEmit: {
           Picked: ({ value }) =>
             ProjectMenuMessage.Picked({
-              action: value === "server" || value === "customize" ? value : "pin",
+              action: isAction(value) ? value : "pin",
             }),
         },
         slots: { trigger: Icon(h, "more") },
