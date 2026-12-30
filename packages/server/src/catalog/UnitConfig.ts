@@ -3,7 +3,7 @@
  * the saved configuration tells what is waiting for a restart. Changing what goes into a hash marks
  * every running server as changed.
  */
-import { Catalog, Ids, OperationSteps, TemplateSyntax } from "@alloco/contract";
+import { Access, Catalog, Ids, OperationSteps, TemplateSyntax } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -53,6 +53,7 @@ const Overrides = Schema.Struct({
 });
 
 const SavedRow = Schema.Struct({
+  id: Ids.UnitId,
   name: Schema.String,
   bridgeIp: Schema.NullOr(Schema.String),
   digest: Schema.NullOr(Schema.String),
@@ -74,28 +75,19 @@ const placeIn = (mounts: ReadonlyArray<ReadonlyArray<unknown>>, target: string) 
 };
 
 /** The built-in variables, sorted: a recipe may list the same ports in another order. */
-const builtinsOf = Effect.fnUntraced(function* (unitId: Ids.UnitId) {
-  const given = yield* Builtins.read(unitId, "published");
-  const values = Option.match(given, { onNone: () => ({}), onSome: Builtins.valuesOf });
+const sortedBuiltins = (given: Builtins.Builtins | undefined) => {
+  const values = given === undefined ? {} : Builtins.valuesOf(given);
   // The server's name is hashed with its process.
   const named = Object.entries(values).filter(([key]) => key !== Builtins.SERVER);
   return Arr.sortWith(named, ([key]) => key, Order.String);
-});
+};
 
-const filesOf = Effect.fnUntraced(function* (
-  unitId: Ids.UnitId,
-  mounts: ReadonlyArray<ReadonlyArray<unknown>>,
+type Values = ReadonlyArray<ReadonlyArray<unknown>>;
+
+const hashFiles = Effect.fnUntraced(function* (
+  { files, mounts, patches }: Record<"files" | "mounts" | "patches", Values>,
   builtins: ReadonlyArray<readonly [string, string]>,
 ) {
-  const sql = yield* ReadSql;
-  const files = yield* sql`
-    SELECT target, kind, executable, content, blob_ref FROM managed_file
-    WHERE unit_id = ${unitId} ORDER BY target
-  `.values;
-  const patches = yield* sql`
-    SELECT target, format, entries_json FROM key_patch WHERE unit_id = ${unitId}
-    ORDER BY target
-  `.values;
   const areFilled =
     patches.length > 0 || files.some((row) => TemplateSyntax.fillsValues(String(row[3])));
   const filling = areFilled ? builtins : null;
@@ -109,35 +101,68 @@ const filesOf = Effect.fnUntraced(function* (
   return { hash: yield* hashOf([bound, patches, filling]), written: written.toSorted() };
 });
 
-/** The fingerprint of a container started now, in the caller's SQLite snapshot. */
-const current = Effect.fn("UnitConfig.current")(function* (unitId: Ids.UnitId) {
+/** Everything the fingerprints of `units` are made of, in the caller's SQLite snapshot. */
+const readSaved = Effect.fn("UnitConfig.readSaved")(function* (units: ReadonlyArray<Ids.UnitId>) {
   const sql = yield* ReadSql;
-  const { bridgeIp, digest, limits, name, overrides, spec } = yield* sql`
-    SELECT u.name, u.bridge_ip AS bridgeIp, u.limits_json AS limits, s.image_digest AS digest,
-      coalesce(s.spec_json, '{}') AS spec, coalesce(s.spec_json, '{}') AS overrides
+  const rows = yield* sql`
+    SELECT u.id, u.name, u.bridge_ip AS bridgeIp, u.limits_json AS limits,
+      s.image_digest AS digest, coalesce(s.spec_json, '{}') AS spec,
+      coalesce(s.spec_json, '{}') AS overrides
     FROM unit u LEFT JOIN effective_spec s ON s.id = u.desired_spec_id
-    WHERE u.id = ${unitId}
-  `.pipe(Rows.one(SavedRow));
+    WHERE ${sql.in("u.id", units)}
+  `.pipe(Rows.all(SavedRow));
   // The mounts `ContainerSpec.readInputs` picks.
   const mounts = yield* sql`
-    SELECT m.volume_id, m.target, m.read_only, v.share_group_gid,
+    SELECT m.unit_id, m.volume_id, m.target, m.read_only, v.share_group_gid,
       json_extract(a.preparation_json, '$.engineVolume')
     FROM mount m
     JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
     JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
-    WHERE m.unit_id = ${unitId} ORDER BY m.target
+    WHERE ${sql.in("m.unit_id", units)} ORDER BY m.target
   `.values;
   const ports = yield* sql`
-    SELECT p.container_port, p.protocol, c.host_port
+    SELECT p.unit_id, p.container_port, p.protocol, c.host_port
     FROM unit_port p JOIN port_claim c ON c.port_id = p.id
-    WHERE p.unit_id = ${unitId} ORDER BY p.container_port, p.protocol
+    WHERE ${sql.in("p.unit_id", units)} ORDER BY p.container_port, p.protocol
   `.values;
-  const environment = yield* Environment.read(unitId);
-  const variables = Environment.effective(environment);
-  const given = yield* builtinsOf(unitId);
+  const files = yield* sql`
+    SELECT unit_id, target, kind, executable, content, blob_ref FROM managed_file
+    WHERE ${sql.in("unit_id", units)} ORDER BY target
+  `.values;
+  const patches = yield* sql`
+    SELECT unit_id, target, format, entries_json FROM key_patch
+    WHERE ${sql.in("unit_id", units)} ORDER BY target
+  `.values;
+  const environments = yield* Environment.readMany(units);
+  const builtins = yield* Builtins.readMany(units, "published");
+  const [mountsOf, portsOf, filesOf, patchesOf] = [
+    Rows.byFirst(mounts),
+    Rows.byFirst(ports),
+    Rows.byFirst(files),
+    Rows.byFirst(patches),
+  ];
+  return rows.map(({ id, ...row }) => ({
+    id,
+    ...row,
+    mounts: mountsOf.get(id) ?? [],
+    ports: portsOf.get(id) ?? [],
+    files: filesOf.get(id) ?? [],
+    patches: patchesOf.get(id) ?? [],
+    environment: environments.get(id) ?? Environment.EMPTY,
+    builtins: builtins.get(id),
+  }));
+});
+
+type Saved = Effect.Success<ReturnType<typeof readSaved>>[number];
+
+/** The fingerprint of a container started from `saved`. */
+const fingerprintOf = Effect.fnUntraced(function* (saved: Saved) {
+  const { bridgeIp, digest, limits, mounts, name, overrides, ports, spec } = saved;
+  const variables = Environment.effective(saved.environment);
+  const given = sortedBuiltins(saved.builtins);
   const builtins = given.filter(([key]) => !variables.some((entry) => entry.key === key));
   const fixed = overrides.env ?? {};
-  const files = yield* filesOf(unitId, mounts, builtins);
+  const files = yield* hashFiles(saved, builtins);
   const { image = null, ...process } = spec;
   const sized = new Set([
     ...(overrides.tmpfs ?? []).map(({ path }) => path.replace(/(?!^)\/+$/u, "")),
@@ -161,17 +186,31 @@ const current = Effect.fn("UnitConfig.current")(function* (unitId: Ids.UnitId) {
   };
 });
 
-/** What a container started now records as its `applied_config`. */
-export const fingerprint = (unitId: Ids.UnitId) =>
-  Effect.flatMap(current(unitId), (now) => Effect.orDie(encodeFingerprint(now)));
+/** The fingerprint of a container of each of `units` started now. */
+const current = Effect.fn("UnitConfig.current")(function* (units: ReadonlyArray<Ids.UnitId>) {
+  const saved = yield* readSaved(units);
+  const pairs = yield* Effect.forEach(
+    saved,
+    (unit) => Effect.map(fingerprintOf(unit), (now) => [unit.id, now] as const),
+    { concurrency: 1 },
+  );
+  return new Map(pairs);
+});
 
-/** What a container started as `applied` differs in from the saved configuration. */
-export const compare = Effect.fn("UnitConfig.compare")(function* (
-  unitId: Ids.UnitId,
-  applied: string,
-) {
-  const was = yield* Effect.orDie(decodeFingerprint(applied));
-  const now = yield* current(unitId);
+const missing = (unitId: Ids.UnitId) => Effect.die(`unit ${unitId} has no row to compare`);
+
+/** What a container started now records as its `applied_config`. */
+export const fingerprint = Effect.fn("UnitConfig.fingerprint")(function* (unitId: Ids.UnitId) {
+  const now = (yield* current([unitId])).get(unitId);
+  return yield* now === undefined ? missing(unitId) : Effect.orDie(encodeFingerprint(now));
+});
+
+export interface Pending {
+  readonly reasons: ReadonlyArray<Catalog.PendingRestartReason>;
+  readonly notes: ReadonlyArray<Catalog.RestartNote>;
+}
+
+const differences = (was: typeof Fingerprint.Type, now: typeof Fingerprint.Type): Pending => {
   const writesNew = now.written.some((file) => !was.written.includes(file));
   const limitsDiffer = was.limits !== now.limits;
   const reasons: ReadonlyArray<Catalog.PendingRestartReason> = [
@@ -189,13 +228,34 @@ export const compare = Effect.fn("UnitConfig.compare")(function* (
       ? []
       : [{ code: "tmp_size_stale", paths, sizeMiB, nextSizeMiB }];
   return { reasons, notes };
+};
+
+/** What each container started as `applied`, by its unit, differs in from the saved configuration. */
+export const compare = Effect.fn("UnitConfig.compare")(function* (
+  applied: ReadonlyMap<Ids.UnitId, string>,
+) {
+  if (applied.size === 0) return new Map<Ids.UnitId, Pending>();
+  const saved = yield* current([...applied.keys()]);
+  const pairs = yield* Effect.forEach(
+    applied,
+    Effect.fnUntraced(function* ([unitId, text]) {
+      const was = yield* Effect.orDie(decodeFingerprint(text));
+      const now = saved.get(unitId);
+      return [unitId, now === undefined ? yield* missing(unitId) : differences(was, now)] as const;
+    }),
+    { concurrency: 1 },
+  );
+  return new Map(pairs);
 });
 
 /** Whether a restart would change the container; true for one alloco has no record of. */
 export const behind = (unitId: Ids.UnitId, applied: string | null) =>
   applied === null
     ? Effect.succeed(true)
-    : Effect.map(compare(unitId, applied), ({ reasons }) => reasons.length > 0);
+    : Effect.map(
+        compare(new Map([[unitId, applied]])),
+        (found) => (found.get(unitId)?.reasons.length ?? 0) > 0,
+      );
 
 const AppliedRow = Schema.Struct({
   applied: FingerprintJson,
@@ -253,15 +313,19 @@ export const limitsBehind = (unitId: Ids.UnitId) =>
     ),
   );
 
-/** Whether an operation still has the unit's saved limits to apply, so none has failed yet. */
-export const applyingLimits = (unitId: Ids.UnitId) =>
-  ReadSql.use((sql) =>
-    Effect.map(
-      sql`
-        SELECT 1 FROM operation o JOIN operation_step s ON s.operation_id = o.id
-        WHERE o.scope = 'unit:' || ${unitId} AND o.state = 'running'
-          AND s.tag = ${OperationSteps.UNIT.limits} AND s.state IN ('waiting', 'running')
-      `.values,
-      (rows) => rows.length > 0,
-    ),
-  );
+const ScopeRow = Schema.Struct({ scope: Schema.String });
+
+/** Those of `units` whose saved limits an operation still has to apply, so none has failed yet. */
+export const applyingLimits = Effect.fn("UnitConfig.applyingLimits")(function* (
+  units: ReadonlyArray<Ids.UnitId>,
+) {
+  if (units.length === 0) return new Set<Ids.UnitId>();
+  const sql = yield* ReadSql;
+  const rows = yield* sql`
+    SELECT o.scope FROM operation o JOIN operation_step s ON s.operation_id = o.id
+    WHERE ${sql.in("o.scope", units.map(Access.unitScope))} AND o.state = 'running'
+      AND s.tag = ${OperationSteps.UNIT.limits} AND s.state IN ('waiting', 'running')
+  `.pipe(Rows.all(ScopeRow));
+  const scopes = new Set(rows.map(({ scope }) => scope));
+  return new Set(units.filter((unit) => scopes.has(Access.unitScope(unit))));
+});

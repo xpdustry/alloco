@@ -5,7 +5,7 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { checkedBy } from "#recipes/RecipeRevisions.ts";
+import { checkedByRecipe, recipesAt } from "#recipes/RecipeRevisions.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
@@ -161,13 +161,16 @@ export const processInput = (spec: ProcessSpec): Catalog.ProcessInput => {
 export const sameProcess = (a: ProcessSpec, b: ProcessSpec) =>
   Equal.equals(processView(a), processView(b));
 
-/** The check a run of `row` must pass: its own, else its recipe's. */
-const readinessOf = ({ pinnedRecipeRevisionId, spec }: typeof UnitRow.Type) => {
-  if (spec?.readiness !== undefined) return Effect.succeed(spec.readiness);
-  return pinnedRecipeRevisionId === null
-    ? Effect.succeed(RUNNING)
-    : checkedBy({ readiness: null, recipeRevisionId: pinnedRecipeRevisionId });
-};
+/** The check a run of each of `rows` must pass: its own, else its recipe's. */
+const readReadiness = Effect.fnUntraced(function* (rows: ReadonlyArray<typeof UnitRow.Type>) {
+  const recipes = yield* recipesAt(
+    rows.flatMap(({ pinnedRecipeRevisionId: revision, spec }) =>
+      revision === null || spec?.readiness !== undefined ? [] : [revision],
+    ),
+  );
+  return ({ pinnedRecipeRevisionId: revision, spec }: typeof UnitRow.Type) =>
+    spec?.readiness ?? checkedByRecipe(revision === null ? undefined : recipes.get(revision));
+});
 
 const EdgeRow = Schema.Struct({ unit: Ids.UnitId, after: Ids.UnitId });
 
@@ -183,22 +186,34 @@ export const edges = ReadSql.use((sql) =>
 const CONTAINED_STATES = ["starting", "running", "stopping"] as const;
 export const CONTAINED: ReadonlySet<string> = new Set(CONTAINED_STATES);
 
-/** What a restart would change in the unit's container, if it has one. */
-const pendingOf = Effect.fn("UnitRows.pendingOf")(function* ({
-  appliedConfig,
-  id,
-  observedState,
-}: typeof UnitRow.Type) {
-  if (appliedConfig === null || !CONTAINED.has(observedState ?? "")) {
-    return { reasons: [], notes: [] };
-  }
-  const { notes, reasons } = yield* UnitConfig.compare(id, appliedConfig);
+const NOTHING_PENDING: UnitConfig.Pending = { reasons: [], notes: [] };
+
+/** What a restart would change in the container of each of `rows` that has one. */
+const readPending = Effect.fn("UnitRows.readPending")(function* (
+  rows: ReadonlyArray<typeof UnitRow.Type>,
+) {
+  const pending = yield* UnitConfig.compare(
+    new Map(
+      rows.flatMap(({ appliedConfig, id, observedState }) =>
+        appliedConfig === null || !CONTAINED.has(observedState ?? "")
+          ? []
+          : [[id, appliedConfig] as const],
+      ),
+    ),
+  );
+  const behind = Array.from(pending).flatMap(([id, { reasons }]) =>
+    reasons.includes("limits_live_failed") ? [id] : [],
+  );
   // Limits an operation is still applying have not failed.
-  const isApplying =
-    reasons.includes("limits_live_failed") && (yield* UnitConfig.applyingLimits(id));
-  return {
-    notes,
-    reasons: isApplying ? reasons.filter((reason) => reason !== "limits_live_failed") : reasons,
+  const applying = yield* UnitConfig.applyingLimits(behind);
+  return ({ id }: typeof UnitRow.Type): UnitConfig.Pending => {
+    const { notes, reasons } = pending.get(id) ?? NOTHING_PENDING;
+    return {
+      notes,
+      reasons: applying.has(id)
+        ? reasons.filter((reason) => reason !== "limits_live_failed")
+        : reasons,
+    };
   };
 });
 
@@ -231,10 +246,12 @@ export const fleetUnits = Effect.fn("UnitRows.fleetUnits")(function* (org: Ids.O
   return rows.map(({ cause, runId, ...unit }) => ({ ...unit, runtime: { cause, runId } }));
 });
 
-const locatedOf = Effect.fn("UnitRows.locatedOf")(function* (row: typeof UnitRow.Type) {
+const locatedOf = (
+  row: typeof UnitRow.Type,
+  readiness: Catalog.UnitReadiness,
+  { notes, reasons }: UnitConfig.Pending,
+) => {
   const { imageDigest, probe, spec } = row;
-  const readiness = yield* readinessOf(row);
-  const { notes, reasons } = yield* pendingOf(row);
   // A run is ready while alloco knows it runs; an unconfirmed one says nothing either way.
   const runs = row.observedState === "running";
   const readyAt = runs ? row.readyAt : null;
@@ -282,7 +299,7 @@ const locatedOf = Effect.fn("UnitRows.locatedOf")(function* (row: typeof UnitRow
     },
   };
   return located;
-});
+};
 
 export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
   where: ReturnType<Query["and"]>,
@@ -313,7 +330,9 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
     LEFT JOIN unit_source src ON src.unit_id = u.id AND src.place = 'current'
     WHERE u.deleted_at IS NULL AND ${where} ORDER BY u.name
   `.pipe(Rows.all(UnitRow));
-  return yield* Effect.forEach(rows, locatedOf, { concurrency: 1 });
+  const readinessOf = yield* readReadiness(rows);
+  const pendingOf = yield* readPending(rows);
+  return rows.map((row) => locatedOf(row, readinessOf(row), pendingOf(row)));
 });
 
 export const fetchUnit = (id: Ids.UnitId) =>

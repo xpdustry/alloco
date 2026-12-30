@@ -3,6 +3,7 @@ import { type Phase, type Recipe, stepsOf, variableOf } from "@alloco/contract/r
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import type { Entry } from "#catalog/Environment.ts";
@@ -12,22 +13,44 @@ import * as Rows from "#store/Rows.ts";
 import * as Parser from "./format/Parser.ts";
 import { readinessOfRecipe } from "./format/RecipeReadiness.ts";
 
-const YamlRow = Schema.Struct({ yaml: Schema.String });
+const YamlRow = Schema.Struct({ id: Ids.RecipeRevisionId, yaml: Schema.String });
+
+const selectYaml = (revisions: ReadonlyArray<Ids.RecipeRevisionId>) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT v.id, coalesce(w.yaml, v.yaml) AS yaml FROM recipe_revision v
+      LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id WHERE ${sql.in("v.id", revisions)}
+    `.pipe(Rows.all(YamlRow)),
+  );
 
 export const recipeAt = Effect.fn("RecipeRevisions.recipeAt")(function* (
   revision: Ids.RecipeRevisionId,
 ) {
-  const sql = yield* ReadSql;
-  const { yaml } = yield* sql`
-    SELECT coalesce(w.yaml, v.yaml) AS yaml FROM recipe_revision v
-    LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id WHERE v.id = ${revision}
-  `.pipe(
-    Rows.oneOr(YamlRow, () => {
-      const message = `recipe revision ${revision} does not exist`;
-      return Parser.RecipeInvalid.make({ issues: [{ path: [], message }] });
-    }),
+  const { yaml } = yield* selectYaml([revision]).pipe(
+    Effect.flatMap(
+      Rows.firstOr(() => {
+        const message = `recipe revision ${revision} does not exist`;
+        return Parser.RecipeInvalid.make({ issues: [{ path: [], message }] });
+      }),
+    ),
   );
   return yield* Effect.fromResult(Parser.parse(yaml));
+});
+
+/** The recipes at `revisions` that still parse. */
+export const recipesAt = Effect.fn("RecipeRevisions.recipesAt")(function* (
+  revisions: Iterable<Ids.RecipeRevisionId>,
+) {
+  const wanted = Arr.dedupe(revisions);
+  const rows = wanted.length === 0 ? [] : yield* selectYaml(wanted);
+  return new Map(
+    rows.flatMap(({ id, yaml }) =>
+      Result.match(Parser.parse(yaml), {
+        onFailure: () => [],
+        onSuccess: (recipe) => [[id, recipe] as const],
+      }),
+    ),
+  );
 });
 
 /** The recipe at `revision`, if it still parses. */
@@ -87,6 +110,10 @@ export const unsealedSecret = (
 
 const RUNNING: Catalog.UnitReadiness = { type: "running" };
 
+/** What the runs of a spec that names no readiness are checked by, given its recipe. */
+export const checkedByRecipe = (recipe: Recipe | undefined): Catalog.UnitReadiness =>
+  recipe === undefined ? RUNNING : (readinessOfRecipe(recipe).readiness ?? RUNNING);
+
 /**
  * What a spec's runs are checked by. One saved before recipes named a readiness carries none, and
  * stays as saved so that it asks no restart: the recipe revision it pins says it, if it parses.
@@ -98,12 +125,8 @@ export const checkedBy = (spec: {
   if (spec.readiness !== null && spec.readiness !== undefined)
     return Effect.succeed(spec.readiness);
   if (spec.recipeRevisionId === null) return Effect.succeed(RUNNING);
-  return Effect.map(
-    readableAt(spec.recipeRevisionId),
-    Option.match({
-      onNone: () => RUNNING,
-      onSome: (recipe) => readinessOfRecipe(recipe).readiness ?? RUNNING,
-    }),
+  return Effect.map(readableAt(spec.recipeRevisionId), (recipe) =>
+    checkedByRecipe(Option.getOrUndefined(recipe)),
   );
 };
 
