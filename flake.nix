@@ -10,27 +10,36 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
+      # The binary built from here embeds this Bun. Baseline runs on x64 processors without AVX2.
+      # Renovate moves a version and its checksum together, so keep them adjacent.
+      bunReleases = {
+        x86_64-linux = {
+          asset = "bun-linux-x64-baseline";
+          tag = "bun-v1.5.0";
+          sha256 = "95e57eecbe15d4570b0353bad0e9eee33656c8a4e533aee867781adbe2da701d";
+        };
+        aarch64-linux = {
+          asset = "bun-linux-aarch64";
+          tag = "bun-v1.5.0";
+          sha256 = "24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159";
+        };
+      };
     in
     {
       packages = forLinux (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          hashes = builtins.fromJSON (builtins.readFile ./nix/hashes.json);
-          package = builtins.fromJSON (builtins.readFile ./package.json);
-          arch = if pkgs.stdenv.hostPlatform.isAarch64 then "aarch64" else "x64-baseline";
-          bun = pkgs.bun.overrideAttrs (
-            final: _: {
-              version = pkgs.lib.removePrefix "bun@" package.packageManager;
-              src = pkgs.fetchurl {
-                url = "https://github.com/oven-sh/bun/releases/download/bun-v${final.version}/bun-linux-${arch}.zip";
-                hash = hashes.bun.${system};
-              };
-            }
-          );
+          bunRelease = bunReleases.${system};
+          bun = pkgs.bun.overrideAttrs {
+            version = pkgs.lib.removePrefix "bun-v" bunRelease.tag;
+            src = pkgs.fetchurl {
+              url = "https://github.com/oven-sh/bun/releases/download/${bunRelease.tag}/${bunRelease.asset}.zip";
+              inherit (bunRelease) sha256;
+            };
+          };
           nodeModules = pkgs.callPackage ./nix/node_modules.nix {
             inherit bun;
-            hash = hashes.nodeModules.${system};
           };
           alloco = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
             pname = "alloco";
