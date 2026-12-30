@@ -892,17 +892,17 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
 
     it.effect(
-      "keeps a certificate problem open across a restart until Caddy's routes are known",
+      "keeps a certificate problem open across a restart, until its name is claimed again",
       () =>
         Effect.gen(function* () {
           const directory = yield* TestStore.dataDir;
           const dns = emptyDns();
           const open = select`SELECT kind FROM alert WHERE resolved_at IS NULL`;
-          yield* Effect.gen(function* () {
+          const before = yield* Effect.gen(function* () {
             const scene = { ...(yield* TestAccess.bootstrapped), ...dns };
             const certificates = yield* GatewayCertificates;
             const target = yield* httpUnit(scene.admin, scene.org);
-            yield* served(scene, target, "bad.example.com");
+            const domain = yield* served(scene, target, "bad.example.com");
             yield* (yield* CaddySync).reconcileNow;
             const control = yield* FakeCaddy.FakeCaddyControl;
             yield* control.failIssuance("bad.example.com", "acme: down");
@@ -911,6 +911,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             yield* certificates.checkNow;
             const raised = yield* open;
             assert.deepStrictEqual(raised, [["certificate_failed"]]);
+            return { scene, target, domain };
           }).pipe(TestStore.boot(stack(directory, dns)));
           yield* Effect.gen(function* () {
             // Booted, Caddy's routes not rendered yet: the name is not unrouted, only unknown.
@@ -919,6 +920,15 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             yield* (yield* GatewayCertificates).checkNow;
             const kept = yield* open;
             assert.deepStrictEqual(kept, [["certificate_failed"]]);
+
+            const { scene, target, domain } = before;
+            yield* (yield* Domains).release(scene.admin, target.unit.id, domain.id);
+            const next = yield* httpUnit(scene.admin, scene.org, "next");
+            yield* served(scene, next, "bad.example.com");
+            yield* (yield* CaddySync).reconcileNow;
+            yield* (yield* GatewayCertificates).checkNow;
+            const moved = yield* open;
+            assert.deepStrictEqual(moved, []);
           }).pipe(TestStore.boot(stack(directory, dns)));
         }),
     );
