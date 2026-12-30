@@ -3319,6 +3319,8 @@ test("says to check the disk when the node cannot read it, on a screen and on a 
   const words = page.getByText("Check the disk, then reboot the host.");
   const title = page.getByText("Alloco cannot read its data disk");
   await openHome(page);
+  // Projects that did not load yet would say it too.
+  await expect(page.getByRole("main").getByRole("link", { name: /^survival\b/u })).toBeVisible();
   await page.route("**/api/**", (route) => {
     const request = route.request();
     refusals.push({ method: request.method(), path: pathOf(request.url()), status: 503 });
