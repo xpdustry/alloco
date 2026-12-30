@@ -10,7 +10,6 @@ import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { cores } from "../ui/format.ts";
 import { SelectRow, TextRow, ValueRow, WideRow } from "../ui/FormRows.ts";
-import { Icon } from "../ui/Icons.ts";
 import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
@@ -111,7 +110,8 @@ const HeaderRow = <M>(
         disabled,
         reveals: true,
         onPress: onChange(HeadersDraft.Replace({ rows: [] })),
-        children: stored ? ["Replace"] : [Icon(h, "plus"), "Add headers"],
+        label: stored ? "Replace the OTLP headers" : "Add OTLP headers",
+        children: [stored ? "Replace" : "Add"],
       }),
       removing
         ? Button(h, {
