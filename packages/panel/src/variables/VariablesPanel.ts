@@ -99,7 +99,7 @@ const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean) =>
   return variable.value === null || variable.value === ""
     ? h.span
         .class(
-          "text-xs text-muted-foreground italic phone:inline-flex phone:min-h-9 phone:items-center",
+          "text-xs text-muted-foreground italic phone:inline-flex phone:min-h-6 phone:items-center",
         )
         .children("Empty")
     : PlainValue(h, {
@@ -107,10 +107,18 @@ const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean) =>
         props: {
           text: variable.value,
           what: `${variable.key} value`,
-          look: "phone:text-muted-foreground",
+          look: VALUE_LOOK,
         },
       });
 };
+
+/** Narrow, a row is two lines of 24px: the name with its menu, then the value. */
+const ROW = cn(
+  COLUMN_ROW,
+  "@max-xl/group:grid @max-xl/group:items-center @max-xl/group:gap-x-3 @max-xl/group:gap-y-0.5 @max-xl/group:px-4 @max-xl/group:py-2.5 @max-xl/group:[&>td]:h-auto @max-xl/group:[&>td]:min-w-0 @max-xl/group:[&>td]:px-0",
+);
+const NAME_LOOK = "phone:font-semibold";
+const VALUE_LOOK = "phone:text-muted-foreground";
 
 const NAME_COLUMN = "w-52 @2xl/group:w-3/10";
 const VARIABLE_TABLE =
@@ -146,12 +154,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
       ];
   return h.tr
     .key(`${row.owner.id}:${variable.key}`)
-    .class(
-      cn(
-        COLUMN_ROW,
-        "copy-room @max-xl/group:grid @max-xl/group:grid-cols-label-value @max-xl/group:items-center @max-xl/group:gap-x-3 @max-xl/group:gap-y-1 @max-xl/group:px-4 @max-xl/group:py-2 phone:@max-xl/group:gap-y-0 phone:@max-xl/group:py-1 @max-xl/group:[&>td]:h-auto @max-xl/group:[&>td]:px-0",
-      ),
-    )
+    .class(cn(ROW, "@max-xl/group:grid-cols-label-value"))
     .children(
       h.td
         .class(cn(CELL, "@max-xl/group:min-w-0", !showSource && "@max-xl/group:col-span-2"))
@@ -159,7 +162,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
           h.div
             .class(
               cn(
-                "flex min-h-(--copy-room,1.5rem) min-w-0 items-center gap-2",
+                "flex min-w-0 items-center gap-2",
                 mayWriteAny && !showSource && "@max-xl/group:me-8 phone:@max-xl/group:me-10",
               ),
             )
@@ -169,7 +172,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
                 props: {
                   text: variable.key,
                   what: `${variable.key} name`,
-                  look: "phone:font-semibold",
+                  look: NAME_LOOK,
                 },
               }),
               isFixed
@@ -222,7 +225,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
             .class(
               cn(
                 CELL,
-                "text-right @max-xl/group:absolute @max-xl/group:top-1.5 @max-xl/group:right-4 phone:@max-xl/group:top-2.5",
+                "text-right @max-xl/group:absolute @max-xl/group:top-2 @max-xl/group:right-4 phone:@max-xl/group:top-1.5",
               ),
             )
             .children(
@@ -365,21 +368,16 @@ const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>) =>
           const quiet = builtinWords(builtin);
           return h.tr
             .key(builtin.key)
-            .class(
-              cn(
-                COLUMN_ROW,
-                "copy-room @max-xl/group:grid @max-xl/group:gap-y-0.5 @max-xl/group:px-4 @max-xl/group:py-1 @max-xl/group:[&>td]:h-auto @max-xl/group:[&>td]:min-w-0 @max-xl/group:[&>td]:px-0",
-              ),
-            )
+            .class(ROW)
             .children(
               h.td.class(CELL).children(
                 PlainValue(h, {
                   key: `${builtin.key}-builtin-name`,
-                  props: { text: builtin.key, what: `${builtin.key} name` },
+                  props: { text: builtin.key, what: `${builtin.key} name`, look: NAME_LOOK },
                 }),
               ),
-              h.td.class(cn(CELL, "py-1 @max-xl/group:pt-0")).children(
-                h.div.class("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1").children(
+              h.td.class(cn(CELL, "@xl/group:py-1")).children(
+                h.div.class("flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1").children(
                   quiet !== null || builtin.value === null
                     ? h.span.class("text-muted-foreground").children(quiet)
                     : PlainValue(h, {
@@ -387,6 +385,7 @@ const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>) =>
                         props: {
                           text: builtin.value,
                           what: `${builtin.key} value`,
+                          look: VALUE_LOOK,
                         },
                       }),
                   builtin.fixed
