@@ -32,7 +32,7 @@ import { ListGroup } from "../ui/ListGroup.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { makeFormDialog } from "../ui/makeFormDialog.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RoleGlyph } from "../ui/RoleGlyph.ts";
 import { TextField } from "../ui/TextField.ts";
 import { NewRoleDialog } from "./NewRoleDialog.ts";
@@ -358,10 +358,9 @@ export const RolesSection = Html.component({
             onEmit: { Pressed: () => Message.ClickedNew() },
           }),
         ],
-        children: ReadState(h, {
+        ...groupRead(h, {
           result: roles,
           what: "the roles",
-          className: "p-4",
           children: (listed) =>
             found.length === 0
               ? [

@@ -46,6 +46,7 @@ import { panelDialog } from "./panelDialog.ts";
 import { panelFileInput } from "./panelFileInput.ts";
 import { panelMessage } from "./panelMessage.ts";
 import { panelMotion } from "./panelMotion.ts";
+import { panelNotice } from "./panelNotice.ts";
 import { panelPopupLook } from "./panelPopupLook.ts";
 import { panelRawButton } from "./panelRawButton.ts";
 import { panelRawSelect } from "./panelRawSelect.ts";
@@ -111,6 +112,7 @@ export default definePlugin({
     "panel-dialog": panelDialog,
     "panel-message": panelMessage,
     "panel-motion": panelMotion,
+    "panel-notice": panelNotice,
     "panel-popup-look": panelPopupLook,
     "panel-surface": panelSurface,
     "panel-tone": panelTone,

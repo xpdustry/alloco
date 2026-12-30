@@ -93,6 +93,15 @@ export function probeMessages(): ReadonlyArray<string> {
     if (body === null || text === "x" || el.closest("li, dd, dt") !== null) return;
     bodies.set(body, (bodies.get(body) ?? 0) + text.split(/[.!?]\s+(?=\p{Lu}|x)/u).length);
   };
+  /** A message about a card stands above it. One about a row, or in a form, stays with that. */
+  const OWN =
+    'li, tr, form, [role=dialog], [data-slot="disclosure-panel"], [data-slot="field-row"]';
+  for (const notice of document.querySelectorAll('main [data-slot="alert"][data-layout="block"]')) {
+    const card = notice.closest('[data-slot="card"]');
+    if (card === null || !notice.checkVisibility() || notice.closest(OWN) !== null) continue;
+    if (card.querySelector('[data-slot="pane-bar"]') === null)
+      report(notice.textContent.trim(), "stands inside its card");
+  }
   for (const check of [checkWords, checkLength, checkTone, countSentences])
     paragraphs.forEach(check);
   for (const [body, count] of bodies)

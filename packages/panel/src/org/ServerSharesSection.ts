@@ -10,7 +10,7 @@ import { CheckAccess, ListShares } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Link } from "../ui/Link.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { TEXT_LINK } from "../ui/ScopedPage.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { sharesOf } from "./shareChoices.ts";
@@ -86,29 +86,22 @@ export const ServerSharesSection = Html.component({
             onEmit: { Pressed: () => Message.ToggledSharing({ open: true }) },
           }),
         ],
-        children: [
-          h.div.class("contents").children(
-            ReadState(h, {
-              result: read,
-              what: "the shares",
-              className: "p-4",
-              children: () => [
-                shares.length === 0
-                  ? h.p
-                      .class("px-4 py-3.5 text-sm text-muted-foreground")
-                      .children("Not shared yet.")
-                  : ShareRows(h, {
-                      key: "rows",
-                      props: {
-                        label: "Shared with other organisations",
-                        shares,
-                        shows: "receiver",
-                      },
-                    }),
-              ],
-            }),
-          ),
-        ],
+        ...groupRead(h, {
+          result: read,
+          what: "the shares",
+          children: () => [
+            shares.length === 0
+              ? h.p.class("px-4 py-3.5 text-sm text-muted-foreground").children("Not shared yet.")
+              : ShareRows(h, {
+                  key: "rows",
+                  props: {
+                    label: "Shared with other organisations",
+                    shares,
+                    shows: "receiver",
+                  },
+                }),
+          ],
+        }),
       }),
       ShareServerDialog(h, {
         key: "dialog",

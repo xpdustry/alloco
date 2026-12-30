@@ -11,7 +11,7 @@ import { CheckAccess } from "../../api/sharedQueries.ts";
 import { GetBuild, ProjectsRecipesClient } from "../../projects/projectsRecipesApi.ts";
 import { Button } from "../../ui/Button.ts";
 import { Group } from "../../ui/Group.ts";
-import { ReadState } from "../../ui/ReadState.ts";
+import { groupRead } from "../../ui/ReadState.ts";
 import { isRunning } from "../unitView.ts";
 import { UnitRecipeRevisionDialog } from "./RecipeRevisionDialog.ts";
 import { Facts, recipeIn, recipeQueries } from "./SourceCard.ts";
@@ -90,7 +90,7 @@ export const SourceSection = Html.component({
         });
       };
 
-      return Group(h, {
+      const group = Group(h, {
         id: h.id("source"),
         title: "Source",
         icon: "package",
@@ -105,22 +105,22 @@ export const SourceSection = Html.component({
               })
             : null,
         ],
-        children: [
-          ...ReadState(h, {
-            result: queries.source,
-            what: "the source",
-            className: "p-4",
-            children: ({ source: view }) => [Body(view)],
-          }),
-          isRecipe
-            ? UnitRecipeRevisionDialog(h, {
-                key: "revision",
-                props: { open: switching, unit, mayRestart: isRunning(unit) },
-                onEmit: { Closed: () => SourceSectionMessage.ToggledSwitch({ open: false }) },
-              })
-            : null,
-        ],
+        ...groupRead(h, {
+          result: queries.source,
+          what: "the source",
+          children: ({ source: view }) => [Body(view)],
+        }),
       });
+      return h.div.class("contents").children(
+        group,
+        isRecipe
+          ? UnitRecipeRevisionDialog(h, {
+              key: "revision",
+              props: { open: switching, unit, mayRestart: isRunning(unit) },
+              onEmit: { Closed: () => SourceSectionMessage.ToggledSwitch({ open: false }) },
+            })
+          : null,
+      );
     },
   })
   .pipe(

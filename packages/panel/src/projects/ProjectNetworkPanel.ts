@@ -18,7 +18,7 @@ import { EmptyState } from "../ui/EmptyState.ts";
 import { Group } from "../ui/Group.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { iconOf, UnitTile } from "../ui/recipeIcons.ts";
 import { COLUMN_ROW, SortedTable } from "../ui/SortedTable.ts";
 import { Viewport } from "../ui/Viewport.ts";
@@ -210,7 +210,7 @@ const ProjectNetworkPanelNoDeps = Html.component({
       id: h.id("addresses"),
       icon: "globe",
       title: "Addresses",
-      children: ReadState(h, {
+      ...groupRead(h, {
         result: queries.units,
         what: "the servers",
         children: ({ units }) => [

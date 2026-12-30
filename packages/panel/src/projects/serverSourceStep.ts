@@ -131,7 +131,7 @@ const Choice = <
   });
 };
 
-const Group = <M, const C extends View.Children<M>, const A extends View.Children<M> = []>(
+const SourceGroup = <M, const C extends View.Children<M>, const A extends View.Children<M> = []>(
   h: Html.H<M>,
   options: {
     readonly title: string;
@@ -168,7 +168,7 @@ const RecipeGroup = <M>(
 ) =>
   recipes.length === 0
     ? null
-    : Group(h, {
+    : SourceGroup(h, {
         title,
         aside: [hint === null ? null : note(h, hint)],
         children: recipes.map((recipe) => {
@@ -210,7 +210,7 @@ const BuildGroup = <M>(
     builds.length <= MANY_BUILDS ||
     builds.findIndex(isPicked) >= FIRST_BUILDS;
   const now = DateTime.nowUnsafe();
-  return Group(h, {
+  return SourceGroup(h, {
     title: "Git builds",
     aside: [
       !whole

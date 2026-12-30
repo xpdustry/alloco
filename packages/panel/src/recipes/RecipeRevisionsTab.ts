@@ -136,23 +136,19 @@ const RevisionList = (
     title: "Revisions",
     icon: "history",
     count: `${latest.number}`,
+    notices: [
+      AsyncResult.isFailure(read) ? ProblemBanner(h, { raised: false, error: read.cause }) : null,
+    ],
     children: [
-      AsyncResult.isFailure(read)
-        ? h.div
-            .key("problem")
-            .class("p-4")
-            .children(ProblemBanner(h, { raised: false, error: read.cause }))
-        : list === null
-          ? PendingBlock(h, "Loading revisions")
-          : null,
-      h.ul
-        .key("rows")
-        .class("divide-y")
-        .children(
-          (list?.items ?? []).map((revision) =>
-            RevisionRow(h, revision, revision.id === latest.id),
-          ),
-        ),
+      list === null && !AsyncResult.isFailure(read) ? PendingBlock(h, "Loading revisions") : null,
+      list === null
+        ? null
+        : h.ul
+            .key("rows")
+            .class("divide-y")
+            .children(
+              list.items.map((revision) => RevisionRow(h, revision, revision.id === latest.id)),
+            ),
       list === null || list.more._tag === "End"
         ? null
         : h.div

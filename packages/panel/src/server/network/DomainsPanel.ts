@@ -23,7 +23,7 @@ import { Group } from "../../ui/Group.ts";
 import { makeConfirmAction } from "../../ui/makeConfirmAction.ts";
 import { failureNotice, notice } from "../../ui/notices.ts";
 import { codedProblemOf, Problem } from "../../ui/problem.ts";
-import { ReadState, sectionColumn } from "../../ui/ReadState.ts";
+import { groupRead, ReadState, sectionColumn } from "../../ui/ReadState.ts";
 import { SortedTable } from "../../ui/SortedTable.ts";
 import { gateOfRight, onUnitScope, rightsOf } from "../settings/serverRights.ts";
 import { UnitContextLive, UnitSectionsClient } from "../settings/unitSectionsApi.ts";
@@ -275,66 +275,64 @@ const UnitDomainsPanelNoDeps = Html.component({
                   onEmit: { Pressed: () => UnitDomainsMessage.ClickedClaim() },
                 }),
               ],
-              children: [
-                ...ReadState(h, {
-                  result: h.queries.domains,
-                  what: "the domains",
-                  children: (list) => [
-                    list.domains.length === 0
-                      ? h.p
-                          .class("px-4 py-3.5 text-sm text-muted-foreground")
-                          .children(
-                            `No domains yet. ${portRead === null ? "Loading ports…" : claimIntro(ports)}`,
-                          )
-                      : SortedTable(h, {
-                          label: "Domains",
-                          layout: "bodies",
-                          className: "table-fixed text-xs @max-4xl:block @max-4xl:[&>thead]:hidden",
-                          columns: columnsOf(list.domains),
-                          rows: list.domains.map((domain) => {
-                            const ownRunning =
-                              model.running?.domainId === domain.id ? model.running.action : null;
-                            const pick = (step: typeof DomainStep.Type) =>
-                              UnitDomainsMessage.PickedStep({ domainId: domain.id, step });
-                            return DomainRow(h, {
-                              unit,
-                              domain,
-                              domains: list.domains,
-                              ports,
-                              right,
-                              editable:
-                                domain.kind === "http" ||
-                                zoneChoices(zones, domain.hostname, domain.dnsIntegrationId)
-                                  .length > 1,
-                              open: model.opened.includes(domain.id),
-                              busy: isRunning,
-                              onToggle: (open) =>
-                                UnitDomainsMessage.ToggledDetails({ domainId: domain.id, open }),
-                              onPick: (action) =>
-                                action === "primary"
-                                  ? UnitDomainsMessage.RequestedAction({ domain, action })
-                                  : pick(action),
-                              details: [
-                                UnitDomainDetails(h, domain, {
-                                  addresses,
-                                  portNames,
-                                  busy: isRunning,
-                                  checking: ownRunning === "check",
-                                  right: gateOfRight(right),
-                                  maySkip: orgRight("org.setDomainVerification").allowed,
-                                  onCheck: UnitDomainsMessage.RequestedAction({
-                                    domain,
-                                    action: "check",
-                                  }),
-                                  onSkip: pick("verify"),
+              ...groupRead(h, {
+                result: h.queries.domains,
+                what: "the domains",
+                children: (list) => [
+                  list.domains.length === 0
+                    ? h.p
+                        .class("px-4 py-3.5 text-sm text-muted-foreground")
+                        .children(
+                          `No domains yet. ${portRead === null ? "Loading ports…" : claimIntro(ports)}`,
+                        )
+                    : SortedTable(h, {
+                        label: "Domains",
+                        layout: "bodies",
+                        className: "table-fixed text-xs @max-4xl:block @max-4xl:[&>thead]:hidden",
+                        columns: columnsOf(list.domains),
+                        rows: list.domains.map((domain) => {
+                          const ownRunning =
+                            model.running?.domainId === domain.id ? model.running.action : null;
+                          const pick = (step: typeof DomainStep.Type) =>
+                            UnitDomainsMessage.PickedStep({ domainId: domain.id, step });
+                          return DomainRow(h, {
+                            unit,
+                            domain,
+                            domains: list.domains,
+                            ports,
+                            right,
+                            editable:
+                              domain.kind === "http" ||
+                              zoneChoices(zones, domain.hostname, domain.dnsIntegrationId).length >
+                                1,
+                            open: model.opened.includes(domain.id),
+                            busy: isRunning,
+                            onToggle: (open) =>
+                              UnitDomainsMessage.ToggledDetails({ domainId: domain.id, open }),
+                            onPick: (action) =>
+                              action === "primary"
+                                ? UnitDomainsMessage.RequestedAction({ domain, action })
+                                : pick(action),
+                            details: [
+                              UnitDomainDetails(h, domain, {
+                                addresses,
+                                portNames,
+                                busy: isRunning,
+                                checking: ownRunning === "check",
+                                right: gateOfRight(right),
+                                maySkip: orgRight("org.setDomainVerification").allowed,
+                                onCheck: UnitDomainsMessage.RequestedAction({
+                                  domain,
+                                  action: "check",
                                 }),
-                              ],
-                            });
-                          }),
+                                onSkip: pick("verify"),
+                              }),
+                            ],
+                          });
                         }),
-                  ],
-                }),
-              ],
+                      }),
+                ],
+              }),
             }),
             Arr.isReadonlyArrayNonEmpty(claimTargets)
               ? ClaimDomainDialog(h, {

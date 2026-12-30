@@ -86,7 +86,7 @@ export function probeRhythm(): ReadonlyArray<string> {
   /** What a head says about its card has the head's width, not what its buttons leave of it. */
   const checkAbout = (head: Element) => {
     const edge = head.getBoundingClientRect();
-    for (const about of head.querySelectorAll("div.text-pretty")) {
+    for (const about of head.querySelectorAll('[data-slot="group-facts"]')) {
       const { width } = about.getBoundingClientRect();
       if (shown(about) && rowsOf(about) > 2 && width < edge.width * 0.75)
         problems.add(`${words(head)}: “${words(about)}” squeezed to ${round(width)}px`);

@@ -12,7 +12,7 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { RowMenu } from "../ui/RowMenu.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
@@ -248,27 +248,22 @@ export const OrgIntegrationsTab = Html.component({
         icon: "plug",
         title: "Connected",
         count: list === null || list.length === 0 ? undefined : `${list.length}`,
-        children: [
-          h.div.class("contents").children(
-            ReadState(h, {
-              result: read,
-              what: "the integrations",
-              className: "p-4",
-              children: ({ integrations }) => [
-                integrations.length === 0
-                  ? h.p
-                      .class("px-4 py-4 text-sm text-muted-foreground")
-                      .children("No integrations connected.")
-                  : h.ul
-                      .class("divide-y divide-border/60")
-                      .attr("aria-label", "Integrations")
-                      .children(
-                        integrations.map((each) => IntegrationRow(h, each, { write, discord })),
-                      ),
-              ],
-            }),
-          ),
-        ],
+        ...groupRead(h, {
+          result: read,
+          what: "the integrations",
+          children: ({ integrations }) => [
+            integrations.length === 0
+              ? h.p
+                  .class("px-4 py-4 text-sm text-muted-foreground")
+                  .children("No integrations connected.")
+              : h.ul
+                  .class("divide-y divide-border/60")
+                  .attr("aria-label", "Integrations")
+                  .children(
+                    integrations.map((each) => IntegrationRow(h, each, { write, discord })),
+                  ),
+          ],
+        }),
       }),
       IntegrationDialog(h, {
         key: "dialog",

@@ -10,7 +10,7 @@ import { CopyValue } from "../ui/CopyValue.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { FINGERPRINT_HINT, MASTER_KEY_CHECK, VerifyMasterKeyDialog } from "./MasterKeyDialog.ts";
@@ -57,10 +57,9 @@ export const MasterKeySection = Html.component({
             onEmit: { Pressed: () => Message.ClickedSave() },
           }),
         ],
-        children: ReadState(h, {
+        ...groupRead(h, {
           result: h.queries.status,
           what: "the master key's status",
-          className: "p-4",
           children: ({ fingerprint, installationId, masterKeyBackedUpAt }) => [
             ValueRow(h, {
               key: "saved",

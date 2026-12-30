@@ -2,7 +2,8 @@ import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
 import { Card } from "./Card.ts";
-import { type Count, GroupHead } from "./Group.ts";
+import { type Count, GroupHead, GroupNotices } from "./Group.ts";
+import { holds } from "./holds.ts";
 import type { IconName } from "./Icons.ts";
 
 export const TitledGroup = <
@@ -13,6 +14,7 @@ export const TitledGroup = <
   const A extends View.Children<M> = [],
   const S extends View.Children<M> = [],
   const F extends View.Children<M> = [],
+  const N extends View.Children<M> = [],
 >(
   h: Html.H<M>,
   options: {
@@ -27,6 +29,8 @@ export const TitledGroup = <
     readonly facts?: F;
     readonly toolbar?: T;
     readonly actions?: A;
+    readonly notices?: N;
+    /** Without any, there is no card. */
     readonly children: C;
     /** The dialogs its rows open. */
     readonly dialogs?: S;
@@ -47,6 +51,7 @@ export const TitledGroup = <
         ...(options.toolbar === undefined ? {} : { toolbar: options.toolbar }),
         ...(options.actions === undefined ? {} : { actions: options.actions }),
       }),
-      Card(h).children(options.children),
+      holds(options.notices) ? GroupNotices(h, options.notices ?? []) : null,
+      holds(options.children) ? Card(h).children(options.children) : null,
       options.dialogs === undefined ? null : h.div.class("contents").children(options.dialogs),
     );

@@ -18,7 +18,7 @@ import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { OrganisationMark } from "../ui/OrganisationMark.ts";
 import { Page } from "../ui/Page.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { NewOrganisationDialog } from "./NewOrganisationDialog.ts";
@@ -190,27 +190,22 @@ const OrganisationsScreenNoDeps = Html.component({
                 })
               : null,
           ],
-          children: [
-            h.div.class("@container").children(
-              ReadState(h, {
-                result: read,
-                what: "your organisations",
-                className: "p-4",
-                children: ({ organisations }) => [
-                  organisations.length === 0
-                    ? EmptyState(h, {
-                        icon: "folder",
-                        title: "No organisations yet",
-                        description: "Ask an organisation owner for an invite link.",
-                      })
-                    : h.ul
-                        .class("divide-y divide-border/60")
-                        .attr("aria-label", "Organisations")
-                        .children(organisations.map(Row)),
-                ],
-              }),
-            ),
-          ],
+          ...groupRead(h, {
+            result: read,
+            what: "your organisations",
+            children: ({ organisations }) => [
+              organisations.length === 0
+                ? EmptyState(h, {
+                    icon: "folder",
+                    title: "No organisations yet",
+                    description: "Ask an organisation owner for an invite link.",
+                  })
+                : h.ul
+                    .class("@container divide-y divide-border/60")
+                    .attr("aria-label", "Organisations")
+                    .children(organisations.map(Row)),
+            ],
+          }),
         }),
         NewOrganisationDialog(h, {
           key: "new",

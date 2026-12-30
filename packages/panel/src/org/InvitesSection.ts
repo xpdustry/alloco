@@ -21,7 +21,7 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { isPast, nowStream, RelativeTime } from "../ui/RelativeTime.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
@@ -386,10 +386,9 @@ export const InvitesSection = Html.component({
                       onEmit: { Pressed: () => Message.ClickedClear() },
                     }),
                   ],
-            children: ReadState(h, {
+            ...groupRead(h, {
               result: queries.invites,
               what: "invite links",
-              className: "p-4",
               children: () => [
                 open.length === 0
                   ? null

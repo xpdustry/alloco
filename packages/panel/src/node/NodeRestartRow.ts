@@ -9,7 +9,6 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Callout } from "../ui/Callout.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
-import { WideRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts";
@@ -137,63 +136,61 @@ export const NodeRestartRow = Html.component({
     const pending = listed(pendingRestart.map((setting) => RESTART_LABELS[setting]));
     const running = followed !== null && isUnderWay(progress);
     const waits = pendingRestart.length > 0 && !running;
-    return WideRow(h, {
-      children: [
-        followed === null
-          ? null
-          : Outcome(
-              h,
-              progress ?? { _tag: "Working", label: "Starting the restart", step: 1 },
-              status?.hostCommands?.updaterLog,
-            ),
-        waits
-          ? Callout(h, {
-              tone: "warning",
-              title: "Saved, waiting for a restart",
-              children: [
-                restart.supported
-                  ? `${pending}.`
-                  : `${pending}. Restart the node container on the host to apply them. ${restart.unsupportedReason ?? ""}`,
-              ],
-              actions: [
-                restart.supported
-                  ? GatedButton(h, {
-                      key: "restart",
-                      props: {
-                        label: "Restart Alloco",
-                        icon: "refresh",
-                        size: "sm",
-                        gate: gateOf(h.queries.gates, RESTART),
-                        disabled: status === null || status.inProgress || status.needsRecovery,
-                      },
-                      onEmit: { Pressed: () => Message.ClickedRestart() },
-                    })
-                  : null,
-              ],
-            })
-          : null,
-        waits || confirming
-          ? ConfirmDialog(h, {
-              key: "confirm",
-              props: {
-                open: confirming,
-                title: "Restart Alloco?",
-                description: `Alloco stops and starts again with ${pending}. The panel and API are unreachable for about 15 to 60 seconds. ${
-                  recreatesGateway(pendingRestart)
-                    ? "The gateway is recreated with its new limits, so sites drop traffic for a few seconds."
-                    : "The gateway keeps serving sites."
-                } Servers keep running. If Alloco does not stay ready, it comes back as it ran before, on its own.`,
-                confirmLabel: "Restart",
-                pending: starting,
-                problem,
-              },
-              onEmit: {
-                Confirmed: () => Message.ConfirmedRestart(),
-                Closed: () => Message.ClosedDialog(),
-              },
-            })
-          : null,
-      ],
-    });
+    return h.div.class("flex flex-col gap-3 empty:hidden").children(
+      followed === null
+        ? null
+        : Outcome(
+            h,
+            progress ?? { _tag: "Working", label: "Starting the restart", step: 1 },
+            status?.hostCommands?.updaterLog,
+          ),
+      waits
+        ? Callout(h, {
+            tone: "warning",
+            title: "Saved, waiting for a restart",
+            children: [
+              restart.supported
+                ? `${pending}.`
+                : `${pending}. Restart the node container on the host to apply them. ${restart.unsupportedReason ?? ""}`,
+            ],
+            actions: [
+              restart.supported
+                ? GatedButton(h, {
+                    key: "restart",
+                    props: {
+                      label: "Restart Alloco",
+                      icon: "refresh",
+                      size: "sm",
+                      gate: gateOf(h.queries.gates, RESTART),
+                      disabled: status === null || status.inProgress || status.needsRecovery,
+                    },
+                    onEmit: { Pressed: () => Message.ClickedRestart() },
+                  })
+                : null,
+            ],
+          })
+        : null,
+      waits || confirming
+        ? ConfirmDialog(h, {
+            key: "confirm",
+            props: {
+              open: confirming,
+              title: "Restart Alloco?",
+              description: `Alloco stops and starts again with ${pending}. The panel and API are unreachable for about 15 to 60 seconds. ${
+                recreatesGateway(pendingRestart)
+                  ? "The gateway is recreated with its new limits, so sites drop traffic for a few seconds."
+                  : "The gateway keeps serving sites."
+              } Servers keep running. If Alloco does not stay ready, it comes back as it ran before, on its own.`,
+              confirmLabel: "Restart",
+              pending: starting,
+              problem,
+            },
+            onEmit: {
+              Confirmed: () => Message.ConfirmedRestart(),
+              Closed: () => Message.ClosedDialog(),
+            },
+          })
+        : null,
+    );
   },
 });

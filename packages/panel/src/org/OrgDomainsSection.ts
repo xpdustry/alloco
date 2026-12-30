@@ -14,7 +14,7 @@ import { ValueRow, WideRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { makeFormDialog } from "../ui/makeFormDialog.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
 import { thenRefetched } from "../ui/settingsForm.ts";
@@ -152,70 +152,63 @@ export const OrgDomainsSection = Html.component({
         icon: "shieldCheck",
         title: "Domain verification",
         description: "Verify a zone once to cover all its subdomains.",
-        children: [
-          h.div.class("contents").children(
-            ReadState(h, {
-              result: read,
-              what: "the domain verification",
-              className: "p-4",
-              children: ({ zoneRecordValue, zones }) => [
-                ValueRow(h, {
-                  key: "name",
-                  label: "Record name",
-                  description: "Publish this TXT record in the zone’s DNS settings.",
-                  children: [h.span.class("font-mono text-xs").children("_alloco-verify.<zone>")],
-                }),
-                ValueRow(h, {
+        ...groupRead(h, {
+          result: read,
+          what: "the domain verification",
+          children: ({ zoneRecordValue, zones }) => [
+            ValueRow(h, {
+              key: "name",
+              label: "Record name",
+              description: "Publish this TXT record in the zone’s DNS settings.",
+              children: [h.span.class("font-mono text-xs").children("_alloco-verify.<zone>")],
+            }),
+            ValueRow(h, {
+              key: "value",
+              label: "Record value",
+              children: [
+                CopyValue(h, {
                   key: "value",
-                  label: "Record value",
-                  children: [
-                    CopyValue(h, {
-                      key: "value",
-                      props: { text: zoneRecordValue, what: "TXT value", long: "wrap" },
-                    }),
-                  ],
+                  props: { text: zoneRecordValue, what: "TXT value", long: "wrap" },
                 }),
-                zones.length === 0
-                  ? ValueRow(h, {
-                      key: "zones",
-                      label: "Proven zones",
-                      children: [
-                        h.span.class("text-sm text-muted-foreground").children("None yet"),
-                      ],
-                    })
-                  : null,
-                h.div.class("contents").children(
-                  zones.map(({ zone, verifiedAt }) =>
-                    h.div
-                      .key(zone)
-                      .class("flex min-h-14 items-center gap-3 border-t px-4 py-2.5")
-                      .children(
-                        h.div
-                          .class("flex min-w-0 flex-1 flex-col gap-0.5")
-                          .children(
-                            h.span.class("font-mono text-xs break-all").children(zone),
-                            h.span
-                              .class("inline-flex gap-1 text-xs text-muted-foreground")
-                              .children(
-                                "Proven",
-                                RelativeTime(h, { key: zone, props: { at: verifiedAt } }),
-                              ),
-                          ),
-                        editable
-                          ? RemoveButton(h, {
-                              key: `revoke:${zone}`,
-                              label: `Revoke ${zone}`,
-                              gate,
-                              onPress: Message.Asked({ about: Asking.Revoke({ zone }) }),
-                            })
-                          : null,
-                      ),
-                  ),
-                ),
               ],
             }),
-          ),
-        ],
+            zones.length === 0
+              ? ValueRow(h, {
+                  key: "zones",
+                  label: "Proven zones",
+                  children: [h.span.class("text-sm text-muted-foreground").children("None yet")],
+                })
+              : null,
+            h.div.class("contents").children(
+              zones.map(({ zone, verifiedAt }) =>
+                h.div
+                  .key(zone)
+                  .class("flex min-h-14 items-center gap-3 border-t px-4 py-2.5")
+                  .children(
+                    h.div
+                      .class("flex min-w-0 flex-1 flex-col gap-0.5")
+                      .children(
+                        h.span.class("font-mono text-xs break-all").children(zone),
+                        h.span
+                          .class("inline-flex gap-1 text-xs text-muted-foreground")
+                          .children(
+                            "Proven",
+                            RelativeTime(h, { key: zone, props: { at: verifiedAt } }),
+                          ),
+                      ),
+                    editable
+                      ? RemoveButton(h, {
+                          key: `revoke:${zone}`,
+                          label: `Revoke ${zone}`,
+                          gate,
+                          onPress: Message.Asked({ about: Asking.Revoke({ zone }) }),
+                        })
+                      : null,
+                  ),
+              ),
+            ),
+          ],
+        }),
       }),
       TitledGroup(h, {
         id: h.id("approved"),
@@ -237,49 +230,40 @@ export const OrgDomainsSection = Html.component({
               })
             : null,
         ],
-        children: [
-          h.div.class("contents").children(
-            ReadState(h, {
-              result: read,
-              what: "the approved domains",
-              className: "p-4",
-              children: ({ approvedDomains }) => [
-                approvedDomains.length === 0
-                  ? WideRow(h, {
-                      className: "text-sm text-muted-foreground",
-                      children: ["No approved domains yet."],
-                    })
-                  : h.ul
-                      .class("divide-y")
-                      .attr("aria-label", "Approved domains")
-                      .children(
-                        approvedDomains.map((each) =>
-                          h.li
-                            .key(each)
-                            .class(
-                              "flex min-h-11 items-center gap-3 px-4 py-2 pointer-coarse:py-1.5",
-                            )
-                            .children(
-                              h.span
-                                .class("min-w-0 flex-1 font-mono text-xs break-all")
-                                .children(each),
-                              editable
-                                ? RemoveButton(h, {
-                                    key: `remove:${each}`,
-                                    label: `Remove ${each}`,
-                                    gate,
-                                    onPress: Message.Asked({
-                                      about: Asking.Remove({ entry: each }),
-                                    }),
-                                  })
-                                : null,
-                            ),
+        ...groupRead(h, {
+          result: read,
+          what: "the approved domains",
+          children: ({ approvedDomains }) => [
+            approvedDomains.length === 0
+              ? WideRow(h, {
+                  className: "text-sm text-muted-foreground",
+                  children: ["No approved domains yet."],
+                })
+              : h.ul
+                  .class("divide-y")
+                  .attr("aria-label", "Approved domains")
+                  .children(
+                    approvedDomains.map((each) =>
+                      h.li
+                        .key(each)
+                        .class("flex min-h-11 items-center gap-3 px-4 py-2 pointer-coarse:py-1.5")
+                        .children(
+                          h.span.class("min-w-0 flex-1 font-mono text-xs break-all").children(each),
+                          editable
+                            ? RemoveButton(h, {
+                                key: `remove:${each}`,
+                                label: `Remove ${each}`,
+                                gate,
+                                onPress: Message.Asked({
+                                  about: Asking.Remove({ entry: each }),
+                                }),
+                              })
+                            : null,
                         ),
-                      ),
-              ],
-            }),
-          ),
-        ],
+                    ),
+                  ),
+          ],
+        }),
       }),
       ApproveDomainDialog(h, {
         key: "approve-domain",

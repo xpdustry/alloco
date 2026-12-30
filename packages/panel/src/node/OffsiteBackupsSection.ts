@@ -15,7 +15,7 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { TestOffsiteBackups, UpdateNodeSettings } from "./nodeCommands.ts";
@@ -50,7 +50,7 @@ const Muted = (h: Html.H<Message>, text: string) =>
 
 const Rows = (
   h: Html.H<Message>,
-  { destination, folder, newest, copies, checkedAt, problem }: System.OffsiteBackups,
+  { destination, folder, newest, copies, checkedAt }: System.OffsiteBackups,
 ) => {
   if (destination === null)
     return [
@@ -61,21 +61,6 @@ const Rows = (
       }),
     ];
   return [
-    problem === null
-      ? null
-      : h.div
-          .key("problem")
-          .class("p-4")
-          .children(
-            Callout(h, {
-              tone: "warning",
-              title: "The last upload failed",
-              children: [
-                h.p.children(problem.detail),
-                h.p.children("Backups on this node continue. Alloco tries again every hour."),
-              ],
-            }),
-          ),
     ValueRow(h, {
       key: "bucket",
       label: "Bucket",
@@ -205,10 +190,21 @@ export const OffsiteBackupsSection = Html.component({
                   onEmit: { Pressed: () => Message.ClickedEdit() },
                 }),
               ],
-        children: ReadState(h, {
+        ...groupRead(h, {
           result: h.queries.offsite,
           what: "the off-site copies",
-          className: "p-4",
+          notices: ({ destination, problem }) => [
+            destination === null || problem === null
+              ? null
+              : Callout(h, {
+                  tone: "warning",
+                  title: "The last upload failed",
+                  children: [
+                    h.p.children(problem.detail),
+                    h.p.children("Backups on this node continue. Alloco tries again every hour."),
+                  ],
+                }),
+          ],
           children: (offsite) => Rows(h, offsite),
         }),
         dialogs: [

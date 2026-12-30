@@ -23,7 +23,7 @@ import { Group } from "../../ui/Group.ts";
 import { Icon, Spinner } from "../../ui/Icons.ts";
 import { notice } from "../../ui/notices.ts";
 import { codedProblemOf, Problem } from "../../ui/problem.ts";
-import { ReadState, sectionColumn } from "../../ui/ReadState.ts";
+import { groupRead, ReadState, sectionColumn } from "../../ui/ReadState.ts";
 import { RowMenu } from "../../ui/RowMenu.ts";
 import { nextSort, Sort, SortedTable, sortedRows } from "../../ui/SortedTable.ts";
 import { onUnitScope, type Right, rightsOf } from "../settings/serverRights.ts";
@@ -334,6 +334,37 @@ const UnitPortsPanelNoDeps = Html.component({
         children: ({ unit }) => {
           const ports = retainedQueryValue(h.queries.ports)?.ports ?? [];
           const picked = ports.find(({ id }) => id === model.portId);
+          const table = groupRead(h, {
+            result: h.queries.ports,
+            what: "the ports",
+            children: (list) => [
+              list.ports.length === 0
+                ? h.p
+                    .class("px-4 py-3.5 text-sm text-muted-foreground")
+                    .children(
+                      "No ports yet. Add a port for other servers in this project. Publish it for external access.",
+                    )
+                : SortedTable(h, {
+                    label: "Ports",
+                    layout: "columns",
+                    className:
+                      "table-fixed text-xs @max-xl:block @max-xl:[&_tbody]:block @max-xl:[&_thead]:hidden",
+                    columns: COLUMNS,
+                    sort: model.sort,
+                    onSort: (by) => UnitPortsMessage.ClickedSort({ by }),
+                    rows: sortedRows(viewsOf(list.ports, domains), model.sort, SORTS).map((view) =>
+                      PortRow(h, {
+                        unit,
+                        view,
+                        right,
+                        nodeAddresses: retainedQueryValue(h.queries.node)?.node.addresses ?? [],
+                        busy: model.removing !== null,
+                        removing: model.removing === view.port.id,
+                      }),
+                    ),
+                  }),
+            ],
+          });
           return [
             Group(h, {
               id: h.id("ports"),
@@ -352,52 +383,19 @@ const UnitPortsPanelNoDeps = Html.component({
                   onEmit: { Pressed: () => UnitPortsMessage.ClickedAdd() },
                 }),
               ],
-              children: [
+              notices: [
                 AsyncResult.isFailure(h.queries.domains)
-                  ? h.div.class("p-4").children(
-                      ProblemBanner(h, {
-                        title: "Could not check which domains use these ports",
-                        error: h.queries.domains.cause,
-                        retry: {
-                          pending: h.queries.domains.waiting,
-                        },
-                      }),
-                    )
+                  ? ProblemBanner(h, {
+                      title: "Could not check which domains use these ports",
+                      error: h.queries.domains.cause,
+                      retry: {
+                        pending: h.queries.domains.waiting,
+                      },
+                    })
                   : null,
-                ...ReadState(h, {
-                  result: h.queries.ports,
-                  what: "the ports",
-                  children: (list) => [
-                    list.ports.length === 0
-                      ? h.p
-                          .class("px-4 py-3.5 text-sm text-muted-foreground")
-                          .children(
-                            "No ports yet. Add a port for other servers in this project. Publish it for external access.",
-                          )
-                      : SortedTable(h, {
-                          label: "Ports",
-                          layout: "columns",
-                          className:
-                            "table-fixed text-xs @max-xl:block @max-xl:[&_tbody]:block @max-xl:[&_thead]:hidden",
-                          columns: COLUMNS,
-                          sort: model.sort,
-                          onSort: (by) => UnitPortsMessage.ClickedSort({ by }),
-                          rows: sortedRows(viewsOf(list.ports, domains), model.sort, SORTS).map(
-                            (view) =>
-                              PortRow(h, {
-                                unit,
-                                view,
-                                right,
-                                nodeAddresses:
-                                  retainedQueryValue(h.queries.node)?.node.addresses ?? [],
-                                busy: model.removing !== null,
-                                removing: model.removing === view.port.id,
-                              }),
-                          ),
-                        }),
-                  ],
-                }),
+                ...table.notices,
               ],
+              children: table.children,
             }),
             AddPortDialog(h, {
               key: "add",

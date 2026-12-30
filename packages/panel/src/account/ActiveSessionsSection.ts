@@ -14,7 +14,7 @@ import { CopyValue } from "../ui/CopyValue.ts";
 import { Icon } from "../ui/Icons.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { RevokeSession } from "./accountCommands.ts";
@@ -142,10 +142,9 @@ export const ActiveSessionsSection = Html.component({
       icon: "eye",
       title: "Sessions",
       count: count === undefined ? undefined : `${count}`,
-      children: ReadState(h, {
+      ...groupRead(h, {
         result: h.queries.sessions,
         what: "your sessions",
-        className: "p-4",
         children: ({ sessions }) => [
           h.ul
             .class("divide-y")
