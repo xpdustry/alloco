@@ -529,6 +529,7 @@ test("sends console commands, finds live output, and visits a saved run without 
   }
   const word = `pear-${Date.now()}`;
   const sent = `say ${word} ${word}`;
+  await expect(command).toHaveAttribute("placeholder", "Type a command");
   await command.fill(sent);
   await command.press("Enter");
   await expect(command).toHaveValue("");
