@@ -116,9 +116,12 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
       plan.values.some(({ secret }) => secret) || (yield* holdsSecret(unit.id, keys));
     // From then on each deploy backs its volumes up, which pauses all that write to them.
     const turnsOn = plan.rollback !== null && unit.config.rollback === null;
-    const backedUp = turnsOn
-      ? unit.config.mounts.filter(({ readOnly }) => !readOnly).map(({ volumeId }) => volumeId)
-      : [];
+    const mounts = turnsOn
+      ? (plan.mounts?.wanted ?? unit.config.mounts)
+      : plan.rollback === null
+        ? []
+        : (plan.mounts?.attach ?? []);
+    const backedUp = mounts.filter(({ readOnly }) => !readOnly).map(({ volumeId }) => volumeId);
     const writers = yield* Submissions.otherWriters(unit.id, backedUp);
     const touched = Arr.dedupe([
       ...Arr.map(plan.mounts?.attach ?? [], ({ volumeId }) => volumeId),

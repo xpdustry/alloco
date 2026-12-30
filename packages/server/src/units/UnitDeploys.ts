@@ -28,7 +28,7 @@ import { fetchUnit, unitIn } from "#catalog/UnitRows.ts";
 import * as Journal from "#ops/Journal.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
-import { fetchVolume } from "#storage/VolumeRows.ts";
+import { fetchVolume, requireComplete } from "#storage/VolumeRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Conflict, NotFound } from "#store/StoreErrors.ts";
@@ -178,6 +178,7 @@ export const make = Effect.fnUntraced(function* ({
     const target = undo ? previous : null;
     const image = asked?.kind === "image" ? asked.image : current.image;
     const watched = undo ? null : rollback;
+    if (watched !== null) yield* readDb.read(requireComplete({ unit: unitId }));
     const backups = yield* readDb.read(
       Effect.forEach(
         watched === null ? [] : kept,
@@ -199,7 +200,7 @@ export const make = Effect.fnUntraced(function* ({
           workerImage,
         },
       },
-      { tag: UNIT_STEPS.restart, input: { unitId, mode: "resume" } },
+      { tag: UNIT_STEPS.restart, input: { unitId, mode: "resume", watched: watched !== null } },
       ...(watched === null
         ? []
         : [

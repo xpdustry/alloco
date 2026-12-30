@@ -577,9 +577,77 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
       assert.strictEqual((yield* ended(first.operationId)).state, "cancelled");
       yield* powered(node, unit, "stop");
       yield* TestClock.adjust("1 second");
-      yield* landed(second);
+      assert.strictEqual((yield* ended(second.operationId)).state, "cancelled");
+      yield* land(node, unit, NEW);
+      yield* land(node, unit, { source: { kind: "image", image: OTHER } });
       assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
       assert.deepStrictEqual(yield* alerts, []);
+    }),
+  );
+
+  it.effect("does not go back past another name for the image that ran", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      yield* TestClock.adjust("10 millis");
+      const next = yield* watching(node, unit, NEW);
+      yield* TestClock.adjust("62 seconds");
+      yield* landed(next);
+      const alias = "registry.example/web:latest";
+      const { id, repoDigests } = yield* (yield* Engine).inspectImage(NEXT);
+      yield* (yield* FakeEngine.FakeEngineControl).addImage(alias, { id, repoDigests });
+      const asked = yield* watching(node, unit, { source: { kind: "image", image: alias } });
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("30 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      assert.strictEqual((yield* ended(asked.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, alias);
+    }),
+  );
+
+  it.effect("does not wait for a server that waits for another", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const { id: needed } = yield* created(node, {
+        name: "db",
+        kind: "app",
+        process: { image: OTHER, user: USER, cmd: ["serve"] },
+      });
+      yield* powered(node, unit, "stop");
+      yield* edited(node, unit, { startsAfter: [needed] });
+      yield* node.send.post(`/api/units/${unit}/actions/start`, node.cookie);
+      yield* TestClock.adjust("10 millis").pipe(
+        Effect.andThen(unitOf(node, unit)),
+        Effect.repeat({ until: ({ observedState }) => observedState === "waiting", times: 200 }),
+      );
+      const asked = yield* deploy(node, unit, NEW);
+      yield* TestClock.adjust("2 seconds");
+      yield* landed(asked);
+      assert.strictEqual((yield* unitOf(node, unit)).observedState, "waiting");
+    }),
+  );
+
+  it.effect("only who may back up a volume can have its server's deploys do so", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const extra = yield* volumeIn(node, node.project.id, "extra");
+      const role = yield* node.send.post(
+        `/api/orgs/${node.project.organisationId}/roles`,
+        node.cookie,
+        { name: "Editor", permissions: ["settings.read", "settings.write", "volumes.manage"] },
+      );
+      const { id } = yield* as(Access.Role)(role.json);
+      yield* inviteBob(node.send, node.cookie, `project:${node.project.id}`, id);
+      const cookie = yield* signIn(node.send, "bob");
+      const mount = { volumeId: extra.id, target: "/extra" };
+      const attach = Effect.fn("attach")(function* (readOnly: boolean) {
+        const { revision, config } = yield* unitOf(node, unit);
+        const mounts = [...(config?.mounts ?? []), { ...mount, readOnly }];
+        return yield* node.send.patch(`/api/units/${unit}`, cookie, { revision, mounts });
+      });
+      assert.strictEqual((yield* attach(false)).status, 403);
+      const allowed = yield* attach(true);
+      assert.isBelow(allowed.status, 300, yield* jsonText(allowed.json));
     }),
   );
 

@@ -87,6 +87,8 @@ const RestartInput = Schema.Struct({
    * unless it runs its saved spec already. One that waits for its dependencies goes on waiting.
    */
   mode: Schema.Literals(["start", "restart", "resume"]),
+  /** A `watch` step comes after it, and tells whether the server started. */
+  watched: Schema.optionalKey(Schema.Boolean),
 });
 
 export const specs = {
@@ -412,7 +414,7 @@ export const UnitSteps = Effect.gen(function* () {
     }
   });
 
-  const { hold, watch } = yield* DeployWatch.make({ putBack, resume });
+  const { hold, watch, resume: tryResume } = yield* DeployWatch.make({ putBack, resume });
 
   /** Whether the step must leave the unit running: decided on its first attempt, before it acts. */
   const owesRunning = Effect.fn("UnitSteps.owesRunning")(function* (
@@ -435,7 +437,7 @@ export const UnitSteps = Effect.gen(function* () {
       const { unitId, mode } = input;
       if (!(yield* owesRunning(input, checkpoint))) return;
       if (mode === "resume") {
-        yield* resume(context, unitId);
+        yield* (input.watched === true ? tryResume : resume)(context, unitId);
       } else if (mode === "restart" && (yield* isRunning(unitId))) {
         const held = yield* context.holdUnit(unitId);
         yield* reconciler.restartFor(held);

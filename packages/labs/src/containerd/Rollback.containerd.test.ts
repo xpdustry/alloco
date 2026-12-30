@@ -12,10 +12,11 @@ import { edited, ended, unitOf } from "#TestNode.ts";
 
 import * as Lab from "./Lab.ts";
 
-const image = (command: string, check: string) =>
+const image = (command: string, check: string, setup = "") =>
   Lab.build(
     "alloco-lab/rollback",
     `FROM alpine:3.21
+${setup}
 HEALTHCHECK --interval=1s --timeout=1s CMD ${check}
 CMD ["sh","-c","${command}"]
 `,
@@ -84,6 +85,14 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: automatic rollback", (i
         yield* isOn(id, good);
         const { runtime } = yield* unitOf(scene, id);
         assert.isTrue(runtime.ready);
+
+        // A volume cannot be mounted over a file.
+        const blocked = yield* image("sleep 3600", "true", "RUN touch /data");
+        const unstarted = yield* deploy(scene, id, blocked).pipe(Effect.flatMap(ended));
+        assert.strictEqual(unstarted.state, "failed");
+        assert.match(unstarted.error ?? "", /^The new image could not start/u);
+        yield* isOn(id, good);
+        assert.isTrue((yield* unitOf(scene, id)).runtime.ready);
 
         const broken = yield* attempt("touch /data/incompatible && sleep 3600", "false");
         assert.match(broken.error ?? "", /but that one was not ready in time.* too\./u);

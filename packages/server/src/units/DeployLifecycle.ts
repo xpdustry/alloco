@@ -109,7 +109,8 @@ export const Watch = Machine.define({
       waits: "its run to be ready or fail",
     },
     passed: { data: {}, about: "the new image stayed ready", final: true },
-    left: { data: {}, about: "the server is not to run any more", final: true },
+    left: { data: {}, about: "the server takes the image at its next start", final: true },
+    stopped: { data: {}, about: "the server stopped before the image was proven", final: true },
     replaced: { data: {}, about: "another image is on the server", final: true },
     failed: { data: why, about: "the new image failed and stays", final: true },
     returned: {
@@ -123,6 +124,8 @@ export const Watch = Machine.define({
       /** Whether the image is still the one this deploy put on the server. */
       ours: Schema.Boolean,
       wanted: Schema.Boolean,
+      /** Whether the server started on the image, or tried to. */
+      ran: Schema.Boolean,
       proven: Schema.Boolean,
       trouble: Schema.NullOr(Schema.String),
       canUndo: Schema.Boolean,
@@ -134,7 +137,8 @@ export const Watch = Machine.define({
     watching: {
       Look: [
         { if: "another image landed", when: (_, e) => !e.ours, to: "replaced" },
-        { if: "someone stopped the server", when: (_, e) => !e.wanted, to: "left" },
+        { if: "someone stopped it", when: (_, e) => !e.wanted && e.ran, to: "stopped" },
+        { if: "it is not to run yet", when: (_, e) => !e.wanted, to: "left" },
         {
           if: "it failed and there is an image to go back to",
           when: (_, e) => e.trouble !== null && e.canUndo,
@@ -193,6 +197,7 @@ export const Watch = Machine.define({
     },
     passed: overAll,
     left: overAll,
+    stopped: overAll,
     replaced: overAll,
     failed: overAll,
     returned: overAll,

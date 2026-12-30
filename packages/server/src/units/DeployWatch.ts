@@ -4,6 +4,7 @@
  */
 import { Access, Catalog, Events, Ids, OperationSteps } from "@alloco/contract";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
+import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
 import type * as Machine from "@alloco/core/machines/Machine.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -53,13 +54,17 @@ const SeenRow = Schema.Struct({
   wanted: Catalog.WantedState,
   state: Schema.NullOr(Events.UnitState),
   hasPrevious: Schema.BooleanFromBit,
-  upToDate: Schema.BooleanFromBit,
+  /** Whether the deploy brought another image, not another name for the one that ran. */
+  isNew: Schema.BooleanFromBit,
   readyAt: Schema.NullOr(Schema.Int),
   late: Schema.BooleanFromBit,
   probe: Schema.NullOr(
     Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean, detail: Schema.String })),
   ),
   crashes: Schema.Int,
+  failedStarts: Schema.Int,
+  startError: Schema.NullOr(Schema.String),
+  ran: Schema.BooleanFromBit,
   /** Whether a run crashed that had been ready. */
   fell: Schema.BooleanFromBit,
 });
@@ -71,18 +76,22 @@ const seenOf = Effect.fn("DeployWatch.seenOf")(function* (
   operationId: Ids.OperationId,
 ) {
   const sql = yield* ReadSql;
+  const since = sql`max(src.deployed_at, o.created_at)`;
   const crashed = sql`c.unit_id = u.id AND c.cause IN ('crash', 'after OOM')
-    AND c.started_at >= max(src.deployed_at, o.created_at)`;
+    AND c.started_at >= ${since}`;
+  const failedStart = sql`h.place = 'unit:' || u.id AND h.verb = 'unit.start.failed' AND h.at >= ${since}`;
   return yield* sql`
     SELECT src.deploy_id AS "deployId", u.wanted_state AS wanted,
       CASE WHEN u.observed_unconfirmed = 0 THEN u.observed_state END AS state,
       EXISTS (SELECT 1 FROM unit_source p WHERE p.unit_id = u.id AND p.place = 'previous')
         AS "hasPrevious",
-      EXISTS (SELECT 1 FROM operation_step s WHERE s.operation_id = o.id
-        AND s.tag = ${OperationSteps.UNIT.deploy}
-        AND json_extract(s.checkpoint_json, '$.state.upToDate')) AS "upToDate",
+      coalesce(src.deployed_at >= o.created_at, 0) AS "isNew",
       r.ready_at AS "readyAt", r.ready_late_at IS NOT NULL AS late, r.ready_probe_json AS probe,
       (SELECT count(*) FROM run c WHERE ${crashed}) AS crashes,
+      (SELECT count(*) FROM history_entry h WHERE ${failedStart}) AS "failedStarts",
+      (SELECT json_extract(h.detail_json, '$.reason') FROM history_entry h WHERE ${failedStart}
+        ORDER BY h.seq DESC LIMIT 1) AS "startError",
+      EXISTS (SELECT 1 FROM run c WHERE c.unit_id = u.id AND c.started_at >= ${since}) AS ran,
       EXISTS (SELECT 1 FROM run c WHERE ${crashed} AND c.ready_at IS NOT NULL
         AND (c.ready_probe_json IS NOT NULL OR c.exited_at - c.started_at >= ${LASTING_MS}))
         AS fell
@@ -93,9 +102,16 @@ const seenOf = Effect.fn("DeployWatch.seenOf")(function* (
   `.pipe(Rows.oneOption(SeenRow));
 });
 
-const troubleOf = ({ state, crashes, fell, late, readyAt, probe }: Seen) => {
+/** One can fail for a reason that passes, such as a volume that is busy. */
+const FAILED_STARTS = 2;
+
+const troubleOf = (seen: Seen) => {
+  const { state, crashes, fell, late, readyAt, probe, failedStarts, startError } = seen;
   if (state === "halted" || crashes >= POLICY.haltAfter) return "keeps crashing";
   if (fell) return "crashed after it was ready";
+  if (failedStarts >= FAILED_STARTS && state !== "running") {
+    return `could not start${startError === null ? "" : ` (${startError})`}`;
+  }
   if (!late || readyAt !== null) return null;
   return `was not ready in time${probe === null ? "" : ` (${probe.detail})`}`;
 };
@@ -114,8 +130,27 @@ export const make = Effect.fnUntraced(function* (options: {
     unitId: Ids.UnitId,
   ) => Effect.Effect<void, StepDefinitions.StepError>;
 }) {
-  const { putBack, resume } = options;
+  const { putBack } = options;
   const readDb = yield* ReadDb;
+  const startLocks = yield* VolumeStartLocks;
+
+  /** Leaves a start that failed to the watch: the reconciler tries it again. */
+  const resume = Effect.fn("DeployWatch.resume")(function* (
+    context: StepDefinitions.StepContext,
+    unitId: Ids.UnitId,
+  ) {
+    yield* options
+      .resume(context, unitId)
+      .pipe(
+        Effect.catch((error) =>
+          Effect.flatMap(readDb.read(seenOf(unitId, context.operationId)), (seen) =>
+            Option.exists(seen, ({ failedStarts }) => failedStarts > 0)
+              ? Effect.void
+              : Effect.fail(error),
+          ),
+        ),
+      );
+  });
 
   const hold = StepDefinitions.define(specs.hold, {
     run: Effect.fn("DeployWatch.hold")(function* (context, { unitId, volumes }) {
@@ -136,6 +171,8 @@ export const make = Effect.fnUntraced(function* (options: {
       yield* Locks.waitFor(context, keys, wanted, "500 millis").pipe(
         Effect.provideService(ReadDb, readDb),
       );
+      // The locks refuse new starts: this waits for one that was past its checks.
+      yield* startLocks.withVolumes(volumes, Effect.void);
     }),
   });
 
@@ -148,15 +185,17 @@ export const make = Effect.fnUntraced(function* (options: {
     const now = yield* Clock.currentTimeMillis;
     if (Option.isNone(found)) return Watch.transition(state, GONE);
     const seen = found.value;
+    const ran = seen.ran || seen.failedStarts > 0;
     const lasts = lastsMs(seen, state._tag === "restored" ? 0 : watchMs);
     return Watch.transition(state, {
       _tag: "Look",
       ours: seen.deployId === operationId,
-      wanted: seen.wanted === "running",
+      // One that waits for its dependencies takes the image once they are up.
+      wanted: seen.wanted === "running" && (ran || seen.state !== "waiting"),
+      ran,
       proven: seen.state === "running" && seen.readyAt !== null && now - seen.readyAt >= lasts,
       trouble: troubleOf(seen),
-      // An image that was there already leaves nothing to undo.
-      canUndo: undo && seen.hasPrevious && !seen.upToDate,
+      canUndo: undo && seen.hasPrevious && seen.isNew,
     });
   });
 
@@ -222,6 +261,7 @@ export const make = Effect.fnUntraced(function* (options: {
       if (state._tag === "restored") state = yield* settledFrom(state);
       if (state._tag === "failed") return yield* failed(state.why);
       if (state._tag === "replaced") return yield* replaced();
+      if (state._tag === "stopped") return yield* stopped();
       if (state._tag !== "returned") return;
       const { why, image, trouble } = state;
       return yield* StepFailed.make({
@@ -236,13 +276,14 @@ export const make = Effect.fnUntraced(function* (options: {
     }),
   });
 
-  return { hold, watch };
+  return { hold, watch, resume };
 });
 
 const GONE = {
   _tag: "Look",
   ours: true,
   wanted: false,
+  ran: true,
   proven: false,
   trouble: null,
   canUndo: false,
@@ -253,6 +294,9 @@ const failed = (why: string) =>
     reason: `The new image ${why}`,
     rest: ["It is still on the server. Deploy a fix, or undo the deploy."],
   });
+
+const stopped = () =>
+  StepCancelled.make({ reason: "The server was stopped before the new image was proven." });
 
 const replaced = () =>
   StepCancelled.make({ reason: "Another image was put on the server before this one was proven." });

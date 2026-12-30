@@ -93,6 +93,7 @@ const looks = pipe(
   Arr.Do,
   Arr.bind("ours", () => [true, false]),
   Arr.bind("wanted", () => [true, false]),
+  Arr.bind("ran", () => [true, false]),
   Arr.bind("proven", () => [true, false]),
   Arr.bind("trouble", () => [null, "crashed"]),
   Arr.bind("canUndo", () => [true, false]),
@@ -114,6 +115,9 @@ it("goes back at most once, and never over someone else's change", () => {
         if (next._tag === "passed" && watch._tag === "watching") {
           assert.isNull(look.trouble, "a failed image never passes");
         }
+        if (watch._tag === "watching" && look.ours && !look.wanted) {
+          assert.strictEqual(next._tag, look.ran ? "stopped" : "left");
+        }
         if (watch._tag === "undoing" && !(look.ours && look.wanted)) {
           assert.include(["replaced", "failed"], next._tag);
         }
@@ -130,6 +134,16 @@ it("goes back at most once, and never over someone else's change", () => {
   });
   assert.sameMembers(
     [...seen],
-    ["watching", "undoing", "restored", "passed", "left", "replaced", "failed", "returned"],
+    [
+      "watching",
+      "undoing",
+      "restored",
+      "passed",
+      "left",
+      "stopped",
+      "replaced",
+      "failed",
+      "returned",
+    ],
   );
 });

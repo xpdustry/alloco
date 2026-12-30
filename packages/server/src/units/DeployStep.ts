@@ -193,6 +193,7 @@ export const make = Effect.gen(function* () {
     wanted: Effect.Effect<unknown, E, ReadSql>,
   ) {
     const { operationId } = context;
+    yield* readDb.read(wanted);
     const { located } = yield* readDb.read(processNow(unitId));
     const { projectId } = located.unit;
     const { previous } = yield* readDb.read(UnitSources.read(unitId));
