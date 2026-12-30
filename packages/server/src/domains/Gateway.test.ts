@@ -807,8 +807,11 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           1,
         ] as const;
         assert.deepStrictEqual(yield* alerts, [[...raised, 0]]);
-        const [summary] = yield* select`SELECT summary FROM alert`;
-        assert.include(summary?.[0], "acme: rate limited");
+        const [row] = yield* select`SELECT summary, detail_json ->> '$.reason' FROM alert`;
+        assert.deepStrictEqual(row, [
+          "Could not get a certificate for bad.example.com. Alloco keeps trying, but check its DNS settings.",
+          "acme: rate limited",
+        ]);
 
         yield* control.issue("bad.example.com", (yield* Clock.currentTimeMillis) + 90 * 86_400_000);
         yield* certificates.checkNow;

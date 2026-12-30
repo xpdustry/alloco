@@ -73,7 +73,7 @@ const raise = Effect.fn("GatewayCertificates.raise")(function* (
     severity: "critical",
     scope: claim === undefined ? "node" : Access.unitScope(claim.unit),
     subject: subjectOf(hostname),
-    summary: `The certificate for ${hostname} could not be issued or renewed: ${reason}`,
+    summary: `Could not get a certificate for ${hostname}. Alloco keeps trying, but check its DNS settings.`,
     detail: { hostname, reason },
     at,
   });

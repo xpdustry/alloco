@@ -56,8 +56,8 @@ const KINDS: Readonly<Record<Alerts.AlertKind, string>> = {
   dependency_ready_timeout: "Started without its dependencies",
   // Node and personal alerts never go to an organisation's webhook.
   master_key_not_backed_up: "Master key not backed up",
-  token_expiring: "API token expiring",
-  token_expired: "API token expired",
+  token_expiring: "Agent token expiring",
+  token_expired: "Agent token expired",
 };
 
 /** People's text, shown as written: no markdown, links, mentions, emoji names or line breaks. */
