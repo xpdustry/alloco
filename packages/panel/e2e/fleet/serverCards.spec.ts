@@ -108,3 +108,44 @@ test("keeps a long copied value's tooltip, and the page, inside the screen @mobi
   }));
   expect(width.wide).toBeLessThanOrEqual(width.screen);
 });
+
+test("moves a server to a Dockerfile of its own, and keeps a broken one to fix @mobile", async ({
+  page,
+  node,
+}, { outputDir }) => {
+  const name = `own-${Date.now().toString(36)}`;
+  const { id, path } = await node.createFromGit(name);
+  const source = async () =>
+    (await node.call<{ source: { source: object } }>("GET", `/api/units/${id}/source`)).source
+      .source;
+  const shot = (step: string) => page.screenshot({ path: `${outputDir}/${step}.png` });
+  await page.goto(`${path}/settings`);
+  await page.getByRole("button", { name: "Dockerfile", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Dockerfile" });
+  const save = page.getByRole("button", { name: "Build and deploy" });
+  await expect(editor).toBeVisible();
+
+  const broken = "FROM nginx:1.29\nCOPY web.broken.conf /etc/nginx/nginx.conf";
+  await editor.fill(broken);
+  await shot("edited");
+  await save.click();
+  await expect(page.getByText(`Could not deploy ${name}`).first()).toBeVisible();
+  await expect(editor).toContainText("web.broken.conf");
+  expect(await source()).toMatchObject({ kind: "git" });
+
+  const fixed = "FROM nginx:1.29\nRUN nginx -t";
+  await editor.fill(fixed);
+  await save.click();
+  await expect(save).toHaveCount(0);
+  await expect.poll(source).toEqual({ kind: "dockerfile", dockerfileContent: fixed });
+  await expect(editor).toContainText("RUN nginx -t");
+  await shot("saved");
+
+  await page.goto(path);
+  await expect(page.getByText("nginx:1.29")).toBeVisible();
+  if (isCompactViewport(page)) {
+    await page.getByRole("button", { name: `Power actions, ${name}` }).click();
+  }
+  await expect(page.getByRole("button", { name: "Rebuild" })).toBeVisible();
+  await shot("overview");
+});

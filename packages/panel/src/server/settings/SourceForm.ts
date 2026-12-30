@@ -6,8 +6,12 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { BuildSourceForm } from "../../projects/BuildSourceForm.ts";
-import { savedBuildSource } from "../../projects/buildSourceView.ts";
-import { TextRow, WideRow } from "../../ui/FormRows.ts";
+import {
+  argDraftsOf,
+  EMPTY_BUILD_SOURCE,
+  savedBuildSource,
+} from "../../projects/buildSourceView.ts";
+import { ControlRow, Pills, TextRow, WideRow } from "../../ui/FormRows.ts";
 import { Problem, problemOf } from "../../ui/problem.ts";
 import { thenRefetched, UnsavedForm } from "../../ui/settingsForm.ts";
 import {
@@ -17,6 +21,7 @@ import {
   SettleUnsaved,
   SOURCE_FORM as NAME,
 } from "../../ui/UnsavedForms.ts";
+import { DockerfileForm } from "./DockerfileForm.ts";
 import { DeployUnit } from "./unitSourceApi.ts";
 import { imageProblem } from "./unitSourceView.ts";
 
@@ -28,19 +33,45 @@ const Base = Schema.Struct({
   args: Schema.NullOr(Schema.toType(Builds.Build.fields.args)),
 });
 
+const Kind = Schema.Literals(["image", "git", "dockerfile"]);
+type Kind = typeof Kind.Type;
+const isKind = Schema.is(Kind);
+
+const KINDS: ReadonlyArray<{ readonly value: Kind; readonly label: string }> = [
+  { value: "image", label: "Image" },
+  { value: "git", label: "Git repository" },
+  { value: "dockerfile", label: "Dockerfile" },
+];
+
 const Edit = Schema.Struct({
   base: Base,
+  /** What the server is to come from, which can be another kind than it has. */
+  kind: Kind,
   image: Schema.NullOr(Schema.String),
   /** Null while something in the form stops it. */
   next: Schema.NullOr(Schema.Redacted(Schema.toType(Sources.DeploySource))),
 });
 type Edit = typeof Edit.Type;
 
+const Kept = Schema.Struct({
+  image: Schema.NullOr(Edit),
+  git: Schema.NullOr(Edit),
+  dockerfile: Schema.NullOr(Edit),
+});
+const NONE_KEPT: typeof Kept.Type = { image: null, git: null, dockerfile: null };
+
+const Rounds = Schema.Struct({ image: Schema.Int, git: Schema.Int, dockerfile: Schema.Int });
+
 const Message = UiSchema.TaggedEnum({
+  PickedKind: { kind: Kind },
   EditedImage: { image: Schema.String },
   EditedGit: {
     edited: Schema.Boolean,
     build: Schema.NullOr(Schema.Redacted(Schema.toType(Builds.BuildCreate))),
+  },
+  EditedDockerfile: {
+    edited: Schema.Boolean,
+    source: Schema.NullOr(Schema.Redacted(Schema.toType(Sources.DeploySource))),
   },
   Submitted: {},
   Ordered: { order: FormOrder },
@@ -51,20 +82,24 @@ const Message = UiSchema.TaggedEnum({
 
 const Model = Schema.Struct({
   edit: Schema.NullOr(Edit),
+  /** The edits of the kinds that are out of sight, for when they are picked again. */
+  kept: Kept,
   /** The deploy that carries the edit, and the one shown when it was asked for. */
   sent: Schema.NullOr(
     Schema.Struct({ operationId: Ids.OperationId, after: Schema.NullOr(Ids.OperationId) }),
   ),
   frozen: Schema.Boolean,
   problem: Schema.NullOr(Problem),
-  /** Each round starts the fields again from the saved source. */
-  round: Schema.Int,
+  /** Each round starts the fields of a kind again from the saved source. */
+  rounds: Rounds,
 });
 
 const Props = Schema.Struct({
   unit: Catalog.Unit,
   orgId: Ids.OrgId,
   ...Base.fields,
+  /** While the build is read. The fields start from its arguments, so they wait for it. */
+  isReading: Schema.Boolean,
   deploy: Schema.NullOr(Schema.toType(Sources.UnitDeploy)),
 });
 type Props = typeof Props.Type;
@@ -85,6 +120,9 @@ const stateOf = ({ edit, sent }: typeof Model.Type, { source, args, deploy }: Pr
   return { dirty, moved };
 };
 
+const kindOf = ({ edit }: Pick<typeof Model.Type, "edit">, { source }: Pick<Props, "source">) =>
+  edit?.kind ?? (isKind(source.kind) ? source.kind : "image");
+
 const landedIn = ({ deploy }: Props) => (deploy?.state === "done" ? deploy.operationId : null);
 
 export const SourceForm = Html.component({
@@ -92,8 +130,16 @@ export const SourceForm = Html.component({
   props: Props,
   model: Model,
   message: Message,
+  slots: ["facts"],
 }).make({
-  init: () => ({ edit: null, sent: null, frozen: false, problem: null, round: 0 }),
+  init: () => ({
+    edit: null,
+    kept: NONE_KEPT,
+    sent: null,
+    frozen: false,
+    problem: null,
+    rounds: { image: 0, git: 0, dockerfile: 0 },
+  }),
   onPropsChange: (props, previous) => {
     const landed = landedIn(props);
     return landed !== landedIn(previous) ||
@@ -104,33 +150,63 @@ export const SourceForm = Html.component({
   },
   update: ($, message) => {
     const { unit, source, args, deploy } = $.props;
-    const { edit, sent, frozen, round } = $.model;
-    const restarted = { edit: null, sent: null, frozen: false, problem: null, round: round + 1 };
+    const { edit, kept, sent, frozen, rounds } = $.model;
+    const kind = kindOf($.model, $.props);
+    const saved = kindOf({ edit: null }, $.props);
+    /** Shows the saved source again, or the edit of its kind that was out of sight. */
+    const refreshed = {
+      edit: kept[saved],
+      kept: { ...kept, [saved]: null },
+      sent: null,
+      frozen: false,
+      problem: null,
+      rounds: kept[saved] === null ? { ...rounds, [saved]: rounds[saved] + 1 } : rounds,
+    };
+    const current = { source, args };
     const change = (fields: Omit<Edit, "base"> | null) =>
-      $.evolve({
-        edit: fields === null ? null : { base: edit?.base ?? { source, args }, ...fields },
-        sent: null,
-        problem: null,
-      });
+      fields === null && edit !== null && !Equal.equals(edit.base, current)
+        ? $.set(refreshed)
+        : $.evolve({
+            edit: fields === null ? null : { base: edit?.base ?? current, ...fields },
+            sent: null,
+            problem: null,
+          });
     return Message.match(message, {
+      PickedKind: ({ kind: picked }) => {
+        if (picked === kind) return $.model;
+        const fresh =
+          picked === source.kind ? null : { base: current, kind: picked, image: null, next: null };
+        return $.evolve({
+          edit: kept[picked] ?? fresh,
+          kept: { ...kept, [kind]: edit, [picked]: null },
+          sent: null,
+          problem: null,
+        });
+      },
       EditedImage: ({ image }) => {
         const named = image.trim();
         if (source.kind === "image" && named === source.image) return change(null);
         const isValid = imageProblem(image) === null;
         return change({
+          kind: "image",
           image,
           next: isValid ? Redacted.make({ kind: "image", image: named }) : null,
         });
       },
       EditedGit: ({ edited, build }) => {
-        if (!edited) return change(null);
-        if (build === null) return change({ image: null, next: null });
+        if (!edited && source.kind === "git") return change(null);
+        if (build === null) return change({ kind: "git", image: null, next: null });
         const { integrationId = null, argsFrom: _, ...fields } = Redacted.value(build);
         return change({
+          kind: "git",
           image: null,
           next: Redacted.make({ kind: "git", ...fields, integrationId }),
         });
       },
+      EditedDockerfile: ({ edited, source: next }) =>
+        !edited && source.kind === "dockerfile"
+          ? change(null)
+          : change({ kind: "dockerfile", image: null, next }),
       Submitted: () => {
         const { dirty, moved } = stateOf($.model, $.props);
         return !dirty || moved || edit?.next === null
@@ -138,7 +214,17 @@ export const SourceForm = Html.component({
           : $.run(SaveUnsaved.make({ names: [NAME] }).pipe(Command.asNoop));
       },
       Ordered: ({ order }) => {
-        if (order === "discard") return $.set(restarted);
+        if (order === "discard")
+          return $.set({
+            ...refreshed,
+            edit: null,
+            kept: NONE_KEPT,
+            rounds: {
+              image: rounds.image + 1,
+              git: rounds.git + 1,
+              dockerfile: rounds.dockerfile + 1,
+            },
+          });
         if (order === "freeze") return $.evolve({ frozen: true });
         if (order === "release") return $.evolve({ frozen: false });
         const { moved } = stateOf($.model, $.props);
@@ -161,7 +247,7 @@ export const SourceForm = Html.component({
       },
       StartedDeploy: ({ operationId }) =>
         (landedIn($.props) === operationId
-          ? $.set(restarted)
+          ? $.set(refreshed)
           : $.evolve({
               frozen: false,
               sent: {
@@ -174,23 +260,28 @@ export const SourceForm = Html.component({
       SawChange: ({ landed }) =>
         frozen || (edit !== null && (landed === null || landed !== sent?.operationId))
           ? $.model
-          : $.set(restarted),
+          : $.set(refreshed),
     });
   },
   subscriptions: ({ model, props }) => {
     const { dirty, moved } = stateOf(model, props);
     return holdUnsaved({
       name: NAME,
-      verb: props.source.kind === "git" ? "Build and deploy" : "Deploy",
+      verb: kindOf(model, props) === "image" ? "Deploy" : "Build and deploy",
       dirty,
       blocked: moved || model.edit?.next === null,
       onOrder: (order) => Message.Ordered({ order }),
     });
   },
   view: (h, model) => {
-    const { source, args, orgId } = h.props;
-    const { edit, frozen, problem, round } = model;
+    const { source, args, orgId, isReading } = h.props;
+    const { edit, kept, frozen, problem, rounds } = model;
     const { moved } = stateOf(model, h.props);
+    const kind = kindOf(model, h.props);
+    if (isReading && edit === null && Object.values(kept).every((other) => other === null))
+      return h.slots.facts;
+    const holds = (other: Kind) => kind === other || kept[other] !== null;
+    const look = (other: Kind) => (kind === other ? "" : "hidden");
     const image = edit?.image ?? (source.kind === "image" ? source.image : "");
     return UnsavedForm(h, {
       name: NAME,
@@ -199,19 +290,38 @@ export const SourceForm = Html.component({
       onSubmit: Message.Submitted(),
       restart: moved ? Message.Ordered({ order: "discard" }) : null,
       children: [
-        source.kind === "git"
+        ControlRow(h, {
+          key: "kind",
+          label: "Built from",
+          children: [
+            Pills(h, {
+              key: "kinds",
+              label: "Built from",
+              reveals: true,
+              value: kind,
+              items: KINDS,
+              disabled: frozen,
+              onPick: (value) => Message.PickedKind({ kind: isKind(value) ? value : kind }),
+            }),
+          ],
+        }),
+        holds("git")
           ? WideRow(h, {
               key: "git",
+              className: look("git"),
               children: [
                 BuildSourceForm(h, {
-                  key: `git-${round}`,
+                  key: `git-${rounds.git}`,
                   props: {
                     orgId,
                     formId: h.id("git"),
                     recent: [],
                     pending: frozen,
                     problem: null,
-                    saved: savedBuildSource(source, args),
+                    saved: savedBuildSource(
+                      source.kind === "git" ? source : EMPTY_BUILD_SOURCE,
+                      args,
+                    ),
                   },
                   onEmit: {
                     Edited: (edited) => Message.EditedGit(edited),
@@ -220,7 +330,32 @@ export const SourceForm = Html.component({
                 }),
               ],
             })
-          : TextRow(h, {
+          : null,
+        holds("dockerfile")
+          ? WideRow(h, {
+              key: "dockerfile",
+              className: look("dockerfile"),
+              children: [
+                DockerfileForm(h, {
+                  key: `dockerfile-${rounds.dockerfile}`,
+                  props: {
+                    saved: {
+                      content: source.kind === "dockerfile" ? source.dockerfileContent : "",
+                      args: argDraftsOf(args),
+                    },
+                    knowsArgs: args !== null,
+                    disabled: frozen,
+                  },
+                  onEmit: {
+                    Edited: (edited) => Message.EditedDockerfile(edited),
+                    Submitted: () => Message.Submitted(),
+                  },
+                }),
+              ],
+            })
+          : null,
+        kind === "image"
+          ? TextRow(h, {
               key: "image",
               label: "Image",
               mono: true,
@@ -229,7 +364,8 @@ export const SourceForm = Html.component({
               error: edit === null ? null : imageProblem(image),
               disabled: frozen,
               onUpdate: (value) => Message.EditedImage({ image: value }),
-            }),
+            })
+          : null,
       ],
     });
   },

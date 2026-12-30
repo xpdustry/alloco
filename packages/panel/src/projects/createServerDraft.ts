@@ -14,7 +14,7 @@ import {
   userIn,
   wholeIn,
 } from "../server/settings/unitProcessDraft.ts";
-import { sourceName } from "./buildSourceView.ts";
+import { buildName } from "./buildSourceView.ts";
 import {
   nextRowId,
   PortDraft,
@@ -223,7 +223,7 @@ export const withBuild = (
   draft.source === "build" && draft.buildId === build.id
     ? draft
     : {
-        ...switchSource(draft, "build", sourceName(build.repository).split("/").at(-1) ?? ""),
+        ...switchSource(draft, "build", buildName(build).split("/").at(-1) ?? ""),
         buildId: build.id,
       };
 

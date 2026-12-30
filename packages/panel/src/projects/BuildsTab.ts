@@ -21,11 +21,11 @@ import { Moment } from "../ui/RelativeTime.ts";
 import { BuildLogSheet } from "./BuildLogSheet.ts";
 import {
   BUILD_STATES,
+  buildName,
   buildLabel,
   dockerfileLabel,
   filterBuilds,
   shortCommit,
-  sourceName,
 } from "./buildSourceView.ts";
 import { BuildDuration, BuildWord } from "./BuildStatus.ts";
 import { NewBuildDialog } from "./NewBuildDialog.ts";
@@ -100,7 +100,7 @@ const BuildRow = (h: Html.H<BuildsTabMessage>, build: Builds.Build) => {
           "min-w-0 truncate text-sm font-medium text-foreground @max-4xl:col-start-2 @max-4xl:row-start-1 phone:font-semibold",
         )
         .children(
-          sourceName(build.repository),
+          buildName(build),
           path === "Dockerfile"
             ? null
             : h.span
@@ -114,12 +114,15 @@ const BuildRow = (h: Html.H<BuildsTabMessage>, build: Builds.Build) => {
           "flex min-h-6 min-w-0 items-center gap-2 font-mono @max-4xl:col-start-2 @max-4xl:row-start-2",
         )
         .children(
-          h.span
-            .class("inline-flex min-w-0 items-center gap-1")
-            .children(
-              Icon(h, "git", "size-3.5 shrink-0"),
-              h.span.class("truncate").children(build.ref),
-            ),
+          build.ref === null
+            ? null
+            : h.span
+                .key("ref")
+                .class("inline-flex min-w-0 items-center gap-1")
+                .children(
+                  Icon(h, "git", "size-3.5 shrink-0"),
+                  h.span.class("truncate").children(build.ref),
+                ),
           build.commit === null
             ? null
             : h.span.key("commit").class("shrink-0").children(shortCommit(build.commit)),

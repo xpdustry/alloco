@@ -40,6 +40,8 @@ if [[ $build -eq 1 ]]; then
   [[ -n $previous ]] ||
     die "$unit runs no Git build: deploy it from the panel once, or set image instead of build"
   source=$(alloco build get "$previous" --json)
+  jq -e '.build.repository != null' <<<"$source" >/dev/null ||
+    die "$unit builds a Dockerfile of its own, which has no ref: leave build unset to build it again"
   args=(
     --project "$project"
     --repository "$(jq -er '.build.repository' <<<"$source")"

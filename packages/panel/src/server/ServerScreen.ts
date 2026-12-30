@@ -365,7 +365,7 @@ const imageActionOf = ({ unit, shown, model, gate, source }: Place) => {
     };
     return { action, message: ServerMessage.AskedFor({ asking: "update" }) };
   }
-  const offered = deployActionOf(unit, deploy);
+  const offered = deployActionOf(unit, deploy, source?.source ?? null);
   if (offered === null) return null;
   const buildId = offered.runs ? (deploy?.buildId ?? null) : null;
   const action: ImageAction = {

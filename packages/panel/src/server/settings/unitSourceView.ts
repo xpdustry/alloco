@@ -1,4 +1,4 @@
-import { Catalog, type Sources } from "@alloco/contract";
+import { Builds, Catalog, type Sources } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -12,6 +12,18 @@ export const imageProblem = (image: string) =>
     ? null
     : "Enter an image without spaces, such as ghcr.io/acme/web:2.";
 
+const isDockerfile = Schema.is(Builds.DockerfileContent);
+
+export const dockerfileProblem = (content: string) => {
+  if (content.trim() === "") return "Enter a Dockerfile to build.";
+  return isDockerfile(content) ? null : "Use up to 64 KiB of text without null characters.";
+};
+
+const FROM = /^[ \t]*FROM[ \t]+(?:--\S+[ \t]+)*(\S+)/gimu;
+
+/** The image the last stage of a Dockerfile starts from. */
+export const baseImageOf = (content: string) => [...content.matchAll(FROM)].at(-1)?.[1] ?? null;
+
 /** An image named by its digest never changes, so there is no newer one to fetch. */
 const isPinned = (image: string) => image.includes("@");
 
@@ -24,7 +36,8 @@ export const shortDigest = (digest: string) => {
 const isDeploying = (deploy: Sources.UnitDeploy | null) =>
   deploy !== null && ["waiting", "building", "deploying", "watching"].includes(deploy.state);
 
-export const releaseName = ({ image, imageDigest, ref, commit }: Sources.UnitRelease) => {
+export const releaseName = ({ image, imageDigest, buildId, ref, commit }: Sources.UnitRelease) => {
+  if (ref === null && buildId !== null) return `Dockerfile (${shortDigest(imageDigest)})`;
   if (ref === null) return isPinned(image) ? shortDigest(imageDigest) : image;
   if (commit === null) return ref;
   return commit === ref ? shortCommit(commit) : `${ref} (${shortCommit(commit)})`;
@@ -41,6 +54,7 @@ interface DeployAction {
 export const deployActionOf = (
   unit: Catalog.Unit,
   deploy: Sources.UnitDeploy | null,
+  source: Sources.UnitSource | null,
 ): DeployAction | null => {
   const process = unit.config?.process ?? null;
   if (process === null || unit.recipeId !== null) return null;
@@ -54,6 +68,14 @@ export const deployActionOf = (
             : "Building…",
       icon: deploy?.state === "watching" ? "pulse" : "hammer",
       runs: true,
+    };
+  }
+  if (process.buildId !== null && source?.kind === "dockerfile") {
+    return {
+      label: "Rebuild",
+      icon: "hammer",
+      tip: "Builds the Dockerfile again, then restarts the server with it.",
+      runs: false,
     };
   }
   if (process.buildId !== null) {

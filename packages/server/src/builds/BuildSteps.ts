@@ -270,8 +270,13 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         { buildId, limits },
         Effect.fn("BuildSteps.fetch")(function* (row) {
           const { id, ref, repository } = row;
+          const names = yield* readDb.read(namesOf(row.projectId));
+          if (repository === null || ref === null) {
+            yield* output.open({ id, ...names }, Masking.ownText(`Build ${id} of a Dockerfile`));
+            return;
+          }
           yield* output.open(
-            { id, ...(yield* readDb.read(namesOf(row.projectId))) },
+            { id, ...names },
             Masking.ownText(`Build ${id} of ${repository} at ${ref}`),
           );
           const sealed = yield* readDb.read(credentialOf(row));
@@ -281,23 +286,25 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           const scratch = disks.scratchOf(row.id);
           const ran = yield* context
             .runWorker(
-              GitFetch.fetchRequest(row, options.workerImage, scratch, network, credential),
+              GitFetch.fetchRequest(
+                { ...row, repository, ref },
+                options.workerImage,
+                scratch,
+                network,
+                credential,
+              ),
             )
             .pipe(
               Effect.tapError((error) =>
                 "logs" in error ? say(row.id, Masking.splitLines(error.logs)) : Effect.void,
               ),
               Effect.mapError(
-                explained(
-                  "The checkout",
-                  `${row.repository} at ${row.ref} could not be fetched.`,
-                  limits,
-                ),
+                explained("The checkout", `${repository} at ${ref} could not be fetched.`, limits),
               ),
             );
           yield* say(row.id, Masking.splitLines(ran.logs));
           const commit = GitFetch.commitOf(ran.logs);
-          if (Option.isNone(commit)) return yield* refused(`${row.ref} resolved to no commit.`);
+          if (Option.isNone(commit)) return yield* refused(`${ref} resolved to no commit.`);
           yield* context.commitStepData(
             WriteSql.use((sql) =>
               sql`UPDATE build SET commit_sha = ${commit.value} WHERE id = ${row.id}`.pipe(
@@ -408,6 +415,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
             network,
             context: row.context,
             dockerfile: row.dockerfile,
+            dockerfileContent: row.dockerfileContent,
             limits,
             args,
             registries: yield* registries.authsFor(row.projectId),

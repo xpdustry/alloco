@@ -82,6 +82,7 @@ export const buildJson = (overrides: Readonly<Record<string, unknown>> = {}) => 
   ref: "main",
   context: ".",
   dockerfile: "Dockerfile",
+  dockerfileContent: null,
   integrationId: null,
   args: {},
   commit: null,

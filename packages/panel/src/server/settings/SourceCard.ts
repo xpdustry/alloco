@@ -22,7 +22,7 @@ import { RelativeTime } from "../../ui/RelativeTime.ts";
 import { hasContainer } from "../unitView.ts";
 import { pinnedRevisionArgs } from "./unitRecipeApi.ts";
 import { GetUnitSource, UnitSourceLive } from "./unitSourceApi.ts";
-import { releaseName, shortDigest, troubleOf } from "./unitSourceView.ts";
+import { baseImageOf, releaseName, shortDigest, troubleOf } from "./unitSourceView.ts";
 
 const ClickedLog = { buildId: Ids.BuildId };
 const SourceCardMessage = UiSchema.TaggedEnum({ ClickedUndo: {}, ClickedLog });
@@ -120,9 +120,13 @@ export const Facts = <M>(
         ? Fact(h, "Repository", [
             Copied(h, "Repository and ref", `${source.repository}@${source.ref}`),
           ])
-        : current === null
-          ? null
-          : Fact(h, "Image", [Copied(h, "Image", current.image)]),
+        : source?.kind === "dockerfile"
+          ? Fact(h, "Dockerfile", [
+              Copied(h, "Base image", baseImageOf(source.dockerfileContent) ?? "Its own"),
+            ])
+          : current === null
+            ? null
+            : Fact(h, "Image", [Copied(h, "Image", current.image)]),
       source?.kind === "git"
         ? Fact(h, "Dockerfile", [Copied(h, "Dockerfile path", dockerfileLabel(source))])
         : null,

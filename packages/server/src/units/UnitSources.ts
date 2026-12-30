@@ -24,6 +24,7 @@ const Row = Schema.Struct({
   repository: Schema.NullOr(Schema.String),
   context: Schema.NullOr(Schema.String),
   dockerfile: Schema.NullOr(Schema.String),
+  dockerfileContent: Schema.NullOr(Schema.String),
   integrationId: Schema.NullOr(Ids.IntegrationId),
 });
 type Row = typeof Row.Type;
@@ -33,7 +34,8 @@ export const read = Effect.fn("UnitSources.read")(function* (unit: Ids.UnitId) {
   const rows = yield* sql`
     SELECT s.place, s.image_ref AS image, s.image_digest AS "imageDigest", s.build_id AS "buildId",
       s.deploy_id AS "deployId", s.deployed_at AS "deployedAt", s.ref AS follows, b.repository,
-      b.context, b.dockerfile, b.integration_id AS "integrationId", b.ref, b.commit_sha AS "commit"
+      b.context, b.dockerfile, b.dockerfile_content AS "dockerfileContent",
+      b.integration_id AS "integrationId", b.ref, b.commit_sha AS "commit"
     FROM unit_source s LEFT JOIN build b ON b.id = s.build_id
     WHERE s.unit_id = ${unit}
   `.pipe(Rows.all(Row));
@@ -57,6 +59,7 @@ const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
  * already follows, so such a build leaves the branch as it is.
  */
 const followedRef = (build: BuildRows.Row, held: Row | null) =>
+  build.ref !== null &&
   FULL_COMMIT.test(build.ref) &&
   held?.repository === build.repository &&
   held.context === build.context &&
@@ -94,6 +97,9 @@ const wasReady = (unitId: Ids.UnitId, held: Row) =>
     ),
   );
 
+const kindOf = (from: Pick<BuildRows.Row, "dockerfileContent"> | null | undefined) =>
+  from == null ? "image" : from.dockerfileContent === null ? "git" : "dockerfile";
+
 /**
  * Records the image a server moves to. An undo goes back to the one it leaves, or to the one
  * before if the one it leaves was never ready.
@@ -112,16 +118,21 @@ export const record = Effect.fn("UnitSources.record")(function* (moved: {
   const { unitId, image, imageDigest, now } = moved;
   const { current: held, previous } = yield* read(unitId);
   if (held?.image === image && held.imageDigest === imageDigest) return;
+  const id = BuildRows.builtFrom(image);
+  const [build] = Option.isNone(id) ? [] : yield* BuildRows.selectRows({ build: id.value });
+  // Git and a Dockerfile can build the same image, and an undo still goes back to the other.
+  const isSame = (row: Row) =>
+    row.imageDigest === imageDigest && kindOf(row.buildId === null ? null : row) === kindOf(build);
   if (moved.recipeRevisionId !== null) {
     yield* sql`DELETE FROM unit_source WHERE unit_id = ${unitId}`;
-  } else if (held !== null && held.imageDigest !== imageDigest) {
+  } else if (held !== null && !isSame(held)) {
     if (previous === null || (yield* wasReady(unitId, held))) {
       yield* sql`DELETE FROM unit_source WHERE unit_id = ${unitId} AND place = 'previous'`;
       yield* sql`UPDATE unit_source SET place = 'previous' WHERE unit_id = ${unitId}`;
     } else {
+      const places = isSame(previous) ? ["current", "previous"] : ["current"];
       yield* sql`
-        DELETE FROM unit_source WHERE unit_id = ${unitId}
-          AND (place = 'current' OR image_digest = ${imageDigest})
+        DELETE FROM unit_source WHERE unit_id = ${unitId} AND ${sql.in("place", places)}
       `;
     }
   } else {
@@ -129,8 +140,6 @@ export const record = Effect.fn("UnitSources.record")(function* (moved: {
   }
   // Another name for the same image: the runs it had still count.
   const since = held?.imageDigest === imageDigest ? DateTime.toEpochMillis(held.deployedAt) : now;
-  const id = BuildRows.builtFrom(image);
-  const [build] = Option.isNone(id) ? [] : yield* BuildRows.selectRows({ build: id.value });
   const ref =
     build === undefined ? null : moved.followsBuild ? build.ref : followedRef(build, held);
   yield* sql`
@@ -207,11 +216,14 @@ const behind = (unit: Ids.UnitId, current: Row) =>
   );
 
 const sourceOf = (
-  { image, buildId, follows: ref, repository, context, dockerfile, integrationId }: Row,
+  row: Row,
   recipeRevisionId: Ids.RecipeRevisionId | null,
 ): Sources.UnitSource | null => {
+  const { image, buildId, follows: ref, repository, context, dockerfile, integrationId } = row;
+  const { dockerfileContent } = row;
   if (recipeRevisionId !== null) return { kind: "recipe", recipeRevisionId };
   if (buildId === null) return { kind: "image", image };
+  if (dockerfileContent !== null) return { kind: "dockerfile", dockerfileContent };
   return repository === null || ref === null || context === null || dockerfile === null
     ? null
     : { kind: "git", repository, ref, context, dockerfile, integrationId };

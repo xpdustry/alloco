@@ -2,7 +2,7 @@ import { Ids, type Sources } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { troubleOf } from "./unitSourceView.ts";
+import { baseImageOf, troubleOf } from "./unitSourceView.ts";
 
 const at = (minute: number) => DateTime.makeUnsafe(Date.UTC(2026, 11, 1, 12, minute));
 const digest = `sha256:${"a".repeat(64)}`;
@@ -49,5 +49,13 @@ describe("troubleOf", () => {
   it("forgets a failure once a later image is on the server", () => {
     const later = { ...current, deployedAt: at(20) };
     assert.isNull(troubleOf({ deploy: failed, current: later }, "web"));
+  });
+});
+
+describe("baseImageOf", () => {
+  it("names what the last stage starts from", () => {
+    const stages = "FROM --platform=linux/amd64 node:24 AS build\nRUN make\nfrom nginx:1.29\n";
+    assert.strictEqual(baseImageOf(stages), "nginx:1.29");
+    assert.isNull(baseImageOf("# FROM nothing\n"));
   });
 });

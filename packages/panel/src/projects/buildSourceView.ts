@@ -27,10 +27,16 @@ export const repositoryLabel = (repository: string) =>
 export const sourceName = (repository: string) =>
   repositoryLabel(repository).replace(/^github\.com\//u, "");
 
+/** What a build is of. Without a repository, it is of a server's own Dockerfile. */
+export const buildName = ({ repository }: Pick<Build, "repository">) =>
+  repository === null ? "Dockerfile" : sourceName(repository);
+
 export const shortCommit = (commit: string) => commit.slice(0, 7);
 
 export const buildLabel = ({ repository, ref, commit }: Build) =>
-  `${repositoryLabel(repository)} @ ${ref}${commit === null ? "" : ` (${shortCommit(commit)})`}`;
+  repository === null || ref === null
+    ? "a Dockerfile"
+    : `${repositoryLabel(repository)} @ ${ref}${commit === null ? "" : ` (${shortCommit(commit)})`}`;
 
 export const dockerfileLabel = ({ context, dockerfile }: Pick<Build, "context" | "dockerfile">) => {
   const folder = context.trim().replace(/^\.\/|\/$/gu, "");
@@ -63,7 +69,13 @@ export const filterBuilds = (builds: ReadonlyArray<Build>, search: string) => {
   );
 };
 
-export const rebuildOf = (build: Build): Builds.BuildCreate => ({
+/** A build of a repository, which can run again on its own. */
+type GitBuild = Build & Pick<Builds.BuildCreate, "repository" | "ref">;
+
+export const isGitBuild = (build: Build): build is GitBuild =>
+  build.repository !== null && build.ref !== null;
+
+export const rebuildOf = (build: GitBuild): Builds.BuildCreate => ({
   repository: build.repository,
   ref: build.ref,
   context: build.context,
@@ -109,8 +121,17 @@ export const SavedBuildSource = Schema.Struct({
 });
 export type SavedBuildSource = typeof SavedBuildSource.Type;
 
+export const argDraftsOf = (args: Build["args"] | null): ReadonlyArray<BuildArgDraft> =>
+  Object.entries(args ?? {}).map(([name, { value, secret }], index) => ({
+    id: index + 1,
+    name,
+    value: Redacted.make(value ?? ""),
+    secret,
+    kept: secret,
+  }));
+
 export const savedBuildSource = (
-  source: Sources.GitSource,
+  source: Sources.GitSource | typeof EMPTY_BUILD_SOURCE,
   args: Build["args"] | null,
 ): SavedBuildSource => ({
   draft: {
@@ -119,13 +140,7 @@ export const savedBuildSource = (
     context: source.context === "." ? "" : source.context,
     dockerfile: source.dockerfile === "Dockerfile" ? "" : source.dockerfile,
     integrationId: source.integrationId,
-    args: Object.entries(args ?? {}).map(([name, { value, secret }], index) => ({
-      id: index + 1,
-      name,
-      value: Redacted.make(value ?? ""),
-      secret,
-      kept: secret,
-    })),
+    args: argDraftsOf(args),
   },
   knowsArgs: args !== null,
 });
@@ -183,6 +198,17 @@ const argProblem = (
 export const buildArgProblems = (args: ReadonlyArray<BuildArgDraft>) =>
   args.map((arg, index) => argProblem(arg, args.slice(0, index)));
 
+const hasTooManyArgs = (args: ReadonlyArray<BuildArgDraft>) =>
+  args.filter((arg) => !isBlankArg(arg)).length > Builds.MAX_BUILD_ARGS;
+
+export const isEveryArgValid = (args: ReadonlyArray<BuildArgDraft>) =>
+  !hasTooManyArgs(args) && buildArgProblems(args).every((problem) => problem === null);
+
+export const argsSummary = (args: ReadonlyArray<BuildArgDraft>) => {
+  const named = args.filter(({ name }) => name.trim() !== "").length;
+  return named === 0 ? "Build arguments" : `${named} build argument${named === 1 ? "" : "s"}`;
+};
+
 const leavesRepository = (path: string) => path.startsWith("/") || path.includes("..");
 
 const pathProblem = (path: string) =>
@@ -209,7 +235,7 @@ export const buildSourceProblems = (draft: BuildSourceDraft) => {
     context: pathProblem(draft.context),
     dockerfile: pathProblem(draft.dockerfile),
     args: buildArgProblems(draft.args),
-    tooManyArgs: draft.args.filter((arg) => !isBlankArg(arg)).length > Builds.MAX_BUILD_ARGS,
+    tooManyArgs: hasTooManyArgs(draft.args),
   };
 };
 
@@ -231,7 +257,7 @@ export const isBuildSourceEdited = (draft: BuildSourceDraft, saved = EMPTY_BUILD
   !Equal.equals(withoutBlankArgs(draft), withoutBlankArgs(saved));
 
 /** The arguments to send: what differs from the ones kept, with `null` for each one removed. */
-const changedArgs = (
+export const changedArgs = (
   args: ReadonlyArray<BuildArgDraft>,
   kept: ReadonlyArray<BuildArgDraft>,
 ): Builds.BuildCreate["args"] => {
@@ -266,8 +292,9 @@ export const buildCreateOf = (
 
 export const recentRepositories = (builds: ReadonlyArray<Build>) =>
   builds
+    .filter(isGitBuild)
     .filter(
-      ({ repository }, index) =>
+      ({ repository }, index, builds) =>
         builds.findIndex((other) => other.repository === repository) === index,
     )
     .slice(0, 4);

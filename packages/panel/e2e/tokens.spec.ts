@@ -244,6 +244,7 @@ test("shows a running build's step in its row and open log sheet @mobile", async
     ref: "main",
     context: ".",
     dockerfile: "Dockerfile",
+    dockerfileContent: null,
     args: {},
     commit: null,
     integrationId: null,

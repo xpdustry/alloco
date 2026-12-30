@@ -65,6 +65,7 @@ export const selectRows = (of: Of) =>
   ReadSql.use((sql) =>
     sql`
       SELECT b.id, b.project_id AS "projectId", b.repository, b.ref, b.context, b.dockerfile,
+        b.dockerfile_content AS "dockerfileContent",
         b.integration_id AS "integrationId",
         (SELECT json_group_object(a.name, json_object('value', a.value, 'secret',
             json(iif(a.secret_version_id IS NULL, 'false', 'true'))))

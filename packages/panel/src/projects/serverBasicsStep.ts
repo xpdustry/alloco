@@ -13,7 +13,7 @@ import { BulletList } from "../ui/BulletList.ts";
 import { Button } from "../ui/Button.ts";
 import { Callout } from "../ui/Callout.ts";
 import { Icon } from "../ui/Icons.ts";
-import { shortCommit, sourceName } from "./buildSourceView.ts";
+import { shortCommit, buildName } from "./buildSourceView.ts";
 import { basicsProblems, isQuick, limitProblems, type ServerDraft } from "./createServerDraft.ts";
 
 export type EditServerDraft<M> = (patch: Partial<ServerDraft>) => M;
@@ -39,10 +39,10 @@ const BuildLine = <M>(h: Html.H<M>, draft: ServerDraft, build: Builds.Build | nu
         .children(
           h.span
             .class("font-medium")
-            .children(build === null ? (draft.buildId ?? "") : sourceName(build.repository)),
+            .children(build === null ? (draft.buildId ?? "") : buildName(build)),
           build === null
             ? null
-            : h.span.class("font-mono text-xs text-muted-foreground").children(build.ref),
+            : h.span.class("font-mono text-xs text-muted-foreground").children(build.ref ?? ""),
           build === null || build.commit === null
             ? null
             : h.span.class("font-mono text-xs").children(shortCommit(build.commit)),

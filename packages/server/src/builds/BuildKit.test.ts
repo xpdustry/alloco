@@ -26,6 +26,7 @@ const jobOf = Effect.map(Ids.make("bld"), (buildId): BuildKit.BuildJob => ({
   network: "builds",
   context: ".",
   dockerfile: "Dockerfile",
+  dockerfileContent: null,
   limits: System.DEFAULT_BUILD_SETTINGS,
   args: [],
   registries: {},

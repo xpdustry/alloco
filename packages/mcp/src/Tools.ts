@@ -158,7 +158,7 @@ const definitions = [
   ),
   tool("alloco_unit_deploy", "change", ["runtime.deployUnit"], {
     description:
-      "Deploy a server's latest Git commit or image tag. Pass `source` to change it, or `undo: true` to roll back one step. Failed builds change nothing.",
+      "Deploy a server's latest Git commit or image tag, or build its Dockerfile again. Pass `source` to change it: another `kind` switches between a registry image, a Git repository and a Dockerfile sent as `dockerfileContent`. Pass `undo: true` to roll back one step. Failed builds change nothing.",
   }),
   tool("alloco_unit_runs", "read", ["runtime.listUnitRuns"], {
     description: "List a server's runs, newest first.",

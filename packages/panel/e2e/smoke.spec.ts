@@ -2441,13 +2441,14 @@ test("opens the new build log and searches its output", async ({ page, node }) =
   await expect(row).toBeFocused();
 });
 
-const runningBuild = (projectId: string): Schemas["Build"] => ({
+const runningBuild = (projectId: string): Schemas["Build"] & { repository: string } => ({
   id: "bld_01j0qp00000000000000000001",
   projectId,
   repository: "https://github.com/acme/demo",
   ref: "main",
   context: ".",
   dockerfile: "Dockerfile",
+  dockerfileContent: null,
   args: {},
   commit: null,
   integrationId: null,

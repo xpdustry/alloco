@@ -17,6 +17,7 @@ import { Problem, problemOf } from "../ui/problem.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { BuildArgsEditor } from "./BuildArgsEditor.ts";
 import {
+  argsSummary,
   BuildArgDraft,
   buildCreateOf,
   BuildSourceDraft,
@@ -62,11 +63,6 @@ const NO_INTEGRATION = "none";
 const REFUSED: ReadonlySet<number | null> = new Set([401, 403, 404]);
 const isRefused = (cause: unknown) => REFUSED.has(problemOf(cause).status);
 const isIntegrationId = Schema.is(Ids.IntegrationId);
-
-const argsSummary = ({ args }: BuildSourceDraft) => {
-  const named = args.filter(({ name }) => name.trim() !== "").length;
-  return named === 0 ? "Build arguments" : `${named} build argument${named === 1 ? "" : "s"}`;
-};
 
 const RecentMenu = (
   h: Html.H<typeof BuildSourceMessage.Type>,
@@ -298,7 +294,7 @@ export const BuildSourceForm = Html.component({
           : Advanced(h, {
               key: "advanced",
               className: "sm:col-span-2",
-              summary: argsSummary(draft),
+              summary: argsSummary(draft.args),
               open: advanced,
               invalid: problems.args.some((each) => each !== null),
               onToggle: (open) => BuildSourceMessage.ToggledAdvanced({ open }),

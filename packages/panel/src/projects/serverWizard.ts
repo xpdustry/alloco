@@ -21,7 +21,7 @@ import type {
 import { type RecipeFacts, revisionFacts } from "../recipes/recipeFacts.ts";
 import { pickGroups, sharedServers } from "../server/settings/serverPicks.ts";
 import { type Problem, problemOf } from "../ui/problem.ts";
-import { buildLabel, sourceName } from "./buildSourceView.ts";
+import { buildLabel, buildName } from "./buildSourceView.ts";
 import { isDeployableBuild } from "./buildStates.ts";
 import {
   isModified,
@@ -307,7 +307,7 @@ export const sourceLine = (draft: ServerDraft, wizard: Wizard) => {
     case "image":
       return "Custom image";
     case "build":
-      return wizard.build === null ? "Git build" : sourceName(wizard.build.repository);
+      return wizard.build === null ? "Git build" : buildName(wizard.build);
   }
 };
 

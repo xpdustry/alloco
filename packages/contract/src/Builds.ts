@@ -45,10 +45,25 @@ export const BuildRef = Schema.String.check(
   description: "Branch, tag, or full 40/64-char lowercase commit SHA.",
 });
 
+export const MAX_DOCKERFILE_BYTES = 64 * 1024;
 export const MAX_BUILD_ARGS = 32;
 export const MAX_BUILD_ARG_BYTES = 4096;
 
 const utf8 = new TextEncoder();
+
+export const DockerfileContent = Schema.String.check(
+  Schema.isPattern(/^[^\0]*$/u),
+  Schema.isPattern(/\S/u),
+  Schema.makeFilter((content: string) =>
+    utf8.encode(content).length <= MAX_DOCKERFILE_BYTES
+      ? undefined
+      : `at most ${MAX_DOCKERFILE_BYTES} bytes`,
+  ),
+).annotate({
+  identifier: "DockerfileContent",
+  description:
+    "The whole Dockerfile, up to 64 KiB. It builds without other files: use `ADD <url>` or a heredoc instead of `COPY` from the context.",
+});
 
 export const BuildArgName = Schema.String.check(
   Schema.isMaxLength(128),
@@ -144,8 +159,13 @@ export const BuildArg = Schema.Struct({
 export const Build = Schema.Struct({
   id: Ids.BuildId,
   projectId: Ids.ProjectId,
-  repository: Repository,
-  ref: Schema.String,
+  repository: Schema.NullOr(Repository).annotate({
+    description: "`null` when built from `dockerfileContent`.",
+  }),
+  ref: Schema.NullOr(Schema.String),
+  dockerfileContent: Schema.NullOr(Schema.String).annotate({
+    description: "The Dockerfile of a build without a repository, else `null`.",
+  }),
   context: Schema.String,
   dockerfile: Schema.String,
   integrationId: Schema.NullOr(Ids.IntegrationId),

@@ -23,7 +23,7 @@
 - **Game-server friendly:** live console, file manager, [YAML recipes](recipes/), and easy invites for friends.
 - **Automatic HTTPS & DNS:** [Caddy](https://caddyserver.com/) with built-in [Cloudflare](https://www.cloudflare.com/) support for automatic domain management.
 - **Secure by default:** isolated containers and networks, per-org budgets and roles, and encrypted secrets.
-- **Batteries included:** Dockerfile builds from Git, scheduled local and S3 backups, and shareable file access.
+- **Batteries included:** Dockerfile builds from Git or straight from the panel, scheduled local and S3 backups, and shareable file access.
 - **AI-native:** agents can run the whole node through the CLI and HTTP. [MCP](https://modelcontextprotocol.io/) covers everyday server work.
 
 > [!WARNING]

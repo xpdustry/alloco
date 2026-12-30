@@ -32,6 +32,16 @@ describe("Builds", () => {
     );
   });
 
+  it("takes a Dockerfile with something in it, up to 64 KiB and without NUL", () => {
+    assert.deepStrictEqual(
+      Arr.map(
+        ["FROM scratch\n", " \n", "\0", "FROM scratch\0\n", "é".repeat(32 * 1024 + 1)],
+        Schema.is(Builds.DockerfileContent),
+      ),
+      [true, false, false, false, false],
+    );
+  });
+
   it("takes one branch, tag or full commit id, never a refspec", () => {
     const repository = "https://github.com/acme/app";
     const taken = (ref: string) => isSource({ repository, ref });
