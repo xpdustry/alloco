@@ -9,28 +9,31 @@ export const LAB_SUFFIX = ".containerd.test.ts";
 
 // Approximate seconds per file, so no runner waits long for another.
 export const WEIGHTS = {
-  InstallDrill: 120,
-  Updater: 115,
-  BuildDisks: 100,
-  Gateway: 90,
-  Snapshots: 65,
-  ProjectNetwork: 50,
-  Conformance: 40,
-  BackupS3: 35,
-  Builds: 35,
-  Engine: 30,
-  StorageFailures: 30,
-  Hardening: 25,
-  Runs: 20,
-  GatewayFence: 15,
-  Quota: 15,
-  Volumes: 15,
-  QuietVolumes: 10,
-  VolumeTransfer: 10,
-  WorkerRecovery: 10,
+  Snapshots: 75,
+  Runs: 70,
+  UpdaterKills: 70,
+  UpdaterRestarts: 65,
+  ProjectNetwork: 55,
+  BackupS3: 50,
+  BuildDisks: 50,
+  InstallDrill: 50,
+  Hardening: 40,
+  Builds: 40,
+  Updater: 40,
+  Volumes: 40,
+  VolumeTransfer: 35,
+  Engine: 35,
+  Gateway: 35,
+  Secrets: 35,
+  StorageFailures: 35,
+  Quota: 30,
+  Conformance: 25,
+  QuietVolumes: 25,
+  WorkerRecovery: 20,
+  GatewayFence: 10,
 };
 const nameOf = (file) => NodePath.basename(file, LAB_SUFFIX);
-const weightOf = (file) => WEIGHTS[nameOf(file)] ?? 25;
+const weightOf = (file) => WEIGHTS[nameOf(file)] ?? 40;
 
 const LAB_WORKERS = 4;
 const SERIAL_SHARDS = 3;

@@ -326,7 +326,9 @@ await NodeTest.test("every path that starts a workflow names files that exist", 
 await NodeTest.test("a lab that changes containerd for the whole host never shares it", () => {
   const labs = NodeFS.globSync(`packages/labs/src/containerd/*${LAB_SUFFIX}`);
   const disruptive = labs.filter((file) =>
-    /restartContainerd|systemctl|buildCheckoutImage/u.test(NodeFS.readFileSync(file, "utf8")),
+    /restartContainerd|systemctl|buildCheckoutImage|buildNode/u.test(
+      NodeFS.readFileSync(file, "utf8"),
+    ),
   );
   NodeAssert.ok(disruptive.length >= 3);
   NodeAssert.deepEqual(disruptive.filter(canShareEngine), []);
@@ -402,12 +404,11 @@ await NodeTest.test("stable browser and lab gates require the entire matrix to s
 await NodeTest.test("recipe shards all have work, and cover every shipped recipe", () => {
   const { recipes } = workflow("recipes").jobs;
   const { shard } = recipes.strategy.matrix;
-  NodeAssert.deepEqual(
-    shard,
-    shard.map((_, index) => `${index + 1}/${shard.length}`),
-  );
   const files = Array.from(NodeFS.globSync("packages/labs/src/containerd/*.recipes.test.ts"));
-  NodeAssert.ok(files.length >= shard.length);
+  NodeAssert.deepEqual(
+    new Set(shard.flatMap((names) => names.split(" "))),
+    new Set(files.map((file) => NodePath.basename(file, ".recipes.test.ts"))),
+  );
 
   // A recipe shipped without a live check would pass this gate unseen, and so would a skipped one.
   const sources = files.map((file) => NodeFS.readFileSync(file, "utf8")).join("\n");

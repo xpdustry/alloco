@@ -344,7 +344,7 @@ jobs:
       # InstallDrill builds the gateway image, which compiles Caddy.
       - name: Restore the gateway build
         id: gateway
-        if: matrix.shard == '4/6' || contains(needs.plan.outputs.labs, 'InstallDrill')
+        if: matrix.shard == '6/6' || contains(needs.plan.outputs.labs, 'InstallDrill')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/gateway-build

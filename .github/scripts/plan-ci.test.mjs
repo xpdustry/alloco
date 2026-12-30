@@ -31,7 +31,7 @@ await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected
   // The CLI has tests that only run as root.
   NodeAssert.ok(mixed.root);
   NodeAssert.equal(plan([panel]).root, false);
-  const cliLabs = ["InstallDrill", "Updater"].map(
+  const cliLabs = ["InstallDrill", "Updater", "UpdaterKills", "UpdaterRestarts"].map(
     (name) => `packages/labs/src/containerd/${name}.containerd.test.ts`,
   );
   NodeAssert.deepEqual(mixed.labs, cliLabs);
