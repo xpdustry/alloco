@@ -72,12 +72,12 @@ export type DirectClaim = typeof DirectClaim.Type;
 export type Claim = HttpClaim | DirectClaim;
 
 interface Where {
-  readonly unit?: Ids.UnitId;
+  readonly units?: ReadonlyArray<Ids.UnitId>;
   readonly id?: Ids.DomainClaimId;
   readonly ids?: ReadonlyArray<Ids.DomainClaimId>;
 }
 
-export const selectClaims = ({ unit, id, ids }: Where) =>
+export const selectClaims = ({ units, id, ids }: Where) =>
   ReadSql.use((sql) =>
     sql`
       SELECT d.id, p.unit_id AS unitId, d.port_id AS portId, u.project_id AS projectId,
@@ -101,7 +101,7 @@ export const selectClaims = ({ unit, id, ids }: Where) =>
       JOIN unit u ON u.id = p.unit_id
       JOIN project j ON j.id = u.project_id
       WHERE ${sql.and([
-        ...(unit === undefined ? [] : [sql`p.unit_id = ${unit}`]),
+        ...(units === undefined ? [] : [sql.in("p.unit_id", units)]),
         ...(id === undefined ? [] : [sql`d.id = ${id}`]),
         ...(ids === undefined ? [] : [sql.in("d.id", ids)]),
       ])}

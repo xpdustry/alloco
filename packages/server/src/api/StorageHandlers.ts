@@ -58,6 +58,12 @@ export const layer = HttpApiBuilder.group(
           volumes: value.map(volumeOf),
         })),
       ),
+      getVolumes: by((who, { query }) =>
+        Effect.map(volumes.listOf(who, query.projectIds), ({ cursor, value }) => ({
+          cursor,
+          projects: value.map((each) => ({ ...each, volumes: each.volumes.map(volumeOf) })),
+        })),
+      ),
       createVolume: by((who, { params, payload }) =>
         Effect.map(volumes.create(who, params.projectId, payload), volumeOf),
       ),
@@ -100,6 +106,7 @@ export const layer = HttpApiBuilder.group(
           ({ cursor }, usage) => ({ cursor, usage }),
         ),
       ),
+      getVolumeUsages: by((who, { query }) => volumes.measureAll(who, query.volumeIds)),
       listManagedFiles: by((who, { params }) => files.list(who, params.unitId).pipe(as("files"))),
       createManagedFile: by((who, { params, payload }) =>
         files.create(who, params.unitId, payload),

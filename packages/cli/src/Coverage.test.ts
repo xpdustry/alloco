@@ -8,6 +8,13 @@ import * as Path from "effect/Path";
 
 /** Endpoints without a command, and why. */
 const EXCEPTIONS: Readonly<Record<string, string>> = {
+  "access.getRoles": "role list, of one home at a time",
+  "catalog.getFleets": "overview",
+  "catalog.getPorts": "port list, of one project at a time",
+  "gateway.getIntegrations": "integration list, of one organisation at a time",
+  "runtime.getOrganisationUsages": "org usage, of one organisation at a time",
+  "storage.getVolumeUsages": "volume usage, of one volume at a time",
+  "storage.getVolumes": "volume list, of one project at a time",
   "access.setPortRanges": "org port-range add and release",
   "auth.approvePairing": "a person approves a sign-in in the panel",
   "auth.bootstrap": "the setup link creates the owner",

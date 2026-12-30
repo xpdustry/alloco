@@ -298,6 +298,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: body({ name: "x", permissions: SEES, revision: 1 }),
   },
   "access.deleteRole": ADMINISTERS,
+  "access.getRoles": { ...FILTER, query: (ids) => `?homes=${ids.orgId}` },
   "access.listNodeRoles": NODE,
   "access.createNodeRole": { ...NODE, request: body({ name: "x", permissions: SEES }) },
   "access.duplicateNodeRole": {
@@ -364,6 +365,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     ...FILTER,
   },
   "catalog.getFleet": SEEN,
+  "catalog.getFleets": { ...FILTER, query: (ids) => `?orgIds=${ids.orgId}` },
   "catalog.listProjects": SEEN,
   "catalog.createProject": { ...ADMINISTERS, request: body({ name: "x" }) },
   "catalog.getProject": SEEN,
@@ -376,6 +378,8 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "catalog.deleteUnit": ADMINISTERS,
   "catalog.draftUnitRecipe": SERVER_READ,
   "catalog.listPorts": SERVER_READ,
+  "catalog.listProjectPorts": REACHED,
+  "catalog.getPorts": { ...FILTER, query: (ids) => `?projectIds=${ids.projectId}` },
   "catalog.addPort": { ...ADMINISTERS, request: body({ containerPort: 81, protocol: "tcp" }) },
   "catalog.updatePort": { ...ADMINISTERS, request: body({ hostPort: null }) },
   "catalog.removePort": ADMINISTERS,
@@ -422,6 +426,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "catalog.getNode": ANY_NODE,
   "catalog.getNodeHealth": NODE,
   "storage.listVolumes": REACHED,
+  "storage.getVolumes": { ...FILTER, query: (ids) => `?projectIds=${ids.projectId}` },
   "storage.createVolume": {
     ...ADMINISTERS,
     request: body({ name: "x", capBytes: MiB, ownerUid: 1000, ownerGid: 1000 }),
@@ -436,6 +441,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: (ids) => ({ json: { backupPolicyId: ids.policyId, revision: 1 } }),
   },
   "storage.getVolumeUsage": {},
+  "storage.getVolumeUsages": { ...FILTER, query: (ids) => `?volumeIds=${ids.volumeId}` },
   "storage.listManagedFiles": {},
   "storage.createManagedFile": { ...ADMINISTERS, request: body({ target: "/x", content: "" }) },
   "storage.previewManagedFile": { request: body({ content: "x" }) },
@@ -469,6 +475,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   // The unit is looked up first: a stranger never learns whether the run exists.
   "runtime.readRunLogs": {},
   "runtime.getOrganisationUsage": {},
+  "runtime.getOrganisationUsages": { ...FILTER, query: (ids) => `?orgIds=${ids.orgId}` },
   "runtime.recheckNodeHealth": NODE,
   "operations.listOperations": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
   "operations.getOperation": SEEN,
@@ -485,6 +492,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   // A command reads the unit's secrets: Operator, without console.exec, is refused.
   "console.execInUnit": { ...REVEAL, request: body({ cmd: ["true"] }) },
   "gateway.listIntegrations": SEEN,
+  "gateway.getIntegrations": { ...FILTER, query: (ids) => `?orgIds=${ids.orgId}` },
   "gateway.createIntegration": {
     ...ADMINISTERS,
     request: body({ name: "x", kind: "cloudflare", address: "example.org", credential: "x" }),
@@ -495,6 +503,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   // A unit's traffic, as its console is: console.read, not the routing settings.
   "gateway.readAccessLog": {},
   "gateway.listDomains": SERVER_READ,
+  "gateway.listProjectDomains": REACHED,
   "gateway.claimDomain": {
     ...ADMINISTERS,
     request: (ids) => ({ json: { portId: ids.portId, hostname: "x.example.com" } }),

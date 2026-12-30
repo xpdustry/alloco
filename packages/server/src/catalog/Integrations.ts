@@ -79,7 +79,7 @@ const integrationOf = ({
   };
 };
 
-const selectIntegrations = (org: Ids.OrgId) =>
+const selectIntegrations = (orgs: ReadonlyArray<Ids.OrgId>) =>
   ReadSql.use((sql) =>
     sql`
       SELECT id, organisation_id AS organisationId, name, kind, address,
@@ -89,12 +89,12 @@ const selectIntegrations = (org: Ids.OrgId) =>
         discord_ping_users AS pingUsers, discord_ping_roles AS pingRoles,
         delivered_at AS deliveredAt, delivery_error AS deliveryError, delivery_stopped AS stopped,
         revision, created_at AS createdAt, updated_at AS updatedAt
-      FROM integration WHERE organisation_id = ${org} ORDER BY name
+      FROM integration WHERE ${sql.in("organisation_id", orgs)} ORDER BY name
     `.pipe(Rows.all(IntegrationRow), Effect.map(Arr.map(integrationOf))),
   );
 
 export const fetchIntegration = (org: Ids.OrgId, id: Ids.IntegrationId) =>
-  Effect.flatMap(selectIntegrations(org), (integrations) => {
+  Effect.flatMap(selectIntegrations([org]), (integrations) => {
     const found = integrations.find((integration) => integration.id === id);
     return found === undefined ? NotFound.make({ resource: id }) : Effect.succeed(found);
   });
@@ -422,8 +422,23 @@ export const Integrations = Effect.gen(function* () {
     authorizer.read(principal, (viewer) =>
       Effect.andThen(
         viewer.require("network.read", { scope: Access.orgScope(org) }),
-        selectIntegrations(org),
+        selectIntegrations([org]),
       ),
+    );
+
+  /** The integrations of each of `orgs` whose network the caller may read. */
+  const listOf = (principal: Principal, orgs: ReadonlyArray<Ids.OrgId>) =>
+    authorizer.read(
+      principal,
+      Effect.fn("Integrations.listOf")(function* (viewer) {
+        const readable = yield* viewer.allowedOn("network.read", orgs.map(Access.orgScope));
+        const seen = Arr.dedupe(orgs).filter((org) => readable.has(Access.orgScope(org)));
+        const found = yield* selectIntegrations(seen);
+        return seen.map((organisationId) => ({
+          organisationId,
+          integrations: found.filter((each) => each.organisationId === organisationId),
+        }));
+      }),
     );
 
   const create = Effect.fn("Integrations.create")(function* (
@@ -585,5 +600,5 @@ export const Integrations = Effect.gen(function* () {
       }),
     );
 
-  return { list, create, update, delete: remove };
+  return { list, listOf, create, update, delete: remove };
 });

@@ -15,6 +15,7 @@ import {
   removed,
   del,
   get,
+  idList,
   patch,
   post,
 } from "./Endpoints.ts";
@@ -27,6 +28,7 @@ const KeyParams = { key: Catalog.VariableKey };
 export class CatalogGroup extends HttpApiGroup.make("catalog")
   .add(
     Shared.getFleet,
+    Shared.getFleets,
     Shared.listProjects,
     post("createProject", "/orgs/:orgId/projects", {
       params: OrgParams,
@@ -58,6 +60,14 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
       success: Catalog.RecipeDraft,
     }),
     get("listPorts", "/units/:unitId/ports", { params: UnitParams, success: Catalog.PortList }),
+    get("listProjectPorts", "/projects/:projectId/ports", {
+      params: ProjectParams,
+      success: Catalog.PortList,
+    }),
+    get("getPorts", "/ports", {
+      query: { projectIds: idList(Ids.ProjectId) },
+      success: Catalog.ProjectPortList,
+    }),
     post("addPort", "/units/:unitId/ports", {
       params: UnitParams,
       payload: Catalog.PortCreate,

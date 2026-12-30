@@ -21,7 +21,7 @@ import { AccessHome, ListRoles } from "../access/accountOrgNodeApi.ts";
 import { inviteLinkOf, invitePayloadOf, inviteScopesOf } from "../access/inviteDetails.ts";
 import { RolePreview } from "../access/RolePreview.ts";
 import { type AccessAnswers, CHECKING, deniedBecause, gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListUnits } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { panelOrigin } from "../navigation/pageAddress.ts";
@@ -37,7 +37,7 @@ import { SelectField } from "../ui/SelectField.ts";
 import { givableRoles, roleListCheck } from "./assignableRoles.ts";
 import { InviteScopePicker } from "./InviteScopePicker.ts";
 import { InviteHeadline, InviteScopeList, scopeIcon } from "./InviteScopes.ts";
-import { scopeChoicesOf, scopePhrase, unitArgsIn } from "./scopeChoices.ts";
+import { scopeChoicesOf, scopePhrase } from "./scopeChoices.ts";
 
 const Props = Schema.Struct({
   open: Schema.Boolean,
@@ -150,12 +150,11 @@ export const InviteDialog = Html.component({
   message: Message,
   events: InviteDialogEvents,
   queries: {
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ props: { home }, model }) =>
         model.opened && home !== NODE_HOME ? { params: { orgId: home } } : undefined,
     },
-    units: { queryMany: ListUnits, args: ({ queries }) => unitArgsIn(queries.projects) },
     base: {
       query: CheckAccess,
       args: ({ props: { home }, model }) =>
@@ -232,7 +231,7 @@ export const InviteDialog = Html.component({
     const { home } = props;
     const status = statusOf(props, model, queries);
     const { scopes, roles, picked, payload, denied, gate, previewScope } = status;
-    const choices = scopeChoicesOf(queries.projects, queries.units);
+    const choices = scopeChoicesOf(queries.fleet);
     const fixed = fixedOf(props);
     const listing = gateOf(queries.base, listCheck(home));
     const failed = problem === null ? null : ProblemBanner(h, { error: problem });

@@ -148,6 +148,16 @@ export const IntegrationList = Schema.Struct({
   integrations: Schema.Array(Integration),
 }).annotate({ identifier: "IntegrationList" });
 
+export const OrganisationIntegrationList = Schema.Struct({
+  cursor: Cursor,
+  organisations: Schema.Array(
+    Schema.Struct({
+      organisationId: Ids.OrgId,
+      integrations: IntegrationList.fields.integrations,
+    }),
+  ),
+}).annotate({ identifier: "OrganisationIntegrationList" });
+
 export const AcmeState = Schema.Literals(["waiting_for_dns", "active"]).annotate({
   identifier: "AcmeState",
 });
@@ -453,6 +463,11 @@ export const DomainList = Schema.Struct({
     }),
   ),
 }).annotate({ identifier: "DomainList" });
+
+export const ProjectDomainList = Schema.Struct({
+  cursor: Cursor,
+  domains: Schema.Array(Domain),
+}).annotate({ identifier: "ProjectDomainList" });
 
 const GatewayError = Schema.Struct({
   tag: Schema.String,

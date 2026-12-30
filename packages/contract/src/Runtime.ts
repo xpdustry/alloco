@@ -115,6 +115,13 @@ export const VolumeList = Schema.Struct({
   volumes: Schema.Array(Volume),
 }).annotate({ identifier: "VolumeList" });
 
+export const ProjectVolumeList = Schema.Struct({
+  cursor: Cursor,
+  projects: Schema.Array(
+    Schema.Struct({ projectId: Ids.ProjectId, volumes: VolumeList.fields.volumes }),
+  ),
+}).annotate({ identifier: "ProjectVolumeList" });
+
 export const VolumeSnapshot = Schema.Struct({ cursor: Cursor, volume: Volume }).annotate({
   identifier: "VolumeSnapshot",
 });
@@ -202,6 +209,11 @@ export type VolumeUsage = typeof VolumeUsage.Type;
 export const VolumeUsageSnapshot = Schema.Struct({ cursor: Cursor, usage: VolumeUsage }).annotate({
   identifier: "VolumeUsageSnapshot",
 });
+
+export const VolumeUsageList = Schema.Struct({
+  cursor: Cursor,
+  usages: Schema.Array(VolumeUsage),
+}).annotate({ identifier: "VolumeUsageList" });
 
 export const ManagedFile = Schema.Struct({
   id: Ids.ManagedFileId,
@@ -565,6 +577,11 @@ export const OrganisationUsageSnapshot = Schema.Struct({
   cursor: Cursor,
   usage: OrganisationUsage,
 }).annotate({ identifier: "OrganisationUsageSnapshot" });
+
+export const OrganisationUsageList = Schema.Struct({
+  cursor: Cursor,
+  usages: Schema.Array(OrganisationUsage),
+}).annotate({ identifier: "OrganisationUsageList" });
 
 export const MetricSample = Schema.Struct({
   runId: Ids.RunId,

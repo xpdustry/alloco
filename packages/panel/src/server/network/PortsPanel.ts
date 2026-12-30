@@ -7,7 +7,7 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { gateOf } from "../../api/accessGates.ts";
-import { GetUnit, ListProjects, ListUnits } from "../../api/queries.ts";
+import { GetUnit, ListProjects } from "../../api/queries.ts";
 import { retainedQueryValue } from "../../api/retainedQueryValue.ts";
 import {
   CheckAccess,
@@ -15,6 +15,7 @@ import {
   GetOrganisation,
   GetProject,
   ListPorts,
+  ListProjectPorts,
 } from "../../api/sharedQueries.ts";
 import { Badge } from "../../ui/Badge.ts";
 import { ProblemBanner } from "../../ui/Callout.ts";
@@ -263,19 +264,12 @@ const UnitPortsPanelNoDeps = Html.component({
           : { params: { orgId: project.organisationId } };
       },
     },
-    servers: {
-      queryMany: ListUnits,
+    orgPorts: {
+      queryMany: ListProjectPorts,
       args: ({ queries }) =>
         retainedQueryValue(queries.projects)?.projects.map(({ id }) => ({
           params: { projectId: id },
         })) ?? [],
-    },
-    orgPorts: {
-      queryMany: ListPorts,
-      args: ({ queries }) =>
-        queries.servers.flatMap(({ result }) =>
-          (retainedQueryValue(result)?.units ?? []).map(({ id }) => ({ params: { unitId: id } })),
-        ),
     },
   },
 }).make({

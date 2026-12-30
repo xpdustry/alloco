@@ -691,10 +691,11 @@ test("phone forms meet the keyboard, reveal the focused field and dismiss by swi
     await session.detach();
   }
   // The filter only appears in larger organisations.
-  await patchJson<{ units: Schemas["Unit"][] }>(page, "**/api/projects/*/units", (data) => {
-    const first = data.units[0];
-    if (first) {
-      data.units.push(
+  await patchJson<Schemas["Fleet"]>(page, "**/api/orgs/*/fleet", ({ projects }) => {
+    const units = projects[0]?.units;
+    const first = units?.[0];
+    if (units !== undefined && first !== undefined) {
+      units.push(
         ...Array.from({ length: 7 }, (_, i) => ({
           ...first,
           id: `unt_${String(i).padStart(6, "0")}`,

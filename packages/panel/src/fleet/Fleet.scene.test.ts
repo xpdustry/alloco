@@ -9,12 +9,15 @@ import { testMe, testOrg as org } from "../access/TestAccount.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { ReadChoice } from "../browser/localChoices.ts";
 import { RetryButton } from "../ui/Callout.ts";
+import { problemOf } from "../ui/problem.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { Fleet } from "./Fleet.ts";
 
 const cursor = "boot:1";
 
-const unreachable = HttpApiClientError.HttpApiClientError.make({ kind: "TransportError" });
+const unreachable = problemOf(
+  HttpApiClientError.HttpApiClientError.make({ kind: "TransportError" }),
+);
 
 const fleetOf = (orgId: Ids.OrgId | null) =>
   Effect.map(

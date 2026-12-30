@@ -1,7 +1,12 @@
+import { Catalog, Ids } from "@alloco/contract";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { UiHttpApi } from "effect/ui";
+import * as Schema from "effect/Schema";
+import { Query, UiHttpApi } from "effect/ui";
 
+import { Problem } from "../ui/problem.ts";
 import { AllocoClient } from "./AllocoClient.ts";
+import { batchedRead } from "./batchedRead.ts";
 import type { Topic } from "./eventTopics.ts";
 import { follows, followsUnit } from "./follows.ts";
 import { PanelApi } from "./PanelApi.ts";
@@ -10,12 +15,27 @@ const contract = { api: PanelApi, client: AllocoClient } as const;
 
 const IN_UNIT: ReadonlyArray<Topic> = ["unit", "operation", "port", "variables", "domain"];
 
-export class GetFleet extends UiHttpApi.QueryService<GetFleet>()("panel/GetFleet", {
-  ...contract,
-  group: "catalog",
-  endpoint: "getFleet",
+export class GetFleet extends Query.Service<GetFleet>()("panel/GetFleet", {
+  args: { params: Schema.Struct({ orgId: Ids.OrgId }) },
+  success: Catalog.Fleet,
+  error: Problem,
   ...follows("project", "unit", "operation", "recipe", "organisation", "access"),
-}) {}
+}) {
+  static readonly layer = GetFleet.toLayer(
+    Effect.map(AllocoClient, ({ catalog }) => {
+      const read = batchedRead({
+        one: (orgId: Ids.OrgId) => catalog.getFleet({ params: { orgId } }),
+        many: (orgIds) =>
+          Effect.map(catalog.getFleets({ query: { orgIds } }), ({ cursor, fleets }) =>
+            fleets.map(
+              ({ organisationId, ...fleet }) => [organisationId, { cursor, ...fleet }] as const,
+            ),
+          ),
+      });
+      return ({ params: { orgId } }) => read(orgId);
+    }),
+  );
+}
 
 export class ListProjects extends UiHttpApi.QueryService<ListProjects>()("panel/ListProjects", {
   ...contract,

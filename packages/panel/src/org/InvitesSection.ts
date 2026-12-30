@@ -10,7 +10,7 @@ import { homeScope, homeTargets, NODE_HOME, roleNameOf } from "../access/accessR
 import { AccessHome, ListInvites, ListPeople, ListRoles } from "../access/accountOrgNodeApi.ts";
 import { inviteScopesOf } from "../access/inviteDetails.ts";
 import { type Gate, gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListUnits } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
@@ -27,7 +27,7 @@ import { RemoveButton } from "../ui/RemoveButton.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { roleListCheck } from "./assignableRoles.ts";
 import { InviteHeadline, InviteScopeList } from "./InviteScopes.ts";
-import { type ScopeChoices, scopeChoicesOf, scopePhrase, unitArgsIn } from "./scopeChoices.ts";
+import { type ScopeChoices, scopeChoicesOf, scopePhrase } from "./scopeChoices.ts";
 
 const { definition: WithdrawInviteDialog } = makeConfirmAction({
   name: "WithdrawInviteDialog",
@@ -248,14 +248,13 @@ export const InvitesSection = Html.component({
           ? {}
           : undefined,
     },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ props: { home }, queries }) =>
         home === NODE_HOME || (retainedQueryValue(queries.invites)?.invites.length ?? 0) === 0
           ? undefined
           : { params: { orgId: home } },
     },
-    units: { queryMany: ListUnits, args: ({ queries }) => unitArgsIn(queries.projects) },
   },
 }).make({
   init: () => ({
@@ -328,7 +327,7 @@ export const InvitesSection = Html.component({
     const finished = links.filter((invite) => invite.state !== "pending");
     const failed = queries.invites._tag === "Failure";
     const roles = retainedQueryValue(queries.roles)?.roles ?? [];
-    const choices = scopeChoicesOf(queries.projects, queries.units);
+    const choices = scopeChoicesOf(queries.fleet);
     const names = new Map([
       ...(retainedQueryValue(queries.people)?.people ?? []).map(
         ({ id, username }) => [id, username] as const,

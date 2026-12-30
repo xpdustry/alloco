@@ -30,7 +30,7 @@ const isActive = Schema.is(Schema.Literals(ACTIVE));
 /** Whether a unit in `state` counts against its organisation's budget. */
 export const holdsBudget = (state: Events.UnitState) => isActive(state);
 
-const heldUnits = (sql: Query, org: Ids.OrgId | undefined) => sql`
+const heldUnits = (sql: Query, orgs: ReadonlyArray<Ids.OrgId> | undefined) => sql`
   SELECT u.id AS unitId, p.organisation_id AS organisationId,
     max(
       json_extract(u.limits_json, '$.cpuMillis'),
@@ -48,7 +48,7 @@ const heldUnits = (sql: Query, org: Ids.OrgId | undefined) => sql`
   LEFT JOIN operation op ON op.id = l.operation_id
   WHERE u.deleted_at IS NULL AND (
     active OR (l.operation_id IS NOT NULL AND (u.wanted_state = 'running' OR op.scope = 'unit:' || u.id))
-  ) ${org === undefined ? sql`` : sql`AND p.organisation_id = ${org}`}
+  ) ${orgs === undefined ? sql`` : sql`AND ${sql.in("p.organisation_id", orgs)}`}
 `;
 
 const HeldRow = Schema.Struct({
@@ -61,8 +61,8 @@ const HeldRow = Schema.Struct({
   since: Schema.DateTimeUtcFromMillis,
 });
 
-export const holds = (org?: Ids.OrgId) =>
-  ReadSql.use((sql) => sql`${heldUnits(sql, org)} ORDER BY u.id`).pipe(Rows.all(HeldRow));
+export const holds = (orgs?: ReadonlyArray<Ids.OrgId>) =>
+  ReadSql.use((sql) => sql`${heldUnits(sql, orgs)} ORDER BY u.id`).pipe(Rows.all(HeldRow));
 
 export interface Needs {
   readonly cpuMillis: number;
@@ -86,7 +86,7 @@ const readStanding = (org: Ids.OrgId, except: Ids.UnitId | null) =>
         o.budget_disk_bytes AS diskBudget, r.*, v.*
       FROM organisation o, (
         SELECT coalesce(sum(cpuMillis), 0) AS cpu, coalesce(sum(memoryMiB), 0) AS memoryMiB
-        FROM (${heldUnits(sql, org)}) WHERE unitId IS NOT ${except}
+        FROM (${heldUnits(sql, [org])}) WHERE unitId IS NOT ${except}
       ) r, (
         SELECT total(v.cap_bytes) AS disk
         FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
@@ -158,39 +158,80 @@ export const admitWork = (org: Ids.OrgId, needs: Needs) => admit(org, needs, nul
 const leftOf = (budget: number | null, held: number) =>
   budget === null ? null : Math.max(Number.MIN_SAFE_INTEGER, budget - held);
 
+const BudgetRow = Schema.Struct({
+  organisationId: Ids.OrgId,
+  cpuBudget: Schema.NullOr(Schema.Int),
+  memoryBudget: Schema.NullOr(Schema.Int),
+  diskBudget: Schema.NullOr(Schema.Int),
+  disk: Schema.Finite,
+});
+
+const selectBudgets = (orgs: ReadonlyArray<Ids.OrgId>) =>
+  ReadSql.use(
+    (sql) => sql`
+      SELECT o.id AS organisationId, o.budget_cpu_millis AS cpuBudget,
+        o.budget_memory_bytes AS memoryBudget, o.budget_disk_bytes AS diskBudget,
+        total(v.cap_bytes) AS disk
+      FROM organisation o
+      LEFT JOIN project p ON p.organisation_id = o.id AND p.deleted_at IS NULL
+      LEFT JOIN volume v ON v.project_id = p.id AND v.deleted_at IS NULL
+      WHERE ${sql.in("o.id", orgs)} AND o.deleted_at IS NULL GROUP BY o.id
+    `,
+  ).pipe(Rows.all(BudgetRow));
+
+const usagesOf = Effect.fn("BudgetUsage.usagesOf")(function* (orgs: ReadonlyArray<Ids.OrgId>) {
+  const budgets = yield* selectBudgets(orgs);
+  const held = yield* holds(orgs);
+  const heldAt = Arr.groupBy(held, ({ organisationId }) => organisationId);
+  return budgets.map((row): Runtime.OrganisationUsage => {
+    const { organisationId, cpuBudget, memoryBudget, diskBudget, disk } = row;
+    const own = heldAt[organisationId] ?? [];
+    const cpu = own.reduce((sum, { cpuMillis }) => sum + cpuMillis, 0);
+    const memoryMiB = own.reduce((sum, hold) => sum + hold.memoryMiB, 0);
+    return {
+      organisationId,
+      budget: Access.budgetFromBytes({
+        cpuMillis: cpuBudget,
+        memoryBytes: memoryBudget,
+        diskBytes: diskBudget,
+      }),
+      held: { cpuMillis: cpu, memoryMiB, diskMiB: Math.ceil(disk / Bytes.MiB) },
+      free: {
+        cpuMillis: leftOf(cpuBudget, cpu),
+        memoryBytes: leftOf(memoryBudget, memoryMiB * Bytes.MiB),
+        diskBytes: leftOf(diskBudget, disk),
+      },
+      holds: Arr.map(own, (hold) => ({
+        unitId: hold.unitId,
+        cpuMillis: hold.cpuMillis,
+        memoryMiB: hold.memoryMiB,
+        ownerOperationId: hold.operationId,
+        users: hold.active ? [{ kind: "runtime" }] : [],
+        updatedAt: hold.since,
+      })),
+    };
+  });
+});
+
 export const read = (principal: Principal, org: Ids.OrgId) =>
   Authorizer.use((authorizer) =>
-    authorizer.read(
-      principal,
-      Effect.fnUntraced(function* (viewer) {
-        yield* viewer.require("config.read", { scope: Access.orgScope(org) });
-        const found = yield* readStanding(org, null);
-        if (Option.isNone(found)) return yield* NotFound.make({ resource: org });
-        const { cpuBudget, memoryBudget, diskBudget, cpu, memoryMiB, disk } = found.value;
-        const held = yield* holds(org);
-        const usage: Runtime.OrganisationUsage = {
-          organisationId: org,
-          budget: Access.budgetFromBytes({
-            cpuMillis: cpuBudget,
-            memoryBytes: memoryBudget,
-            diskBytes: diskBudget,
-          }),
-          held: { cpuMillis: cpu, memoryMiB, diskMiB: Math.ceil(disk / Bytes.MiB) },
-          free: {
-            cpuMillis: leftOf(cpuBudget, cpu),
-            memoryBytes: leftOf(memoryBudget, memoryMiB * Bytes.MiB),
-            diskBytes: leftOf(diskBudget, disk),
-          },
-          holds: Arr.map(held, (hold) => ({
-            unitId: hold.unitId,
-            cpuMillis: hold.cpuMillis,
-            memoryMiB: hold.memoryMiB,
-            ownerOperationId: hold.operationId,
-            users: hold.active ? [{ kind: "runtime" }] : [],
-            updatedAt: hold.since,
-          })),
-        };
-        return usage;
-      }),
+    authorizer.read(principal, (viewer) =>
+      Effect.andThen(
+        viewer.require("config.read", { scope: Access.orgScope(org) }),
+        Effect.flatMap(
+          usagesOf([org]),
+          Rows.firstOr(() => NotFound.make({ resource: org })),
+        ),
+      ),
+    ),
+  );
+
+/** The usage of each of `orgs` whose settings the caller may read. */
+export const readAll = (principal: Principal, orgs: ReadonlyArray<Ids.OrgId>) =>
+  Authorizer.use((authorizer) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.flatMap(viewer.allowedOn("config.read", orgs.map(Access.orgScope)), (readable) =>
+        usagesOf(orgs.filter((org) => readable.has(Access.orgScope(org)))),
+      ),
     ),
   );

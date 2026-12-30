@@ -58,6 +58,22 @@ const LogLevels = Schema.String.check(
   ),
 );
 
+const MAX_LISTED = 100;
+
+/** Several IDs in one query parameter, separated by commas. */
+export const idList = <A extends string>(id: Schema.Codec<A, string>) =>
+  Schema.String.pipe(
+    Schema.decodeTo(
+      Schema.NonEmptyArray(id).check(Schema.isMaxLength(MAX_LISTED)),
+      SchemaTransformation.transform({
+        decode: (text): Arr.NonEmptyReadonlyArray<string> => Str.split(text, ","),
+        encode: (ids: Arr.NonEmptyReadonlyArray<string>) => Arr.join(ids, ","),
+      }),
+    ),
+  ).annotate({
+    description: `Up to ${MAX_LISTED}, separated by commas. The answer leaves out those the caller cannot read.`,
+  });
+
 export const Query = {
   flag: Flag,
   seq: Seq,

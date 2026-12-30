@@ -209,14 +209,22 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
         const scope = Access.projectScope(project);
         yield* viewer.reached(scope);
         const found = yield* selectVolumes(sql`v.project_id = ${project}`);
-        const whole = yield* viewer.decide({ action: "config.read", targets: { scope } });
-        if (whole.status === "allow") return found;
-        return yield* Effect.filter(found, (volume) =>
-          Effect.map(
-            viewer.decide({ action: "volume.read", targets: { volume: volume.id } }),
-            (decision) => decision.status === "allow",
-          ),
-        );
+        return yield* viewer.allowedVolumes("volume.read", found);
+      }),
+    );
+
+  /** The volumes of each of `projects` the caller reaches. */
+  const listOf = (principal: Principal, projects: ReadonlyArray<Ids.ProjectId>) =>
+    authorizer.read(
+      principal,
+      Effect.fn("Volumes.listOf")(function* (viewer) {
+        const sql = yield* ReadSql;
+        const reached = yield* viewer.reachable(projects.map(Access.projectScope));
+        const seen = Arr.dedupe(projects).filter((id) => reached.has(Access.projectScope(id)));
+        const found = yield* selectVolumes(sql.in("v.project_id", seen));
+        const readable = yield* viewer.allowedVolumes("volume.read", found);
+        const volumesAt = Arr.groupBy(readable, ({ projectId }) => projectId);
+        return seen.map((projectId) => ({ projectId, volumes: volumesAt[projectId] ?? [] }));
       }),
     );
 
@@ -276,9 +284,14 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
   });
 
   /** The usage of a volume, and whether alloco has to hold its cap: the kernel does not and may not. */
-  const measured = Effect.fn("Volumes.measured")(function* (id: Ids.VolumeId) {
+  const measured = (id: Ids.VolumeId) => Effect.flatMap(allocated(id), measureAllocated);
+
+  const measureAllocated = Effect.fn("Volumes.measured")(function* ({
+    volume,
+    allocation,
+  }: Effect.Success<ReturnType<typeof allocated>>) {
+    const { id } = volume;
     const verdict = yield* quotaGuard.verdict;
-    const { volume, allocation } = yield* allocated(id);
     const { preparation, quotaProjectId } = allocation;
     const base = { volumeId: id, name: volume.name, capBytes: volume.capBytes };
     // A directory that preparation made and is gone is a fault, not an empty volume.
@@ -310,11 +323,36 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
 
   const sizes = new Map<Ids.VolumeId, number>();
 
-  const measureUsage = Effect.fn("Volumes.measureUsage")(function* (id: Ids.VolumeId) {
-    const { usage } = yield* measured(id);
-    if (usage.unmeasured === undefined) sizes.set(id, usage.bytesUsed);
-    else sizes.delete(id);
+  const remembered = ({ usage }: Effect.Success<ReturnType<typeof measured>>) => {
+    if (usage.unmeasured === undefined) sizes.set(usage.volumeId, usage.bytesUsed);
+    else sizes.delete(usage.volumeId);
     return usage;
+  };
+
+  const measureUsage = Effect.fn("Volumes.measureUsage")((id: Ids.VolumeId) =>
+    Effect.map(measured(id), remembered),
+  );
+
+  /** The usage of each of `ids` that the caller may read and that could be measured. */
+  const measureAll = Effect.fn("Volumes.measureAll")(function* (
+    principal: Principal,
+    ids: ReadonlyArray<Ids.VolumeId>,
+  ) {
+    const { cursor, value: volumes } = yield* authorizer.read(principal, (viewer) =>
+      ReadSql.use((sql) => selectVolumes(sql.in("v.id", ids))).pipe(
+        Effect.flatMap((found) => viewer.allowedVolumes("volume.read", found)),
+      ),
+    );
+    const usages = yield* Effect.forEach(
+      volumes.flatMap((volume) =>
+        volume.allocation === null ? [] : [{ volume, allocation: volume.allocation }],
+      ),
+      // Asked for alone, it says why it could not be measured.
+      (each) => Effect.option(Effect.map(measureAllocated(each), remembered)),
+      // Walks block the thread, so several at once only bring each closer to its time limit.
+      { concurrency: 1 },
+    );
+    return { cursor, usages: Arr.getSomes(usages) };
   });
 
   /** The most bytes an archive of the volume can take, with sparse files at their full size. */
@@ -608,6 +646,8 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     /** The size of each volume when `measureUsage` last counted all of it. */
     lastSizes: Effect.sync(() => new Map(sizes)),
     measureUsage,
+    measureAll,
+    listOf,
     measureArchive,
     overCapVolumes,
   };

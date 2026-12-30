@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { ListProjects } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { restoreTargetOf } from "../navigation/routes.ts";
@@ -28,8 +28,8 @@ export const BackupsScreen = Html.component({
   reads: { viewport: Viewport },
   queries: {
     orgs: { query: GetMe, args: () => ({}) },
-    projects: {
-      queryMany: ListProjects,
+    fleets: {
+      queryMany: GetFleet,
       args: ({ queries }) =>
         retainedQueryValue(queries.orgs)?.organisations.map(({ id }) => ({
           params: { orgId: id },
@@ -40,13 +40,13 @@ export const BackupsScreen = Html.component({
   init: () => ({ projectId: "" }),
   update: { PickedProject: (_, { projectId }) => ({ projectId }) },
   view: (h, model) => {
-    const projects = h.queries.projects.flatMap(
-      ({ result }) => retainedQueryValue(result)?.projects ?? [],
+    const projects = h.queries.fleets.flatMap(({ result }) =>
+      (retainedQueryValue(result)?.projects ?? []).map(({ project }) => project),
     );
     const loading =
       AsyncResult.isInitial(h.queries.orgs) ||
-      h.queries.projects.some(({ result }) => AsyncResult.isInitial(result));
-    const failed = h.queries.projects
+      h.queries.fleets.some(({ result }) => AsyncResult.isInitial(result));
+    const failed = h.queries.fleets
       .map(({ result }) => result)
       .find((result) => AsyncResult.isFailure(result));
     const target = restoreTargetOf(h.props.search);

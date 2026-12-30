@@ -1,14 +1,11 @@
 import { Access, type Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
-import type { Component, Query } from "effect/ui";
+import type { Query } from "effect/ui";
 
-import type { ListProjects, ListUnits } from "../api/queries.ts";
+import type { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { type Problem, problemOf } from "../ui/problem.ts";
 import type { SelectOption } from "../ui/SelectField.ts";
-
-type Projects = Query.Result<typeof ListProjects>;
-type Units = Component.KeyedResults<typeof ListUnits>;
 
 export interface ScopeChoice {
   readonly scope: Access.Scope;
@@ -24,43 +21,29 @@ export interface ScopeChoices {
   readonly problem: Problem | null;
 }
 
-export const unitArgsIn = (projects: Projects) =>
-  (retainedQueryValue(projects)?.projects ?? []).map(({ id }) => ({ params: { projectId: id } }));
-
-export const scopeChoicesOf = (projects: Projects, units: Units): ScopeChoices => {
-  const listed = retainedQueryValue(projects)?.projects ?? [];
-  const reads: ReadonlyArray<AsyncResult.AsyncResult<unknown, unknown>> = [
-    projects,
-    ...units.map(({ result }) => result),
-  ];
-  const failed = reads.find((read) => AsyncResult.isFailure(read));
+export const scopeChoicesOf = (fleet: Query.Result<typeof GetFleet>): ScopeChoices => {
+  const listed = retainedQueryValue(fleet)?.projects ?? [];
   return {
     choices: [
-      ...listed.map(({ id, name }): ScopeChoice => ({
+      ...listed.map(({ project: { id, name } }): ScopeChoice => ({
         scope: Access.projectScope(id),
         kind: "project",
         label: name,
         name,
         group: "Projects",
       })),
-      ...listed.flatMap((project) =>
-        units
-          .filter(({ args }) => args.params.projectId === project.id)
-          .flatMap(({ result }) => retainedQueryValue(result)?.units ?? [])
-          .map(({ id, name }): ScopeChoice => ({
-            scope: Access.unitScope(id),
-            kind: "unit",
-            label: `${project.name} › ${name}`,
-            name,
-            group: `Servers in ${project.name}`,
-          })),
+      ...listed.flatMap(({ project, units }) =>
+        units.map(({ id, name }): ScopeChoice => ({
+          scope: Access.unitScope(id),
+          kind: "unit",
+          label: `${project.name} › ${name}`,
+          name,
+          group: `Servers in ${project.name}`,
+        })),
       ),
     ],
-    loading:
-      AsyncResult.isInitial(projects) ||
-      units.length < listed.length ||
-      units.some(({ result }) => AsyncResult.isInitial(result)),
-    problem: failed === undefined ? null : problemOf(failed.cause),
+    loading: AsyncResult.isInitial(fleet),
+    problem: AsyncResult.isFailure(fleet) ? problemOf(fleet.cause) : null,
   };
 };
 

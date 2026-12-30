@@ -92,6 +92,7 @@ export const layer = HttpApiBuilder.group(
 
     return handlers.handleAll({
       getFleet: by((who, { params }) => flat(projects.fleet(who, params.orgId))),
+      getFleets: by((who, { query }) => projects.fleets(who, query.orgIds).pipe(as("fleets"))),
       listProjects: by((who, { params }) => projects.list(who, params.orgId).pipe(as("projects"))),
       createProject: by((who, { params, payload }) => projects.create(who, params.orgId, payload)),
       getProject: by((who, { params }) => projects.get(who, params.projectId).pipe(as("project"))),
@@ -127,6 +128,10 @@ export const layer = HttpApiBuilder.group(
         valueOf(authorizer.read(who, (viewer) => RecipeDrafts.draftOf(viewer, params.unitId))),
       ),
       listPorts: by((who, { params }) => units.ports(who, params.unitId).pipe(as("ports"))),
+      listProjectPorts: by((who, { params }) =>
+        units.projectPorts(who, params.projectId).pipe(as("ports")),
+      ),
+      getPorts: by((who, { query }) => units.portsOf(who, query.projectIds).pipe(as("projects"))),
       addPort: by((who, { params, payload }) => units.addPort(who, params.unitId, payload)),
       updatePort: by((who, { params, payload }) =>
         units.updatePort(who, params.unitId, params.portId, payload),

@@ -14,6 +14,7 @@ import {
   removed,
   del,
   get,
+  idList,
   patch,
   post,
   put,
@@ -28,6 +29,10 @@ export class StorageGroup extends HttpApiGroup.make("storage")
     get("listVolumes", "/projects/:projectId/volumes", {
       params: ProjectParams,
       success: Runtime.VolumeList,
+    }),
+    get("getVolumes", "/volumes", {
+      query: { projectIds: idList(Ids.ProjectId) },
+      success: Runtime.ProjectVolumeList,
     }),
     post("createVolume", "/projects/:projectId/volumes", {
       params: ProjectParams,
@@ -73,6 +78,10 @@ export class StorageGroup extends HttpApiGroup.make("storage")
     get("getVolumeUsage", "/volumes/:volumeId/usage", {
       params: VolumeParams,
       success: Runtime.VolumeUsageSnapshot,
+    }),
+    get("getVolumeUsages", "/volume-usages", {
+      query: { volumeIds: idList(Ids.VolumeId) },
+      success: Runtime.VolumeUsageList,
     }),
     get("listManagedFiles", "/units/:unitId/managed-files", {
       params: UnitParams,

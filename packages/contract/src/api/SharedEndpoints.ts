@@ -4,7 +4,16 @@ import * as Access from "../Access.ts";
 import * as Catalog from "../Catalog.ts";
 import { EngineOffline } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
-import { OrgParams, ProjectParams, UnitParams, accepted, del, get, patch } from "./Endpoints.ts";
+import {
+  OrgParams,
+  ProjectParams,
+  UnitParams,
+  accepted,
+  del,
+  get,
+  idList,
+  patch,
+} from "./Endpoints.ts";
 
 export const listOrganisations = get("listOrganisations", "/orgs", {
   success: Access.OrganisationList,
@@ -13,6 +22,11 @@ export const listOrganisations = get("listOrganisations", "/orgs", {
 export const getFleet = get("getFleet", "/orgs/:orgId/fleet", {
   params: OrgParams,
   success: Catalog.Fleet,
+});
+
+export const getFleets = get("getFleets", "/fleets", {
+  query: { orgIds: idList(Ids.OrgId) },
+  success: Catalog.FleetList,
 });
 
 export const listProjects = get("listProjects", "/orgs/:orgId/projects", {

@@ -5,7 +5,7 @@ import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListUnits } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import {
   CheckAccess,
@@ -95,22 +95,15 @@ export const BudgetCard = Html.component({
       query: CheckAccess,
       args: ({ props }) => ({ checks: [setBudgetCheck(props.organisation)] }),
     },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ props }) => ({ params: { orgId: props.organisation.id } }),
-    },
-    units: {
-      queryMany: ListUnits,
-      args: ({ queries }) =>
-        (retainedQueryValue(queries.projects)?.projects ?? []).map(({ id }) => ({
-          params: { projectId: id },
-        })),
     },
     volumes: {
       queryMany: ListVolumes,
       args: ({ queries }) =>
-        (retainedQueryValue(queries.projects)?.projects ?? []).map(({ id }) => ({
-          params: { projectId: id },
+        (retainedQueryValue(queries.fleet)?.projects ?? []).map(({ project }) => ({
+          params: { projectId: project.id },
         })),
     },
     volumeUsages: {
@@ -131,23 +124,20 @@ export const BudgetCard = Html.component({
   },
   view: (h, { editing }) => {
     const { organisation } = h.props;
-    const { usage: usageRead, gates, projects, units, volumes, volumeUsages } = h.queries;
+    const { usage: usageRead, gates, fleet, volumes, volumeUsages } = h.queries;
     const usage = retainedQueryValue(usageRead)?.usage ?? null;
-    const listed = retainedQueryValue(projects)?.projects ?? null;
+    const listed = retainedQueryValue(fleet)?.projects ?? null;
     const used = new Map(
       volumeUsages.map(({ args, result }) => [
         args.params.volumeId,
         retainedQueryValue(result)?.usage.bytesUsed,
       ]),
     );
-    const rows = (listed ?? []).map((project) => {
-      const unitsRead = units.find(({ args }) => args.params.projectId === project.id)?.result;
+    const rows = (listed ?? []).map(({ project, units: servers }) => {
       const volumesRead = volumes.find(({ args }) => args.params.projectId === project.id)?.result;
-      const servers =
-        unitsRead === undefined ? null : (retainedQueryValue(unitsRead)?.units ?? null);
       const disks =
         volumesRead === undefined ? null : (retainedQueryValue(volumesRead)?.volumes ?? null);
-      return { project, servers, disks, unitsRead, volumesRead };
+      return { project, servers, disks, volumesRead };
     });
     const parts = rows.map(({ project, servers, disks }) => ({
       id: project.id,
@@ -160,17 +150,16 @@ export const BudgetCard = Html.component({
     }));
     const named = new Map(
       rows.flatMap(({ project, servers }) =>
-        (servers ?? []).map(({ id, name }) => [id, { name, project: project.name }] as const),
+        servers.map(({ id, name }) => [id, { name, project: project.name }] as const),
       ),
     );
     const failing = (read: AsyncResult.AsyncResult<unknown, unknown> | undefined) =>
       read !== undefined && AsyncResult.isFailure(read) && retainedQueryValue(read) === null;
     const gaps: ReadonlyArray<Unread> = [
-      ...(failing(projects) ? [{ kind: "projects" as const, owner: "" }] : []),
-      ...rows.flatMap(({ project, unitsRead, volumesRead }) => [
-        ...(failing(unitsRead) ? [{ kind: "servers" as const, owner: project.name }] : []),
-        ...(failing(volumesRead) ? [{ kind: "volumes" as const, owner: project.name }] : []),
-      ]),
+      ...(failing(fleet) ? [{ kind: "projects" as const, owner: "" }] : []),
+      ...rows.flatMap(({ project, volumesRead }) =>
+        failing(volumesRead) ? [{ kind: "volumes" as const, owner: project.name }] : [],
+      ),
       ...rows.flatMap(({ disks }) =>
         (disks ?? [])
           .filter(({ id }) =>
@@ -180,8 +169,8 @@ export const BudgetCard = Html.component({
       ),
     ];
     const reads: ReadonlyArray<AsyncResult.AsyncResult<unknown, unknown>> = [
-      projects,
-      ...[...units, ...volumes, ...volumeUsages].map(({ result }) => result),
+      fleet,
+      ...[...volumes, ...volumeUsages].map(({ result }) => result),
     ];
     const settled = reads.every((read) => !AsyncResult.isInitial(read));
     const firstFailed = reads.find(failing);

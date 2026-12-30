@@ -339,6 +339,7 @@ export const FleetUnit = Schema.Struct({
     "limits",
     "wantedState",
     "observedState",
+    "startsAfter",
   ]),
   setup: Schema.NullOr(Schema.Struct({ state: OperationState })),
   runtime: Schema.Struct(Struct.pick(UnitRuntime.fields, ["cause", "runId"])),
@@ -362,6 +363,13 @@ export const Fleet = Schema.Struct({
   description: "Visible projects, servers and caller creation permissions.",
 });
 export type Fleet = typeof Fleet.Type;
+
+export const FleetList = Schema.Struct({
+  cursor: Cursor,
+  fleets: Schema.Array(
+    Schema.Struct({ organisationId: Ids.OrgId, ...Struct.omit(Fleet.fields, ["cursor"]) }),
+  ),
+}).annotate({ identifier: "FleetList" });
 
 export const Protocol = Schema.Literals(["tcp", "udp"])
   .annotate({ identifier: "Protocol" })
@@ -945,6 +953,11 @@ export const UnitSnapshot = Schema.Struct({ cursor: Cursor, unit: Unit }).annota
 export const PortList = Schema.Struct({ cursor: Cursor, ports: Schema.Array(UnitPort) }).annotate({
   identifier: "PortList",
 });
+
+export const ProjectPortList = Schema.Struct({
+  cursor: Cursor,
+  projects: Schema.Array(Schema.Struct({ projectId: Ids.ProjectId, ports: PortList.fields.ports })),
+}).annotate({ identifier: "ProjectPortList" });
 
 export const BuiltinVariable = Schema.Struct({
   key: Schema.String,

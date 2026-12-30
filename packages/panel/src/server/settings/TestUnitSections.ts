@@ -10,7 +10,7 @@ import { Locator } from "effect/ui/testing";
 
 import { TestNode } from "../../api/TestNode.ts";
 import { followsEvents, PanelLive } from "../../api/TestPanel.ts";
-import { unitWith } from "../../api/TestUnits.ts";
+import { fleetUnitOf, unitWith } from "../../api/TestUnits.ts";
 import { backupsOpsAlertsHistoryLayer } from "../../shell/feedLayer.ts";
 import { Toaster } from "../../ui/toasts.ts";
 import { Viewport } from "../../ui/Viewport.ts";
@@ -259,6 +259,10 @@ export const serveNetwork = Effect.fn("serveNetwork")(function* (
     replyWith(Catalog.PortList, { cursor: "boot:1", ports: network.ports }),
   );
   yield* answer(
+    `GET ${PROJECT}/ports`,
+    replyWith(Catalog.PortList, { cursor: "boot:1", ports: network.ports }),
+  );
+  yield* answer(
     `GET ${UNIT}/domains`,
     replyWith(Gateway.DomainList, {
       cursor: "boot:1",
@@ -271,6 +275,16 @@ export const serveNetwork = Effect.fn("serveNetwork")(function* (
     replyWith(Access.OrganisationSnapshot, {
       cursor: "boot:1",
       organisation: testOrganisation,
+    }),
+  );
+  yield* answer(
+    `GET ${ORGANISATION}/fleet`,
+    replyWith(Catalog.Fleet, {
+      cursor: "boot:1",
+      canCreateProject: true,
+      projects: [
+        { project: testProject, canCreate: true, canCustomize: true, units: [fleetUnitOf(unit)] },
+      ],
     }),
   );
   yield* answer(

@@ -7,7 +7,7 @@ import { Component, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { bothOf, type Gate, gateOf } from "../../api/accessGates.ts";
-import { GetUnit, ListProjects, ListUnits } from "../../api/queries.ts";
+import { GetFleet, GetUnit } from "../../api/queries.ts";
 import { retainedQueryValue } from "../../api/retainedQueryValue.ts";
 import {
   CheckAccess,
@@ -333,27 +333,15 @@ type Read<A> = AsyncResult.AsyncResult<A, unknown>;
 
 interface ServerReads {
   readonly project: Read<unknown>;
-  readonly projects: Read<{ readonly projects: ReadonlyArray<Catalog.Project> }>;
-  readonly servers: ReadonlyArray<{
-    readonly args: { readonly params: { readonly projectId: Ids.ProjectId } };
-    readonly result: Read<{ readonly units: ReadonlyArray<Catalog.Unit> }>;
-  }>;
+  readonly fleet: Read<Catalog.Fleet>;
 }
 
-const serversOf = ({ project, projects, servers }: ServerReads) => {
-  const listed = retainedQueryValue(projects)?.projects;
-  const known = (listed ?? []).flatMap((each) => {
-    const read = servers.find(({ args }) => args.params.projectId === each.id);
-    const units = read === undefined ? undefined : retainedQueryValue(read.result)?.units;
-    return units === undefined ? [] : [{ project: each, units }];
-  });
+const serversOf = ({ project, fleet }: ServerReads) => {
+  const known = retainedQueryValue(fleet)?.projects;
   return {
-    known,
-    complete: listed !== undefined && known.length === listed.length,
-    failure:
-      [project, projects, ...servers.map(({ result }) => result)]
-        .map(unreadCause)
-        .find(Predicate.isNotNull) ?? null,
+    known: known ?? [],
+    complete: known !== undefined,
+    failure: [project, fleet].map(unreadCause).find(Predicate.isNotNull) ?? null,
   };
 };
 
@@ -451,8 +439,8 @@ const UnitSettingsPanelNoDeps = Html.component({
         return unit === undefined ? undefined : { params: { projectId: unit.projectId } };
       },
     },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ queries }) => {
         const project = retainedQueryValue(queries.project)?.project;
         return project === undefined ? undefined : { params: { orgId: project.organisationId } };
@@ -480,13 +468,6 @@ const UnitSettingsPanelNoDeps = Html.component({
           ? { params: { orgId: org } }
           : undefined;
       },
-    },
-    servers: {
-      queryMany: ListUnits,
-      args: ({ queries }) =>
-        retainedQueryValue(queries.projects)?.projects.map(({ id }) => ({
-          params: { projectId: id },
-        })) ?? [],
     },
   },
 }).make({

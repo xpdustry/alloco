@@ -21,6 +21,7 @@ import * as Str from "effect/String";
 import { Query, UiHttpApi } from "effect/ui";
 
 import { panelApi } from "../api/apiBundle.ts";
+import { batchedRead } from "../api/batchedRead.ts";
 import { follows, live, polls } from "../api/follows.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 
@@ -69,15 +70,19 @@ export class ListRoles extends Query.Service<ListRoles>()("panel/ListRoles", {
   ...follows("access"),
 }) {
   static readonly layer = ListRoles.toLayer(
-    Effect.map(
-      AccountOrgNodeClient,
-      ({ access }) =>
-        ({ home }) =>
-          (home === Access.NODE_SCOPE
+    Effect.map(AccountOrgNodeClient, ({ access }) => {
+      const read = batchedRead({
+        one: (home: AccessHome) =>
+          home === Access.NODE_SCOPE
             ? access.listNodeRoles()
-            : access.listRoles({ params: { orgId: home } })
-          ).pipe(Effect.mapError(problemOf)),
-    ),
+            : access.listRoles({ params: { orgId: home } }),
+        many: (homes) =>
+          Effect.map(access.getRoles({ query: { homes } }), ({ cursor, homes: listed }) =>
+            listed.map(({ home, roles }) => [home, { cursor, roles }] as const),
+          ),
+      });
+      return ({ home }) => read(home);
+    }),
   );
 }
 

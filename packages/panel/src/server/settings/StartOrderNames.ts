@@ -9,7 +9,7 @@ import { ScrollFade } from "../../ui/ScrollFade.ts";
 import { QuietValue } from "./unitFormFields.ts";
 
 export interface KnownServer {
-  readonly unit: Catalog.Unit;
+  readonly unit: Catalog.FleetUnit;
   readonly project: string;
 }
 

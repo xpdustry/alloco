@@ -199,7 +199,7 @@ export const makeDomainAdmin = Effect.fnUntraced(function* (
         "org.setDomainVerification",
         { org: organisationId },
         Effect.fn("Domains.verifyCommit")(function* ({ actor, targets }) {
-          const claim = yield* fetchClaim({ unit, id });
+          const claim = yield* fetchClaim({ units: [unit], id });
           const { hostname } = claim;
           if (claim.orgId !== targets.org) return yield* NotFound.make({ resource: id });
           if (claim.kind === "direct") {
@@ -246,7 +246,7 @@ export const makeDomainAdmin = Effect.fnUntraced(function* (
           };
         }),
       );
-      return yield* readDb.read(Effect.provideContext(fetchDomain({ unit, id }), reading));
+      return yield* readDb.read(Effect.provideContext(fetchDomain({ units: [unit], id }), reading));
     }),
     orgVerification: (principal: Principal, org: Ids.OrgId) =>
       authorizer.read(principal, (viewer) =>

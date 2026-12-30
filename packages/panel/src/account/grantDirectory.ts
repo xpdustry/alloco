@@ -14,7 +14,7 @@ import {
 import { AccessHome, type ListRoles } from "../access/accountOrgNodeApi.ts";
 import { placesOf } from "../access/grantScopes.ts";
 import { type AccessAnswers, gateOf } from "../api/accessGates.ts";
-import type { ListProjects, ListUnits } from "../api/queries.ts";
+import type { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import type { GetMe } from "../api/session.ts";
 import { type CheckAccess } from "../api/sharedQueries.ts";
@@ -51,18 +51,12 @@ export const GrantDirectory = Schema.Struct({
 export type GrantDirectory = typeof GrantDirectory.Type;
 
 type Me = Query.Result<typeof GetMe>;
-type Projects = Component.KeyedResults<typeof ListProjects>;
-type Units = Component.KeyedResults<typeof ListUnits>;
+type Fleets = Component.KeyedResults<typeof GetFleet>;
 type Roles = Component.KeyedResults<typeof ListRoles>;
 
 const orgsOf = (me: Me) => retainedQueryValue(me)?.organisations ?? [];
 
-export const projectArgsOf = (me: Me) => orgsOf(me).map(({ id }) => ({ params: { orgId: id } }));
-
-export const unitArgsOf = (projects: Projects) =>
-  projects.flatMap(({ result }) =>
-    (retainedQueryValue(result)?.projects ?? []).map(({ id }) => ({ params: { projectId: id } })),
-  );
+export const fleetArgsOf = (me: Me) => orgsOf(me).map(({ id }) => ({ params: { orgId: id } }));
 
 const roleListCheck = (home: AccessHome): Access.Check => ({
   action: "role.list",
@@ -89,16 +83,16 @@ const pending = (result: AsyncResult.AsyncResult<unknown, unknown>) =>
 
 export const grantDirectoryOf = (reads: {
   readonly me: Me;
-  readonly projects: Projects;
-  readonly units: Units;
+  readonly fleets: Fleets;
   readonly roleGates: AccessAnswers;
   readonly roles: Roles;
 }): GrantDirectory => {
-  const { me, projects, units, roleGates, roles } = reads;
+  const { me, fleets, roleGates, roles } = reads;
+  const projects = fleets.flatMap(({ result }) => retainedQueryValue(result)?.projects ?? []);
   const homes = homesOf(me);
   const lists: ReadonlyArray<AsyncResult.AsyncResult<unknown, unknown>> = [
     me,
-    ...[...projects, ...units].map(({ result }) => result),
+    ...fleets.map(({ result }) => result),
   ];
   const failed = lists.find((result) => {
     if (!AsyncResult.isFailure(result)) return false;
@@ -109,14 +103,8 @@ export const grantDirectoryOf = (reads: {
   return {
     places: placesOf(
       orgsOf(me),
-      (org) =>
-        projects.flatMap(({ args, result }) =>
-          args.params.orgId === org ? (retainedQueryValue(result)?.projects ?? []) : [],
-        ),
-      (project) =>
-        units.flatMap(({ args, result }) =>
-          args.params.projectId === project ? (retainedQueryValue(result)?.units ?? []) : [],
-        ),
+      (org) => projects.flatMap(({ project }) => (project.organisationId === org ? [project] : [])),
+      (id) => projects.find(({ project }) => project.id === id)?.units ?? [],
       homes.includes(NODE_HOME),
     ),
     roles: roles.flatMap(({ args, result }) => {

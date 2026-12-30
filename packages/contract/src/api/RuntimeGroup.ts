@@ -7,7 +7,7 @@ import * as Ids from "../Ids.ts";
 import * as Runtime from "../Runtime.ts";
 import * as Sources from "../Sources.ts";
 import { Authentication } from "./Authentication.ts";
-import { OrgParams, UnitParams, Query, accepted, get, post } from "./Endpoints.ts";
+import { OrgParams, UnitParams, Query, accepted, get, idList, post } from "./Endpoints.ts";
 
 export class RuntimeGroup extends HttpApiGroup.make("runtime")
   .add(
@@ -74,6 +74,10 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime")
     get("getOrganisationUsage", "/orgs/:orgId/usage", {
       params: OrgParams,
       success: Runtime.OrganisationUsageSnapshot,
+    }),
+    get("getOrganisationUsages", "/usages", {
+      query: { orgIds: idList(Ids.OrgId) },
+      success: Runtime.OrganisationUsageList,
     }),
     post("recheckNodeHealth", "/node/health/recheck", {
       success: Catalog.NodeHealthReport,

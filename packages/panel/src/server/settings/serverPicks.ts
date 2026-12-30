@@ -2,7 +2,7 @@ import { type Access, Catalog, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 
 const waitingOn = (
-  units: ReadonlyArray<Pick<Catalog.Unit, "id" | "startsAfter">>,
+  units: ReadonlyArray<Pick<Catalog.FleetUnit, "id" | "startsAfter">>,
   unitId: string,
 ): ReadonlySet<string> => {
   const found = new Set<string>();
@@ -21,7 +21,7 @@ const PickServer = Schema.Struct({
   id: Ids.UnitId,
   name: Schema.String,
   /** What it runs, for its icon. Unknown for another organisation's server. */
-  unit: Schema.NullOr(Schema.toType(Catalog.Unit)),
+  unit: Schema.NullOr(Schema.toType(Catalog.FleetUnit)),
   /** The organisation that shares it. */
   from: Schema.NullOr(Schema.String),
   /** Why it cannot be picked. */
@@ -40,7 +40,7 @@ export type PickGroup = typeof PickGroup.Type;
 
 export const ProjectServers = Schema.Struct({
   project: Schema.toType(Catalog.Project),
-  units: Schema.Array(Schema.toType(Catalog.Unit)),
+  units: Schema.Array(Schema.toType(Catalog.FleetUnit)),
 });
 type ProjectServers = typeof ProjectServers.Type;
 

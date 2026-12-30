@@ -16,7 +16,7 @@ import {
   GetOrganisationUsage,
   GetVolumeUsage,
   ListIntegrations,
-  ListPorts,
+  ListProjectPorts,
   ListShares,
 } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
@@ -211,7 +211,7 @@ export const OrgScreen = OrgScreenNoDeps.pipe(
       GetOrgDomainVerification.layerLive,
       GetOrganisationUsage.layerLive,
       GetVolumeUsage.layerLive,
-      ListPorts.layerLive,
+      ListProjectPorts.layerLive,
       ListIntegrations.layerLive,
       ListShares.layerLive,
       OrgCommandsLive,

@@ -31,6 +31,7 @@ import {
   edges,
   fetchUnit,
   type Located,
+  networksIn,
   selectPorts,
   selectUnits,
   withoutConfig,
@@ -408,7 +409,7 @@ export const insertPort = Effect.fn("Units.insertPort")(function* (
 });
 
 const portOf = (unit: Ids.UnitId, port: Ids.PortId) =>
-  Effect.flatMap(selectPorts(unit), (ports) => {
+  Effect.flatMap(selectPorts([unit]), (ports) => {
     const found = ports.find(({ id }) => id === port);
     return found === undefined ? NotFound.make({ resource: port }) : Effect.succeed(found);
   });
@@ -486,8 +487,34 @@ export const Units = Effect.gen(function* () {
     authorizer.read(principal, (viewer) =>
       Effect.andThen(
         viewer.require("network.read", { scope: Access.unitScope(unit) }),
-        Effect.andThen(fetchUnit(unit), selectPorts(unit)),
+        Effect.andThen(fetchUnit(unit), selectPorts([unit])),
       ),
+    );
+
+  const projectPorts = (principal: Principal, project: Ids.ProjectId) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.andThen(
+        viewer.reached(Access.projectScope(project)),
+        Effect.flatMap(networksIn(viewer, [project]), selectPorts),
+      ),
+    );
+
+  /** The ports of each of `projects` the caller reaches. */
+  const portsOf = (principal: Principal, projects: ReadonlyArray<Ids.ProjectId>) =>
+    authorizer.read(
+      principal,
+      Effect.fn("Units.portsOf")(function* (viewer) {
+        const sql = yield* ReadSql;
+        const reached = yield* viewer.reachable(projects.map(Access.projectScope));
+        const seen = Arr.dedupe(projects).filter((id) => reached.has(Access.projectScope(id)));
+        const found = yield* Effect.flatMap(networksIn(viewer, seen), selectPorts);
+        const places = yield* sql`
+          SELECT id, project_id AS projectId FROM unit WHERE ${sql.in("project_id", seen)}
+        `.pipe(Rows.all(Schema.Struct({ id: Ids.UnitId, projectId: Ids.ProjectId })));
+        const projectAt = new Map(places.map(({ id, projectId }) => [id, projectId]));
+        const portsAt = Arr.groupBy(found, ({ unitId }) => projectAt.get(unitId) ?? "");
+        return seen.map((projectId) => ({ projectId, ports: portsAt[projectId] ?? [] }));
+      }),
     );
 
   /** The server whose ports change, unless an operation holds it. */
@@ -586,5 +613,5 @@ export const Units = Effect.gen(function* () {
       }),
     );
 
-  return { list, get, create, ports, addPort, updatePort, removePort };
+  return { list, get, create, ports, projectPorts, portsOf, addPort, updatePort, removePort };
 });

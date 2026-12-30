@@ -11,7 +11,7 @@ import { type NamedRole, roleOptions, roleSummaryOf } from "../access/accessRole
 import { ListPeople, ListRoles } from "../access/accountOrgNodeApi.ts";
 import { RolePreview } from "../access/RolePreview.ts";
 import { type AccessAnswers, gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListUnits } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
@@ -22,7 +22,7 @@ import { Problem, problemOf } from "../ui/problem.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { placeNamesOf } from "./accessByPlace.ts";
 import { assignableRoles, givableRoles, roleListCheck } from "./assignableRoles.ts";
-import { scopeChoicesOf, scopeSelectOptions, unitArgsIn } from "./scopeChoices.ts";
+import { scopeChoicesOf, scopeSelectOptions } from "./scopeChoices.ts";
 
 export const MembershipRequest = UiSchema.TaggedEnum({
   Add: { scope: Access.Scope },
@@ -161,12 +161,11 @@ export const MembershipDialog = Html.component({
       query: ListPeople,
       args: ({ model }) => (model.request?._tag === "Add" ? {} : undefined),
     },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ props, model }) =>
         model.request === null ? undefined : { params: { orgId: props.orgId } },
     },
-    units: { queryMany: ListUnits, args: ({ queries }) => unitArgsIn(queries.projects) },
     roleGate: {
       query: CheckAccess,
       args: ({ props, model }) =>
@@ -225,7 +224,7 @@ export const MembershipDialog = Html.component({
     PickedRole: ($, { roleId }) =>
       decodeRoleId(roleId) ? $.evolve({ roleId, problem: null }) : $.model,
     PickedScope: ($, { scope }) => {
-      const { choices } = scopeChoicesOf($.queries.projects, $.queries.units);
+      const { choices } = scopeChoicesOf($.queries.fleet);
       const all = [Access.orgScope($.props.orgId), ...choices.map((each) => each.scope)];
       const picked = all.find((each) => each === scope);
       return picked === undefined ? $.model : $.evolve({ scope: picked, problem: null });
@@ -268,7 +267,7 @@ export const MembershipDialog = Html.component({
     const { request, personId, scope, roleId, saving, problem } = model;
     const { queries } = h;
     const { roles, picked, gate, already, ready } = statusOf(model, h.props, queries);
-    const choices = scopeChoicesOf(queries.projects, queries.units);
+    const choices = scopeChoicesOf(queries.fleet);
     const accounts = (retainedQueryValue(queries.people)?.people ?? []).filter(
       ({ disabled }) => !disabled,
     );

@@ -47,7 +47,7 @@ interface Figure {
 }
 export type Figures = Readonly<Record<Resource, Figure>>;
 
-type Server = Catalog.Unit;
+type Server = Catalog.FleetUnit;
 
 export interface VolumeInput {
   readonly capBytes: number;

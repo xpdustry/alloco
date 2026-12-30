@@ -160,8 +160,21 @@ const seeReference = Effect.fn("Authorizer.seeReference")(function* (
     : Invalid.make({ ...field, detail: `${id} was not found.` });
 });
 
-/** Reads that only the place of a server decides. */
-type UnitRead = "config.read" | "network.read" | "power.read";
+/** Actions that only the place of their target decides. */
+type PlacedAction =
+  | "config.read"
+  | "network.read"
+  | "org.read"
+  | "power.read"
+  | "project.create"
+  | "project.update"
+  | "role.list"
+  | "unit.create";
+
+interface MountedVolume {
+  readonly projectId: Ids.ProjectId;
+  readonly mounters: ReadonlyArray<{ readonly unitId: Ids.UnitId }>;
+}
 
 /** The caller in one snapshot of the database. */
 const viewerOn = (sql: ReadSql["Service"], loaded: PrincipalLoader.Loaded, now: number) => {
@@ -231,18 +244,66 @@ const viewerOn = (sql: ReadSql["Service"], loaded: PrincipalLoader.Loaded, now: 
   const allows = <A extends Access.Action>(action: A, targets: ActionTargets[A]) =>
     Effect.map(decisionOf({ action, targets }), ({ status }) => status === "allow");
 
-  /** The servers of `units` that `action` is allowed on, found with one query. */
-  const allowedUnits = (action: UnitRead, units: ReadonlyArray<Ids.UnitId>) =>
+  /** The places of `scopes` that `action` is allowed on, found with one query. */
+  const allowedOn = <S extends Access.Scope>(action: PlacedAction, scopes: ReadonlyArray<S>) =>
     Effect.map(
-      onSnapshot(PrincipalLoader.resolvePlaces(units.map(Access.unitScope))),
-      (places): ReadonlySet<Ids.UnitId> =>
+      onSnapshot(PrincipalLoader.resolvePlaces(scopes)),
+      (places): ReadonlySet<S> =>
         new Set(
-          units.filter((unit) => {
-            const place = places.get(Access.unitScope(unit));
+          scopes.filter((scope) => {
+            const place = places.get(scope);
             return (
               place !== undefined &&
               PermissionRules.decide(subject, action, { place }).status === "allow"
             );
+          }),
+        ),
+    );
+
+  const allowedUnits = (action: PlacedAction, units: ReadonlyArray<Ids.UnitId>) =>
+    Effect.map(
+      allowedOn(action, units.map(Access.unitScope)),
+      (scopes): ReadonlySet<Ids.UnitId> =>
+        new Set(units.filter((unit) => scopes.has(Access.unitScope(unit)))),
+    );
+
+  /** Those of `volumes` that `action` is allowed on: a volume is reached through its mounts, too. */
+  const allowedVolumes = <V extends MountedVolume>(
+    action: "backup.list" | "volume.read",
+    volumes: ReadonlyArray<V>,
+  ) =>
+    Effect.map(
+      onSnapshot(
+        PrincipalLoader.resolvePlaces(
+          volumes.flatMap(({ projectId, mounters }) => [
+            Access.projectScope(projectId),
+            ...mounters.map(({ unitId }) => Access.unitScope(unitId)),
+          ]),
+        ),
+      ),
+      (places) =>
+        volumes.filter(({ projectId, mounters }) => {
+          const place = places.get(Access.projectScope(projectId));
+          const mounting = mounters.flatMap(
+            ({ unitId }) => places.get(Access.unitScope(unitId)) ?? [],
+          );
+          return (
+            place !== undefined &&
+            PermissionRules.decide(subject, action, { place, mounters: mounting }).status ===
+              "allow"
+          );
+        }),
+    );
+
+  /** Those of `scopes` the caller's grants reach at all. */
+  const reachable = <S extends Access.Scope>(scopes: ReadonlyArray<S>) =>
+    Effect.map(
+      onSnapshot(PrincipalLoader.resolvePlaces(scopes)),
+      (places): ReadonlySet<S> =>
+        new Set(
+          scopes.filter((scope) => {
+            const place = places.get(scope);
+            return place !== undefined && PermissionRules.reach(subject, place) !== "none";
           }),
         ),
     );
@@ -261,7 +322,10 @@ const viewerOn = (sql: ReadSql["Service"], loaded: PrincipalLoader.Loaded, now: 
     decide: (check: Access.Check) =>
       Effect.map(decisionOf(check), (decision) => capability(actor, decision)),
     allows,
+    allowedOn,
     allowedUnits,
+    allowedVolumes,
+    reachable,
     /** How far the caller's grants reach `scope`: `"none"` too when it is missing. */
     reach,
     reached: (scope: Access.Scope) =>
@@ -409,9 +473,11 @@ export class Authorizer extends Context.Service<Authorizer>()("alloco/access/Aut
           ).pipe(Effect.asVoid);
 
     const evaluate = (principal: Principal, checks: ReadonlyArray<Access.Check>) =>
-      read(principal, (viewer) => Effect.forEach(checks, viewer.decide, { concurrency: 1 })).pipe(
-        Effect.map(({ cursor, value }): Access.CheckResult => ({ cursor, decisions: value })),
-      );
+      read(principal, (viewer) =>
+        Effect.flatMap(PrincipalLoader.readKnown(checks), (withKnown) =>
+          withKnown(Effect.forEach(checks, viewer.decide, { concurrency: 1 })),
+        ),
+      ).pipe(Effect.map(({ cursor, value }): Access.CheckResult => ({ cursor, decisions: value })));
 
     return { run, runNeeding, runSystem, authorize, record, admits, evaluate, read };
   }),

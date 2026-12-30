@@ -9,7 +9,7 @@ import { Html } from "effect/ui/html";
 import { CheckAccess, GetNodeIdentity, GetOrganisation } from "../api/sharedQueries.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
 import { followsEvents, PanelLive, pass } from "../api/TestPanel.ts";
-import { unitWith } from "../api/TestUnits.ts";
+import { fleetUnitOf, unitWith } from "../api/TestUnits.ts";
 import { PageAddress } from "../navigation/pageAddress.ts";
 import { LogWrapping } from "../node/logWrapping.ts";
 import { backupsOpsAlertsHistoryLayer } from "../shell/feedLayer.ts";
@@ -104,6 +104,21 @@ export const answerReads = Effect.gen(function* () {
   yield* node.answer(
     `GET /api/orgs/${orgId}/projects`,
     bodyOf(Catalog.ProjectList, { cursor, projects: [testProject] }),
+  );
+  yield* node.answer(
+    `GET /api/orgs/${orgId}/fleet`,
+    bodyOf(Catalog.Fleet, {
+      cursor,
+      canCreateProject: true,
+      projects: [
+        {
+          project: testProject,
+          canCreate: true,
+          canCustomize: true,
+          units: [fleetUnitOf(unitWith())],
+        },
+      ],
+    }),
   );
   yield* node.answer(
     `GET /api/projects/${projectId}/units`,

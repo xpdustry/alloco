@@ -6,6 +6,7 @@ import { panelApi } from "./apiBundle.ts";
 const CatalogGroup = HttpApiGroup.make("catalog")
   .add(
     SharedEndpoints.getFleet,
+    SharedEndpoints.getFleets,
     SharedEndpoints.listProjects,
     SharedEndpoints.listUnits,
     SharedEndpoints.getUnit,

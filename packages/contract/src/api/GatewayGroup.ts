@@ -6,12 +6,14 @@ import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
 import {
   OrgParams,
+  ProjectParams,
   UnitParams,
   Query,
   created,
   removed,
   del,
   get,
+  idList,
   patch,
   post,
   put,
@@ -22,6 +24,10 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
     get("listIntegrations", "/orgs/:orgId/integrations", {
       params: OrgParams,
       success: Gateway.IntegrationList,
+    }),
+    get("getIntegrations", "/integrations", {
+      query: { orgIds: idList(Ids.OrgId) },
+      success: Gateway.OrganisationIntegrationList,
     }),
     post("createIntegration", "/orgs/:orgId/integrations", {
       params: OrgParams,
@@ -44,6 +50,10 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
     get("listDomains", "/units/:unitId/domains", {
       params: UnitParams,
       success: Gateway.DomainList,
+    }),
+    get("listProjectDomains", "/projects/:projectId/domains", {
+      params: ProjectParams,
+      success: Gateway.ProjectDomainList,
     }),
     get("readAccessLog", "/units/:unitId/access-log", {
       params: UnitParams,
