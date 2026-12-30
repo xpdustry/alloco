@@ -5,12 +5,14 @@ import { Checkbox, Field, Input, Switch, ToggleGroup } from "effect/ui/kit";
 import { Badge } from "./Badge.ts";
 import { cn } from "./cn.ts";
 import { Icon } from "./Icons.ts";
+import { InfoNote } from "./InfoNote.ts";
 import { SelectField, type SelectOption } from "./SelectField.ts";
 import { INPUT } from "./TextField.ts";
 
 interface RowCopy {
   readonly key: string;
   readonly label: string;
+  /** What the setting waits for, behind an icon beside its name. */
   readonly mark?: string | undefined;
   readonly description?: string | undefined;
 }
@@ -28,8 +30,16 @@ const CONTROL =
 const LABEL = "text-sm font-medium wrap-anywhere";
 const ABOUT = "text-xs text-pretty text-muted-foreground";
 
-const Mark = <M>(h: Html.H<M>, mark: string | undefined) =>
-  mark === undefined ? null : Badge(h, { variant: "warning" }).children(mark);
+export const WaitingMark = <M>(h: Html.H<M>, mark: string | undefined) =>
+  mark === undefined
+    ? null
+    : InfoNote(h, {
+        key: "waiting",
+        label: mark,
+        look: "inline-flex size-4 items-center justify-center text-warning-foreground dark:text-warning",
+        children: [Icon(h, "clock", "size-3.5")],
+        note: [mark],
+      });
 
 const LABEL_LINE = "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1";
 
@@ -87,7 +97,7 @@ export const ValueRow = <
                 .class(LABEL_LINE)
                 .children(
                   h.span.class(LABEL).children(options.label),
-                  Mark(h, options.mark),
+                  WaitingMark(h, options.mark),
                   options.badge === undefined
                     ? null
                     : Badge(h, { variant: "outline", size: "sm" }).children(options.badge),
@@ -175,7 +185,7 @@ export const TextRow = <M>(
                   .class(LABEL_LINE)
                   .children(
                     field.label(h.label.class(LABEL)).children(options.label),
-                    Mark(h, options.mark),
+                    WaitingMark(h, options.mark),
                   ),
                 options.description === undefined
                   ? null
