@@ -16,7 +16,7 @@ import {
 } from "./harness.ts";
 import { INTERRUPTIONS, motionOf, movesOf, scrollingOf, shiftsOf } from "./motion.ts";
 import { stepsAnimations } from "./steps.ts";
-import { waitUntilSettled } from "./visualHelpers.ts";
+import { atRest, waitUntilSettled } from "./visualHelpers.ts";
 import type { Schemas } from "./wire.ts";
 
 test.beforeEach(({ page }) => stepsAnimations(page));
@@ -28,19 +28,7 @@ const TRIGGERS =
 const shown = async (dialog: Locator) => {
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('[data-slot="waiting"]')).toHaveCount(0);
-  // A fold has no animation yet while it has its starting style, a frame or more.
-  await expect
-    .poll(() =>
-      dialog.evaluate(
-        (each) =>
-          each.querySelector('[data-slot="disclosure-panel"][data-open][data-starting-style]') !==
-            null ||
-          each
-            .getAnimations({ subtree: true })
-            .some(({ effect }) => effect?.getComputedTiming().iterations !== Infinity),
-      ),
-    )
-    .toBe(false);
+  await atRest(dialog);
 };
 
 /** Opens and closes `trigger`, and what is folded inside it, and says what moved badly. */
@@ -295,41 +283,13 @@ for (const motion of ["no-preference", "reduce"] as const) {
 
     test("slides a sheet in and out though it is mounted to open", async ({ page, node }) => {
       await page.goto(`${node.orgPath}/roles`);
-      // Whether each sheet that comes, or that leaves itself or as a copy, moves on its first frame.
+      // The browser says so itself, on whichever frame a sheet, or the copy that leaves, sets off.
       await page.evaluate(() => {
-        const seen: Array<string> = [];
-        const met = new WeakSet<Element>();
+        const seen = new Set<string>();
         Object.assign(globalThis, { seen });
-        new MutationObserver((changes) => {
-          for (const { target, type } of changes)
-            if (
-              type === "attributes" &&
-              target instanceof Element &&
-              target.matches('[data-slot="sheet-content"][data-ending-style]:not([aria-hidden])')
-            )
-              requestAnimationFrame(() => {
-                if (target.getAnimations().length > 0) seen.push("leaves moving");
-              });
-          const added = changes.flatMap((change) => [...change.addedNodes]);
-          const sheets = added.flatMap((node) =>
-            node instanceof Element
-              ? [node, ...node.querySelectorAll("*")].filter((each) =>
-                  each.matches('[data-slot="sheet-content"]'),
-                )
-              : [],
-          );
-          for (const sheet of sheets) {
-            if (met.has(sheet)) continue;
-            met.add(sheet);
-            requestAnimationFrame(() => {
-              const what = sheet.hasAttribute("aria-hidden") ? "leaves" : "comes";
-              seen.push(`${what} ${sheet.getAnimations().length > 0 ? "moving" : "still"}`);
-            });
-          }
-        }).observe(document.body, {
-          childList: true,
-          subtree: true,
-          attributeFilter: ["data-ending-style"],
+        document.addEventListener("transitionrun", ({ target }) => {
+          if (target instanceof Element && target.matches('[data-slot="sheet-content"]'))
+            seen.add(target.matches("[data-ending-style], [aria-hidden]") ? "leaves" : "comes");
         });
       });
       await page.getByRole("button", { name: "Details of Viewer" }).click();
@@ -338,10 +298,10 @@ for (const motion of ["no-preference", "reduce"] as const) {
       await expect(page.getByRole("dialog")).toHaveCount(0);
       // The copy goes once it has moved, and none is left behind.
       await expect(page.locator('[data-slot="sheet-content"]')).toHaveCount(0);
-      const seen = await page.evaluate(() => (globalThis as unknown as { seen: unknown }).seen);
-      expect(seen).toEqual(
-        motion === "reduce" ? ["comes still"] : ["comes moving", "leaves moving"],
-      );
+      const seen = await page.evaluate(() => [
+        ...(globalThis as unknown as { seen: ReadonlySet<string> }).seen,
+      ]);
+      expect(seen).toEqual(motion === "reduce" ? [] : ["comes", "leaves"]);
     });
 
     test("keeps the sidebar's page in step", async ({ page, node }) => {
@@ -481,15 +441,7 @@ for (const [where, { path, open, least }] of Object.entries(IN_PLACE))
     await page.goto(path(node));
     await waitUntilSettled(page);
     await open?.(page);
-    // What it opened has come to rest.
-    await page.evaluate(() =>
-      Promise.allSettled(
-        document
-          .getAnimations()
-          .filter(({ effect }) => effect?.getComputedTiming().endTime !== Infinity)
-          .map(({ finished }) => finished),
-      ),
-    );
+    await atRest(page.locator("html"));
     const dialog = page.getByRole("dialog");
     const root = (await dialog.isVisible()) ? dialog : page.getByRole("main");
     const pressed = await pressEach(page, root, 30);
@@ -713,9 +665,6 @@ test.describe("scrolls to what a press opens", () => {
     const panel = page.locator(`[id="${await last.getAttribute("aria-controls")}"]`);
     await expect(panel.locator('[data-slot="spinner"]')).toHaveCount(0);
     await waitUntilSettled(page);
-    await panel.evaluate((each) =>
-      Promise.all(each.getAnimations({ subtree: true }).map(({ finished }) => finished)),
-    );
     const covered = await panel.evaluate((each) => {
       const scroller = each.closest('[data-slot="scroll-area-viewport"]')!;
       const foot = Number.parseFloat(getComputedStyle(scroller).scrollPaddingBottom) || 0;

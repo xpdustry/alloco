@@ -9,6 +9,25 @@ import { test as baseTest } from "./harness.ts";
 
 export const test = baseTest.extend({ reducedMotion: "reduce" });
 
+/** Whether something in `root`, or in what `within` finds there, moves or is about to. Runs in the page. */
+const moves = (root: Element, within: string | null) => {
+  const at = within === null ? root : root.querySelector(within);
+  if (at === null) return false;
+  // A fold has no animation yet while it has its starting style, a frame or more.
+  if (at.querySelector('[data-slot="disclosure-panel"][data-open][data-starting-style]') !== null)
+    return true;
+  return at
+    .getAnimations({ subtree: true })
+    .some(
+      ({ effect, playState }) =>
+        playState !== "finished" && effect?.getComputedTiming().endTime !== Infinity,
+    );
+};
+
+/** Waits until nothing in `root` moves. What runs now is not all: a busy page starts some of it late. */
+export const atRest = (root: Locator, within: string | null = null) =>
+  expect.poll(() => root.evaluate(moves, within), { message: "still moving" }).toBe(false);
+
 /** Waits for pending spinners, web fonts, and two layout frames so measurements are deterministic. */
 export const waitUntilSettled = async (page: Page) => {
   // A read that failed keeps a spinner at hand for when the connection is cut.
@@ -16,18 +35,15 @@ export const waitUntilSettled = async (page: Page) => {
     .locator('main [data-slot="spinner"], main [data-slot="skeleton"]')
     .and(page.locator(":not(.lost-read-wait > *)"));
   await expect(loading).toHaveCount(0, { timeout: 15_000 });
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    // A fold's chevron still turning is wider than at rest, and starts left of its row.
-    const main = document.querySelector("main");
-    const moving = (main?.getAnimations({ subtree: true }) ?? []).filter(
-      (animation) => animation.effect?.getComputedTiming().iterations !== Infinity,
-    );
-    await Promise.allSettled(moving.map((animation) => animation.finished));
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
-  });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // A fold's chevron still turning is wider than at rest, and starts left of its row.
+  await atRest(page.locator("html"), "main");
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
 };
 
 /** A finger on the screen, for what Playwright's `tap` cannot do. Chromium only. */
