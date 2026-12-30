@@ -4,11 +4,12 @@
  */
 import { Catalog, Ids, TemplateSyntax } from "@alloco/contract";
 import type { Recipe } from "@alloco/contract/recipe-format";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { recipeAt } from "#recipes/RecipeRevisions.ts";
+import { recipesAt } from "#recipes/RecipeRevisions.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -89,14 +90,26 @@ const PrimaryRow = Schema.Struct({
 export const primaryOrder = (sql: Query) =>
   sql`q.primary_at IS NULL, q.primary_at DESC, q.kind = 'direct', q.created_at, q.id`;
 
-export const primaryClaim = (unit: Ids.UnitId) =>
+const ClaimRow = Schema.Struct({ unit: Ids.UnitId, ...PrimaryRow.fields });
+
+/** The primary domain of each of `units` that has one. */
+const primaryClaims = (units: ReadonlyArray<Ids.UnitId>) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT q.hostname, q.kind FROM domain_claim q JOIN unit_port p ON p.id = q.port_id
-      WHERE p.unit_id = ${unit}
-      ORDER BY ${primaryOrder(sql)} LIMIT 1
-    `.pipe(Rows.oneOption(PrimaryRow), Effect.map(Option.getOrNull)),
+      SELECT unit, hostname, kind FROM (
+        SELECT p.unit_id AS unit, q.hostname, q.kind,
+          row_number() OVER (PARTITION BY p.unit_id ORDER BY ${primaryOrder(sql)}) AS place
+        FROM domain_claim q JOIN unit_port p ON p.id = q.port_id
+        WHERE ${sql.in("p.unit_id", units)}
+      ) WHERE place = 1
+    `.pipe(
+      Rows.all(ClaimRow),
+      Effect.map((rows) => new Map(rows.map(({ unit, ...claim }) => [unit, claim]))),
+    ),
   );
+
+export const primaryClaim = (unit: Ids.UnitId) =>
+  Effect.map(primaryClaims([unit]), (claims) => claims.get(unit) ?? null);
 
 export const primaryDomain = (unit: Ids.UnitId) =>
   Effect.map(primaryClaim(unit), (claim) => claim?.hostname ?? null);
@@ -108,15 +121,17 @@ const PortRow = Schema.Struct({
 });
 export type PortRow = typeof PortRow.Type;
 
-/** The unit's own ports, with the host port each is published on. */
-export const unitPorts = (unit: Ids.UnitId) =>
+const selectPorts = (units: ReadonlyArray<Ids.UnitId>) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT p.container_port, p.protocol, c.host_port
+      SELECT p.unit_id AS unit, p.container_port, p.protocol, c.host_port
       FROM unit_port p LEFT JOIN port_claim c ON c.port_id = p.id
-      WHERE p.unit_id = ${unit} ORDER BY p.container_port, p.protocol
-    `.pipe(Rows.all(PortRow)),
+      WHERE ${sql.in("p.unit_id", units)} ORDER BY p.container_port, p.protocol
+    `.pipe(Rows.all(Schema.Struct({ unit: Ids.UnitId, ...PortRow.fields }))),
   );
+
+/** The unit's own ports, with the host port each is published on. */
+export const unitPorts = (unit: Ids.UnitId): ReturnType<typeof selectPorts> => selectPorts([unit]);
 
 /** Names the unit's ports as its recipe does, including declared ports the unit does not have. */
 export const namedPorts = (
@@ -131,6 +146,7 @@ export const namedPorts = (
   });
 
 const FactsRow = Schema.Struct({
+  unit: Ids.UnitId,
   organisation: Schema.String,
   project: Schema.String,
   server: Schema.String,
@@ -138,36 +154,47 @@ const FactsRow = Schema.Struct({
 });
 
 /**
- * The built-ins `unit` gets on its next start, in the caller's SQLite snapshot. `"published"` skips
- * reading the recipe of a unit that publishes nothing, so its private ports may be missing.
+ * The built-ins each of `units` gets on its next start, in the caller's SQLite snapshot.
+ * `"published"` skips reading the recipe of a unit that publishes nothing, so its private ports may
+ * be missing.
  */
-export const read = Effect.fn("Builtins.read")(function* (
-  unit: Ids.UnitId,
+export const readMany = Effect.fn("Builtins.readMany")(function* (
+  units: ReadonlyArray<Ids.UnitId>,
   which: "all" | "published",
 ) {
   const sql = yield* ReadSql;
   const facts = yield* sql`
-    SELECT o.name AS organisation, p.name AS project, u.name AS server, s.recipe_revision_id
+    SELECT u.id AS unit, o.name AS organisation, p.name AS project, u.name AS server,
+      s.recipe_revision_id
     FROM unit u JOIN project p ON p.id = u.project_id
     JOIN organisation o ON o.id = p.organisation_id
     LEFT JOIN effective_spec s ON s.id = u.desired_spec_id
-    WHERE u.id = ${unit}
-  `.pipe(Rows.oneOption(FactsRow));
-  if (Option.isNone(facts)) return Option.none<Builtins>();
-  const { recipe_revision_id: revision, ...names } = facts.value;
-  const ports = yield* unitPorts(unit);
-  const skipped = which === "published" && ports.every((port) => port.host_port === null);
-  const declared =
-    revision === null || skipped
-      ? []
-      : yield* recipeAt(revision).pipe(
-          Effect.map((recipe) => recipe.ports),
-          Effect.catchTags({ RecipeInvalid: () => Effect.succeed([]) }),
-        );
-  const builtins: Builtins = {
-    ...names,
-    domain: yield* primaryClaim(unit),
-    ports: namedPorts(declared, ports),
-  };
-  return Option.some(builtins);
+    WHERE ${sql.in("u.id", units)}
+  `.pipe(Rows.all(FactsRow));
+  const rows = yield* selectPorts(units);
+  const ports = Arr.groupBy(rows, ({ unit }) => unit);
+  const claims = yield* primaryClaims(units);
+  const pinned = facts.flatMap(({ recipe_revision_id: revision, unit }) => {
+    const isRead = which === "all" || ports[unit]?.some((port) => port.host_port !== null) === true;
+    return revision !== null && isRead ? [[unit, revision] as const] : [];
+  });
+  const revisions = new Map(pinned);
+  const recipes = yield* recipesAt(revisions.values());
+  return new Map(
+    facts.map(({ organisation, project, server, unit }) => {
+      const revision = revisions.get(unit);
+      const recipe = revision === undefined ? undefined : recipes.get(revision);
+      const builtins: Builtins = {
+        organisation,
+        project,
+        server,
+        domain: claims.get(unit) ?? null,
+        ports: namedPorts(recipe?.ports ?? [], ports[unit] ?? []),
+      };
+      return [unit, builtins] as const;
+    }),
+  );
 });
+
+export const read = (unit: Ids.UnitId, which: "all" | "published") =>
+  Effect.map(readMany([unit], which), (found) => Option.fromUndefinedOr(found.get(unit)));

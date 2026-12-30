@@ -53,6 +53,18 @@ export const firstOr =
     return row === undefined ? Effect.fail(onNone()) : Effect.succeed(row);
   };
 
+/** The rows of a `.values` statement by their first column, without it. */
+export const byFirst = (rows: ReadonlyArray<ReadonlyArray<unknown>>) => {
+  const grouped = new Map<string, Array<ReadonlyArray<unknown>>>();
+  for (const [first, ...rest] of rows) {
+    const key = String(first);
+    const group = grouped.get(key);
+    if (group === undefined) grouped.set(key, [rest]);
+    else group.push(rest);
+  }
+  return grouped;
+};
+
 const IdRow = Schema.Struct({ id: Schema.String });
 const CountRow = Schema.Struct({ count: Schema.Int });
 
