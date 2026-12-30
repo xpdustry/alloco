@@ -151,7 +151,7 @@ export const AlertsBell = Html.component({
           : AsyncResult.isSuccess(read)
             ? h.div
                 .key("clear")
-                .class("flex items-center gap-2.5 px-3 py-3.5")
+                .class("flex items-center gap-2.5 px-4 py-3.5")
                 .children(
                   h.span
                     .class(
@@ -197,7 +197,7 @@ export const AlertsBell = Html.component({
                 .attr("data-slot", "popover-content")
                 .children(
                   h.div
-                    .class("flex shrink-0 items-center gap-2 border-b px-3 py-2.5")
+                    .class("flex shrink-0 items-center gap-2 border-b px-4 py-2.5")
                     .children(
                       popover.title(h.h2.class("text-sm font-semibold")).children("Notifications"),
                       unseen === 0 ? null : Count(h, unseen),

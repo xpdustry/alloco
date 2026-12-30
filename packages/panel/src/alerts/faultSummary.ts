@@ -18,15 +18,6 @@ const GROUPS: ReadonlyArray<FaultGroup> = [
   "timeout",
 ];
 
-export const GROUP_LABELS: Readonly<Record<FaultGroup, string>> = {
-  recovery: "Recovery",
-  halted: "Halted",
-  failed: "Failed",
-  tokens: "Agent tokens",
-  full: "Nearly full",
-  timeout: "Timed out",
-};
-
 interface FaultLook {
   readonly group: FaultGroup;
   readonly icon: IconName;
@@ -92,7 +83,7 @@ const subjectOf = (alert: Alert, places: Places): string => {
       return text(alert.detail["volume"]) ?? "A volume";
     case "token_expiring":
     case "token_expired":
-      return text(alert.detail["token"]) ?? "An agent token";
+      return text(alert.detail["token"]) ?? "An agent";
     case "crash_loop_halted":
     case "ready_timeout":
     case "deploy_rolled_back":
@@ -123,9 +114,9 @@ const whatOf = (alert: Alert): string => {
     case "dependency_ready_timeout":
       return `started without ${startedWithout(alert)}`;
     case "token_expiring":
-      return "expires soon";
+      return "token expires soon";
     case "token_expired":
-      return "expired";
+      return "token expired";
   }
 };
 
@@ -166,13 +157,13 @@ export const operationFault = (operation: Alerts.NotificationOperation, places: 
   };
 };
 
-export const grouped = (faults: ReadonlyArray<Fault>) =>
-  GROUPS.flatMap((group) => {
-    const rows = faults
-      .filter((fault) => fault.group === group)
-      .toSorted((a, b) => DateTime.toEpochMillis(b.at) - DateTime.toEpochMillis(a.at));
-    return rows.length === 0 ? [] : [{ group, rows }];
-  });
+/** The most severe group first, and the newest first within a group. */
+export const ordered = (faults: ReadonlyArray<Fault>) =>
+  faults.toSorted(
+    (a, b) =>
+      GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) ||
+      DateTime.toEpochMillis(b.at) - DateTime.toEpochMillis(a.at),
+  );
 
 /** A new unacknowledged critical notification replays the bell animation. */
 export const urgentKeyOf = ({

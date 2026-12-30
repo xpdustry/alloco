@@ -7,8 +7,8 @@ import { AT, operationWith } from "../operations/TestOperations.ts";
 import {
   alertFault,
   urgentKeyOf,
-  grouped,
   operationFault,
+  ordered,
   startedWithout,
 } from "./faultSummary.ts";
 import { alertWith } from "./TestAlerts.ts";
@@ -91,7 +91,7 @@ describe("the fault summary", () => {
 
   it("puts the most severe group first, whatever is newest", () => {
     assert.deepStrictEqual(
-      grouped([seen, stuck, halted]).map(({ group }) => group),
+      ordered([seen, stuck, halted]).map(({ group }) => group),
       ["halted", "failed", "timeout"],
     );
   });
