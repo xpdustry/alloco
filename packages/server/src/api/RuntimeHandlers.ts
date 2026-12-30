@@ -119,7 +119,13 @@ export const layer = HttpApiBuilder.group(
           ),
       ),
       listUnitRuns: by((who, { params, query: { limit = DEFAULT_PAGE_LIMIT, before } }) =>
-        flat(RunHistory.list(who, params.unitId, { before, limit })),
+        Effect.gen(function* () {
+          const page = yield* flat(RunHistory.list(who, params.unitId, { before, limit }));
+          const oldest = yield* broker
+            .oldestKept(params.unitId)
+            .pipe(Effect.catchTags({ ConsoleRingError: () => Effect.succeed(null) }));
+          return { ...page, runs: RunHistory.keepingLogs(page.runs, oldest) };
+        }),
       ),
       readRunLogs: by((who, { params: { unitId, runId }, query: { limit = RUN_LOG_LIMIT } }) =>
         Effect.gen(function* () {

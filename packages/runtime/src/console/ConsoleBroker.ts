@@ -354,6 +354,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     readAfter: TxScope.fenced("ConsoleBroker.readAfter", readAfter),
     readRange: TxScope.fenced("ConsoleBroker.readRange", ring.readRange),
     lastMatching: TxScope.fenced("ConsoleBroker.lastMatching", ring.lastMatching),
+    oldestKept: TxScope.fenced("ConsoleBroker.oldestKept", ring.oldestKept),
     lastSeq: ring.lastSeq,
     runLines,
     /** Each run when its attach opens, and again once its last line is known. */

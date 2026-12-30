@@ -299,6 +299,13 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
   const firstMatching = (unitId: string, first: number, matches: Matches) =>
     Effect.map(read(unitId, { first, keep: "oldest", limit: 1, matches }), ({ lines }) => lines[0]);
 
+  /** The oldest line still kept, `null` when none is. */
+  const oldestKept = (unitId: string) =>
+    Effect.map(
+      firstMatching(unitId, 1, () => true),
+      (line) => line ?? null,
+    );
+
   const lastSeq = (unitId: string) => withUnit(unitId, (unit) => Effect.succeed(unit.nextSeq - 1));
 
   /**
@@ -327,5 +334,5 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
     return gone.length;
   });
 
-  return { append, readAfter, readRange, lastMatching, firstMatching, lastSeq, sweep };
+  return { append, readAfter, readRange, lastMatching, firstMatching, oldestKept, lastSeq, sweep };
 });

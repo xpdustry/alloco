@@ -5,6 +5,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import { TestClock } from "effect/testing";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { Projects } from "#catalog/Projects.ts";
@@ -204,6 +205,22 @@ layer(TestStore.platform, { buildPerTest: true })("units/RunLines", (it) => {
           { firstSeq: 2, lastSeq: null },
           { firstSeq: 1, lastSeq: 1 },
         ]);
+        const withLogs = Effect.gen(function* () {
+          const oldest = yield* (yield* ConsoleBroker).oldestKept(unit.id);
+          return RunHistory.keepingLogs(runs.value.runs, oldest).map(({ hasLogs }) => hasLogs);
+        });
+        const before = yield* withLogs;
+        assert.deepStrictEqual(before, [true, true]);
+        yield* TestClock.adjust("8 days");
+        yield* printed(unit.id, "third\n", "third");
+        const after = yield* withLogs;
+        assert.deepStrictEqual(after, [true, false], "only the crashed run's lines aged out");
+        const restored = RunHistory.keepingLogs(runs.value.runs, null);
+        assert.deepStrictEqual(
+          restored.map(({ hasLogs }) => hasLogs),
+          [true, false],
+          "the console was not restored",
+        );
       }),
     ),
   );

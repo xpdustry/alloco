@@ -205,6 +205,8 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/Ring", (it) 
       assert.isUndefined(expired);
       const aged = yield* ring.readRange(UNIT, { firstSeq: 5, lastSeq: 24 });
       assert.deepStrictEqual([aged.lines, aged.truncated, aged.available], [[], false, false]);
+      const kept = yield* ring.oldestKept(UNIT);
+      assert.strictEqual(kept?.seq, 31, "nothing of the range is left");
       const fresh = yield* ring.readRange(UNIT, { firstSeq: 31, lastSeq: null });
       assert.deepStrictEqual(texts(fresh.lines), ["later"]);
     }),
