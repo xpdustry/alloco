@@ -1,5 +1,8 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import { HttpClient } from "effect/http";
+import * as Schema from "effect/Schema";
+import { Command } from "effect/ui";
 
 import { attempt } from "./keptDraft.ts";
 
@@ -24,3 +27,28 @@ export const reloadFor = Effect.fn("PageBuild.reloadFor")(function* (build: stri
   if (first) yield* Effect.sync(() => globalThis.location.reload());
   return first;
 });
+
+const SERVED = /<meta name="alloco-build" content="([^"]+)"/u;
+
+/** Reloads a page that an update left behind. Its API may have moved, and the events that tell of a new build with it. */
+export class ReloadIfReplaced extends Command.Service<ReloadIfReplaced>()(
+  "panel/ReloadIfReplaced",
+  { success: Schema.Void, error: Schema.Never, mode: "switch" },
+) {
+  static readonly layer = ReloadIfReplaced.toLayer(
+    Effect.gen(function* () {
+      const loaded = yield* PageBuild;
+      const http = yield* HttpClient.HttpClient;
+      const reload = Effect.gen(function* () {
+        if (loaded === null) return;
+        const page = yield* http.get("/").pipe(
+          Effect.flatMap(({ text }) => text),
+          Effect.timeout("10 seconds"),
+        );
+        const served = SERVED.exec(page)?.[1];
+        if (served !== undefined && served !== loaded) yield* reloadFor(served);
+      }).pipe(Effect.ignore);
+      return () => reload;
+    }),
+  );
+}

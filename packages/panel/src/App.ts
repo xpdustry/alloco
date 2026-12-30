@@ -12,6 +12,7 @@ import { RetryReads } from "./api/refetch.ts";
 import { eyesOf, GetMe } from "./api/session.ts";
 import { SessionLive } from "./api/SessionLive.ts";
 import { isBetweenEyes, showAs } from "./api/viewAs.ts";
+import { ReloadIfReplaced } from "./browser/pageBuild.ts";
 import { Navigation, Place } from "./navigation/Navigation.ts";
 import { parseRoute } from "./navigation/routes.ts";
 import { scrollToTop } from "./shell/screenMotion.ts";
@@ -37,6 +38,7 @@ const SignedOutInvite = Component.lazy("SignedOutInvite", () =>
 const AppMessage = UiSchema.TaggedEnum({
   Moved: { place: Place },
   LearnedViewer: { viewer: Schema.NullOr(Schema.String), until: Schema.NullOr(Schema.Finite) },
+  FailedSession: {},
   EndedView: {},
   ReselectedRoot: {},
 });
@@ -74,6 +76,13 @@ const viewerOf = (me: Me) => {
     return eyesOf(me.value);
   }
   return AsyncResult.isFailure(me) && problemOf(me.cause).status === 401 ? null : undefined;
+};
+
+/** The node answered, but not as this panel expects, as when it is of another build. */
+const isMisread = (me: Me) => {
+  if (me.waiting || !AsyncResult.isFailure(me)) return false;
+  const { status, unreachable } = problemOf(me.cause);
+  return status !== 401 && unreachable !== true;
 };
 
 const contentOf = (
@@ -122,6 +131,7 @@ const AppNoDeps = Html.component({
       query: GetMe,
       args: () => ({}),
       onChange: (me) => {
+        if (isMisread(me)) return AppMessage.FailedSession();
         const viewer = viewerOf(me);
         const until = AsyncResult.isSuccess(me) ? me.value.viewing?.until : undefined;
         return viewer === undefined
@@ -146,6 +156,7 @@ const AppNoDeps = Html.component({
       }).run(ShowAs.make({ viewing: until !== null }).pipe(Command.asNoop));
       return until === null ? next : next.run(WaitViewEnd.make({ until }));
     },
+    FailedSession: ($) => $.run(ReloadIfReplaced.make().pipe(Command.asNoop)),
     EndedView: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
     ReselectedRoot: ($) => $.run(ScrollToTop.make().pipe(Command.asNoop)),
   },

@@ -2,6 +2,7 @@ import * as Layer from "effect/Layer";
 import { Reactivity } from "effect/reactivity";
 import { Query } from "effect/ui";
 
+import { ReloadIfReplaced } from "../browser/pageBuild.ts";
 import { composerLayer } from "../console/composer.ts";
 import { consoleAsksLayer } from "./ConsoleRequests.ts";
 import { LiveEvents } from "./LiveEvents.ts";
@@ -14,6 +15,7 @@ import { SessionClient } from "./SessionApi.ts";
 export const SessionLive = Layer.mergeAll(
   LiveReadings.layer,
   RetryReads.layer,
+  ReloadIfReplaced.layer,
   SignIn.layer,
   SignOut.layerLasting,
 ).pipe(
