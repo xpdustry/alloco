@@ -16,7 +16,7 @@ import {
 } from "./harness.ts";
 import { INTERRUPTIONS, motionOf, movesOf, scrollingOf, shiftsOf } from "./motion.ts";
 import { stepsAnimations } from "./steps.ts";
-import { waitUntilSettled } from "./visualHelpers.ts";
+import { atRest, waitUntilSettled } from "./visualHelpers.ts";
 import type { Schemas } from "./wire.ts";
 
 test.beforeEach(({ page }) => stepsAnimations(page));
@@ -24,18 +24,11 @@ test.beforeEach(({ page }) => stepsAnimations(page));
 const TRIGGERS =
   "button[aria-expanded]:not([aria-haspopup], [role=combobox], [disabled]), [role=treeitem][aria-expanded]";
 
-/** Once a dialog has finished coming in. */
+/** Once a dialog, and what opens in it, has come to rest. */
 const shown = async (dialog: Locator) => {
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('[data-slot="waiting"]')).toHaveCount(0);
-  await dialog.evaluate((each) =>
-    Promise.allSettled(
-      each
-        .getAnimations({ subtree: true })
-        .filter(({ effect }) => effect?.getComputedTiming().iterations !== Infinity)
-        .map(({ finished }) => finished),
-    ),
-  );
+  await atRest(dialog);
 };
 
 /** Opens and closes `trigger`, and what is folded inside it, and says what moved badly. */
@@ -290,52 +283,30 @@ for (const motion of ["no-preference", "reduce"] as const) {
 
     test("slides a sheet in and out though it is mounted to open", async ({ page, node }) => {
       await page.goto(`${node.orgPath}/roles`);
-      // Whether each sheet that comes, or that leaves itself or as a copy, moves on its first frame.
+      // The browser says so itself, on whichever frame a sheet, or the copy that leaves, sets off.
       await page.evaluate(() => {
-        const seen: Array<string> = [];
-        const met = new WeakSet<Element>();
+        const seen = new Set<string>();
         Object.assign(globalThis, { seen });
-        new MutationObserver((changes) => {
-          for (const { target, type } of changes)
-            if (
-              type === "attributes" &&
-              target instanceof Element &&
-              target.matches('[data-slot="sheet-content"][data-ending-style]:not([aria-hidden])')
-            )
-              requestAnimationFrame(() => {
-                if (target.getAnimations().length > 0) seen.push("leaves moving");
-              });
-          const added = changes.flatMap((change) => [...change.addedNodes]);
-          const sheets = added.flatMap((node) =>
-            node instanceof Element
-              ? [node, ...node.querySelectorAll("*")].filter((each) =>
-                  each.matches('[data-slot="sheet-content"]'),
-                )
-              : [],
-          );
-          for (const sheet of sheets) {
-            if (met.has(sheet)) continue;
-            met.add(sheet);
-            requestAnimationFrame(() => {
-              const what = sheet.hasAttribute("aria-hidden") ? "leaves" : "comes";
-              seen.push(`${what} ${sheet.getAnimations().length > 0 ? "moving" : "still"}`);
-            });
-          }
-        }).observe(document.body, {
-          childList: true,
-          subtree: true,
-          attributeFilter: ["data-ending-style"],
+        document.addEventListener("transitionrun", ({ target, propertyName }) => {
+          if (!(target instanceof Element && target.matches('[data-slot="sheet-content"]'))) return;
+          const leaves = target.matches("[data-ending-style], [aria-hidden]");
+          seen.add(`${leaves ? "leaves" : "comes"} by ${propertyName}`);
         });
       });
       await page.getByRole("button", { name: "Details of Viewer" }).click();
       await shown(page.getByRole("dialog"));
+      await expect(page.getByRole("dialog")).toHaveAttribute("data-slot", "sheet-content");
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog")).toHaveCount(0);
       // The copy goes once it has moved, and none is left behind.
       await expect(page.locator('[data-slot="sheet-content"]')).toHaveCount(0);
-      const seen = await page.evaluate(() => (globalThis as unknown as { seen: unknown }).seen);
-      expect(seen).toEqual(
-        motion === "reduce" ? ["comes still"] : ["comes moving", "leaves moving"],
+      const seen = await page.evaluate(() => [
+        ...(globalThis as unknown as { seen: ReadonlySet<string> }).seen,
+      ]);
+      expect(seen.toSorted()).toEqual(
+        motion === "reduce"
+          ? []
+          : ["comes by opacity", "comes by translate", "leaves by opacity", "leaves by translate"],
       );
     });
 
@@ -476,15 +447,7 @@ for (const [where, { path, open, least }] of Object.entries(IN_PLACE))
     await page.goto(path(node));
     await waitUntilSettled(page);
     await open?.(page);
-    // What it opened has come to rest.
-    await page.evaluate(() =>
-      Promise.allSettled(
-        document
-          .getAnimations()
-          .filter(({ effect }) => effect?.getComputedTiming().endTime !== Infinity)
-          .map(({ finished }) => finished),
-      ),
-    );
+    await atRest(page.locator("html"));
     const dialog = page.getByRole("dialog");
     const root = (await dialog.isVisible()) ? dialog : page.getByRole("main");
     const pressed = await pressEach(page, root, 30);
@@ -708,9 +671,6 @@ test.describe("scrolls to what a press opens", () => {
     const panel = page.locator(`[id="${await last.getAttribute("aria-controls")}"]`);
     await expect(panel.locator('[data-slot="spinner"]')).toHaveCount(0);
     await waitUntilSettled(page);
-    await panel.evaluate((each) =>
-      Promise.all(each.getAnimations({ subtree: true }).map(({ finished }) => finished)),
-    );
     const covered = await panel.evaluate((each) => {
       const scroller = each.closest('[data-slot="scroll-area-viewport"]')!;
       const foot = Number.parseFloat(getComputedStyle(scroller).scrollPaddingBottom) || 0;

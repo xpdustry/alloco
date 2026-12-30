@@ -12,7 +12,7 @@ import {
 } from "../popups.ts";
 import { waitUntilSettled } from "../visualHelpers.ts";
 import { type FleetNode, test } from "./harness.ts";
-import { screensOf } from "./screens.ts";
+import { gitScreens, seededScreens } from "./screens.ts";
 
 test.use({ contextOptions: { reducedMotion: "reduce" } });
 
@@ -36,13 +36,23 @@ interface Area {
   readonly reaches: ReadonlyArray<RegExp>;
 }
 
+const fleetScreens = (names: RegExp) => async (node: FleetNode) =>
+  (await seededScreens(node)).filter(([name]) => names.test(name));
+
+/** Loading a screen takes most of the time, so an area holds no more than one test has time for. */
 const AREAS: Readonly<Record<string, Area>> = {
   "the fleet": {
-    screens: async (node) =>
-      (await screensOf(node)).filter(
-        ([name]) => !name.startsWith("missing") && name !== "settings",
-      ),
+    screens: fleetScreens(/^(?:fleet|project|recipes)/u),
+    reaches: [/^project activity: \d/u],
+  },
+  "a server": {
+    screens: fleetScreens(/^server/u),
     reaches: [/^server: Network breakdown/u],
+  },
+  "a stopped server and one from Git": {
+    screens: async (node) =>
+      (await Promise.all([fleetScreens(/^stopped/u)(node), gitScreens(node)])).flat(),
+    reaches: [/^git server: Network breakdown/u],
   },
   "the settings": {
     screens: orgScreens,
@@ -53,6 +63,8 @@ const AREAS: Readonly<Record<string, Area>> = {
 /** What a screen draws once its readings arrive, which is after its spinners have gone. */
 const READY: Readonly<Record<string, ReadonlyArray<string>>> = {
   "organisation budget": ['button[aria-label$=" CPU allocation"]', "[data-piece] button"],
+  // A new server has no traffic to break down until its second reading.
+  "git server": ['button:has-text("Network breakdown")'],
 };
 
 type Trigger = ElementHandle;
@@ -163,7 +175,7 @@ for (const [area, { screens, reaches }] of Object.entries(AREAS)) {
         await page.goto(path);
         await waitUntilSettled(page);
         for (const ready of READY[name] ?? []) {
-          await expect(page.locator(ready).first()).toBeVisible();
+          await expect(page.locator(ready).first()).toBeVisible({ timeout: 15_000 });
         }
         return page.url();
       };

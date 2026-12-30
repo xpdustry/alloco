@@ -1,5 +1,5 @@
 import { BuiltInRoles } from "@alloco/contract";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 
 import {
   boxOf,
@@ -606,12 +606,47 @@ const cardsOn = (page: Page) =>
     }),
   );
 
+/** Waits until every read of the page has its answer and shows, except those that match `held`. */
+const watchAnswers = (page: Page) => {
+  const asked = new Set<Request>();
+  let quiet = 0;
+  page.on("request", (request) => {
+    if (!/\/api\/(?!events)/u.test(request.url())) return;
+    asked.add(request);
+    // It may have its answer before the next look.
+    quiet = 0;
+  });
+  page.on("requestfinished", (request) => asked.delete(request));
+  page.on("requestfailed", (request) => asked.delete(request));
+  return async (held?: RegExp) => {
+    // An answer may ask for more, once it is drawn.
+    quiet = 0;
+    await expect
+      .poll(
+        async () => {
+          await page.evaluate(
+            () =>
+              new Promise<void>((done) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => done())),
+              ),
+          );
+          const open = [...asked].filter((request) => held?.test(request.url()) !== true);
+          quiet = open.length === 0 ? quiet + 1 : 0;
+          return quiet;
+        },
+        { message: "looks without a read under way", timeout: 15_000 },
+      )
+      .toBeGreaterThanOrEqual(3);
+  };
+};
+
 for (const [name, late, path] of [
   ["the settings", "**/api/checks", () => "/settings"],
   ["the recipes", "**/api/checks", () => "/recipes"],
   ["a server", "**/api/checks", (node: WorkerNode) => node.paperPath],
 ] as const)
   test(`loads ${name} at the size it keeps`, { tag: "@mobile" }, async ({ page, node }) => {
+    const answered = watchAnswers(page);
     const gate = Promise.withResolvers<void>();
     let held = 0;
     await page.route(late, async (route) => {
@@ -623,12 +658,11 @@ for (const [name, late, path] of [
     await expect.poll(() => held).toBeGreaterThan(0);
     await expect(page.locator('main [data-slot="card"]:visible').first()).toBeVisible();
     // A placeholder may grow with what else arrives, until only the held answer is missing.
-    await page.waitForTimeout(700);
+    await answered(/\/api\/checks$/u);
     const loading = await cardsOn(page);
     expect(loading).not.toEqual([]);
     gate.resolve();
-    // Long enough for what the answer asks for next, and for that to be drawn.
-    await page.waitForTimeout(700);
+    await answered();
     await waitUntilSettled(page);
     expect(await cardsOn(page)).toEqual(expect.arrayContaining(loading));
   });
@@ -654,6 +688,7 @@ for (const [name, path] of [
   ["your account", () => "/account"],
 ] as const)
   test(`shows ${name} at once`, { tag: "@mobile" }, async ({ page, node }) => {
+    const answered = watchAnswers(page);
     let asked = 0;
     await page.route("**/api/**", async (route) => {
       // Answers come one after another, in no useful order.
@@ -687,8 +722,8 @@ for (const [name, path] of [
     );
     await page.goto(path(node));
     await expect(page.locator("main h2").last()).toBeVisible({ timeout: 15_000 });
+    await answered();
     await waitUntilSettled(page);
-    await page.waitForTimeout(700);
     const seen = await page.evaluate(() => (globalThis as unknown as { seen: unknown }).seen);
     expect(seen).toHaveLength(1);
   });

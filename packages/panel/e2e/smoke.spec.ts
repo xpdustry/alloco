@@ -15,6 +15,7 @@ import {
   type WorkerNode,
 } from "./harness.ts";
 import { ADMIN } from "./nodes.ts";
+import { atRest } from "./visualHelpers.ts";
 import type { Schemas } from "./wire.ts";
 
 test.use({ reducedMotion: "reduce" });
@@ -24,15 +25,6 @@ const openHome = async (page: Page) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
 };
-
-/** Once a screen that slid in has come to rest, so its boxes can be measured. */
-const atRest = (page: Page) =>
-  page.getByRole("main").evaluate(async (main) => {
-    const sliding = main
-      .getAnimations({ subtree: true })
-      .filter((each) => each.effect?.getTiming().iterations === 1);
-    await Promise.allSettled(sliding.map((each) => each.finished));
-  });
 
 const openSurvival = async (page: Page) => {
   const main = page.getByRole("main");
@@ -44,7 +36,7 @@ const openSurvival = async (page: Page) => {
     )
     .click();
   await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
-  await atRest(page);
+  await atRest(page.getByRole("main"));
 };
 
 /** From the organisation's home to the seeded game server, the way a person clicks there. */
@@ -52,7 +44,7 @@ const openPaper = async (page: Page) => {
   await openSurvival(page);
   await page.getByRole("link", { name: /paper/u }).first().click();
   await expect(page.getByRole("heading", { name: "paper" })).toBeVisible();
-  await atRest(page);
+  await atRest(page.getByRole("main"));
 };
 
 /** The seeded file, in the folder's table. */
@@ -425,7 +417,7 @@ test("keeps Fleet creation controls aligned @phone", async ({ page }) => {
   const server = main.getByRole("button", { name: "New server", exact: true });
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
-    await atRest(page);
+    await atRest(page.getByRole("main"));
     // touch.spec checks their 44px hit areas.
     const [one, other] = [await boxOf(project), await boxOf(server)];
     expect([one.y, one.height]).toEqual([other.y, other.height]);
@@ -489,7 +481,7 @@ test(
     await expect(links.filter({ hasText: "Activity" }).locator("time")).toBeVisible();
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      await atRest(page);
+      await atRest(page.getByRole("main"));
       expect(
         await links.evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height)),
       ).toEqual([52, 52, 52]);
