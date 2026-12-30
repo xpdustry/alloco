@@ -74,9 +74,10 @@ export type Claim = HttpClaim | DirectClaim;
 interface Where {
   readonly unit?: Ids.UnitId;
   readonly id?: Ids.DomainClaimId;
+  readonly ids?: ReadonlyArray<Ids.DomainClaimId>;
 }
 
-export const selectClaims = ({ unit, id }: Where) =>
+export const selectClaims = ({ unit, id, ids }: Where) =>
   ReadSql.use((sql) =>
     sql`
       SELECT d.id, p.unit_id AS unitId, d.port_id AS portId, u.project_id AS projectId,
@@ -102,6 +103,7 @@ export const selectClaims = ({ unit, id }: Where) =>
       WHERE ${sql.and([
         ...(unit === undefined ? [] : [sql`p.unit_id = ${unit}`]),
         ...(id === undefined ? [] : [sql`d.id = ${id}`]),
+        ...(ids === undefined ? [] : [sql.in("d.id", ids)]),
       ])}
       ORDER BY d.created_at, d.id
     `.pipe(Rows.all(Schema.Union([HttpClaim, DirectClaim]))),

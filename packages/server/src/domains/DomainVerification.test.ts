@@ -619,6 +619,62 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       );
 
       it.effect(
+        "holds no TCP or UDP name that moved to an integration nobody asked about",
+        onGateway(function* (scene) {
+          const domains = yield* Domains;
+          const control = yield* FakeCloudflareDns.FakeCloudflareDnsControl;
+          const asked = yield* cloudflare(scene);
+          const other = yield* cloudflare(scene, scene.org, "example.com", OTHER_TOKEN, "Other");
+          const game = yield* gameUnit(scene);
+          yield* control.down(true);
+          const waiting = yield* direct(scene, game, "play.example.com", asked.id);
+          yield* control.down(false);
+          const move = { dnsIntegrationId: other.id };
+          yield* control.after(
+            "findZone",
+            domains
+              .update(scene.admin, game.unit.id, waiting.id, move)
+              .pipe(Effect.andThen(control.zone("example.com", "moved")), Effect.orDie),
+          );
+          yield* domains.checkWaiting;
+          const held = yield* TestAccess.select`
+            SELECT held_at IS NOT NULL, dns_integration_id FROM domain_claim
+            WHERE id = ${waiting.id}
+          `;
+          assert.deepStrictEqual(held, [[0, other.id]]);
+        }, ZONES),
+      );
+
+      it.effect(
+        "checks the later domains of a sweep with the token replaced during it",
+        onGateway(function* (scene) {
+          const integrations = yield* Integrations;
+          const control = yield* FakeCloudflareDns.FakeCloudflareDnsControl;
+          const integration = yield* cloudflare(scene);
+          const game = yield* gameUnit(scene);
+          yield* control.down(true);
+          for (const name of ["a", "b", "c", "d", "e"]) {
+            yield* direct(scene, game, `${name}.example.com`, integration.id);
+          }
+          yield* control.down(false);
+          yield* control.before(
+            "findZone",
+            Effect.orDie(
+              integrations.update(scene.admin, scene.org, integration.id, {
+                revision: integration.revision,
+                credential: Redacted.make(OTHER_TOKEN),
+              }),
+            ),
+          );
+          yield* (yield* Domains).checkWaiting;
+          const held = yield* TestAccess.select`
+            SELECT count(*) FROM domain_claim WHERE held_at IS NOT NULL
+          `;
+          assert.deepStrictEqual(held, [[1]], "four were asked about with the old token");
+        }, ZONES),
+      );
+
+      it.effect(
         "discards its answer once the claim is another organisation's",
         onGateway(function* (scene) {
           const rival = yield* otherOrg(scene, "rival");

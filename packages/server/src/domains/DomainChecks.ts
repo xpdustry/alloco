@@ -26,11 +26,13 @@ import { DnsRecords } from "./DnsRecords.ts";
 import * as Diagnostics from "./DomainDiagnostics.ts";
 import * as DomainProof from "./DomainProof.ts";
 import {
+  type Claim,
   type DirectClaim,
   domainChanged,
   fetchClaim,
   type HttpClaim,
   LastCheckJson,
+  selectClaims,
   verificationOf,
   zoneTokenOf,
 } from "./DomainRows.ts";
@@ -42,6 +44,7 @@ import { RouteSignal } from "./RouteSignal.ts";
 /** One lookup that is slow fails alone, and what the others found stands. */
 const LOOKUP_TIMEOUT = Duration.seconds(8);
 const SERVED_CHECK_EVERY = Duration.minutes(15);
+const CHECKED_AT_ONCE = 4;
 
 const NO_ANSWER = `no answer in ${Duration.format(LOOKUP_TIMEOUT)}`;
 
@@ -141,17 +144,15 @@ export const makeDomainChecks = Effect.gen(function* () {
     return evidence;
   });
 
-  const contextOf = Effect.fn("Domains.contextOf")(function* (id: Ids.DomainClaimId) {
-    const claim = yield* fetchClaim({ id });
+  /** What checking `claims` starts from. A check commits only on what it reads again. */
+  const readContexts = Effect.fn("Domains.readContexts")(function* (claims: ReadonlyArray<Claim>) {
     const { settings } = yield* GatewaySettings.read;
-    return {
-      claim,
-      facts: yield* DomainProof.factsOf(claim),
-      resolvers: (yield* DomainSettings.read).dnsResolvers,
-      cloudflare: settings.cloudflare?.ranges ?? [],
-    };
+    const { dnsResolvers: resolvers } = yield* DomainSettings.read;
+    const factsAt = yield* DomainProof.readFacts(claims);
+    const cloudflare = settings.cloudflare?.ranges ?? [];
+    return (claim: Claim) => ({ claim, facts: factsAt(claim), resolvers, cloudflare });
   });
-  type Context = Effect.Success<ReturnType<typeof contextOf>>;
+  type Context = ReturnType<Effect.Success<ReturnType<typeof readContexts>>>;
 
   const findEvidence = Effect.fn("Domains.findEvidence")(function* (
     claim: HttpClaim,
@@ -251,7 +252,8 @@ export const makeDomainChecks = Effect.gen(function* () {
       Effect.fn("Domains.checkHttpCommit")(function* ({ actor }) {
         const checkedAt = yield* DateTime.now;
         const now = DateTime.toEpochMillis(checkedAt);
-        const { claim: current, facts } = yield* contextOf(claim.id);
+        const current = yield* fetchClaim({ id: claim.id });
+        const facts = yield* DomainProof.factsOf(current);
         if (current.kind !== "http" || current.acmeState !== claim.acmeState) {
           return { result: current };
         }
@@ -271,8 +273,9 @@ export const makeDomainChecks = Effect.gen(function* () {
         };
         const news = yield* recordCheck(current, lastCheck, now);
         if (!serves || proof === null) {
+          if (!news) return { result: { ...current, lastCheck } };
           const after = yield* fetchClaim({ id: claim.id });
-          return { result: after, events: news ? [domainChanged(after, now)] : [] };
+          return { result: after, events: [domainChanged(after, now)] };
         }
         const dropped = yield* DomainProof.activate(current, proof, { by: null, pointing, now });
         const zone = yield* recordZone(actor, current, evidence.witnessed, now);
@@ -309,9 +312,9 @@ export const makeDomainChecks = Effect.gen(function* () {
     before: Context,
   ) {
     if (claim.held) return claim;
-    const attached = ({ cloudflare }: Context["facts"]) =>
-      cloudflare.find(({ id }) => id === claim.dnsIntegrationId);
-    const through = attached(before.facts);
+    const attached = ({ cloudflare }: Context["facts"], { dnsIntegrationId }: DirectClaim) =>
+      cloudflare.find(({ id }) => id === dnsIntegrationId);
+    const through = attached(before.facts, claim);
     const seen =
       through === undefined
         ? { error: "the integration does not have an API token", absent: false }
@@ -323,10 +326,11 @@ export const makeDomainChecks = Effect.gen(function* () {
       Effect.fn("Domains.checkDirectCommit")(function* () {
         const sql = yield* WriteSql;
         const now = yield* Clock.currentTimeMillis;
-        const { claim: current, facts } = yield* contextOf(claim.id);
-        const answered = attached(facts);
-        const moved = !Equal.equals(answered, through);
-        if (current.kind !== "direct" || current.held || moved) return { result: current };
+        const current = yield* fetchClaim({ id: claim.id });
+        const facts = yield* DomainProof.factsOf(current);
+        if (current.kind !== "direct" || current.held) return { result: current };
+        // Cloudflare was asked about another zone than the one the claim uses now.
+        if (!Equal.equals(attached(facts, current), through)) return { result: current };
         const problem = yield* directProblem(current, through?.zone ?? claim.hostname, seen);
         const holds = problem === null;
         // Records written while it waited stay as they are.
@@ -352,16 +356,46 @@ export const makeDomainChecks = Effect.gen(function* () {
   });
 
   /** Asks DNS and Cloudflare about a claim, and serves or holds it once it may be. */
-  const check = Effect.fn("Domains.check")(function* (id: Ids.DomainClaimId) {
-    const context = yield* readDb.read(contextOf(id));
+  const checkFrom = Effect.fn("Domains.check")(function* (context: Context) {
     const { claim } = context;
     return claim.kind === "http"
       ? yield* checkHttp(claim, context)
       : yield* checkDirect(claim, context);
   });
 
+  const check = Effect.fnUntraced(function* (id: Ids.DomainClaimId) {
+    const context = yield* readDb.read(
+      Effect.gen(function* () {
+        const claim = yield* fetchClaim({ id });
+        const contextAt = yield* readContexts([claim]);
+        return contextAt(claim);
+      }),
+    );
+    return yield* checkFrom(context);
+  });
+
+  /** Reads `ids` together and checks them at once, so none waits on what was read. */
+  const checkGroup = Effect.fnUntraced(function* (ids: ReadonlyArray<Ids.DomainClaimId>) {
+    const contexts = yield* readDb.read(
+      Effect.gen(function* () {
+        const claims = yield* selectClaims({ ids });
+        const contextAt = yield* readContexts(claims);
+        return Arr.map(claims, contextAt);
+      }),
+    );
+    return yield* Effect.forEach(
+      contexts,
+      (context) =>
+        checkFrom(context).pipe(
+          Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
+          Spans.ownTrace("Domains.checkOne"),
+        ),
+      { concurrency: "unbounded" },
+    );
+  });
+
   const checkAllIn = Effect.fn("Domains.checkAllIn")(function* (served: boolean) {
-    const ids = yield* readDb.read(
+    const rows = yield* readDb.read(
       ReadSql.use((sql) =>
         sql`
           SELECT id FROM domain_claim
@@ -369,16 +403,12 @@ export const makeDomainChecks = Effect.gen(function* () {
         `.pipe(Rows.all(IdRow)),
       ),
     );
-    const checked = yield* Effect.forEach(
-      ids,
-      ({ id }) =>
-        check(id).pipe(
-          Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
-          Spans.ownTrace("Domains.checkOne"),
-        ),
-      { concurrency: 4 },
+    const groups = Arr.chunksOf(
+      Arr.map(rows, ({ id }) => id),
+      CHECKED_AT_ONCE,
     );
-    return Arr.filter(checked, (claim) => claim?.kind === "http");
+    const checked = yield* Effect.forEach(groups, checkGroup, { concurrency: 1 });
+    return Arr.filter(checked.flat(), (claim) => claim?.kind === "http");
   });
 
   const checkServed = Effect.map(
