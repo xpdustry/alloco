@@ -13,7 +13,7 @@ import { isUnreachable } from "../ui/problem.ts";
 const STORED = "20 millis";
 
 const isRead = ({ method, url }: HttpClientRequest.HttpClientRequest) =>
-  url.endsWith("/v1/checks") || (method === "GET" && !url.endsWith("/v1/events"));
+  url.endsWith("/api/checks") || (method === "GET" && !url.endsWith("/api/events"));
 
 /** A search through a large file is slow, and no event concerns it. */
 const isCounted = (request: HttpClientRequest.HttpClientRequest) =>
@@ -21,7 +21,7 @@ const isCounted = (request: HttpClientRequest.HttpClientRequest) =>
 
 /** While the node starts, its 503 is the answer: which release is up. Whether it lives is asked once. */
 const isRetried = (request: HttpClientRequest.HttpClientRequest) =>
-  isRead(request) && !/\/v1\/(?:live|ready)$/u.test(request.url);
+  isRead(request) && !/\/api\/(?:live|ready)$/u.test(request.url);
 
 const RETRIES = {
   times: 3,

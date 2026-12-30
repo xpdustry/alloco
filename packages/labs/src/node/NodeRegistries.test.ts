@@ -30,7 +30,7 @@ const integrate = Effect.fn("integrate")(function* (
   address: string,
   username: string,
 ) {
-  const sent = yield* node.send.post(`/v1/orgs/${org}/integrations`, node.cookie, {
+  const sent = yield* node.send.post(`/api/orgs/${org}/integrations`, node.cookie, {
     name: `${address} as ${username}`,
     kind: "registry",
     address,
@@ -44,10 +44,10 @@ const integrate = Effect.fn("integrate")(function* (
 /** A second organisation, with a project of its own. */
 const otherProject = Effect.fn("otherProject")(function* (node: Node) {
   const org = yield* node.send
-    .post("/v1/orgs", node.cookie, { name: "other", budget: ADMIN.budget })
+    .post("/api/orgs", node.cookie, { name: "other", budget: ADMIN.budget })
     .pipe(bodyAs(Access.Organisation));
   return yield* node.send
-    .post(`/v1/orgs/${org.id}/projects`, node.cookie, { name: "theirs" })
+    .post(`/api/orgs/${org.id}/projects`, node.cookie, { name: "theirs" })
     .pipe(bodyAs(Catalog.Project));
 });
 
@@ -58,7 +58,7 @@ const refusedCreate = Effect.fn("refusedCreate")(function* (
   image: string,
 ) {
   const sent = yield* node.send.post(
-    `/v1/projects/${project}/units`,
+    `/api/projects/${project}/units`,
     node.cookie,
     app(image, "borrowed"),
   );
@@ -67,7 +67,7 @@ const refusedCreate = Effect.fn("refusedCreate")(function* (
   const id = yield* Effect.fromNullishOr(change.operationId);
   const ended = yield* (yield* OperationRunner).awaitOperation(id);
   assert.strictEqual(ended.state, "failed");
-  const read = yield* node.send.get(`/v1/operations/${id}`, node.cookie);
+  const read = yield* node.send.get(`/api/operations/${id}`, node.cookie);
   const { operation } = yield* as(Runtime.OperationSnapshot)(read.json);
   return operation;
 });
@@ -116,7 +116,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Registry credential
       const id = "a".repeat(64);
       yield* control.addImage(`registry.example/private@sha256:${id}`, { id: `sha256:${id}` });
       const sent = yield* node.send.post(
-        `/v1/projects/${node.project.id}/units`,
+        `/api/projects/${node.project.id}/units`,
         node.cookie,
         app(`sha256:${id}`, "borrowed"),
       );

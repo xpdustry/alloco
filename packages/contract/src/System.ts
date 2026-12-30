@@ -540,7 +540,7 @@ export const NodeSettings = Schema.Struct({
   }),
   otlpEndpoint: Schema.NullOr(Schema.String).annotate({
     description:
-      "Base OTLP/HTTP URL (`/v1/{traces,metrics,logs}` appended), or `null` to disable. Applies on restart.",
+      "Base OTLP/HTTP URL (`/api/{traces,metrics,logs}` appended), or `null` to disable. Applies on restart.",
   }),
   hasOtlpHeaders: Schema.Boolean.annotate({
     description: "True when OTLP headers are stored (write-only). Applies on restart.",
@@ -548,7 +548,7 @@ export const NodeSettings = Schema.Struct({
   gatewayCpuMillis: GatewayCpuMillis,
   gatewayMemoryMib: GatewayMemoryMib,
   pendingRestart: Schema.Array(NodeRestartSetting).annotate({
-    description: "Saved settings waiting for `POST /v1/system/restart`.",
+    description: "Saved settings waiting for `POST /api/system/restart`.",
   }),
   restart: NodeRestart,
   host: Schema.NullOr(
@@ -604,6 +604,6 @@ export const SystemRestartStarted = Schema.Struct({
 }).annotate({
   identifier: "SystemRestartStarted",
   description:
-    'Detached updater recreates the node from `launch.json` and rolls back on failure. Poll `GET /v1/system/update` (`record.kind === "restart"`).',
+    'Detached updater recreates the node from `launch.json` and rolls back on failure. Poll `GET /api/system/update` (`record.kind === "restart"`).',
 });
 export type SystemRestartStarted = typeof SystemRestartStarted.Type;

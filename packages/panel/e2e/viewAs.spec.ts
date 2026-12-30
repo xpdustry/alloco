@@ -15,17 +15,17 @@ test("views the node as an operator, changes nothing and exits @mobile", async (
     baseURL: node.url,
     extraHTTPHeaders: { origin: node.url },
   });
-  expect((await api.post("/v1/auth/login", { data: ADMIN })).ok()).toBe(true);
+  expect((await api.post("/api/auth/login", { data: ADMIN })).ok()).toBe(true);
   await page.context().clearCookies();
   await page.context().addCookies((await api.storageState()).cookies);
   await api.dispose();
 
   const username = `viewed-${Date.now().toString(36)}`;
-  const person = await node.call<{ id: string }>("POST", "/v1/people", {
+  const person = await node.call<{ id: string }>("POST", "/api/people", {
     username,
     password: "just-looking-around",
   });
-  const membership = await node.call<{ id: string }>("POST", "/v1/memberships", {
+  const membership = await node.call<{ id: string }>("POST", "/api/memberships", {
     personId: person.id,
     scope: `project:${node.project}`,
     roleId: OPERATOR,
@@ -43,7 +43,7 @@ test("views the node as an operator, changes nothing and exits @mobile", async (
   const changes: Array<string> = [];
   page.on("request", (request) => {
     // A capability check is a read that takes a body.
-    if (request.method() !== "GET" && !request.url().endsWith("/v1/checks"))
+    if (request.method() !== "GET" && !request.url().endsWith("/api/checks"))
       changes.push(`${request.method()} ${request.url()}`);
   });
   await page.goto(node.paperPath);
@@ -65,5 +65,5 @@ test("views the node as an operator, changes nothing and exits @mobile", async (
   await expect(banner).toBeHidden();
   await expect(page).toHaveURL(`${node.url}/node/people`);
   // The node outlives the test: one more member would change what others open on.
-  await node.call("DELETE", `/v1/memberships/${membership.id}`);
+  await node.call("DELETE", `/api/memberships/${membership.id}`);
 });

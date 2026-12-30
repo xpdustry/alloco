@@ -32,7 +32,7 @@ import {
 } from "#TestNode.ts";
 
 const deleteVolume = (node: Node, volume: Ids.VolumeId) =>
-  node.send.delete(`/v1/volumes/${volume}`, node.cookie);
+  node.send.delete(`/api/volumes/${volume}`, node.cookie);
 
 /** A volume holding `world.dat`, as a server that played on it left it. */
 const played = Effect.fn("played")(function* (node: Node, name: string) {
@@ -61,7 +61,7 @@ const expectDeleted = Effect.fn("expectDeleted")(function* (
 ) {
   const [row] =
     yield* TestAccess.select`SELECT deleted_at IS NOT NULL FROM volume WHERE id = ${volume}`;
-  const read = yield* node.send.get(`/v1/volumes/${volume}`, node.cookie);
+  const read = yield* node.send.get(`/api/volumes/${volume}`, node.cookie);
   assert.deepStrictEqual(
     { catalog: row?.[0] === 1, status: read.status },
     { catalog: expected, status: expected ? 404 : 200 },

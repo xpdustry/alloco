@@ -586,7 +586,7 @@ const devAutoLoginLayer = HttpRouter.middleware(
         const request = yield* HttpServerRequest.HttpServerRequest;
         if (
           request.method !== "GET" ||
-          request.url.split("?", 1)[0] !== "/v1/me" ||
+          request.url.split("?", 1)[0] !== "/api/me" ||
           request.headers["authorization"] !== undefined ||
           isDoorwayReferer(request.headers["referer"])
         ) {

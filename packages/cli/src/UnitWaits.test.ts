@@ -48,7 +48,7 @@ const waiting = Effect.fn("waiting")(function* (
 ) {
   let read = 0;
   const fake = node(({ method, path }) => {
-    if (path.startsWith("/v1/operations/")) return operationAt(OPERATION, "done");
+    if (path.startsWith("/api/operations/")) return operationAt(OPERATION, "done");
     if (method === "POST") return { status: 200, json: { unitId: UNIT, ...answer } };
     read += 1;
     const unit = reads[Math.min(read, reads.length) - 1];

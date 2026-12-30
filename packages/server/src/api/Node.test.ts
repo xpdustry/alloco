@@ -7,7 +7,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { answersProblem, bodyAs, inviteBob, mint, signIn, withSeed } from "./TestHttp.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("node identity", (it) => {
-  describe("GET /v1/node", () => {
+  describe("GET /api/node", () => {
     it.effect(
       "names the node and its public addresses to anyone signed in, a token too",
       withSeed(function* ({ send, cookie, second }) {
@@ -24,10 +24,10 @@ layer(TestStore.platform, { buildPerTest: true })("node identity", (it) => {
           availableVersion: null,
         };
         for (const who of [{ cookie }, { cookie: bob }, { bearer: token.secret }]) {
-          const { node } = yield* send("/v1/node", who).pipe(bodyAs(Catalog.NodeIdentitySnapshot));
+          const { node } = yield* send("/api/node", who).pipe(bodyAs(Catalog.NodeIdentitySnapshot));
           assert.deepStrictEqual(node, expected);
         }
-        yield* answersProblem(send("/v1/node"), 401);
+        yield* answersProblem(send("/api/node"), 401);
       }),
     );
   });

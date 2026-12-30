@@ -14,12 +14,12 @@ const MOVED = "The volume changed meanwhile";
 
 /** The fake node finishes every restore, so the page is told that one stopped halfway. */
 const stopHalfway = async (page: Page, volumeId: string, half: () => Half | null) => {
-  await patchJson<Schemas["VolumeList"]>(page, "**/v1/projects/*/volumes", ({ volumes }) => {
+  await patchJson<Schemas["VolumeList"]>(page, "**/api/projects/*/volumes", ({ volumes }) => {
     const incomplete = half();
     if (incomplete === null) return;
     for (const volume of volumes) if (volume.id === volumeId) volume.incomplete = incomplete;
   });
-  await page.route(/\/v1\/operations\/op_[34]rjwbb$/u, (route) =>
+  await page.route(/\/api\/operations\/op_[34]rjwbb$/u, (route) =>
     route.fulfill({
       json: {
         cursor: "staged:1",
@@ -46,7 +46,7 @@ const stopHalfway = async (page: Page, volumeId: string, half: () => Half | null
  * would be a second change, which could close what the test opened after the first.
  */
 const change = async (call: WorkerNode["call"], volumeId: string) => {
-  const path = `/v1/volumes/${volumeId}`;
+  const path = `/api/volumes/${volumeId}`;
   const { volume } = await call<{ volume: Volume }>("GET", path);
   const { backupPolicyId, backupsSkipped, revision } = volume;
   const next = { backupPolicyId: null, backupsSkipped: "elsewhere", revision };
@@ -59,7 +59,7 @@ const change = async (call: WorkerNode["call"], volumeId: string) => {
 const backUp = async (node: WorkerNode) => {
   let made = { operationId: "", backupId: "" };
   await expect(async () => {
-    made = await node.call("POST", `/v1/volumes/${node.world}/backups`);
+    made = await node.call("POST", `/api/volumes/${node.world}/backups`);
   }).toPass({ timeout: 20_000 });
   await node.wait(made.operationId);
   return made.backupId;
@@ -69,7 +69,7 @@ test("never keeps files that nobody looked at @mobile", async ({ page, node }) =
   let half: Half = { operation: FIRST, held: false, safety: null, available: false };
   let files = 412;
   await stopHalfway(page, node.world, () => half);
-  await page.route("**/v1/volumes/*/accept-files", async (route) => {
+  await page.route("**/api/volumes/*/accept-files", async (route) => {
     if (route.request().method() !== "GET") throw new Error("The files were kept");
     const response = await route.fetch();
     const seen = (await response.json()) as { volume: Volume };
@@ -114,13 +114,13 @@ test("closes the restore of a safety backup that is not the latest @mobile", asy
     await expect(page.getByText(MOVED).first()).toBeVisible();
   } finally {
     await undo();
-    await node.call("DELETE", `/v1/backups/${safety}`);
+    await node.call("DELETE", `/api/backups/${safety}`);
   }
 });
 
 test("restores into the volume it was sent to repair @mobile", async ({ page, node }) => {
   const backup = await backUp(node);
-  const copy = await node.call<Volume>("POST", `/v1/projects/${node.project}/volumes`, {
+  const copy = await node.call<Volume>("POST", `/api/projects/${node.project}/volumes`, {
     name: "world-copy",
     capBytes: 64 * 1024 * 1024,
     ownerUid: 1000,
@@ -131,7 +131,7 @@ test("restores into the volume it was sent to repair @mobile", async ({ page, no
     const half: Half = { operation: FIRST, held: false, safety: null, available: false };
     await stopHalfway(page, copy.id, () => (broken ? half : null));
     const sent: Array<unknown> = [];
-    await page.route(`**/v1/backups/${backup}/restore`, async (route) => {
+    await page.route(`**/api/backups/${backup}/restore`, async (route) => {
       sent.push(route.request().postDataJSON());
       await route.fulfill({ status: 202, json: { operationId: FIRST } });
     });
@@ -172,7 +172,7 @@ test("restores into the volume it was sent to repair @mobile", async ({ page, no
     await expect(page.getByText("The volume world-copy no longer needs a restore")).toBeVisible();
     expect(sent).toHaveLength(1);
   } finally {
-    await node.call("DELETE", `/v1/volumes/${copy.id}`);
-    await node.call("DELETE", `/v1/backups/${backup}`);
+    await node.call("DELETE", `/api/volumes/${copy.id}`);
+    await node.call("DELETE", `/api/backups/${backup}`);
   }
 });

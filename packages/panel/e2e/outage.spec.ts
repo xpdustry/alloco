@@ -32,10 +32,10 @@ for (const status of GONE)
     { tag: "@mobile" },
     async ({ page, refusals }) => {
       refusals.push(
-        { method: "GET", path: /^\/v1\//u, status },
-        { method: "POST", path: "/v1/checks", status },
+        { method: "GET", path: /^\/api\//u, status },
+        { method: "POST", path: "/api/checks", status },
       );
-      await patchJson<Schemas["SystemUpdateStatus"]>(page, "**/v1/system/update", (update) => {
+      await patchJson<Schemas["SystemUpdateStatus"]>(page, "**/api/system/update", (update) => {
         update.inProgress = true;
       });
       // The node announces an update to every page, and this one reloaded since.
@@ -45,7 +45,7 @@ for (const status of GONE)
       await expect(page.getByText("Uptime", { exact: true })).toBeVisible();
       await watchFailures(page);
       // The proxy keeps the stream open after the node is gone, so only the reads fail.
-      const down = /\/v1\//u;
+      const down = /\/api\//u;
       await page.route(down, (route) =>
         route.fulfill({ status, contentType: "text/html", body: "The node is gone" }),
       );
@@ -59,7 +59,7 @@ for (const status of GONE)
   );
 
 test("still says what failed when only one read does", async ({ page, node, refusals }) => {
-  const path = `/v1/projects/${node.project}/volumes`;
+  const path = `/api/projects/${node.project}/volumes`;
   refusals.push({ method: "GET", path, status: 502 });
   await page.route(`**${path}`, (route) => route.fulfill({ status: 502, body: "" }));
   await page.goto(`${node.projectPath}/volumes`);
@@ -72,12 +72,12 @@ test("still says what failed when the event stream does not open", async ({
   node,
   refusals,
 }) => {
-  const path = `/v1/projects/${node.project}/volumes`;
+  const path = `/api/projects/${node.project}/volumes`;
   refusals.push(
     { method: "GET", path, status: 502 },
-    { method: "GET", path: "/v1/events", status: 502 },
+    { method: "GET", path: "/api/events", status: 502 },
   );
-  for (const refused of [path, "/v1/events?*"])
+  for (const refused of [path, "/api/events?*"])
     await page.route(`**${refused}`, (route) => route.fulfill({ status: 502, body: "" }));
   await page.goto(`${node.projectPath}/volumes`);
   const cut = page.getByRole("status").filter({ hasText: /^Reconnecting…?$/u });

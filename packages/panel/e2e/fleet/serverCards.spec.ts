@@ -27,7 +27,7 @@ test("deploys from the header, keeps a failed edit, and undoes a deploy @mobile"
   const running = async () => {
     const { source } = await node.call<{ source: { current: { commit: string } } }>(
       "GET",
-      `/v1/units/${id}/source`,
+      `/api/units/${id}/source`,
     );
     return source.current.commit;
   };

@@ -51,7 +51,7 @@ const sendWithProgress = (volumeId: Ids.VolumeId, file: File) =>
         // oxlint-disable-next-line alloco/no-direct-fetch-in-ui -- only XMLHttpRequest reports upload progress, which the typed client cannot.
         const request = new XMLHttpRequest();
         let sent = false;
-        request.open("POST", `/v1/volumes/${volumeId}/uploads`);
+        request.open("POST", `/api/volumes/${volumeId}/uploads`);
         request.setRequestHeader("content-type", "application/octet-stream");
         request.setRequestHeader(Backups.UPLOAD_LENGTH_HEADER, `${file.size}`);
         request.upload.addEventListener("progress", ({ loaded }) => {

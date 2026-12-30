@@ -22,7 +22,7 @@ const span = (from: number, to: number) =>
 const longConsole = async (page: Page) => {
   const reads: Array<string> = [];
   const sockets: Array<WebSocketRoute> = [];
-  await page.routeWebSocket(/\/v1\/units\/[^/]+\/console(?:\?|$)/u, (socket) => {
+  await page.routeWebSocket(/\/api\/units\/[^/]+\/console(?:\?|$)/u, (socket) => {
     sockets.push(socket);
     for (const line of span(NEWEST - 999, NEWEST))
       socket.send(JSON.stringify({ type: "line", ...line }));

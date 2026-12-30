@@ -214,7 +214,7 @@ const originRefusal = (
   if (origin !== undefined) {
     return origins.has(origin) || origin === panelOrigin ? undefined : "origin not allowed";
   }
-  // `/v1/mcp` takes no cookie, so a request without a bearer is refused there as unauthenticated.
+  // `/api/mcp` takes no cookie, so a request without a bearer is refused there as unauthenticated.
   const cookieBorne =
     bearerOf(request.headers["authorization"]) === undefined && pathOf(request.url) !== MCP_PATH;
   const changes = MUTATING.has(request.method) || request.headers["upgrade"] !== undefined;
@@ -242,9 +242,9 @@ const SETTLING_RETRY_SECONDS = 5;
 
 /**
  * POSTs that only read, with a body too large or too structured for a query string: the panel asks
- * `/v1/checks` on every screen, so refusing it while an update settles greys out every button.
+ * `/api/checks` on every screen, so refusing it while an update settles greys out every button.
  */
-const QUERIES = new Set(["/v1/checks", "/v1/recipe-checks"]);
+const QUERIES = new Set(["/api/checks", "/api/recipe-checks"]);
 
 /**
  * Changes taken while a restart or update settles: signing in, which a rollback at worst asks
@@ -253,9 +253,9 @@ const QUERIES = new Set(["/v1/checks", "/v1/recipe-checks"]);
  * sessions and tokens it revoked.
  */
 const settlesAnyway = (path: string) =>
-  path === "/v1/auth/login" ||
-  path === "/v1/system/update" ||
-  path === "/v1/system/restart" ||
+  path === "/api/auth/login" ||
+  path === "/api/system/update" ||
+  path === "/api/system/restart" ||
   QUERIES.has(path);
 
 /**
@@ -321,18 +321,18 @@ const answerDefects =
       );
     });
 
-const PROBES = new Set(["/v1/ready", "/v1/live"]);
+const PROBES = new Set(["/api/ready", "/api/live"]);
 
 /** Readiness can return 503 during startup and shutdown. */
 export const requestLogLevel = (method: string, path: string, status: number): LogLevel => {
-  if (status === 503 && path === "/v1/ready") return "debug";
+  if (status === 503 && path === "/api/ready") return "debug";
   if (status >= 500) return "error";
   if (status >= 400) return "info";
   if (PROBES.has(path) || path.startsWith("/assets/") || path.startsWith("/favicon")) {
     return "trace";
   }
   // A waiting CLI claims its pairing every second.
-  const asks = path === "/v1/checks" || path === "/v1/auth/pairings/claim";
+  const asks = path === "/api/checks" || path === "/api/auth/pairings/claim";
   if (method === "GET" || method === "HEAD" || method === "OPTIONS" || asks) return "debug";
   return "info";
 };
@@ -388,7 +388,7 @@ export const layer = (options: Options) =>
               ...(media ? { "content-security-policy": MEDIA_POLICY } : {}),
               [REQUEST_ID_HEADER]: requestId,
             });
-            return path.startsWith("/v1/")
+            return path.startsWith("/api/")
               ? HttpServerResponse.setHeaders(guarded, NO_STORE)
               : guarded;
           });

@@ -50,7 +50,7 @@ const pauseAfter = (failures: number) =>
 const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(Console.ConsoleServerFrame));
 
 const addressOf = (unitId: Ids.UnitId, after: number | undefined) => {
-  const url = new URL(`/v1/units/${unitId}/console`, globalThis.location.href);
+  const url = new URL(`/api/units/${unitId}/console`, globalThis.location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   if (after !== undefined) url.searchParams.set("after", `${after}`);
   return url.href;

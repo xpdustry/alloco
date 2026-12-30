@@ -17,7 +17,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume routes", (it) => {
       "name the resource, what was asked and what is left",
       withSeed(function* ({ send, cookie, project }) {
         const budget = ADMIN.budget.diskMiB * MiB;
-        const over = yield* send.post(`/v1/projects/${project.id}/volumes`, cookie, {
+        const over = yield* send.post(`/api/projects/${project.id}/volumes`, cookie, {
           name: "huge",
           capBytes: budget + MiB,
           ownerUid: 1000,

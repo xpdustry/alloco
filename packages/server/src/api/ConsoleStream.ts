@@ -1,5 +1,5 @@
 /**
- * Upgrades `GET /v1/units/:unitId/console` to a WebSocket: the lines after the client's cursor,
+ * Upgrades `GET /api/units/:unitId/console` to a WebSocket: the lines after the client's cursor,
  * then live ones, and the commands it sends. Lines are sent a batch at a time, each once the
  * caller is found to still read the console, so none follows the loss of that right.
  */

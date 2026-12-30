@@ -131,21 +131,21 @@ const bodyOf = Effect.fn("SecretsLab.bodyOf")(function* (node: Node, path: strin
 });
 
 const searchApi = Effect.fn("SecretsLab.searchApi")(function* (node: Node, unit: Ids.UnitId) {
-  const { json: runs } = yield* node.send.get(`/v1/units/${unit}/runs`, node.cookie);
-  const { json: operations } = yield* node.send.get("/v1/operations", node.cookie);
+  const { json: runs } = yield* node.send.get(`/api/units/${unit}/runs`, node.cookie);
+  const { json: operations } = yield* node.send.get("/api/operations", node.cookie);
   const listedRuns = yield* decodeRuns(runs);
   const listedOperations = yield* decodeOperations(operations);
   const bodies = yield* Effect.forEach(
     [
-      `/v1/units/${unit}`,
-      `/v1/units/${unit}/console/output?after=0&limit=5000`,
-      `/v1/units/${unit}/variables`,
-      `/v1/history?scope=unit:${unit}`,
-      "/v1/operations",
-      ...Arr.map(listedRuns.runs, ({ id }) => `/v1/units/${unit}/runs/${id}/logs`),
+      `/api/units/${unit}`,
+      `/api/units/${unit}/console/output?after=0&limit=5000`,
+      `/api/units/${unit}/variables`,
+      `/api/history?scope=unit:${unit}`,
+      "/api/operations",
+      ...Arr.map(listedRuns.runs, ({ id }) => `/api/units/${unit}/runs/${id}/logs`),
       ...Arr.flatMap(listedOperations.operations, ({ id }) => [
-        `/v1/operations/${id}`,
-        `/v1/operations/${id}/log`,
+        `/api/operations/${id}`,
+        `/api/operations/${id}/log`,
       ]),
     ],
     (path) => bodyOf(node, path),
@@ -171,7 +171,7 @@ const searchDisk = Effect.fn("SecretsLab.searchDisk")(function* (dirs: ReadonlyA
 });
 
 const exec = Effect.fn("SecretsLab.exec")(function* (node: Node, unit: Ids.UnitId, cmd: string) {
-  const sent = yield* node.send.post(`/v1/units/${unit}/exec`, node.cookie, {
+  const sent = yield* node.send.post(`/api/units/${unit}/exec`, node.cookie, {
     cmd: ["sh", "-c", cmd],
   });
   assert.strictEqual(sent.status, 200);
@@ -179,7 +179,7 @@ const exec = Effect.fn("SecretsLab.exec")(function* (node: Node, unit: Ids.UnitI
 });
 
 const say = (node: Node, unit: Ids.UnitId, command: string) =>
-  node.send.post(`/v1/units/${unit}/console/commands`, node.cookie, { command });
+  node.send.post(`/api/units/${unit}/console/commands`, node.cookie, { command });
 
 const setSecret = Effect.fn("SecretsLab.setSecret")(function* (
   node: Node,
@@ -188,7 +188,7 @@ const setSecret = Effect.fn("SecretsLab.setSecret")(function* (
   value: string,
   revision: number | null,
 ) {
-  const sent = yield* node.send.post(`/v1/${holder}/variables`, node.cookie, {
+  const sent = yield* node.send.post(`/api/${holder}/variables`, node.cookie, {
     edits: [{ op: "set", key, kind: "secret", value, revision }],
   });
   assert.strictEqual(sent.status, 200);
@@ -248,7 +248,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: secrets in output", (it
             // The process still has the first value once the variable has the next one.
             const marked = yield* setSecret(scene, `units/${unit.id}`, "PIN", "1234", null);
             assert.include(marked, '"unmasked":"short"');
-            const body = yield* bodyOf(scene, `/v1/units/${unit.id}/variables`);
+            const body = yield* bodyOf(scene, `/api/units/${unit.id}/variables`);
             const at = /"key":"API_KEY"[^}]*?"revision":(\d+)/u.exec(body)?.[1];
             yield* setSecret(scene, `units/${unit.id}`, "API_KEY", NEXT_KEY, Number(at));
             yield* Lab.ask(unit.id, "leak two", "leaked two");

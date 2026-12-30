@@ -211,9 +211,9 @@ describe("the compiled node, run as the image runs it", () => {
           const node = yield* boot();
           assert.isTrue(node.up, node.output());
           yield* node.says('"recipe.builtin.seeded"');
-          const live = yield* node.get("/v1/live");
+          const live = yield* node.get("/api/live");
           assert.strictEqual(live.status, 200);
-          const ready = yield* node.get("/v1/ready");
+          const ready = yield* node.get("/api/ready");
           assert.strictEqual(ready.status, 503, "liveness is not readiness");
           const body = yield* ready.json;
           const { checks } = yield* decodeChecks(body);

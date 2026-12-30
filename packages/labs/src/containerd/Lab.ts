@@ -1129,16 +1129,16 @@ interface ProbeOptions {
   readonly ipv4Only?: boolean;
 }
 
-/** The unit as `GET /v1/units/:id` shows it. */
+/** The unit as `GET /api/units/:id` shows it. */
 export const unitNow = (scene: Pick<TestNode.Node, "send" | "cookie">, unitId: Ids.UnitId) =>
-  scene.send.get(`/v1/units/${unitId}`, scene.cookie).pipe(
+  scene.send.get(`/api/units/${unitId}`, scene.cookie).pipe(
     bodyAs(Catalog.UnitSnapshot),
     Effect.map((snapshot) => snapshot.unit),
   );
 
-/** The unit's runs as `GET /v1/units/:id/runs` lists them, oldest first. */
+/** The unit's runs as `GET /api/units/:id/runs` lists them, oldest first. */
 export const runsOf = (scene: Pick<TestNode.Node, "send" | "cookie">, unitId: Ids.UnitId) =>
-  scene.send.get(`/v1/units/${unitId}/runs`, scene.cookie).pipe(
+  scene.send.get(`/api/units/${unitId}/runs`, scene.cookie).pipe(
     bodyAs(Runtime.UnitRunList),
     Effect.map((list) => Arr.reverse(list.runs)),
   );
@@ -1151,7 +1151,7 @@ export const serverOf = Effect.fn("Lab.serverOf")(function* (unitId: Ids.UnitId)
   return server.id;
 });
 
-/** A probe server made by one plan over `/v1`, on its own recipe. */
+/** A probe server made by one plan over `/api`, on its own recipe. */
 export const probeServer = Effect.fn("Lab.probeServer")(function* (
   scene: TestNode.Node,
   options: ProbeOptions,

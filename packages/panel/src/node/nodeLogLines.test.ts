@@ -91,10 +91,10 @@ describe("log fields", () => {
   });
 
   it("reads a request only from a line with a method and a path", () => {
-    const annotations = { method: "GET", path: "/v1/me", status: 200 };
+    const annotations = { method: "GET", path: "/api/me", status: 200 };
     expect(requestOf(entry({ message: "http.request", annotations }))).toEqual({
       method: "GET",
-      path: "/v1/me",
+      path: "/api/me",
       status: 200,
       durationMs: null,
     });
@@ -102,9 +102,9 @@ describe("log fields", () => {
   });
 
   it("marks each match, whatever its case", () => {
-    expect(markedText("GET /v1/get", "get").filter(({ matches }) => matches)).toEqual([
+    expect(markedText("GET /api/get", "get").filter(({ matches }) => matches)).toEqual([
       { at: 0, text: "GET", matches: true },
-      { at: 8, text: "get", matches: true },
+      { at: 9, text: "get", matches: true },
     ]);
   });
 });

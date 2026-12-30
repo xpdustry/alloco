@@ -31,8 +31,8 @@ const stubBrowser = () => {
 
 const visit = Effect.fn("visit")(function* (events: string) {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
-  yield* node.answer("GET /v1/events", Effect.succeed({ status: 200, body: resetOf(events) }));
+  yield* node.answer("GET /api/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
+  yield* node.answer("GET /api/events", Effect.succeed({ status: 200, body: resetOf(events) }));
   const said: Array<string | undefined> = [];
   const { posted } = yield* Notices;
   yield* Effect.forkScoped(

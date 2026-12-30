@@ -16,7 +16,7 @@ const Stage = stageOf((h) => [
   }),
 ]);
 
-const TOKENS = "GET /v1/me/tokens";
+const TOKENS = "GET /api/me/tokens";
 const row = (name: string) => HtmlLocator.role("link", { name });
 
 layer(PanelTest, { buildPerTest: true })("AccountSettingsScreen", (it) => {
@@ -38,7 +38,7 @@ layer(PanelTest, { buildPerTest: true })("AccountSettingsScreen", (it) => {
   it.effect("revokes a token once it is confirmed", () =>
     Effect.gen(function* () {
       const node = yield* answerReads;
-      const revoked = "DELETE /v1/me/tokens/tok_3rjwbb";
+      const revoked = "DELETE /api/me/tokens/tok_3rjwbb";
       yield* node.answer(revoked, Effect.succeed({ status: 204, body: "" }));
       const play = yield* HtmlPlay.make(Stage, {});
       yield* pass(100);

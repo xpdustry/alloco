@@ -49,29 +49,29 @@ const SETTINGS = {
 
 /** What the node holds, by path; every change is answered with `{}`. */
 const HELD: Readonly<Record<string, unknown>> = {
-  [`/v1/units/${UNIT}`]: { cursor: CURSOR, unit: unitJson(5) },
-  [`/v1/orgs/${ORG}`]: { cursor: CURSOR, organisation: ORGANISATION },
-  [`/v1/orgs/${ORG}/roles`]: {
+  [`/api/units/${UNIT}`]: { cursor: CURSOR, unit: unitJson(5) },
+  [`/api/orgs/${ORG}`]: { cursor: CURSOR, organisation: ORGANISATION },
+  [`/api/orgs/${ORG}/roles`]: {
     cursor: CURSOR,
     roles: [
       { id: "rol_other", name: "x", permissions: [], revision: 1 },
       { id: ROLE, name: "ops", permissions: ["console.read"], revision: 9 },
     ],
   },
-  [`/v1/orgs/${ORG}/integrations`]: { integrations: [{ id: INTEGRATION, revision: 6 }] },
-  [`/v1/orgs/${ORG}/backup-policies`]: { policies: [{ id: POLICY, revision: 2 }] },
-  [`/v1/units/${UNIT}/key-patches`]: { patches: [{ target: "a.ini", revision: 8 }] },
-  [`/v1/units/${UNIT}/managed-files`]: {
+  [`/api/orgs/${ORG}/integrations`]: { integrations: [{ id: INTEGRATION, revision: 6 }] },
+  [`/api/orgs/${ORG}/backup-policies`]: { policies: [{ id: POLICY, revision: 2 }] },
+  [`/api/units/${UNIT}/key-patches`]: { patches: [{ target: "a.ini", revision: 8 }] },
+  [`/api/units/${UNIT}/managed-files`]: {
     files: [{ id: FILE, target: "/etc/a", content: "one\ntwo\n", revision: 7 }],
   },
-  "/v1/system/settings": SETTINGS,
-  "/v1/system/starts": { maxConcurrentStarts: 4, readyTimeoutSeconds: 60, revision: 1 },
-  [`/v1/resources/${ROLE}/parent`]: { parentId: ORG },
-  [`/v1/resources/${INTEGRATION}/parent`]: { parentId: ORG },
-  [`/v1/resources/${POLICY}/parent`]: { parentId: ORG },
-  [`/v1/resources/${DOMAIN}/parent`]: { parentId: UNIT },
-  [`/v1/resources/${PORT}/parent`]: { parentId: UNIT },
-  [`/v1/resources/${FILE}/parent`]: { parentId: UNIT },
+  "/api/system/settings": SETTINGS,
+  "/api/system/starts": { maxConcurrentStarts: 4, readyTimeoutSeconds: 60, revision: 1 },
+  [`/api/resources/${ROLE}/parent`]: { parentId: ORG },
+  [`/api/resources/${INTEGRATION}/parent`]: { parentId: ORG },
+  [`/api/resources/${POLICY}/parent`]: { parentId: ORG },
+  [`/api/resources/${DOMAIN}/parent`]: { parentId: UNIT },
+  [`/api/resources/${PORT}/parent`]: { parentId: UNIT },
+  [`/api/resources/${FILE}/parent`]: { parentId: UNIT },
 };
 
 const holding = (change: Answer = { status: 200, json: {} }) =>
@@ -89,22 +89,22 @@ const CHANGES: ReadonlyArray<readonly [string, string, unknown]> = [
   // Units of a size, a limit and a duration; what the flags leave out is what it was.
   [
     `org create --name acme --cpu 1.5 --memory 2G --disk unlimited`,
-    `POST /v1/orgs`,
+    `POST /api/orgs`,
     { name: "acme", budget: { cpuMillis: 1500, memoryMiB: 2048, diskMiB: null } },
   ],
   [
     `org budget ${ORG} --memory 512M`,
-    `PUT /v1/orgs/${ORG}/budget`,
+    `PUT /api/orgs/${ORG}/budget`,
     { cpuMillis: 1000, memoryMiB: 512, diskMiB: 5, revision: 3 },
   ],
   [
     `system starts set --ready-timeout 10m`,
-    `PUT /v1/system/starts`,
+    `PUT /api/system/starts`,
     { maxConcurrentStarts: 4, readyTimeoutSeconds: 600, revision: 1 },
   ],
   [
     `unit edit ${UNIT} --cpu 500m --image nginx:1`,
-    `PATCH /v1/units/${UNIT}`,
+    `PATCH /api/units/${UNIT}`,
     {
       process: { image: "nginx:1" },
       limits: { cpuMillis: 500, memoryMiB: 1024, pidsLimit: 512 },
@@ -112,59 +112,59 @@ const CHANGES: ReadonlyArray<readonly [string, string, unknown]> = [
     },
   ],
   // A revision given is the one sent.
-  [`org rename ${ORG} new --revision 2`, `PATCH /v1/orgs/${ORG}`, { name: "new", revision: 2 }],
+  [`org rename ${ORG} new --revision 2`, `PATCH /api/orgs/${ORG}`, { name: "new", revision: 2 }],
   // `none`, `all` and switches.
   [
     `org recipe-policy ${ORG} --allow none`,
-    `PUT /v1/orgs/${ORG}/recipe-policy`,
+    `PUT /api/orgs/${ORG}/recipe-policy`,
     { recipesOnly: true, allowedRecipeIds: [], revision: 3 },
   ],
   [
     `org recipe-policy ${ORG} --no-recipes-only --allow all`,
-    `PUT /v1/orgs/${ORG}/recipe-policy`,
+    `PUT /api/orgs/${ORG}/recipe-policy`,
     { recipesOnly: false, allowedRecipeIds: null, revision: 3 },
   ],
   [
     `port edit ${PORT} --host-port none`,
-    `PATCH /v1/units/${UNIT}/ports/${PORT}`,
+    `PATCH /api/units/${UNIT}/ports/${PORT}`,
     { hostPort: null },
   ],
   [
     `port add 8080 --unit ${UNIT} --http`,
-    `POST /v1/units/${UNIT}/ports`,
+    `POST /api/units/${UNIT}/ports`,
     { containerPort: 8080, protocol: "tcp", http: true },
   ],
   // Places, and roles by name.
   [
     `member grant ${PERSON} Operator --project ${PROJECT}`,
-    `POST /v1/memberships`,
+    `POST /api/memberships`,
     { personId: PERSON, roleId: OPERATOR, scope: `project:${PROJECT}` },
   ],
   [
     `invite create operator --node --also ${UNIT}`,
-    `POST /v1/invites`,
+    `POST /api/invites`,
     { scope: "node", additionalScopes: [`unit:${UNIT}`], roleId: OPERATOR },
   ],
   // The parent an ID's route needs, or the node's own route.
   [
     `role update ${ROLE} --name new`,
-    `PATCH /v1/orgs/${ORG}/roles/${ROLE}`,
+    `PATCH /api/orgs/${ORG}/roles/${ROLE}`,
     { name: "new", permissions: ["console.read"], revision: 9 },
   ],
   [
     `role duplicate ${ROLE} --node --name b`,
-    `POST /v1/node/roles/${ROLE}/duplicate`,
+    `POST /api/node/roles/${ROLE}/duplicate`,
     { name: "b" },
   ],
   [
     `integration update ${INTEGRATION} --ping-user none`,
-    `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
+    `PATCH /api/orgs/${ORG}/integrations/${INTEGRATION}`,
     { discord: { pingUsers: [] }, revision: 6 },
   ],
   // One kind of several, said by its own flags or by name.
   [
     `backup policy create --org ${ORG} --name n --daily 7 --integration ${INTEGRATION} --bucket b --region r --prefix p`,
-    `POST /v1/orgs/${ORG}/backup-policies`,
+    `POST /api/orgs/${ORG}/backup-policies`,
     {
       name: "n",
       tiers: { daily: 7 },
@@ -179,23 +179,23 @@ const CHANGES: ReadonlyArray<readonly [string, string, unknown]> = [
   ],
   [
     `backup policy update ${POLICY} --destination local`,
-    `PATCH /v1/backup-policies/${POLICY}`,
+    `PATCH /api/backup-policies/${POLICY}`,
     { destination: { kind: "local" }, revision: 2 },
   ],
   // A struct changed in part, or cleared.
   [
     `system backups offsite set --bucket new`,
-    `PATCH /v1/system/settings`,
+    `PATCH /api/system/settings`,
     { systemBackupS3: { ...SETTINGS.systemBackupS3, bucket: "new" }, revision: 4 },
   ],
   [
     `system backups offsite set --endpoint none`,
-    `PATCH /v1/system/settings`,
+    `PATCH /api/system/settings`,
     { systemBackupS3: null, revision: 4 },
   ],
   [
     `domain claim a.test --unit ${UNIT} --port ${PORT} --redirect https://b.test --route /api/*=${PORT}:strip`,
-    `POST /v1/units/${UNIT}/domains`,
+    `POST /api/units/${UNIT}/domains`,
     {
       hostname: "a.test",
       portId: PORT,
@@ -205,18 +205,18 @@ const CHANGES: ReadonlyArray<readonly [string, string, unknown]> = [
   ],
   [
     `domain update ${DOMAIN} --redirect none --primary`,
-    `PATCH /v1/units/${UNIT}/domains/${DOMAIN}`,
+    `PATCH /api/units/${UNIT}/domains/${DOMAIN}`,
     { redirect: null, primary: true },
   ],
   [
     `domain update ${DOMAIN} --redirect https://b.test --redirect-status 301`,
-    `PATCH /v1/units/${UNIT}/domains/${DOMAIN}`,
+    `PATCH /api/units/${UNIT}/domains/${DOMAIN}`,
     { redirect: { to: "https://b.test", status: 301, preservePath: true } },
   ],
   // Values with a spelling of their own.
   [
     `build create --project ${PROJECT} --repository https://git.test/a.git --ref main --arg A=1=2 --arg B=`,
-    `POST /v1/projects/${PROJECT}/builds`,
+    `POST /api/projects/${PROJECT}/builds`,
     {
       repository: "https://git.test/a.git",
       ref: "main",
@@ -225,7 +225,7 @@ const CHANGES: ReadonlyArray<readonly [string, string, unknown]> = [
   ],
   [
     `key-patch set new.ini --unit ${UNIT} --format ini --entry a=1 --entry b=true --entry c=1x`,
-    `PUT /v1/units/${UNIT}/key-patches`,
+    `PUT /api/units/${UNIT}/key-patches`,
     {
       target: "new.ini",
       format: "ini",
@@ -239,12 +239,12 @@ const CHANGES: ReadonlyArray<readonly [string, string, unknown]> = [
   ],
   [
     `key-patch delete a.ini --unit ${UNIT}`,
-    `DELETE /v1/units/${UNIT}/key-patches?target=a.ini&revision=8`,
+    `DELETE /api/units/${UNIT}/key-patches?target=a.ini&revision=8`,
     undefined,
   ],
   [
     `token mint --name a --grant project:${PROJECT}=operator --grant power.control:${UNIT} --expires-at never`,
-    `POST /v1/me/tokens`,
+    `POST /api/me/tokens`,
     {
       name: "a",
       grants: [
@@ -256,12 +256,12 @@ const CHANGES: ReadonlyArray<readonly [string, string, unknown]> = [
   ],
   [
     `file compress ${UNIT} /b.zip /a /c`,
-    `POST /v1/units/${UNIT}/files/compress`,
+    `POST /api/units/${UNIT}/files/compress`,
     { sources: ["/a", "/c"], archive: "/b.zip", replace: false },
   ],
   [
     `volume delete vol_${ID} --delete-backups`,
-    `DELETE /v1/volumes/vol_${ID}?deleteBackups=true`,
+    `DELETE /api/volumes/vol_${ID}?deleteBackups=true`,
     undefined,
   ],
 ];
@@ -309,7 +309,7 @@ describe("commands of the table", () => {
       yield* alloco(["alert", "list", "--state", "resolved"], listing);
       assert.deepStrictEqual(
         listing.sent.map(({ path }) => path),
-        ["/v1/alerts?state=open", "/v1/alerts?state=resolved"],
+        ["/api/alerts?state=open", "/api/alerts?state=resolved"],
       );
     }),
   );
@@ -318,7 +318,7 @@ describe("commands of the table", () => {
     Effect.gen(function* () {
       const listing = () =>
         node(({ path }) =>
-          path === `/v1/projects/${PROJECT}/units`
+          path === `/api/projects/${PROJECT}/units`
             ? { status: 200, json: { cursor: CURSOR, units: [unitJson(5)] } }
             : undefined,
         );
@@ -362,7 +362,7 @@ describe("commands of the table", () => {
         if (method === "POST") {
           return { status: 202, json: { unit: unitJson(1), operationId: OPERATION } };
         }
-        if (path.startsWith("/v1/operations/")) return operationAt(OPERATION, "done");
+        if (path.startsWith("/api/operations/")) return operationAt(OPERATION, "done");
         return { status: 200, json: { cursor: CURSOR, unit: unitJson(2) } };
       });
       const ran = yield* run(`unit create --project ${PROJECT} - --json`, fake, "{}");
@@ -397,7 +397,7 @@ describe("commands of the table", () => {
       ];
       const pending = (read: Partial<Answer> = {}) =>
         node(({ method, path }) => {
-          if (path === "/v1/system/settings") return { status: 200, json: settings };
+          if (path === "/api/system/settings") return { status: 200, json: settings };
           if (path.endsWith("/variables")) {
             return { status: 200, json: method === "GET" ? { cursor: CURSOR, variables } : [] };
           }
@@ -430,7 +430,7 @@ describe("commands of the table", () => {
       const line = `port remove ${PORT} --timeout 1s`;
       const ran = yield* Effect.provideService(run(line, slow), InteractiveErr, true);
       assert.deepStrictEqual([ran.code, ran.out, ran.err], [EXIT.ok, ["done"], []]);
-      assert.strictEqual(slow.sent.at(-1)?.path, `/v1/units/${UNIT}`, "it did ask");
+      assert.strictEqual(slow.sent.at(-1)?.path, `/api/units/${UNIT}`, "it did ask");
     }),
   );
 

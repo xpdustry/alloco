@@ -45,7 +45,7 @@ const attention: Runtime.OperationMachine = {
 type Incomplete = NonNullable<Runtime.Volume["incomplete"]>;
 
 const MOUNTERS = [{ unitId: unit.id, unitName: "survival", target: "/data", readOnly: false }];
-const ACCEPT = `/v1/volumes/${testVolume().id}/accept-files`;
+const ACCEPT = `/api/volumes/${testVolume().id}/accept-files`;
 
 const HALF: Incomplete = {
   operation: restore.id,
@@ -67,7 +67,7 @@ const denied: Access.CapabilityDecision = {
 
 const denyAll = Effect.flatMap(TestNode, ({ answer }) =>
   answer(
-    "POST /v1/checks",
+    "POST /api/checks",
     replyJson({ cursor: "boot:1", decisions: Array.from({ length: 24 }, () => denied) }),
   ),
 );
@@ -76,7 +76,7 @@ const denyAll = Effect.flatMap(TestNode, ({ answer }) =>
 const moveOn = Effect.fn("moveOn")(function* (rest: Partial<Runtime.Volume>) {
   const node = yield* TestNode;
   yield* node.answer(
-    `GET /v1/projects/${testProject.id}/volumes`,
+    `GET /api/projects/${testProject.id}/volumes`,
     replyWith(Runtime.VolumeList, {
       cursor: "boot:9",
       volumes: [testVolume({ mounters: MOUNTERS, ...rest })],
@@ -114,7 +114,7 @@ const serve = Effect.fn("serve")(function* (
   yield* serveVolumes(unit, [volume]);
   yield* answerOperation(operation);
   yield* node.answer(
-    `GET /v1/projects/${testProject.id}/backups`,
+    `GET /api/projects/${testProject.id}/backups`,
     replyWith(Backups.BackupList, { cursor: "boot:1", backups: [safety] }),
   );
 });
@@ -150,7 +150,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
     Effect.gen(function* () {
       const node = yield* TestNode;
       yield* serve();
-      const path = `/v1/volumes/${testVolume().id}/accept-files`;
+      const path = `/api/volumes/${testVolume().id}/accept-files`;
       const seen = testVolume({
         incomplete: { ...HALF, files: 412, safetyAt: 0, starts: ["survival", "map"] },
       });
@@ -314,7 +314,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       const node = yield* TestNode;
       yield* serve();
       const sent = operationWith({ id: LATER, kind: "volume.restore" });
-      const path = `POST /v1/backups/${safety.id}/restore`;
+      const path = `POST /api/backups/${safety.id}/restore`;
       const accepted = yield* json(Backups.OperationAccepted, { operationId: LATER });
       yield* node.answer(path, Effect.succeed({ ...accepted, status: 202 }));
       yield* answerOperation(sent);
@@ -337,7 +337,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       const node = yield* TestNode;
       yield* serve();
       yield* node.answer(
-        `GET /v1/projects/${testProject.id}/backups`,
+        `GET /api/projects/${testProject.id}/backups`,
         replyWith(Backups.BackupList, {
           cursor: "boot:1",
           backups: [{ ...safety, state: "missing" }],
@@ -383,7 +383,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
         const node = yield* TestNode;
         yield* serve({ held });
         yield* node.answer(
-          `GET /v1/operations/${restore.id}`,
+          `GET /api/operations/${restore.id}`,
           Effect.succeed(refusal(404, "Not found")),
         );
         const play = yield* shown;

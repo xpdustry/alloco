@@ -1,6 +1,6 @@
 /**
  * `alloco install` end to end: the real command and host calls with a root in a temporary
- * directory, alloco's containers in memory, and a node answering `/v1/ready` on loopback once its
+ * directory, alloco's containers in memory, and a node answering `/api/ready` on loopback once its
  * container runs.
  */
 

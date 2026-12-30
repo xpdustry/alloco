@@ -30,7 +30,7 @@ const checkScreens = async (page: Page, screens: ReadonlyArray<readonly [string,
 const mintToken = async (node: WorkerNode, name: string) => {
   const { token } = await node.call<{ readonly token: { readonly id: string } }>(
     "POST",
-    "/v1/me/tokens",
+    "/api/me/tokens",
     { name, grants: [{ scope: `org:${node.org}`, permission: "files.read" }], expiresAt: null },
   );
   return token.id;
@@ -123,7 +123,7 @@ test("gives a server's first tabs 44px targets", { tag: "@touch" }, async ({ pag
 test("gives a server's middle tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
   await patchJson<{ backups: Array<{ includesManagedFiles: boolean }> }>(
     page,
-    "**/v1/**/backups*",
+    "**/api/**/backups*",
     ({ backups }) => {
       for (const backup of backups) backup.includesManagedFiles = true;
     },
@@ -140,7 +140,7 @@ test(
   { tag: "@touch" },
   async ({ page, node }) => {
     await manageKeys(page);
-    await patchJson<{ pins: { files: Array<unknown> } }>(page, "**/v1/me", (json) => {
+    await patchJson<{ pins: { files: Array<unknown> } }>(page, "**/api/me", (json) => {
       json.pins.files = [{ unitId: node.paper, path: "/data/eula.txt" }];
     });
     await checkScreens(page, [["folder", `${node.paperPath}/files?path=%2Fdata%2Flogs`]]);
@@ -224,13 +224,13 @@ test("sorts several tokens by touch and by keyboard", { tag: "@touch" }, async (
     await expect(byName).toHaveAttribute("aria-sort", "descending");
     await expect.poll(ordered).toEqual([second, first]);
   } finally {
-    for (const id of minted) await node.call("DELETE", `/v1/me/tokens/${id}`);
+    for (const id of minted) await node.call("DELETE", `/api/me/tokens/${id}`);
   }
 });
 
 test("offers no sorting for a single token", { tag: "@touch" }, async ({ page, node }) => {
   const id = await mintToken(node, "sort-alone");
-  await page.route("**/v1/me/tokens", async (route) => {
+  await page.route("**/api/me/tokens", async (route) => {
     const answer = await route.fetch();
     const { tokens, ...rest }: { tokens: ReadonlyArray<unknown> } = await answer.json();
     await route.fulfill({ response: answer, json: { ...rest, tokens: tokens.slice(0, 1) } });
@@ -241,7 +241,7 @@ test("offers no sorting for a single token", { tag: "@touch" }, async ({ page, n
     await expect(table.locator("[data-token-row]")).toHaveCount(1);
     await expect(table.locator("thead").getByRole("button")).toHaveCount(0);
   } finally {
-    await node.call("DELETE", `/v1/me/tokens/${id}`);
+    await node.call("DELETE", `/api/me/tokens/${id}`);
   }
 });
 

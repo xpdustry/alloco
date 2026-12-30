@@ -76,7 +76,7 @@ const bobHolding = Effect.fn("bobHolding")(function* (
   permissions: ReadonlyArray<Permission>,
 ) {
   const role = yield* node.send
-    .post(`/v1/orgs/${node.org}/roles`, node.cookie, { name: "Editor", permissions })
+    .post(`/api/orgs/${node.org}/roles`, node.cookie, { name: "Editor", permissions })
     .pipe(bodyAs(Access.Role));
   yield* inviteBob(node.send, node.cookie, Access.orgScope(node.org), role.id);
   return { cookie: yield* signIn(node.send, "bob") };
@@ -133,7 +133,7 @@ const appWithVariables = Effect.gen(function* () {
       { key: "TOKEN", kind: "secret", value: "hunter2-but-longer" },
     ],
   });
-  const project = `/v1/projects/${node.project.id}`;
+  const project = `/api/projects/${node.project.id}`;
   yield* succeeds(
     editing(node, project)(node, {
       REGION: ["value", "eu"],
@@ -158,7 +158,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Secret rights", (it
         const { node, unit, project } = yield* appWithVariables;
         const bob = yield* bobHolding(node, ["settings.write"]);
         for (const [owner, plain, secret] of [
-          [`/v1/units/${unit.id}`, "MODE", "TOKEN"],
+          [`/api/units/${unit.id}`, "MODE", "TOKEN"],
           [project, "REGION", "SHARED"],
         ] as const) {
           const edit = editing(node, owner);
@@ -191,13 +191,13 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Secret rights", (it
       const later = yield* revise(node, unit.recipeId ?? "", yaml);
       // The server's own APP_NAME is a secret, though its recipe asks for no more than a value.
       yield* succeeds(
-        editing(node, `/v1/units/${unit.id}`)(node, { APP_NAME: ["secret", "quiet"] }),
+        editing(node, `/api/units/${unit.id}`)(node, { APP_NAME: ["secret", "quiet"] }),
       );
       // A move is an update too: what is left to refuse is the secrets.
       const bob = yield* bobHolding(node, ["settings.write", "power.update"]);
       const move = (values: Readonly<Record<string, string>>) =>
         Effect.flatMap(unitOf(node, unit.id), ({ revision }) =>
-          node.send(`/v1/units/${unit.id}`, {
+          node.send(`/api/units/${unit.id}`, {
             method: "PATCH",
             ...bob,
             json: { revision, recipeRevisionId: later, values },
@@ -221,11 +221,11 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Secret rights", (it
     booted(
       Effect.gen(function* () {
         const { node, unit } = yield* appWithVariables;
-        const edit = editing(node, `/v1/units/${unit.id}`);
+        const edit = editing(node, `/api/units/${unit.id}`);
         // Plain on the server, over the project's secret of that name.
         yield* succeeds(edit(node, { SHARED: ["value", "mine"] }));
         const bob = yield* bobHolding(node, ["settings.write"]);
-        const files = `/v1/units/${unit.id}/managed-files`;
+        const files = `/api/units/${unit.id}/managed-files`;
         const create = posting(node, files);
         const file = (content: string) => ({ target: "/etc/app.conf", content });
 

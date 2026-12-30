@@ -17,7 +17,7 @@ import { Problem, problemOf } from "../ui/problem.ts";
 
 class OperationsApi extends HttpApi.make("alloco")
   .add(OperationsGroup)
-  .prefix("/v1")
+  .prefix("/api")
   .middleware(HttpApiMiddleware.ProblemDetails)
   .middleware(Undeclared)
   .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })

@@ -52,7 +52,7 @@ const asksAgain = Effect.fn("asksAgain")(function* <const C extends View.Childre
 layer(PanelTest, { buildPerTest: true })("Try again", (it) => {
   it.effect("asks for the invite again, and shows it once the node answers", () =>
     Effect.gen(function* () {
-      const request = "GET /v1/invites/preview";
+      const request = "GET /api/invites/preview";
       const { node, play } = yield* asksAgain(
         request,
         (h) => [AcceptInviteScreen(h, { key: "invite", props: { signedIn: false } })],
@@ -78,7 +78,7 @@ layer(PanelTest, { buildPerTest: true })("Try again", (it) => {
   );
 
   it.effect("asks for a short link again", () =>
-    asksAgain("GET /v1/links/unit/3rjwbb", (h) => [
+    asksAgain("GET /api/links/unit/3rjwbb", (h) => [
       ShortLinkScreen(h, {
         key: "link",
         props: { source: "/servers/3rjwbb", kind: "unit", code: "3rjwbb", rest: "" },
@@ -87,7 +87,7 @@ layer(PanelTest, { buildPerTest: true })("Try again", (it) => {
   );
 
   it.effect("asks for a run's saved logs again", () =>
-    asksAgain(`GET /v1/units/${unitId}/runs/${runId}/logs`, (h) => [
+    asksAgain(`GET /api/units/${unitId}/runs/${runId}/logs`, (h) => [
       SavedLogs(h, {
         key: "logs",
         props: { unitId, runId },
@@ -98,7 +98,7 @@ layer(PanelTest, { buildPerTest: true })("Try again", (it) => {
 
   it.effect("asks for a build's output again", () =>
     asksAgain(
-      `GET /v1/builds/${buildId}/log`,
+      `GET /api/builds/${buildId}/log`,
       (h) => [BuildOutput(h, { key: "build", props: { buildId, live: false } })],
       { status: 403 },
     ),

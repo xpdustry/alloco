@@ -32,17 +32,17 @@ const preparationOf = (volume: Ids.VolumeId) =>
     Effect.map(readDb.read(fetchVolume(volume)), (found) => found.allocation?.preparation),
   );
 
-/** A volume made over `/v1` without an owner: the first server to mount it makes it its own. */
+/** A volume made over `/api` without an owner: the first server to mount it makes it its own. */
 const unownedVolume = (node: Node, name: string) =>
   node.send
-    .post(`/v1/projects/${node.project.id}/volumes`, node.cookie, {
+    .post(`/api/projects/${node.project.id}/volumes`, node.cookie, {
       name,
       capBytes: 64 * 1024 * 1024,
     })
     .pipe(bodyAs(Runtime.Volume));
 
 const volumeOf = (node: Node, id: Ids.VolumeId) =>
-  node.send.get(`/v1/volumes/${id}`, node.cookie).pipe(
+  node.send.get(`/api/volumes/${id}`, node.cookie).pipe(
     bodyAs(Runtime.VolumeSnapshot),
     Effect.map((snapshot) => snapshot.volume),
   );
@@ -67,7 +67,7 @@ const userOf = (node: Node, name: string) =>
 
 /** Answers why `operationId`, read back over HTTP, failed. */
 const failure = Effect.fn("failure")(function* (node: Node, operationId: Ids.OperationId) {
-  const read = yield* node.send.get(`/v1/operations/${operationId}`, node.cookie);
+  const read = yield* node.send.get(`/api/operations/${operationId}`, node.cookie);
   const { operation } = yield* as(Runtime.OperationSnapshot)(read.json);
   assert.strictEqual(operation.state, "failed");
   return operation.error ?? "";
@@ -81,7 +81,7 @@ const failedCreate = Effect.fn("failedCreate")(function* (node: Node, json: unkn
 
 /** Creates a server directly and answers its operation once it ended. */
 const createdDirectly = Effect.fn("createdDirectly")(function* (node: Node, json: unknown) {
-  const sent = yield* node.send.post(`/v1/projects/${node.project.id}/units`, node.cookie, json);
+  const sent = yield* node.send.post(`/api/projects/${node.project.id}/units`, node.cookie, json);
   yield* status(sent, 201);
   const { operationId } = yield* as(Catalog.UnitChange)(sent.json);
   const started = yield* Effect.fromNullishOr(operationId);
@@ -115,7 +115,7 @@ layer(TestStore.platform, { buildPerTest: true })("image users and first-mount o
           gid: 3000,
         }),
       );
-      const sent = yield* node.send.patch(`/v1/units/${keeper.id}`, node.cookie, {
+      const sent = yield* node.send.patch(`/api/units/${keeper.id}`, node.cookie, {
         revision: keeper.revision,
         process: { image: NAMED, user: { uid: 4000, gid: 4000 } },
       });
@@ -130,7 +130,7 @@ layer(TestStore.platform, { buildPerTest: true })("image users and first-mount o
     onNode(function* (node) {
       yield* withImage(NAMED, "appuser");
       const owned = yield* node.send
-        .post(`/v1/projects/${node.project.id}/volumes`, node.cookie, {
+        .post(`/api/projects/${node.project.id}/volumes`, node.cookie, {
           name: "owned",
           capBytes: 64 * 1024 * 1024,
           ownerUid: 2000,
@@ -194,12 +194,16 @@ layer(TestStore.platform, { buildPerTest: true })("image users and first-mount o
       assert.lengthOf(resolved, 1);
 
       // Owned now: someone else is refused, explicitly in the request...
-      const explicit = yield* node.send.post(`/v1/projects/${node.project.id}/units`, node.cookie, {
-        name: "other",
-        kind: "app",
-        process: { image: NAMED, user: { uid: 2000, gid: 2000 } },
-        mounts: [{ volumeId: data.id, target: "/srv" }],
-      });
+      const explicit = yield* node.send.post(
+        `/api/projects/${node.project.id}/units`,
+        node.cookie,
+        {
+          name: "other",
+          kind: "app",
+          process: { image: NAMED, user: { uid: 2000, gid: 2000 } },
+          mounts: [{ volumeId: data.id, target: "/srv" }],
+        },
+      );
       assert.strictEqual(explicit.status, 422);
       const refusal = yield* jsonText(explicit.json);
       assert.include(refusal, "belongs to 1001:1001");

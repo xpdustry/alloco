@@ -46,7 +46,7 @@ const running = Effect.fn("ExecTest.running")(function* (world: TestLifecycle.Wo
   const cookie = yield* signIn(http.send);
   const { first, second } = yield* seed(http.send, cookie, world.org);
   yield* TestLifecycle.desire(first.id);
-  const start = yield* http.send(`/v1/units/${first.id}/actions/start`, {
+  const start = yield* http.send(`/api/units/${first.id}/actions/start`, {
     method: "POST",
     cookie,
   });
@@ -58,7 +58,7 @@ const running = Effect.fn("ExecTest.running")(function* (world: TestLifecycle.Wo
 type Scene = Effect.Success<ReturnType<typeof running>>;
 
 const exec = (scene: Scene, json: unknown, auth: { readonly bearer?: string } = {}) =>
-  scene.send(`/v1/units/${scene.unit.id}/exec`, {
+  scene.send(`/api/units/${scene.unit.id}/exec`, {
     method: "POST",
     ...(auth.bearer === undefined ? { cookie: scene.cookie } : { bearer: auth.bearer }),
     json,
@@ -73,7 +73,7 @@ const result = (scene: Scene, json: unknown) =>
 const withRunning = testWith(running);
 
 layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
-  describe("POST /v1/units/:unitId/exec", () => {
+  describe("POST /api/units/:unitId/exec", () => {
     it.effect(
       "runs the command in the unit's container, answers its output, and files it",
       withRunning(function* (scene) {
@@ -107,7 +107,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
         assert.match(ran?.spec.env?.[1] ?? "", new RegExp(`^${UnitExec.MARKER}=`, "u"));
 
         const history = yield* scene
-          .send(`/v1/history?scope=unit:${scene.unit.id}`, { cookie: scene.cookie })
+          .send(`/api/history?scope=unit:${scene.unit.id}`, { cookie: scene.cookie })
           .pipe(bodyAs(History.HistoryPage));
         const filed = Arr.findFirst(history.entries, (entry) => entry.verb === "unit.exec");
         assert.isTrue(filed._tag === "Some");
@@ -126,9 +126,13 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     it.effect(
       "refuses a unit that is not running, running and filing nothing",
       withRunning(function* (scene) {
-        const refused = yield* scene.send.post(`/v1/units/${scene.stopped.id}/exec`, scene.cookie, {
-          cmd: ["true"],
-        });
+        const refused = yield* scene.send.post(
+          `/api/units/${scene.stopped.id}/exec`,
+          scene.cookie,
+          {
+            cmd: ["true"],
+          },
+        );
         assert.strictEqual(refused.status, 409);
         const problem = yield* as(Coded)(refused.json);
         assert.strictEqual(problem.code, "unit_not_running");

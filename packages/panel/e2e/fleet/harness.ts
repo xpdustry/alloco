@@ -42,7 +42,7 @@ const buildNode = ({ url, call, state }: Session): FleetNode => {
         async () => {
           const { operation } = await call<{
             operation: { state: string; finishedAt: string | null };
-          }>("GET", `/v1/operations/${operationId}`);
+          }>("GET", `/api/operations/${operationId}`);
           ({ state } = operation);
           return operation.finishedAt;
         },
@@ -54,7 +54,7 @@ const buildNode = ({ url, call, state }: Session): FleetNode => {
   const create = async (name: string) => {
     const [{ projectId }, { recipes }] = await Promise.all([
       unit("survival-eu"),
-      call<{ recipes: ReadonlyArray<Recipe> }>("GET", "/v1/recipes"),
+      call<{ recipes: ReadonlyArray<Recipe> }>("GET", "/api/recipes"),
     ]);
     const ask = { projectId, name, slug: "mindustry", start: false };
     const { unit: made, operationId } = await createServer(call, recipes, ask);
@@ -65,13 +65,13 @@ const buildNode = ({ url, call, state }: Session): FleetNode => {
     const { projectId } = await unit("survival-eu");
     const build = await call<{ buildId: string; operationId: string }>(
       "POST",
-      `/v1/projects/${projectId}/builds`,
+      `/api/projects/${projectId}/builds`,
       { repository: "https://github.com/acme/web", ref: "main", args: { MODE: { value: "fast" } } },
     );
     expect(await ended(build.operationId)).toBe("done");
     const { unit: made, operationId } = await call<{ unit: Server; operationId: string | null }>(
       "POST",
-      `/v1/projects/${projectId}/units`,
+      `/api/projects/${projectId}/units`,
       {
         name,
         kind: "app",

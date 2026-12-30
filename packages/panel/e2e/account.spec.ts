@@ -66,7 +66,7 @@ test("saves an integration edit only once something changed", async ({ page, nod
   const name = `Repos ${Date.now().toString(36)}`;
   const { id } = await node.call<{ readonly id: string }>(
     "POST",
-    `/v1/orgs/${node.org}/integrations`,
+    `/api/orgs/${node.org}/integrations`,
     {
       name,
       kind: "git",
@@ -93,7 +93,7 @@ test("saves an integration edit only once something changed", async ({ page, nod
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   } finally {
-    await node.call("DELETE", `/v1/orgs/${node.org}/integrations/${id}`);
+    await node.call("DELETE", `/api/orgs/${node.org}/integrations/${id}`);
   }
 });
 

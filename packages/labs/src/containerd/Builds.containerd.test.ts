@@ -93,7 +93,7 @@ layer(Lab.platform, { excludeTestServices: true })(
             const scene = yield* Lab.setUp("/etc/eula.txt");
             const buildKit = yield* BuildKit;
             assert.isTrue((yield* buildKit.probe).usable);
-            const configured = yield* scene.send.put("/v1/system/builds", scene.cookie, {
+            const configured = yield* scene.send.put("/api/system/builds", scene.cookie, {
               cpuMillis: 2000,
               memoryBytes: 4 * 1024 ** 3,
               diskBytes: 8 * 1024 ** 3,
@@ -102,7 +102,7 @@ layer(Lab.platform, { excludeTestServices: true })(
             });
             assert.strictEqual(configured.status, 200);
             const sent = yield* scene.send.post(
-              `/v1/projects/${scene.project.id}/builds`,
+              `/api/projects/${scene.project.id}/builds`,
               scene.cookie,
               APP,
             );

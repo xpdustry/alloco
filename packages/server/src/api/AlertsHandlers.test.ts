@@ -64,11 +64,11 @@ const fixtureOf = Effect.fn("Alerts.fixtureOf")(function* (
   );
   const node = yield* TestOps.alerted("node", "domain:play.example", 4000, "certificate_failed");
   const list = (query: string, who = cookie) =>
-    send.get(`/v1/alerts?${query}`, who).pipe(bodyAs(Alerts.AlertList));
+    send.get(`/api/alerts?${query}`, who).pipe(bodyAs(Alerts.AlertList));
   const idsOf = (query: string, who = cookie) =>
     Effect.map(list(query, who), (found) => Arr.map(found.alerts, (alert) => alert.id));
   const act = (id: string, verb: "acknowledge" | "resolve", who = cookie) =>
-    send.post(`/v1/alerts/${id}/${verb}`, who);
+    send.post(`/api/alerts/${id}/${verb}`, who);
   return {
     send,
     cookie,
@@ -145,8 +145,8 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
       });
       yield* check(idsOf("state=resolved"), (actual) => assert.deepStrictEqual(actual, []));
       yield* check(idsOf("state=open"), (actual) => assert.lengthOf(actual, 4));
-      yield* answersProblem(send.get("/v1/alerts?limit=0", cookie), 400);
-      yield* answersProblem(send.get("/v1/alerts?state=acknowledged", cookie), 400);
+      yield* answersProblem(send.get("/api/alerts?limit=0", cookie), 400);
+      yield* answersProblem(send.get("/api/alerts?state=acknowledged", cookie), 400);
     }),
   );
 
@@ -192,7 +192,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
       yield* answers(act(late, "acknowledge"), 200);
       yield* answers(act(halted, "resolve"), 200);
       const notifications = (who: string, query = `?orgId=${org}`) =>
-        send.get(`/v1/notifications${query}`, who).pipe(bodyAs(Alerts.Notifications));
+        send.get(`/api/notifications${query}`, who).pipe(bodyAs(Alerts.Notifications));
       const global = yield* notifications(cookie, "");
       assert.deepStrictEqual(
         global.alerts.map(({ id }) => id),
@@ -228,23 +228,26 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
         { scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID },
       ]);
       const token = { bearer: minted.secret };
-      const admin = yield* send.get("/v1/events?scope=all", cookie).pipe(Effect.flatMap(watch));
-      const agent = yield* send("/v1/events?scope=all", token).pipe(Effect.flatMap(watch));
+      const admin = yield* send.get("/api/events?scope=all", cookie).pipe(Effect.flatMap(watch));
+      const agent = yield* send("/api/events?scope=all", token).pipe(Effect.flatMap(watch));
       const key = yield* TestOps.alerted("node", "node", 5000, "master_key_not_backed_up");
       const alerts = (path: string) =>
         send(path, token).pipe(
           bodyAs(Alerts.AlertList),
           Effect.map(({ alerts }) => Arr.map(alerts, (alert) => alert.id)),
         );
-      assert.deepStrictEqual(yield* alerts("/v1/alerts?scope=node"), [node]);
-      assert.deepStrictEqual(yield* alerts(`/v1/alerts?before=${key}`), []);
+      assert.deepStrictEqual(yield* alerts("/api/alerts?scope=node"), [node]);
+      assert.deepStrictEqual(yield* alerts(`/api/alerts?before=${key}`), []);
       for (const verb of ["acknowledge", "resolve"]) {
-        yield* answersProblem(send(`/v1/alerts/${key}/${verb}`, { ...token, method: "POST" }), 404);
+        yield* answersProblem(
+          send(`/api/alerts/${key}/${verb}`, { ...token, method: "POST" }),
+          404,
+        );
       }
       yield* answersProblem(act(key, "resolve"), 403);
       yield* answers(act(key, "acknowledge"), 200);
       const notifications = (who: { cookie: string } | { bearer: string }) =>
-        send("/v1/notifications", who).pipe(
+        send("/api/notifications", who).pipe(
           bodyAs(Alerts.Notifications),
           Effect.map(({ alerts }) => Arr.map(alerts, (alert) => alert.id)),
         );
@@ -261,7 +264,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
       assert.lengthOf(busy, 25);
       assert.include(busy, key);
       assert.strictEqual(
-        (yield* send.get("/v1/notifications", cookie).pipe(bodyAs(Alerts.Notifications))).unseen,
+        (yield* send.get("/api/notifications", cookie).pipe(bodyAs(Alerts.Notifications))).unseen,
         25,
       );
     }),
@@ -272,7 +275,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
     withSeed(function* ({ send, cookie: admin, project, first, second }) {
       const volume = yield* makeVolume(send, admin, project.id, "world");
       const spare = yield* send
-        .post("/v1/orgs", admin, { name: "spare", budget: ADMIN.budget })
+        .post("/api/orgs", admin, { name: "spare", budget: ADMIN.budget })
         .pipe(bodyAs(Access.Organisation));
       const onUnit = yield* TestOps.alerted(
         Access.unitScope(first.id),
@@ -305,9 +308,9 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
       yield* check(open, (actual) =>
         assert.deepStrictEqual(actual, [onUnit, onVolume, onProject, onOrg]),
       );
-      const live = yield* Effect.flatMap(send.get("/v1/events?scope=all", admin), watch);
+      const live = yield* Effect.flatMap(send.get("/api/events?scope=all", admin), watch);
 
-      yield* done(send, admin, send.delete(`/v1/units/${first.id}`, admin));
+      yield* done(send, admin, send.delete(`/api/units/${first.id}`, admin));
       yield* check(open, (actual) => assert.deepStrictEqual(actual, [onVolume, onProject, onOrg]));
       yield* check(
         select`
@@ -317,7 +320,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
         (actual) => assert.deepStrictEqual(actual, [[1]]),
       );
 
-      const gone = yield* send.delete(`/v1/volumes/${volume.id}`, admin);
+      const gone = yield* send.delete(`/api/volumes/${volume.id}`, admin);
       assert.isBelow(gone.status, 300);
       yield* check(open, (actual) => assert.deepStrictEqual(actual, [onProject, onOrg]));
       yield* check(nextChange(live), (actual) =>
@@ -331,8 +334,8 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
         (actual) => assert.deepStrictEqual(actual, [[1]]),
       );
 
-      yield* done(send, admin, send.delete(`/v1/units/${second.id}`, admin));
-      yield* answers(send.delete(`/v1/projects/${project.id}`, admin), 204);
+      yield* done(send, admin, send.delete(`/api/units/${second.id}`, admin));
+      yield* answers(send.delete(`/api/projects/${project.id}`, admin), 204);
       yield* check(open, (actual) => assert.deepStrictEqual(actual, [onOrg]));
       yield* check(
         select`
@@ -342,7 +345,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
         (actual) => assert.deepStrictEqual(actual, [[1]]),
       );
 
-      yield* answers(send.delete(`/v1/orgs/${spare.id}`, admin), 204);
+      yield* answers(send.delete(`/api/orgs/${spare.id}`, admin), 204);
       yield* check(open, (actual) => assert.deepStrictEqual(actual, []));
       yield* check(
         select`

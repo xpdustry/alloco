@@ -46,8 +46,8 @@ layer(FollowSystemUpdateLive.pipe(Layer.provideMerge(PanelLive), Layer.provideMe
   it.effect("still sees a restart end after it has taken too long", () =>
     Effect.gen(function* () {
       const node = yield* TestNode;
-      yield* node.answer("GET /v1/ready", Effect.succeed(refusal(503, "Down")));
-      yield* node.answer("GET /v1/system/update", Effect.succeed(refusal(503, "Down")));
+      yield* node.answer("GET /api/ready", Effect.succeed(refusal(503, "Down")));
+      yield* node.answer("GET /api/system/update", Effect.succeed(refusal(503, "Down")));
       const seen = yield* Ref.make<UpdateProgress["_tag"] | null>(null);
       yield* FollowSystemUpdate.changes(followed).pipe(
         Stream.runForEach((result) =>
@@ -58,7 +58,7 @@ layer(FollowSystemUpdateLive.pipe(Layer.provideMerge(PanelLive), Layer.provideMe
       yield* seconds(185);
       const late = yield* Ref.get(seen);
       assert.strictEqual(late, "TimedOut");
-      yield* node.answer("GET /v1/system/update", done);
+      yield* node.answer("GET /api/system/update", done);
       yield* seconds(5);
       const ended = yield* Ref.get(seen);
       assert.strictEqual(ended, "Done");

@@ -244,8 +244,8 @@ export const buildDomain = <EA, EE, ER, HA, GA, GE, GR, BR, SR, DR>(
 };
 
 /**
- * The MCP tools at `/v1/mcp`, the same as `alloco mcp` serves on stdio. They call the node on
- * loopback with each request's own bearer, through every check `/v1` makes of any client.
+ * The MCP tools at `/api/mcp`, the same as `alloco mcp` serves on stdio. They call the node on
+ * loopback with each request's own bearer, through every check `/api` makes of any client.
  */
 const mcpRoute = (options: Security.Options) =>
   Layer.unwrap(

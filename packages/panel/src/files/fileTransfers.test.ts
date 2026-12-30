@@ -19,7 +19,7 @@ import { HoldFiles, UploadFiles, UploadsLive } from "./fileUploads.ts";
 
 const unitId = Ids.UnitId.make("unt_3rjwbb");
 const operationId = Ids.OperationId.make("op_3rjwbb");
-const CANCEL = `POST /v1/operations/${operationId}/cancel`;
+const CANCEL = `POST /api/operations/${operationId}/cancel`;
 
 const operation = (
   state: Runtime.Operation["state"],
@@ -50,7 +50,7 @@ const running = Effect.gen(function* () {
   const node = yield* TestNode;
   const { cancel } = yield* FileTransfers;
   const reads = (reply: Parameters<typeof node.answer>[1]) =>
-    node.answer(`GET /v1/operations/${operationId}`, reply);
+    node.answer(`GET /api/operations/${operationId}`, reply);
   yield* reads(operation("running"));
   return { node, reads, cancel: cancel(unitId) };
 });
@@ -75,15 +75,15 @@ const uploading = Effect.fn("uploading")(function* (
   const upload = `{"id":"upl_3rjwbb","path":"/data/a.txt","totalBytes":3,"offset":0,"chunkBytes":1024,"expiresAt":"2026-01-02T00:00:00Z"}`;
   const listing = `{"path":"/data","entries":[],"truncated":false}`;
   yield* node.answer(
-    `GET /v1/units/${unitId}/files`,
+    `GET /api/units/${unitId}/files`,
     Effect.succeed({ status: 200, body: listing }),
   );
   yield* node.answer(
-    `POST /v1/units/${unitId}/uploads`,
+    `POST /api/units/${unitId}/uploads`,
     Effect.succeed({ status: 201, body: upload }),
   );
-  yield* node.answer("PUT /v1/uploads/upl_3rjwbb/chunks", chunk);
-  yield* node.answer("POST /v1/uploads/upl_3rjwbb/complete", Effect.succeed(accepted));
+  yield* node.answer("PUT /api/uploads/upl_3rjwbb/chunks", chunk);
+  yield* node.answer("POST /api/uploads/upl_3rjwbb/complete", Effect.succeed(accepted));
   const hold = yield* HoldFiles;
   const send = yield* UploadFiles;
   const files = yield* hold({ folder: "/data", files: [new File(["abc"], "a.txt")] });
@@ -107,10 +107,10 @@ layer(
         `{"id":"upl_3rjwbb","path":"/data/a.txt","totalBytes":3,"offset":${offset},"chunkBytes":1024,"expiresAt":"2026-01-02T00:00:00Z"}`;
       const listing = `{"path":"/data","entries":[],"truncated":false}`;
       const answers = {
-        [`GET /v1/units/${unitId}/files`]: { status: 200, body: listing },
-        [`POST /v1/units/${unitId}/uploads`]: { status: 201, body: upload(0) },
-        "PUT /v1/uploads/upl_3rjwbb/chunks": { status: 200, body: upload(3) },
-        "POST /v1/uploads/upl_3rjwbb/complete": accepted,
+        [`GET /api/units/${unitId}/files`]: { status: 200, body: listing },
+        [`POST /api/units/${unitId}/uploads`]: { status: 201, body: upload(0) },
+        "PUT /api/uploads/upl_3rjwbb/chunks": { status: 200, body: upload(3) },
+        "POST /api/uploads/upl_3rjwbb/complete": accepted,
       };
       for (const [request, reply] of Object.entries(answers))
         yield* node.answer(request, Effect.succeed(reply));
@@ -133,7 +133,7 @@ layer(
     Effect.gen(function* () {
       const { node, reads, cancel } = yield* running;
       yield* node.answer(
-        `POST /v1/units/${unitId}/files/compress`,
+        `POST /api/units/${unitId}/files/compress`,
         Effect.as(Effect.sleep("300 millis"), accepted),
       );
       const stopped = operation(
@@ -156,7 +156,7 @@ layer(
   it.effect("says an archive was created when it was there before the stop", () =>
     Effect.gen(function* () {
       const { node, reads, cancel } = yield* running;
-      yield* node.answer(`POST /v1/units/${unitId}/files/compress`, Effect.succeed(accepted));
+      yield* node.answer(`POST /api/units/${unitId}/files/compress`, Effect.succeed(accepted));
       yield* node.answer(CANCEL, Effect.succeed(refusal(409, "Not stoppable")));
       const compress = yield* CompressFiles;
       const packing = yield* Effect.forkChild(compress(archive));
@@ -172,7 +172,7 @@ layer(
   it.effect("ends as unknown, and frees the server, when a cancelled transfer never answers", () =>
     Effect.gen(function* () {
       const { node, cancel } = yield* running;
-      yield* node.answer(`POST /v1/units/${unitId}/files/compress`, Effect.never);
+      yield* node.answer(`POST /api/units/${unitId}/files/compress`, Effect.never);
       const compress = yield* CompressFiles;
       const { run } = yield* FileTransfers;
       const packing = yield* Effect.forkChild(Effect.result(compress(archive)));
@@ -194,7 +194,7 @@ layer(
   it.effect("asks again to drop what was sent, and says when the node may still hold it", () =>
     Effect.gen(function* () {
       const { node, cancel } = yield* running;
-      const DROP = "DELETE /v1/uploads/upl_3rjwbb";
+      const DROP = "DELETE /api/uploads/upl_3rjwbb";
       yield* node.answer(DROP, Effect.succeed({ status: 504, body: "" }));
       const sending = yield* uploading(Effect.never);
       yield* pass(10);

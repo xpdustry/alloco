@@ -31,7 +31,7 @@ const inFolder = Effect.fn("inFolder")(
 /** A node that answers by the end of the path, an operation as `ends`. */
 const transferring = (answers: Readonly<Record<string, Answer>>, ends = "done") =>
   node(({ path }) => {
-    if (path.startsWith("/v1/operations/")) return operationAt(OPERATION, ends);
+    if (path.startsWith("/api/operations/")) return operationAt(OPERATION, ends);
     return Object.entries(answers).find(([end]) => path.split("?")[0]?.endsWith(end))?.[1];
   });
 
@@ -135,7 +135,7 @@ describe("file upload", () => {
   const uploading = (chunk?: Answer) => {
     let offset = 0;
     return node(({ method, path, body }) => {
-      if (path.startsWith("/v1/operations/")) return operationAt(OPERATION, "done");
+      if (path.startsWith("/api/operations/")) return operationAt(OPERATION, "done");
       if (method === "DELETE") return { status: 204 };
       if (path.endsWith("/complete")) return { status: 202, json: { operationId: OPERATION } };
       if (method === "PUT") offset += body instanceof Uint8Array ? body.length : 0;

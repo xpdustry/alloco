@@ -43,14 +43,14 @@ const decoder = new TextDecoder();
 const probes = Layer.mergeAll(
   HttpRouter.add(
     "GET",
-    "/v1/probe/loose",
+    "/api/probe/loose",
     HttpServerResponse.text("probe", {
       headers: { "content-security-policy": "default-src *; script-src * 'unsafe-inline'" },
     }),
   ),
   HttpRouter.add(
     "GET",
-    "/v1/probe/media",
+    "/api/probe/media",
     HttpServerResponse.text("probe", { headers: { "content-security-policy": MEDIA_POLICY } }),
   ),
 );
@@ -72,7 +72,7 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
   it.effect(
     "lets a page run only its own script and style, framed by no one",
     withApi(function* ({ send }) {
-      const health = yield* send("/v1/live");
+      const health = yield* send("/api/live");
       const { "connect-src": connect, ...fixed } = directivesOf(
         health.headers["content-security-policy"],
       );
@@ -96,12 +96,12 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
   it.effect(
     "keeps the panel policy over any a route sets, but for the media sandbox",
     withProbes(function* ({ send }) {
-      const loose = yield* send("/v1/probe/loose");
+      const loose = yield* send("/api/probe/loose");
       const panel = directivesOf(loose.headers["content-security-policy"]);
       assert.strictEqual(panel["script-src"], "'self'");
       assert.strictEqual(panel["default-src"], "'none'");
       assert.notProperty(panel, "sandbox");
-      const media = yield* send("/v1/probe/media");
+      const media = yield* send("/api/probe/media");
       assert.strictEqual(media.headers["content-security-policy"], MEDIA_POLICY);
       assert.match(MEDIA_POLICY, /^sandbox;/u);
       assert.strictEqual(media.headers["x-frame-options"], "DENY");
@@ -113,7 +113,7 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
     withAdmin(function* ({ send, cookie }) {
       const basic = { cookie, headers: { authorization: "Basic YWRhOmFkYQ==" } };
       const answered = yield* Effect.forEach(
-        ["/v1/me", "/v1/events?scope=all"],
+        ["/api/me", "/api/events?scope=all"],
         (path) => Effect.map(send(path, basic), (sent) => sent.status),
         { concurrency: 1 },
       );
@@ -129,7 +129,7 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
       const bob = yield* signIn(send, "bob");
       // A start with nothing to start: what the project's own members are told is invalid.
       yield* answersProblem(
-        send.post(`/v1/projects/${project.id}/units`, bob, {
+        send.post(`/api/projects/${project.id}/units`, bob, {
           name: "probe",
           kind: "game",
           start: true,
@@ -180,7 +180,7 @@ describe("api problems", () => {
       Effect.gen(function* () {
         const domain = brokenDisk.pipe(Layer.provideMerge(TestSystem.layer()));
         const { send, logged } = yield* harnessOf(routes, domain);
-        const sent = yield* send("/v1/system/update", {
+        const sent = yield* send("/api/system/update", {
           headers: { authorization: "Bearer alo_x" },
         });
         assert.strictEqual(sent.status, 503);

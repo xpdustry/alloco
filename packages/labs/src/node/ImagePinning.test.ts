@@ -64,7 +64,7 @@ const registryCalls = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
 const failed = Effect.fn("failed")(function* (node: Node, operationId: Ids.OperationId | null) {
   const id = yield* Effect.fromNullishOr(operationId);
   yield* (yield* OperationRunner).awaitOperation(id);
-  const sent = yield* node.send.get(`/v1/operations/${id}`, node.cookie);
+  const sent = yield* node.send.get(`/api/operations/${id}`, node.cookie);
   const { operation } = yield* as(Runtime.OperationSnapshot)(sent.json);
   assert.strictEqual(operation.state, "failed");
   return operation;
@@ -116,7 +116,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Image pinning", (it
         const unit = yield* created(node, app(TAG));
         yield* unreachableRegistry;
 
-        const change = yield* send(node, "PATCH", `/v1/units/${unit.id}`, {
+        const change = yield* send(node, "PATCH", `/api/units/${unit.id}`, {
           revision: unit.revision,
           process: process(NEXT),
         });
@@ -127,13 +127,13 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Image pinning", (it
         assert.strictEqual(pinnedTo(kept), pinnedTo(unit));
         assert.strictEqual(kept.revision, unit.revision);
 
-        const creating = yield* send(node, "POST", `/v1/projects/${node.project.id}/units`, {
+        const creating = yield* send(node, "POST", `/api/projects/${node.project.id}/units`, {
           ...app(NEXT, "other"),
           mounts: [{ create: { name: "other-data", capBytes: 64 * 1024 ** 2 }, target: "/data" }],
         });
         const undone = yield* failed(node, creating.operationId);
         assert.include(undone.problem, { code: "image_unresolved" });
-        const gone = yield* node.send.get(`/v1/units/${creating.unit.id}`, node.cookie);
+        const gone = yield* node.send.get(`/api/units/${creating.unit.id}`, node.cookie);
         assert.strictEqual(gone.status, 404);
         const volumes = yield* TestAccess.select`SELECT name FROM volume WHERE deleted_at IS NULL`;
         assert.deepStrictEqual(volumes, [["world"]], "nor is the volume made for it left");

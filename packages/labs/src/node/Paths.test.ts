@@ -84,17 +84,17 @@ const send = Effect.fn("send")(function* (
   };
 });
 
-/** Every spelling the router would once have taken for `/v1/mcp` and `/v1/live`. */
+/** Every spelling the router would once have taken for `/api/mcp` and `/api/live`. */
 const SPELLINGS = (path: string) => {
-  const [, version = "", rest = ""] = /^\/(v1)\/(.+)$/u.exec(path) ?? [];
+  const [, root = "", rest = ""] = /^\/(api)\/(.+)$/u.exec(path) ?? [];
   return [
     `${path}/`,
-    `/${version}//${rest}`,
+    `/${root}//${rest}`,
     `/${path}`,
     path.toUpperCase(),
-    `/${version}/${rest.toUpperCase()}`,
-    `/${version}/%${rest.charCodeAt(0).toString(16)}${rest.slice(1)}`,
-    `/%76${version.slice(1)}/${rest}`,
+    `/${root}/${rest.toUpperCase()}`,
+    `/${root}/%${rest.charCodeAt(0).toString(16)}${rest.slice(1)}`,
+    `/%61${root.slice(1)}/${rest}`,
     `${path};x=y`,
   ];
 };
@@ -105,12 +105,12 @@ layer(node, { excludeTestServices: true })("labs/node/Paths", (it) => {
       const origin = yield* Origin;
       const signedIn = yield* send(
         "POST",
-        "/v1/auth/login",
+        "/api/auth/login",
         { origin },
         '{"username":"admin","password":"alloco-fake-admin"}',
       );
       assert.strictEqual(signedIn.status, 200, signedIn.text);
-      for (const spelled of [...SPELLINGS("/v1/mcp"), ...SPELLINGS("/v1/live")]) {
+      for (const spelled of [...SPELLINGS("/api/mcp"), ...SPELLINGS("/api/live")]) {
         const method = spelled.toLowerCase().includes("mcp") ? "POST" : "GET";
         // As a browser asks, so the panel would answer with its page if it took the path.
         const sent = yield* send(
@@ -123,7 +123,7 @@ layer(node, { excludeTestServices: true })("labs/node/Paths", (it) => {
         assert.notInclude(sent.text, PANEL, spelled);
         assert.notInclude(sent.type, "text/html", spelled);
       }
-      const healthy = yield* send("GET", "/v1/live");
+      const healthy = yield* send("GET", "/api/live");
       assert.strictEqual(healthy.status, 200);
       assert.strictEqual(healthy.cache, "no-store");
     }),

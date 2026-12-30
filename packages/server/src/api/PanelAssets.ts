@@ -1,6 +1,6 @@
 /**
  * Serves the built panel (`packages/panel/dist`) with SPA `index.html` fallback for browser routes.
- * Reserves `/v1` for the API so unmatched API paths return 404 instead of `index.html`.
+ * Reserves `/api` for the API so unmatched API paths return 404 instead of `index.html`.
  *
  * `index.html` is revalidated on every load: a browser keeping it past an update would ask for
  * the previous build's hashed `/assets/`, which the new build no longer has. Those are named by
@@ -29,7 +29,7 @@ export interface Options {
   readonly dir: string;
 }
 
-const RESERVED = "v1";
+const RESERVED = "api";
 const HASHED = "/assets/";
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const REVALIDATE = "no-cache";
@@ -47,7 +47,7 @@ const decoded = (segment: string) => {
 };
 
 /**
- * Whether `url` is below `/v1` however it is spelled (`/V1/x`, `//v1/x`, `/%761/x`, `/v1;x`): the
+ * Whether `url` is below `/api` however it is spelled (`/API/x`, `//api/x`, `/%61pi/x`, `/api;x`): the
  * router matches one spelling only, and any other must still be the API's 404, not the panel.
  */
 const isReserved = (url: string) => {

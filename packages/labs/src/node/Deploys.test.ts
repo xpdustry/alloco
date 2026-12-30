@@ -36,7 +36,11 @@ const NEXT = "registry.example/web:2";
 const USER = { uid: 10_001, gid: 10_001 };
 
 const buildOnce = Effect.fn("buildOnce")(function* (node: Node, source: object = SOURCE) {
-  const sent = yield* node.send.post(`/v1/projects/${node.project.id}/builds`, node.cookie, source);
+  const sent = yield* node.send.post(
+    `/api/projects/${node.project.id}/builds`,
+    node.cookie,
+    source,
+  );
   yield* status(sent, 202);
   const { operationId } = yield* decodeAccepted(sent.json);
   yield* done(operationId);
@@ -55,7 +59,7 @@ const built = Effect.fn("built")(function* (node: Node, kind: Catalog.UnitKind =
 });
 
 const ask = (node: Pick<Node, "send" | "cookie">, unit: Ids.UnitId, json: object = {}) =>
-  node.send.post(`/v1/units/${unit}/actions/deploy`, node.cookie, json);
+  node.send.post(`/api/units/${unit}/actions/deploy`, node.cookie, json);
 
 const deploy = Effect.fn("deploy")(function* (
   node: Pick<Node, "send" | "cookie">,
@@ -73,7 +77,7 @@ const sourceOf = Effect.fn("sourceOf")(function* (
   node: Pick<Node, "send" | "cookie">,
   unit: Ids.UnitId,
 ) {
-  const sent = yield* node.send.get(`/v1/units/${unit}/source`, node.cookie);
+  const sent = yield* node.send.get(`/api/units/${unit}/source`, node.cookie);
   yield* status(sent, 200);
   return (yield* as(Sources.UnitSourceSnapshot)(sent.json)).source;
 });
@@ -132,7 +136,7 @@ const land = Effect.fn("land")(function* (...args: Parameters<typeof deploy>) {
 });
 
 const cancel = (node: Node, { operationId }: Sources.DeployResult) =>
-  node.send.post(`/v1/operations/${operationId}/cancel`, node.cookie);
+  node.send.post(`/api/operations/${operationId}/cancel`, node.cookie);
 
 const commitOf = ({ buildId }: Sources.DeployResult) =>
   buildId === null ? assert.fail("the deploy builds") : FakeBuildKit.fakeCommit(buildId);
@@ -206,7 +210,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     onNode(function* (node) {
       const buildId = yield* buildOnce(node);
       const other = yield* TestAccess.project(node.org, "other");
-      const sent = yield* node.send.post(`/v1/projects/${other}/units`, node.cookie, {
+      const sent = yield* node.send.post(`/api/projects/${other}/units`, node.cookie, {
         name: "web",
         kind: "app",
         process: { buildId, user: USER, cmd: ["serve"] },
@@ -462,7 +466,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     onNode(function* (node) {
       const unit = yield* built(node);
       const role = yield* node.send.post(
-        `/v1/orgs/${node.project.organisationId}/roles`,
+        `/api/orgs/${node.project.organisationId}/roles`,
         node.cookie,
         { name: "Watcher", permissions: [] },
       );
@@ -471,9 +475,9 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
       const { id } = yield* as(Access.Role)(role.json);
       yield* inviteBob(node.send, node.cookie, Access.unitScope(unit.id), id);
       const cookie = yield* signIn(node.send, "bob");
-      const seen = yield* node.send.get(`/v1/units/${unit.id}`, cookie);
+      const seen = yield* node.send.get(`/api/units/${unit.id}`, cookie);
       assert.strictEqual(seen.status, 200);
-      const sent = yield* node.send.get(`/v1/units/${unit.id}/source`, cookie);
+      const sent = yield* node.send.get(`/api/units/${unit.id}/source`, cookie);
       assert.strictEqual(sent.status, 403);
     }),
   );

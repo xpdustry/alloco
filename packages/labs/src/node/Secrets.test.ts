@@ -48,13 +48,13 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           const { send, logged } = yield* harness;
           const cookie = yield* signIn(send);
           const { project, first } = yield* seed(send, cookie, org);
-          const unit = `/v1/units/${first.id}`;
+          const unit = `/api/units/${first.id}`;
           const url = `${unit}/variables`;
           const write = (value: unknown) =>
             send.post(url, cookie, {
               edits: [{ op: "set", kind: "secret", key: "AUDIT", value, revision: null }],
             });
-          const sse = yield* send.get("/v1/events?scope=all", cookie);
+          const sse = yield* send.get("/api/events?scope=all", cookie);
           assert.strictEqual(sse.status, 200);
           const live = yield* watch(sse);
           const bus = yield* EventBus;
@@ -88,7 +88,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
 
           // A create carrying the secret, its operation journaled, and one refused to a reading agent.
           const create = (who: { readonly cookie: string } | { readonly bearer: string }) =>
-            send(`/v1/projects/${project.id}/units`, {
+            send(`/api/projects/${project.id}/units`, {
               method: "POST",
               ...who,
               json: {
@@ -105,7 +105,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           const operationId = yield* Effect.fromNullishOr(change.operationId);
           yield* (yield* OperationRunner).awaitOperation(operationId);
           const agent = yield* send
-            .post("/v1/me/tokens", cookie, {
+            .post("/api/me/tokens", cookie, {
               expiresAt: null,
               name: "agent",
               grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
@@ -113,7 +113,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
             .pipe(bodyAs(Created));
           const asked = yield* create({ bearer: agent.secret });
           assert.strictEqual(asked.status, 403);
-          const history = yield* send.get(`/v1/history?scope=unit:${first.id}`, cookie);
+          const history = yield* send.get(`/api/history?scope=unit:${first.id}`, cookie);
           assert.strictEqual(history.status, 200);
           const historyText = yield* jsonText(history.json);
           assert.include(historyText, "secret.revealed");
@@ -193,7 +193,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
         const { send, cookie, first } = yield* seeded(org);
-        const unit = `/v1/units/${first.id}`;
+        const unit = `/api/units/${first.id}`;
         yield* answers(
           send.post(`${unit}/variables`, cookie, {
             edits: [

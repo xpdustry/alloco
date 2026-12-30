@@ -28,7 +28,7 @@ export default defineConfig({
     port: DEV_PORT,
     strictPort: true,
     proxy: {
-      "/v1": { target: NODE, changeOrigin: true, configure: rewriteDevOrigin, ws: true },
+      "/api": { target: NODE, changeOrigin: true, configure: rewriteDevOrigin, ws: true },
     },
   },
   build: {

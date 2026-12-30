@@ -68,7 +68,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "a server's secret variable",
     as: "admin",
     call: ({ unit }) => [
-      `/v1/units/${unit}/variables`,
+      `/api/units/${unit}/variables`,
       {
         method: "POST",
         json: {
@@ -82,7 +82,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "a project's secret variable",
     as: "admin",
     call: ({ project }) => [
-      `/v1/projects/${project}/variables`,
+      `/api/projects/${project}/variables`,
       {
         method: "POST",
         json: {
@@ -96,7 +96,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "a new server's secret variable",
     as: "admin",
     call: ({ project }) => [
-      `/v1/projects/${project}/units`,
+      `/api/projects/${project}/units`,
       {
         method: "POST",
         json: {
@@ -113,7 +113,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "an agent's new server with a secret variable, refused",
     as: "agent",
     call: ({ project }) => [
-      `/v1/projects/${project}/units`,
+      `/api/projects/${project}/units`,
       {
         method: "POST",
         json: {
@@ -129,7 +129,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "an agent's secret variable, refused",
     as: "agent",
     call: ({ unit }) => [
-      `/v1/units/${unit}/variables`,
+      `/api/units/${unit}/variables`,
       {
         method: "POST",
         json: {
@@ -143,7 +143,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "an integration's credential",
     as: "admin",
     call: ({ org }) => [
-      `/v1/orgs/${org}/integrations`,
+      `/api/orgs/${org}/integrations`,
       {
         method: "POST",
         json: { name: "dns", kind: "cloudflare", address: "example.com", credential: MARKER },
@@ -155,7 +155,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "an agent's integration credential, refused",
     as: "agent",
     call: ({ org }) => [
-      `/v1/orgs/${org}/integrations`,
+      `/api/orgs/${org}/integrations`,
       {
         method: "POST",
         json: { name: "asked", kind: "cloudflare", address: "example.org", credential: MARKER },
@@ -167,7 +167,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "a new recipe's secret default",
     as: "admin",
     call: () => [
-      "/v1/recipes",
+      "/api/recipes",
       {
         method: "POST",
         json: {
@@ -183,7 +183,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "a recipe revision's secret default",
     as: "admin",
     call: ({ recipe }) => [
-      `/v1/recipes/${recipe}`,
+      `/api/recipes/${recipe}`,
       {
         method: "PATCH",
         json: { yaml: RECIPE(`    secret: true\n    default: ${MARKER}`), revision: 1 },
@@ -195,7 +195,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "the node's telemetry headers",
     as: "admin",
     call: () => [
-      "/v1/system/settings",
+      "/api/system/settings",
       {
         method: "PATCH",
         json: { otlpHeaders: `Authorization=Bearer ${MARKER}`, revision: 1 },
@@ -207,7 +207,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     name: "telemetry headers with no name, refused",
     as: "admin",
     call: () => [
-      "/v1/system/settings",
+      "/api/system/settings",
       { method: "PATCH", json: { otlpHeaders: MARKER, revision: 2 } },
     ],
     status: 422,
@@ -244,15 +244,15 @@ const everyRow = ReadDb.use((readDb) =>
 const reads = (send: Send, scene: Scene, viewer: string, stranger: string) =>
   Effect.forEach(
     [
-      [viewer, `/v1/units/${scene.unit}`],
-      [viewer, `/v1/units/${scene.unit}/variables`],
-      [viewer, `/v1/projects/${scene.project}/variables`],
-      [viewer, `/v1/projects/${scene.project}/units`],
-      [viewer, `/v1/orgs/${scene.org}/integrations`],
-      [viewer, `/v1/history?scope=org:${scene.org}`],
-      [viewer, `/v1/operations?scope=org:${scene.org}`],
-      [stranger, "/v1/recipes"],
-      [stranger, `/v1/recipes/${scene.recipe}/revisions`],
+      [viewer, `/api/units/${scene.unit}`],
+      [viewer, `/api/units/${scene.unit}/variables`],
+      [viewer, `/api/projects/${scene.project}/variables`],
+      [viewer, `/api/projects/${scene.project}/units`],
+      [viewer, `/api/orgs/${scene.org}/integrations`],
+      [viewer, `/api/history?scope=org:${scene.org}`],
+      [viewer, `/api/operations?scope=org:${scene.org}`],
+      [stranger, "/api/recipes"],
+      [stranger, `/api/recipes/${scene.recipe}/revisions`],
     ] as const,
     ([cookie, route]) =>
       Effect.map(send.get(route, cookie), (sent) => `${route}: ${Formatter.format(sent.json)}`),
@@ -266,7 +266,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/SecretEntries", (it) => {
       const admin = yield* signIn(send);
       const { project, first } = yield* seed(send, admin, org);
       const recipe = yield* send
-        .post("/v1/recipes", admin, {
+        .post("/api/recipes", admin, {
           slug: "sealed",
           name: "Sealed",
           yaml: RECIPE("    secret: true"),

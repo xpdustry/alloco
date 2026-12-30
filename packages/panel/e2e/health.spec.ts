@@ -13,7 +13,7 @@ const LONG = "a-very-long-volume-name-that-somebody-typed-in-a-hurry-in-2026";
 
 /** Reports `volumes` as left without a backup choice, whatever the node's own check says. */
 const reportUnprotected = (page: Page, node: WorkerNode, volumes: ReadonlyArray<Volume>) =>
-  patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/v1/node/health", ({ report }) => {
+  patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/api/node/health", ({ report }) => {
     report.checks = report.checks.filter(({ id }) => id !== "unprotected-volumes");
     report.checks.unshift({
       id: "unprotected-volumes",
@@ -36,22 +36,22 @@ const reportUnprotected = (page: Page, node: WorkerNode, volumes: ReadonlyArray<
   });
 
 const volumesOf = async (node: WorkerNode) =>
-  (await node.call<Schemas["VolumeList"]>("GET", `/v1/projects/${node.project}/volumes`)).volumes;
+  (await node.call<Schemas["VolumeList"]>("GET", `/api/projects/${node.project}/volumes`)).volumes;
 
 test("chooses a volume's backups from node health @mobile", async ({ page, node }) => {
   const name = `health-${Date.now().toString(36)}`;
-  const { id } = await node.call<Volume>("POST", `/v1/projects/${node.project}/volumes`, {
+  const { id } = await node.call<Volume>("POST", `/api/projects/${node.project}/volumes`, {
     name,
     capBytes: 64 * 1024 * 1024,
   });
-  const policy = await node.call<{ id: string }>("POST", `/v1/orgs/${node.org}/backup-policies`, {
+  const policy = await node.call<{ id: string }>("POST", `/api/orgs/${node.org}/backup-policies`, {
     name,
     tiers: { daily: 7 },
     destination: { kind: "local" },
   });
   const saved = async () => (await volumesOf(node)).find((volume) => volume.id === id);
   try {
-    await node.call("PUT", `/v1/volumes/${id}/backup-policy`, {
+    await node.call("PUT", `/api/volumes/${id}/backup-policy`, {
       backupPolicyId: null,
       includeManagedFiles: true,
       revision: (await saved())?.revision,
@@ -74,8 +74,8 @@ test("chooses a volume's backups from node health @mobile", async ({ page, node 
     await page.getByRole("link", { name, exact: true }).click();
     await expect(page).toHaveURL(/\/servers\/[^/]+\/volumes$/u);
   } finally {
-    await node.call("DELETE", `/v1/volumes/${id}`);
-    await node.call("DELETE", `/v1/backup-policies/${policy.id}`);
+    await node.call("DELETE", `/api/volumes/${id}`);
+    await node.call("DELETE", `/api/backup-policies/${policy.id}`);
   }
 });
 
@@ -86,12 +86,12 @@ test("shows a reader of node health links and no choices @mobile", async ({
 }) => {
   const username = `reader-${Date.now().toString(36)}`;
   const password = "only-reads-the-health";
-  const role = await node.call<{ id: string }>("POST", "/v1/node/roles", {
+  const role = await node.call<{ id: string }>("POST", "/api/node/roles", {
     name: username,
     permissions: ["node.read"],
   });
-  const person = await node.call<{ id: string }>("POST", "/v1/people", { username, password });
-  const membership = await node.call<{ id: string }>("POST", "/v1/memberships", {
+  const person = await node.call<{ id: string }>("POST", "/api/people", { username, password });
+  const membership = await node.call<{ id: string }>("POST", "/api/memberships", {
     personId: person.id,
     scope: "node",
     roleId: role.id,
@@ -101,7 +101,7 @@ test("shows a reader of node health links and no choices @mobile", async ({
     extraHTTPHeaders: { origin: node.url },
   });
   try {
-    expect((await api.post("/v1/auth/login", { data: { username, password } })).ok()).toBe(true);
+    expect((await api.post("/api/auth/login", { data: { username, password } })).ok()).toBe(true);
     await page.context().clearCookies();
     await page.context().addCookies((await api.storageState()).cookies);
     await reportUnprotected(page, node, await volumesOf(node));
@@ -111,8 +111,8 @@ test("shows a reader of node health links and no choices @mobile", async ({
     await expect(page.getByRole("combobox")).toHaveCount(0);
   } finally {
     await api.dispose();
-    await node.call("DELETE", `/v1/memberships/${membership.id}`);
-    await node.call("DELETE", `/v1/node/roles/${role.id}`);
+    await node.call("DELETE", `/api/memberships/${membership.id}`);
+    await node.call("DELETE", `/api/node/roles/${role.id}`);
   }
 });
 
@@ -129,7 +129,7 @@ const listOf = async (node: WorkerNode, count: number) => {
 test("goes from a health warning to its section of the settings @mobile @idle", async ({
   page,
 }) => {
-  await patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/v1/node/health", ({ report }) => {
+  await patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/api/node/health", ({ report }) => {
     const [first] = report.checks;
     if (first === undefined) throw new Error("Missing a seeded check");
     report.checks = ["master-key-backup", "offsite-database-backup"].map((id) => ({
@@ -153,7 +153,7 @@ test("goes from a health warning to its section of the settings @mobile @idle", 
 /** The system settings at the master key, with "Starts" above it only once `access` is given. */
 const openMasterKey = async (page: Page) => {
   const access = Promise.withResolvers<void>();
-  await page.route("**/v1/checks", async (route) => {
+  await page.route("**/api/checks", async (route) => {
     if (route.request().postData()?.includes("node.settings.update") === true) await access.promise;
     await route.continue();
   });
@@ -190,11 +190,11 @@ for (const count of [1, 5, 30])
   test(`fits ${count} volumes without backups @mobile @touch @idle`, async ({ page, node }) => {
     const volumes = await listOf(node, count);
     await reportUnprotected(page, node, volumes);
-    await patchJson<Schemas["VolumeList"]>(page, "**/v1/projects/*/volumes", (data) => {
+    await patchJson<Schemas["VolumeList"]>(page, "**/api/projects/*/volumes", (data) => {
       data.volumes = volumes;
     });
-    const { cursor } = await node.call<{ cursor: string }>("GET", "/v1/node/health");
-    await page.route("**/v1/checks", async (route) => {
+    const { cursor } = await node.call<{ cursor: string }>("GET", "/api/node/health");
+    await page.route("**/api/checks", async (route) => {
       const { checks } = route.request().postDataJSON() as { checks: ReadonlyArray<unknown> };
       const allow = { status: "allow", reason: null, missing: [], extendUrl: null };
       await route.fulfill({ json: { cursor, decisions: checks.map(() => allow) } });
@@ -217,7 +217,7 @@ for (const count of [1, 5, 30])
 test("opens one check at a time with the keyboard, and keeps it in the address @mobile @idle", async ({
   page,
 }) => {
-  await patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/v1/node/health", ({ report }) => {
+  await patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/api/node/health", ({ report }) => {
     const [first] = report.checks;
     if (first === undefined) throw new Error("Missing a seeded check");
     const problem = (id: string, status: "degraded" | "report", title: string) => ({

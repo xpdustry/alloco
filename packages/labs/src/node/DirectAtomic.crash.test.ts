@@ -75,7 +75,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes across a crash
           const first = yield* onNode(function* (node) {
             const control = yield* FakeHost.FakeHostControl;
             const recipe = yield* node.send
-              .post("/v1/recipes", node.cookie, { slug: "kept", name: "Kept", yaml: KEPT })
+              .post("/api/recipes", node.cookie, { slug: "kept", name: "Kept", yaml: KEPT })
               .pipe(bodyAs(Catalog.Recipe));
             const game = yield* created(node, {
               name: "game",
@@ -93,7 +93,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes across a crash
               gid: hostGid(1000),
             });
             const next = yield* node.send
-              .patch(`/v1/recipes/${recipe.id}`, node.cookie, {
+              .patch(`/api/recipes/${recipe.id}`, node.cookie, {
                 yaml: move === "unpinned" ? DROPPED.replace(IMAGE, MISSING) : DROPPED,
                 revision: recipe.revision,
               })
@@ -105,7 +105,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes across a crash
               yield* engine.failNext("update container", 100, "server");
             }
             yield* arm;
-            const sent = yield* node.send.patch(`/v1/units/${game.id}`, node.cookie, {
+            const sent = yield* node.send.patch(`/api/units/${game.id}`, node.cookie, {
               revision: game.revision,
               recipeRevisionId: next.latestRevision.id,
               mounts: [{ volumeId: replacement.id, target: "/data" }],

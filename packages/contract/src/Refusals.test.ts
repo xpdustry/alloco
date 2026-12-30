@@ -5,7 +5,7 @@ import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/h
 import * as LostAnswers from "./LostAnswers.ts";
 import * as Refusals from "./Refusals.ts";
 
-const request = HttpClientRequest.get("http://127.0.0.1/v1/units/u/files");
+const request = HttpClientRequest.get("http://127.0.0.1/api/units/u/files");
 
 const responseOf = (status: number, body: string, contentType: string) =>
   HttpClientResponse.fromWeb(
@@ -50,7 +50,7 @@ describe("Refusals.read", () => {
       const lost = (method: "GET" | "POST", status: number, type?: string) =>
         LostAnswers.whole(
           HttpClientResponse.fromWeb(
-            HttpClientRequest.make(method)("http://node.test/v1/backups/b/restore"),
+            HttpClientRequest.make(method)("http://node.test/api/backups/b/restore"),
             new Response(null, {
               status,
               headers: type === undefined ? {} : { "content-type": type },
@@ -72,7 +72,7 @@ describe("Refusals.read", () => {
 
   it.effect("tells a change whose answer was lost from one that was never sent", () =>
     Effect.gen(function* () {
-      const change = HttpClientRequest.post("http://node.test/v1/projects/p/builds");
+      const change = HttpClientRequest.post("http://node.test/api/projects/p/builds");
       const failing = (code: string) =>
         Refusals.read(
           new HttpClientError.HttpClientError({

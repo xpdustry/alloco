@@ -39,7 +39,7 @@ import {
 
 const post = (node: Node, path: string, json: unknown) => node.send.post(path, node.cookie, json);
 const patch = (node: Node, unit: Ids.UnitId, json: unknown) =>
-  node.send.patch(`/v1/units/${unit}`, node.cookie, json);
+  node.send.patch(`/api/units/${unit}`, node.cookie, json);
 
 const process = (image: string, cmd: ReadonlyArray<string>) => ({
   image,
@@ -92,7 +92,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
               ["app.conf", "a={{DB_PASS}}"],
               ["other.conf", "b={{DB_PASS}}"],
             ] as const) {
-              const sent = yield* post(node, `/v1/units/${unit.id}/managed-files`, {
+              const sent = yield* post(node, `/api/units/${unit.id}/managed-files`, {
                 target: `/data/${name}`,
                 content,
               });
@@ -119,7 +119,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
             assert.strictEqual(renamed.status, 409, Formatter.format(renamed.json));
             const [first] = added;
             const dropped = yield* node.send.delete(
-              `/v1/units/${unit.id}/managed-files/${first?.id}?revision=${first?.revision}`,
+              `/api/units/${unit.id}/managed-files/${first?.id}?revision=${first?.revision}`,
               node.cookie,
             );
             yield* status(dropped, 204);

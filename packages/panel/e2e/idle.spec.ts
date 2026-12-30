@@ -30,17 +30,17 @@ const pathsOf = async (api: APIRequestContext) => {
     return (await answer.json()) as T;
   };
   const fleetsOf = async () => {
-    const { organisations } = await get<{ organisations: ReadonlyArray<Named> }>("/v1/orgs");
+    const { organisations } = await get<{ organisations: ReadonlyArray<Named> }>("/api/orgs");
     const org = organisations[0];
     if (org === undefined) return { org: "", fleets: [] };
     const { projects } = await get<{ projects: ReadonlyArray<Named> }>(
-      `/v1/orgs/${org.id}/projects`,
+      `/api/orgs/${org.id}/projects`,
     );
     const fleets = await Promise.all(
       projects.map(async (project) => ({
         project: project.id,
         running: (
-          await get<{ units: ReadonlyArray<Named> }>(`/v1/projects/${project.id}/units`)
+          await get<{ units: ReadonlyArray<Named> }>(`/api/projects/${project.id}/units`)
         ).units.filter((unit) => unit.observedState === "running"),
       })),
     );
@@ -74,7 +74,7 @@ test.describe("on a node nobody changes", () => {
   for (const screen of SCREENS) {
     test(`keeps ${screen.name} quiet while nobody touches it @idle`, async ({ page }) => {
       test.setTimeout(90_000);
-      const signedIn = await page.request.post("/v1/auth/login", {
+      const signedIn = await page.request.post("/api/auth/login", {
         data: ADMIN,
         headers: { origin: BUSY.url },
       });
@@ -129,7 +129,7 @@ const runsShown = (page: Page, units: ReadonlyArray<string>) => {
   };
   page.on("response", (response) => {
     const { pathname } = new URL(response.url());
-    if (!pathname.startsWith("/v1/") || pathname === "/v1/events") return;
+    if (!pathname.startsWith("/api/") || pathname === "/api/events") return;
     if (!(response.headers()["content-type"] ?? "").includes("json")) return;
     response.json().then(visit, () => undefined);
   });
@@ -180,7 +180,7 @@ test.describe("on a node whose servers restart and back up", () => {
       const units = running.slice(0, RESTARTS);
       expect(units, "servers to restart").toHaveLength(RESTARTS);
       const runOf = async (unit: string) =>
-        (await call<{ unit: Run }>("GET", `/v1/units/${unit}`)).unit.runtime.runId;
+        (await call<{ unit: Run }>("GET", `/api/units/${unit}`)).unit.runtime.runId;
       const before = new Map(
         await Promise.all(units.map(async (unit) => [unit, await runOf(unit)] as const)),
       );
@@ -188,7 +188,7 @@ test.describe("on a node whose servers restart and back up", () => {
       const idle = await opened(page, screen.path);
 
       const did = await idle(async () => {
-        await Promise.all(units.map((unit) => call("POST", `/v1/units/${unit}/actions/restart`)));
+        await Promise.all(units.map((unit) => call("POST", `/api/units/${unit}/actions/restart`)));
         await page.waitForTimeout(WATCH_MS);
       });
       info.annotations.push({ type: "idle", description: JSON.stringify(did) });
@@ -218,17 +218,17 @@ test.describe("on a node whose servers restart and back up", () => {
     const { org } = await pathsOf(page.request);
     const { projects } = await call<{ projects: ReadonlyArray<Named> }>(
       "GET",
-      `/v1/orgs/${org}/projects`,
+      `/api/orgs/${org}/projects`,
     );
     const held = await Promise.all(
       projects.map(({ id }) =>
-        call<{ volumes: ReadonlyArray<Named> }>("GET", `/v1/projects/${id}/volumes`),
+        call<{ volumes: ReadonlyArray<Named> }>("GET", `/api/projects/${id}/volumes`),
       ),
     );
     const volumes = held.flatMap((project) => project.volumes);
     let streams = 0;
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === "/v1/events") streams += 1;
+      if (new URL(request.url()).pathname === "/api/events") streams += 1;
     });
     const idle = await opened(page, "home");
     const before = streams;
@@ -236,7 +236,7 @@ test.describe("on a node whose servers restart and back up", () => {
     let started = 0;
     const did = await idle(async () => {
       const asked = await Promise.all(
-        volumes.map(({ id }) => api.post(`/v1/volumes/${id}/backups`)),
+        volumes.map(({ id }) => api.post(`/api/volumes/${id}/backups`)),
       );
       started = asked.filter((answer) => answer.ok()).length;
       await page.waitForTimeout(WATCH_MS);
@@ -254,7 +254,7 @@ test.describe("on a node whose servers restart and back up", () => {
           (
             await call<{ operations: ReadonlyArray<unknown> }>(
               "GET",
-              `/v1/operations?scope=org:${org}&state=running&limit=1`,
+              `/api/operations?scope=org:${org}&state=running&limit=1`,
             )
           ).operations.length,
         { message: "backups still running", timeout: 120_000 },

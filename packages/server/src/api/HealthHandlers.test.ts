@@ -29,7 +29,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
   it.effect(
     "keeps live for liveness and answers ready only while the engine does",
     withApi(function* ({ send }) {
-      const ready = yield* send("/v1/ready");
+      const ready = yield* send("/api/ready");
       assert.strictEqual(ready.status, 200);
       assert.deepInclude(ready.json, { status: "ready", version: "0.0.0", buildId: "0.0.0" });
       const readyChecks = yield* decodeChecks(ready.json);
@@ -44,9 +44,9 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
       );
 
       yield* TestLifecycle.engineDown;
-      const live = yield* send("/v1/live");
+      const live = yield* send("/api/live");
       assert.strictEqual(live.status, 200, "liveness says nothing of the engine");
-      const down = yield* send("/v1/ready");
+      const down = yield* send("/api/ready");
       assert.strictEqual(down.status, 503);
       assert.strictEqual(down.headers["content-type"], "application/problem+json");
       assert.deepInclude(down.json, { type: "https://alloco.dev/problems/not-ready" });
@@ -61,7 +61,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
       );
 
       yield* TestLifecycle.engineUp;
-      const back = yield* send("/v1/ready");
+      const back = yield* send("/api/ready");
       assert.strictEqual(back.status, 200);
     }),
   );
@@ -80,7 +80,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
       const bare = yield* tokenOf(bob, []);
       const adminBare = yield* tokenOf(cookie, []);
       const statusAs = (who: { readonly cookie?: string; readonly bearer?: string }) =>
-        send("/v1/node/status", who).pipe(
+        send("/api/node/status", who).pipe(
           Effect.flatMap((sent) => {
             assert.strictEqual(sent.status, 200);
             return Effect.map(as(NodeStatusSnapshot)(sent.json), ({ status }) => ({
@@ -117,9 +117,9 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
         const text = yield* jsonText(raw);
         assert.notInclude(text, "/", "no path");
       }
-      yield* answersProblem(send("/v1/node/status"), 401);
+      yield* answersProblem(send("/api/node/status"), 401);
       for (const { secret } of [bare, adminBare]) {
-        yield* answersProblem(send("/v1/node/status", { bearer: secret }), 403);
+        yield* answersProblem(send("/api/node/status", { bearer: secret }), 403);
       }
 
       yield* TestLifecycle.engineDown;
@@ -127,10 +127,10 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
       assert.deepInclude(down.status, { engineUp: false, gatewayUp: true, degraded: true });
       assert.deepInclude(down.status.headroom, { cpuMillis: null, memoryMiB: null });
 
-      yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+      yield* answers(send.delete(`/api/memberships/${membership.id}`, cookie), 204);
       const outside = yield* signIn(send, "bob");
-      yield* answersProblem(send.get("/v1/node/status", outside), 403);
-      yield* answersProblem(send("/v1/node/status", { bearer: token.secret }), 403);
+      yield* answersProblem(send.get("/api/node/status", outside), 403);
+      yield* answersProblem(send("/api/node/status", { bearer: token.secret }), 403);
     }),
   );
 });

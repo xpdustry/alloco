@@ -670,7 +670,7 @@ const MintedBody = (h: H, secret: Redacted.Redacted) =>
       h.dd.children(
         CopyValue(h, {
           key: "address",
-          props: { text: `${panelOrigin()}/v1/mcp`, what: "MCP address", long: "wrap" },
+          props: { text: `${panelOrigin()}/api/mcp`, what: "MCP address", long: "wrap" },
         }),
       ),
       h.dt.class("pt-1").children("For client settings, run"),

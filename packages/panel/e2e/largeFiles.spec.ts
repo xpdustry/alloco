@@ -21,10 +21,10 @@ const log = () =>
   Buffer.from(`${Array.from({ length: LINES }, (_, index) => lineOf(index + 1)).join("\n")}\n`);
 
 test.beforeAll(async ({ node }) => {
-  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: FOLDER });
+  await node.call("POST", `/api/units/${node.paper}/files/mkdir`, { path: FOLDER });
   const { entries } = await node.call<{ entries: ReadonlyArray<{ name: string }> }>(
     "GET",
-    `/v1/units/${node.paper}/files?path=${encodeURIComponent(FOLDER)}`,
+    `/api/units/${node.paper}/files?path=${encodeURIComponent(FOLDER)}`,
   );
   // Desktop and phone share a node: the log is uploaded once.
   if (!entries.some((entry) => entry.name === "2026-12-15.log")) await node.upload(LOG, log());
@@ -82,7 +82,7 @@ test("pages through a large log read-only from its end, and searches it whole", 
 
   // Ranges are what the viewer reads: never the whole file.
   const ranged = await page.request.get(
-    `/v1/units/${node.paper}/files/download?path=${encodeURIComponent(LOG)}`,
+    `/api/units/${node.paper}/files/download?path=${encodeURIComponent(LOG)}`,
     { headers: { range: "bytes=0-9" } },
   );
   expect(ranged.status()).toBe(206);

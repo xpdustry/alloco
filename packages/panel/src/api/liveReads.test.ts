@@ -18,8 +18,8 @@ import { TestNavigation } from "./TestPanel.ts";
 import { unitWith } from "./TestUnits.ts";
 
 const unitId = unitWith().id;
-const UNIT = `GET /v1/units/${unitId}`;
-const RECIPES = "GET /v1/recipes";
+const UNIT = `GET /api/units/${unitId}`;
+const RECIPES = "GET /api/recipes";
 
 const pass = (millis: number) =>
   Effect.repeat(TestClock.adjust("10 millis"), { times: millis / 10 - 1 });
@@ -28,7 +28,7 @@ const recipes = { status: 200, body: `{"cursor":"boot:1","recipes":[]}` };
 
 const following = Effect.gen(function* () {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
+  yield* node.answer("GET /api/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
   const { follow } = yield* LiveEvents;
   yield* follow.pipe(Stream.runDrain, Effect.forkScoped);
   yield* pass(100);
@@ -103,9 +103,9 @@ layer(
     Effect.gen(function* () {
       const node = yield* TestNode;
       const http = yield* HttpClient.HttpClient;
-      const change = "POST /v1/projects";
+      const change = "POST /api/projects";
       yield* node.answer(change, Effect.succeed(refusal(503, "Down")));
-      yield* Effect.forkScoped(http.post("/v1/projects"));
+      yield* Effect.forkScoped(http.post("/api/projects"));
       yield* pass(5000);
       const asked = yield* node.asked;
       assert.deepStrictEqual(asked, [change]);

@@ -41,7 +41,7 @@ export const createServer = async (
   if (recipe === undefined) throw new Error(`The node does not have the ${ask.slug} recipe`);
   const { unit, operationId } = await call<{ unit: Server; operationId: string | null }>(
     "POST",
-    `/v1/projects/${ask.projectId}/units`,
+    `/api/projects/${ask.projectId}/units`,
     {
       name: ask.name,
       kind: "game",
@@ -55,16 +55,16 @@ export const createServer = async (
 };
 
 export const serversOf = async (call: Call) => {
-  const { organisations } = await call<{ organisations: ReadonlyArray<Named> }>("GET", "/v1/orgs");
+  const { organisations } = await call<{ organisations: ReadonlyArray<Named> }>("GET", "/api/orgs");
   const lists = await Promise.all(
     organisations.map(({ id }) =>
-      call<{ projects: ReadonlyArray<Named> }>("GET", `/v1/orgs/${id}/projects`),
+      call<{ projects: ReadonlyArray<Named> }>("GET", `/api/orgs/${id}/projects`),
     ),
   );
   const projects = lists.flatMap((list) => list.projects);
   const held = await Promise.all(
     projects.map(({ id }) =>
-      call<{ units: ReadonlyArray<Server> }>("GET", `/v1/projects/${id}/units`),
+      call<{ units: ReadonlyArray<Server> }>("GET", `/api/projects/${id}/units`),
     ),
   );
   return { organisations, projects, units: held.flatMap(({ units }) => units) };

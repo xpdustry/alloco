@@ -23,17 +23,17 @@ import {
 const decodeSessions = as(Access.SessionList);
 
 layer(TestStore.platform, { buildPerTest: true })("session routes", (it) => {
-  describe("GET /v1/me/sessions", () => {
+  describe("GET /api/me/sessions", () => {
     it.effect(
       "lists the caller's live sessions, marks this one, and never a secret",
       withApi(function* ({ send }, { org }) {
         const laptop = yield* signIn(send);
         const phone = yield* signIn(send);
-        const listed = yield* send.get("/v1/me/sessions", laptop);
+        const listed = yield* send.get("/api/me/sessions", laptop);
         const { sessions } = yield* decodeSessions(listed.json);
         // The world's own sign-in, then these two.
         assert.lengthOf(sessions, 3);
-        const me = yield* send.get("/v1/me", laptop).pipe(bodyAs(Access.Me));
+        const me = yield* send.get("/api/me", laptop).pipe(bodyAs(Access.Me));
         const current = Arr.filter(sessions, (session) => session.current);
         assert.deepStrictEqual(
           Arr.map(current, (session) => session.id),
@@ -46,26 +46,26 @@ layer(TestStore.platform, { buildPerTest: true })("session routes", (it) => {
 
         const other = Arr.findFirst(sessions, (session) => !session.current);
         if (other._tag === "None") return assert.fail("the second session is missing");
-        yield* answers(send.delete(`/v1/me/sessions/${other.value.id}`, laptop), 204);
-        const after = yield* send.get("/v1/me/sessions", laptop).pipe(bodyAs(Access.SessionList));
+        yield* answers(send.delete(`/api/me/sessions/${other.value.id}`, laptop), 204);
+        const after = yield* send.get("/api/me/sessions", laptop).pipe(bodyAs(Access.SessionList));
         assert.lengthOf(after.sessions, 2);
         assert.isFalse(Arr.some(after.sessions, (session) => session.id === other.value.id));
 
         const minted = yield* mint(send, laptop, [
           { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
         ]);
-        yield* answersProblem(send("/v1/me/sessions", { bearer: minted.secret }), 403);
+        yield* answersProblem(send("/api/me/sessions", { bearer: minted.secret }), 403);
       }),
     );
   });
 
-  describe("POST /v1/auth/login", () => {
+  describe("POST /api/auth/login", () => {
     it.effect(
       "keeps a session for 30 days unless asked not to remember it",
       withApi(function* ({ send }) {
         const signInWith = Effect.fn(function* (remember?: boolean) {
           const before = yield* Clock.currentTimeMillis;
-          const sent = yield* send("/v1/auth/login", {
+          const sent = yield* send("/api/auth/login", {
             method: "POST",
             json: {
               username: ADMIN.username,
@@ -76,7 +76,7 @@ layer(TestStore.platform, { buildPerTest: true })("session routes", (it) => {
           const { expiresAt } = yield* as(Access.SignedIn)(sent.json);
           const cookie = sessionOf(sent);
           const { sessions } = yield* send
-            .get("/v1/me/sessions", cookie.value)
+            .get("/api/me/sessions", cookie.value)
             .pipe(bodyAs(Access.SessionList));
           return {
             hours: Math.round((expiresAt.epochMilliseconds - before) / 3_600_000),

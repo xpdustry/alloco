@@ -28,24 +28,24 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
       withAdmin(function* ({ send, cookie }, { org }) {
         const panel = { host: "panel.example.com", origin: "https://panel.example.com" };
         const setPanel = (hostname: string | null) =>
-          send.put("/v1/node/gateway/panel-hostname", cookie, { hostname });
-        yield* answersProblem(send("/v1/me", { cookie, host: panel.host }), 421);
+          send.put("/api/node/gateway/panel-hostname", cookie, { hostname });
+        yield* answersProblem(send("/api/me", { cookie, host: panel.host }), 421);
 
-        const loopback = yield* send("/v1/auth/login", {
+        const loopback = yield* send("/api/auth/login", {
           method: "POST",
           json: { username: ADMIN.username, password: PASSWORD },
         });
         assert.isFalse(secureOf(loopback), "plain-http loopback cannot carry a Secure cookie");
         yield* answers(setPanel(panel.host), 200);
-        const behindPanel = yield* send("/v1/auth/login", {
+        const behindPanel = yield* send("/api/auth/login", {
           method: "POST",
           json: { username: ADMIN.username, password: PASSWORD },
           host: panel.host,
         });
         assert.isTrue(secureOf(behindPanel), "the panel is served over https from now on");
-        yield* answers(send("/v1/me", { cookie, host: panel.host }), 200);
+        yield* answers(send("/api/me", { cookie, host: panel.host }), 200);
         yield* answers(
-          send(`/v1/orgs/${org}/projects`, {
+          send(`/api/orgs/${org}/projects`, {
             method: "POST",
             cookie,
             json: { name: "from-panel" },
@@ -54,7 +54,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           201,
         );
         yield* answersProblem(
-          send(`/v1/orgs/${org}/projects`, {
+          send(`/api/orgs/${org}/projects`, {
             method: "POST",
             cookie,
             json: { name: "from-elsewhere" },
@@ -65,9 +65,9 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
         );
 
         yield* answers(setPanel(null), 200);
-        yield* answersProblem(send("/v1/me", { cookie, host: panel.host }), 421);
+        yield* answersProblem(send("/api/me", { cookie, host: panel.host }), 421);
         yield* answersProblem(
-          send(`/v1/orgs/${org}/projects`, {
+          send(`/api/orgs/${org}/projects`, {
             method: "POST",
             cookie,
             json: { name: "stale" },
@@ -82,16 +82,16 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
       "keeps an address the panel left from being claimed while a session from there may live",
       withSeed(function* ({ send, cookie, first }) {
         const setPanel = (hostname: string | null) =>
-          answers(send.put("/v1/node/gateway/panel-hostname", cookie, { hostname }), 200);
+          answers(send.put("/api/node/gateway/panel-hostname", cookie, { hostname }), 200);
         const port = yield* send
-          .post(`/v1/units/${first.id}/ports`, cookie, {
+          .post(`/api/units/${first.id}/ports`, cookie, {
             containerPort: 8080,
             protocol: "tcp",
             http: true,
           })
           .pipe(bodyAs(Catalog.UnitPort));
         const claim = (hostname: string) =>
-          send.post(`/v1/units/${first.id}/domains`, cookie, { portId: port.id, hostname });
+          send.post(`/api/units/${first.id}/domains`, cookie, { portId: port.id, hostname });
 
         yield* setPanel("one.example.com");
         yield* setPanel("two.example.com");
@@ -110,7 +110,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
         yield* TestClock.adjust("11 days");
         const again = yield* signIn(send, ADMIN.username);
         const claimLater = (hostname: string) =>
-          send.post(`/v1/units/${first.id}/domains`, again, { portId: port.id, hostname });
+          send.post(`/api/units/${first.id}/domains`, again, { portId: port.id, hostname });
         assert.strictEqual((yield* claimLater("one.example.com")).status, 422);
         assert.strictEqual((yield* claimLater("two.example.com")).status, 201);
       }),

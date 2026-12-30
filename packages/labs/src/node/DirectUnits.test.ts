@@ -25,9 +25,9 @@ const app = (name: string, extra: Record<string, unknown> = {}) => ({
 });
 
 const create = (node: Node, json: unknown, who: { readonly cookie?: string } = {}) =>
-  node.send.post(`/v1/projects/${node.project.id}/units`, who.cookie ?? node.cookie, json);
+  node.send.post(`/api/projects/${node.project.id}/units`, who.cookie ?? node.cookie, json);
 const edit = (node: Node, unit: Ids.UnitId, json: unknown) =>
-  node.send.patch(`/v1/units/${unit}`, node.cookie, json);
+  node.send.patch(`/api/units/${unit}`, node.cookie, json);
 
 const changeOf = (sent: Sent) => {
   if (sent.status >= 300)
@@ -106,7 +106,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) =>
         const refusedNow = yield* create(node, app("live", { ports, start: true }));
         assert.strictEqual(refusedNow.status, 409);
         const staged = yield* made(node, app("staged", { ports }));
-        const start = node.send.post(`/v1/units/${staged.id}/actions/start`, node.cookie);
+        const start = node.send.post(`/api/units/${staged.id}/actions/start`, node.cookie);
         const refused = yield* start;
         assert.strictEqual(refused.status, 409);
         assert.include(

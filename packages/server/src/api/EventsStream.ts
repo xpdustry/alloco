@@ -1,5 +1,5 @@
 /**
- * Serves `GET /v1/events`: everything the caller may hear of, over one connection.
+ * Serves `GET /api/events`: everything the caller may hear of, over one connection.
  *
  * An event only says that something changed, and its reader fetches it again. So each one is
  * weighed as it is sent, by the rights that reading it would take at that moment: a right lost
@@ -86,7 +86,7 @@ const listing = (event: Events.CommittedEvent, scope: Access.TenantScope): Acces
 
 const VerbRow = Schema.Struct({ verb: Schema.String });
 
-/** `/v1/history` shows changes of grants and accounts only to those who may list the members. */
+/** `/api/history` shows changes of grants and accounts only to those who may list the members. */
 const hearsHistory = Effect.fnUntraced(function* (
   viewer: Viewer,
   entry: string | null,

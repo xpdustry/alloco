@@ -22,11 +22,11 @@ layer(TestStore.platform, { buildPerTest: true })("request ids", (it) => {
     TestLifecycle.bare(
       Effect.gen(function* () {
         const { send, logged } = yield* harness;
-        const refused = yield* send("/v1/me");
+        const refused = yield* send("/api/me");
         assert.strictEqual(refused.status, 401);
-        const unknown = yield* send("/v1/no-such-route");
+        const unknown = yield* send("/api/no-such-route");
         assert.strictEqual(unknown.status, 404);
-        const healthy = yield* send("/v1/live");
+        const healthy = yield* send("/api/live");
         assert.strictEqual(healthy.status, 200);
 
         const ids = Arr.map([refused, unknown, healthy], (sent) => sent.headers[REQUEST_ID_HEADER]);

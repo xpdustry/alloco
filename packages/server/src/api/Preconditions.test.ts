@@ -74,10 +74,10 @@ const put = (url: string, json: object) => ({ method: "PUT", url, json }) as con
 const ofOrg =
   (method: "PATCH" | "PUT", path: string, json: (mine: boolean) => object) =>
   ({ org }: Stage): Case => ({
-    read: [`/v1/orgs/${org}`, "organisation"],
+    read: [`/api/orgs/${org}`, "organisation"],
     change: (mine, revision) => ({
       method,
-      url: `/v1/orgs/${org}${path}`,
+      url: `/api/orgs/${org}${path}`,
       json: { ...json(mine), revision },
     }),
   });
@@ -174,8 +174,8 @@ const CASES: Readonly<Record<string, (stage: Stage) => Case>> = {
     recipesOnly: !mine,
     allowedRecipeIds: null,
   })),
-  "access.updateRole": ({ org }) => role(`/v1/orgs/${org}/roles`, ["console.read"]),
-  "access.updateNodeRole": () => role("/v1/node/roles", ["node.read"]),
+  "access.updateRole": ({ org }) => role(`/api/orgs/${org}/roles`, ["console.read"]),
+  "access.updateNodeRole": () => role("/api/node/roles", ["node.read"]),
   "catalog.updateProject": ({ project }) => ({
     read: [project, "project"],
     change: (mine, revision) => patch(project, { name: named(mine), revision }),
@@ -187,10 +187,10 @@ const CASES: Readonly<Record<string, (stage: Stage) => Case>> = {
   "catalog.editProjectVariables": ({ project }) => variables(`${project}/variables`),
   "catalog.editUnitVariables": ({ unit }) => variables(`${unit}/variables`),
   "catalog.updateRecipe": () => ({
-    make: ["/v1/recipes", { slug: "paper", name: "Paper", yaml: recipeYaml("one") }],
-    read: ["/v1/recipes", "recipes"],
+    make: ["/api/recipes", { slug: "paper", name: "Paper", yaml: recipeYaml("one") }],
+    read: ["/api/recipes", "recipes"],
     change: (mine, revision, id) =>
-      patch(`/v1/recipes/${id}`, { yaml: recipeYaml(named(mine)), revision }),
+      patch(`/api/recipes/${id}`, { yaml: recipeYaml(named(mine)), revision }),
   }),
   "storage.updateVolumeCap": volume,
   "storage.acceptVolumeFiles": (stage) => ({
@@ -202,7 +202,7 @@ const CASES: Readonly<Record<string, (stage: Stage) => Case>> = {
   }),
   "storage.setVolumeBackupPolicy": (stage) => ({
     ...volume(stage),
-    make: [`/v1/orgs/${stage.org}/backup-policies`, { ...POLICY, name: "weekly" }],
+    make: [`/api/orgs/${stage.org}/backup-policies`, { ...POLICY, name: "weekly" }],
     change: (mine, revision, id) =>
       mine
         ? put(`${stage.volume}/backup-policy`, { backupPolicyId: id, revision })
@@ -218,39 +218,43 @@ const CASES: Readonly<Record<string, (stage: Stage) => Case>> = {
       () => `${stage.unit}/key-patches?target=${encodeURIComponent(PATCHED)}&`,
     ),
   "backups.updateBackupPolicy": ({ org }) => ({
-    make: [`/v1/orgs/${org}/backup-policies`, POLICY],
-    read: [`/v1/orgs/${org}/backup-policies`, "policies"],
+    make: [`/api/orgs/${org}/backup-policies`, POLICY],
+    read: [`/api/orgs/${org}/backup-policies`, "policies"],
     change: (mine, revision, id) =>
-      patch(`/v1/backup-policies/${id}`, { tiers: { daily: mine ? 3 : 7 }, revision }),
+      patch(`/api/backup-policies/${id}`, { tiers: { daily: mine ? 3 : 7 }, revision }),
   }),
   "gateway.updateIntegration": ({ org }) => ({
-    make: [`/v1/orgs/${org}/integrations`, DNS],
-    read: [`/v1/orgs/${org}/integrations`, "integrations"],
+    make: [`/api/orgs/${org}/integrations`, DNS],
+    read: [`/api/orgs/${org}/integrations`, "integrations"],
     change: (mine, revision, id) =>
-      patch(`/v1/orgs/${org}/integrations/${id}`, { name: named(mine), revision }),
+      patch(`/api/orgs/${org}/integrations/${id}`, { name: named(mine), revision }),
   }),
   "gateway.setOrgDomainVerification": ({ org }) =>
-    settings("PUT", `/v1/orgs/${org}/domain-verification`, (mine) => ({
+    settings("PUT", `/api/orgs/${org}/domain-verification`, (mine) => ({
       approvedDomains: mine ? [] : ["example.com"],
     }))(),
-  "gateway.updateDomainSettings": settings("PUT", "/v1/node/gateway/domains", (mine) => ({
+  "gateway.updateDomainSettings": settings("PUT", "/api/node/gateway/domains", (mine) => ({
     dnsResolvers: [mine ? "8.8.4.4" : "9.9.9.9"],
   })),
-  "system.updateBuildSettings": settings("PUT", "/v1/system/builds", (mine) => ({
+  "system.updateBuildSettings": settings("PUT", "/api/system/builds", (mine) => ({
     cpuMillis: 1000,
     memoryBytes: 1024 * MiB,
     diskBytes: 2048 * MiB,
     timeoutMinutes: mine ? 20 : 10,
   })),
-  "system.updateStartSettings": settings("PUT", "/v1/system/starts", (mine) => ({
+  "system.updateStartSettings": settings("PUT", "/api/system/starts", (mine) => ({
     maxConcurrentStarts: mine ? 8 : 2,
     readyTimeoutSeconds: 60,
   })),
-  "system.updateDockerHubCredential": settings("PUT", "/v1/system/registry/docker-hub", (mine) => ({
-    username: named(mine),
-    credential: "token",
-  })),
-  "system.updateNodeSettings": settings("PATCH", "/v1/system/settings", (mine) => ({
+  "system.updateDockerHubCredential": settings(
+    "PUT",
+    "/api/system/registry/docker-hub",
+    (mine) => ({
+      username: named(mine),
+      credential: "token",
+    }),
+  ),
+  "system.updateNodeSettings": settings("PATCH", "/api/system/settings", (mine) => ({
     keepSystemBackups: mine ? 9 : 3,
   })),
 };
@@ -283,9 +287,9 @@ const staged = Effect.fn("Preconditions.staged")(function* (world: TestLifecycle
     send,
     cookie,
     org: world.org,
-    project: `/v1/projects/${project.id}`,
-    unit: `/v1/units/${first.id}`,
-    volume: `/v1/volumes/${data.id}`,
+    project: `/api/projects/${project.id}`,
+    unit: `/api/units/${first.id}`,
+    volume: `/api/volumes/${data.id}`,
   };
 });
 

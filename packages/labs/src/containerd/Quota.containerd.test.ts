@@ -40,7 +40,7 @@ const checkOf = Effect.fn("checkOf")(function* (id: string) {
 });
 
 const usageOf = (scene: TestNode.Node, volumeId: Ids.VolumeId) =>
-  scene.send.get(`/v1/volumes/${volumeId}/usage`, scene.cookie).pipe(
+  scene.send.get(`/api/volumes/${volumeId}/usage`, scene.cookie).pipe(
     bodyAs(Runtime.VolumeUsageSnapshot),
     Effect.map((snapshot) => snapshot.usage),
   );

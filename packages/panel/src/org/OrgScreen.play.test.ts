@@ -56,16 +56,16 @@ const me = membership("mem_3rjwbb", personId, "finley");
 const answerOrg = Effect.gen(function* () {
   const node = yield* answerReads;
   yield* node.answer(
-    `GET /v1/orgs/${orgId}`,
+    `GET /api/orgs/${orgId}`,
     bodyOf(Access.OrganisationSnapshot, { cursor, organisation: testOrg }),
   );
   yield* node.answer(
-    `GET /v1/orgs/${orgId}/roles`,
+    `GET /api/orgs/${orgId}/roles`,
     bodyOf(Access.RoleList, { cursor, roles: [testRole(), builder] }),
   );
-  yield* node.answer("GET /v1/memberships", members([me, ada]));
+  yield* node.answer("GET /api/memberships", members([me, ada]));
   yield* node.answer(
-    `GET /v1/orgs/${orgId}/invites`,
+    `GET /api/orgs/${orgId}/invites`,
     bodyOf(Access.InviteList, { cursor, invites: [] }),
   );
   return node;
@@ -77,7 +77,7 @@ layer(PanelTest, { buildPerTest: true })("OrgScreen", (it) => {
   it.effect("removes a member once it is confirmed", () =>
     Effect.gen(function* () {
       const node = yield* answerOrg;
-      const removed = `DELETE /v1/memberships/${ada.id}`;
+      const removed = `DELETE /api/memberships/${ada.id}`;
       yield* node.answer(removed, Effect.succeed({ status: 204, body: "" }));
       const play = yield* HtmlPlay.make(screen("members"), {});
       yield* pass(100);
@@ -87,7 +87,7 @@ layer(PanelTest, { buildPerTest: true })("OrgScreen", (it) => {
       yield* play.click(HtmlLocator.role("menuitem", { name: "Remove access…" }));
       const before = yield* node.asked;
       assert.notInclude(before, removed);
-      yield* node.answer("GET /v1/memberships", members([me]));
+      yield* node.answer("GET /api/memberships", members([me]));
       yield* play.click(button(/Remove/u).pipe(Locator.inside(HtmlLocator.role("alertdialog"))));
       yield* pass(100);
       const after = yield* node.asked;
@@ -103,7 +103,7 @@ layer(PanelTest, { buildPerTest: true })("OrgScreen", (it) => {
       yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()));
       const node = yield* answerOrg;
       yield* node.answer(
-        "POST /v1/invites",
+        "POST /api/invites",
         createdBody(Access.InviteCreated, {
           code: "one-use-code",
           invite: {
@@ -134,7 +134,7 @@ layer(PanelTest, { buildPerTest: true })("OrgScreen", (it) => {
       yield* answerOrg;
       const play = yield* HtmlPlay.make(screen("members"), {});
       yield* pass(100);
-      yield* refuseRefresh("GET /v1/memberships");
+      yield* refuseRefresh("GET /api/memberships");
       yield* play.expect(button(/^ada/u)).toHaveCount(1);
       yield* play.expect(Locator.text(/Could not refresh/u)).toHaveCount(1);
     }),
@@ -143,7 +143,7 @@ layer(PanelTest, { buildPerTest: true })("OrgScreen", (it) => {
   it.effect("keeps an edited name after a refusal", () =>
     Effect.gen(function* () {
       const node = yield* answerOrg;
-      const update = `PATCH /v1/orgs/${orgId}`;
+      const update = `PATCH /api/orgs/${orgId}`;
       yield* node.answer(update, Effect.succeed(refusal(503, "The node is starting")));
       const play = yield* HtmlPlay.make(screen("settings"), {});
       yield* pass(100);
@@ -160,7 +160,7 @@ layer(PanelTest, { buildPerTest: true })("OrgScreen", (it) => {
       const renamed = { ...testOrg, name: "Xpdustry EU", revision: 2 };
       yield* node.answer(update, bodyOf(Access.Organisation, renamed));
       yield* node.answer(
-        `GET /v1/orgs/${orgId}`,
+        `GET /api/orgs/${orgId}`,
         bodyOf(Access.OrganisationSnapshot, { cursor, organisation: renamed }),
       );
       yield* save(null);
@@ -173,7 +173,7 @@ layer(PanelTest, { buildPerTest: true })("OrgScreen", (it) => {
   it.effect("saves the permissions ticked in a custom role", () =>
     Effect.gen(function* () {
       const node = yield* answerOrg;
-      const update = `PATCH /v1/orgs/${orgId}/roles/${builderId}`;
+      const update = `PATCH /api/orgs/${orgId}/roles/${builderId}`;
       yield* node.answer(update, bodyOf(Access.Role, { ...builder, revision: 3 }));
       const play = yield* HtmlPlay.make(screen("roles", builderId), {});
       yield* pass(100);

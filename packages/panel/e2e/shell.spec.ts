@@ -120,7 +120,7 @@ test("sends /settings to an organisation the person is still in, not the one vis
 }) => {
   const left = "org_01m83gn9e8ef7bz15dxksj99sv";
   // The shell starts from the one visited last, and drops it once the list answers.
-  for (const path of [`/v1/orgs/${left}`, `/v1/orgs/${left}/projects`])
+  for (const path of [`/api/orgs/${left}`, `/api/orgs/${left}/projects`])
     refusals.push({ method: "GET", path, status: 404 });
   await page.goto(node.orgPath);
   await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
@@ -180,8 +180,8 @@ test("lists in Settings only what a guest may open, and keeps every place in rea
 }) => {
   const username = `guest-${Date.now().toString(36)}`;
   const password = "just-looking-around";
-  const person = await node.call<{ id: string }>("POST", "/v1/people", { username, password });
-  await node.call("POST", "/v1/memberships", {
+  const person = await node.call<{ id: string }>("POST", "/api/people", { username, password });
+  await node.call("POST", "/api/memberships", {
     personId: person.id,
     scope: `project:${node.project}`,
     roleId: "rol_00000000000000000000000002",
@@ -274,7 +274,7 @@ test.describe("with motion", () => {
     expect(await entrance(page, "Recipes", () => recipes.click())).toBe("in place");
     const { recipe } = await node.call<{ recipe: { name: string } }>(
       "GET",
-      `/v1/recipes/${node.recipe}`,
+      `/api/recipes/${node.recipe}`,
     );
     const row = main.getByRole("link").filter({ hasText: recipe.name }).first();
     expect(await entrance(page, recipe.name, () => row.click())).toBe("from the right");

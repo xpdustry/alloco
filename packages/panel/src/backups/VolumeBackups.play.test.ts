@@ -141,18 +141,18 @@ const ScreenStage = Html.component({
 const button = (name: string | RegExp) => HtmlLocator.role("button", { name });
 const field = (name: string | RegExp) => HtmlLocator.role("textbox", { name });
 
-const RESTORE = "POST /v1/backups/bak_3rjwbb/restore";
-const BACKUPS = `GET /v1/projects/${PROJECT}/backups`;
-const POLICIES = `/v1/orgs/${ORG}/backup-policies`;
+const RESTORE = "POST /api/backups/bak_3rjwbb/restore";
+const BACKUPS = `GET /api/projects/${PROJECT}/backups`;
+const POLICIES = `/api/orgs/${ORG}/backup-policies`;
 const operation = operationWith({ kind: "volume.restore" });
 
 const signedIn = Effect.gen(function* () {
   const node = yield* TestNode;
-  yield* node.answer("GET /v1/events", Effect.never);
-  yield* node.answer("GET /v1/me", Effect.succeed(refusal(403, "Hidden")));
+  yield* node.answer("GET /api/events", Effect.never);
+  yield* node.answer("GET /api/me", Effect.succeed(refusal(403, "Hidden")));
   const allow = { status: "allow", reason: null, missing: [], extendUrl: null } as const;
   yield* node.answer(
-    "POST /v1/checks",
+    "POST /api/checks",
     json(Access.CheckResult, {
       cursor: "boot:1",
       decisions: Array.from({ length: 12 }, () => allow),
@@ -163,7 +163,7 @@ const signedIn = Effect.gen(function* () {
     json(Backups.BackupList, { cursor: "boot:1", backups: [backupWith()] }),
   );
   yield* node.answer(
-    `GET /v1/projects/${PROJECT}/volumes`,
+    `GET /api/projects/${PROJECT}/volumes`,
     json(Runtime.VolumeList, { cursor: "boot:1", volumes: [used] }),
   );
   yield* node.answer(
@@ -185,7 +185,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
   it.effect("backs up a volume", () =>
     Effect.gen(function* () {
       const node = yield* signedIn;
-      const start = `POST /v1/volumes/${used.id}/backups`;
+      const start = `POST /api/volumes/${used.id}/backups`;
       yield* node.answer(
         start,
         Effect.map(
@@ -229,7 +229,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
     Effect.gen(function* () {
       const node = yield* signedIn;
       yield* node.answer(
-        `GET /v1/projects/${PROJECT}/volumes`,
+        `GET /api/projects/${PROJECT}/volumes`,
         json(Runtime.VolumeList, { cursor: "boot:1", volumes: [used, half] }),
       );
       const play = yield* HtmlPlay.make(Stage, { into: half.id });
@@ -254,7 +254,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
       const node = yield* signedIn;
       const { incomplete: _, ...whole } = half;
       yield* node.answer(
-        `GET /v1/projects/${PROJECT}/volumes`,
+        `GET /api/projects/${PROJECT}/volumes`,
         json(Runtime.VolumeList, { cursor: "boot:1", volumes: [used, whole] }),
       );
       const play = yield* HtmlPlay.make(Stage, { into: half.id });
@@ -273,7 +273,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
   it.effect("restores nothing before it knows the volume", () =>
     Effect.gen(function* () {
       const node = yield* signedIn;
-      yield* node.answer(`GET /v1/projects/${PROJECT}/volumes`, Effect.never);
+      yield* node.answer(`GET /api/projects/${PROJECT}/volumes`, Effect.never);
       const play = yield* HtmlPlay.make(Stage, {});
       yield* pass(60);
       yield* play.click(button(/Backup actions for world/u));
@@ -389,7 +389,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
     Effect.gen(function* () {
       const node = yield* signedIn;
       yield* node.answer(
-        "GET /v1/me",
+        "GET /api/me",
         json(SessionEndpoints.MeSnapshot, {
           ...testMe(),
           organisations: [
@@ -406,7 +406,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
         }),
       );
       yield* node.answer(
-        `GET /v1/orgs/${ORG}/projects`,
+        `GET /api/orgs/${ORG}/projects`,
         json(Catalog.ProjectList, {
           cursor: "boot:1",
           projects: [

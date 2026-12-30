@@ -85,7 +85,7 @@ layer(PanelTest, { buildPerTest: true })("VolumesPanel", (it) => {
         .toHaveCount(1);
       yield* play.type(limit, "20");
       yield* node.answer(
-        "PATCH /v1/volumes/vol_3rjwbb/cap",
+        "PATCH /api/volumes/vol_3rjwbb/cap",
         replyWith(Runtime.Volume, testVolume({ capBytes: 20 * 1024 ** 3, revision: 6 })),
       );
       yield* play.click(button("Save limit"));

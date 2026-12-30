@@ -47,7 +47,7 @@ const holderOf = Effect.fn("Variables.holderOf")(function* ({
   return yield* usage("pass one of --project or --unit");
 });
 
-type Edits = Parameters<Routes.V1["catalog"]["editUnitVariables"]>[0]["payload"]["edits"];
+type Edits = Parameters<Routes.Client["catalog"]["editUnitVariables"]>[0]["payload"]["edits"];
 
 const isKey = Schema.is(Catalog.VariableKey);
 const encodeValue = Schema.encodeOption(Catalog.VariableValue);

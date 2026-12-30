@@ -276,19 +276,19 @@ tester.run("no-unredacted-secret-log", noUnredactedSecretLog, {
 
 tester.run("no-direct-fetch-in-ui", noDirectFetchInUi, {
   valid: [
-    { code: `fetch("/v1/healthz");`, filename: "packages/panel/src/api/PanelApi.ts" },
-    { code: `new EventSource("/v1/events");`, filename: "packages/panel/src/api/LiveEvents.ts" },
+    { code: `fetch("/api/healthz");`, filename: "packages/panel/src/api/PanelApi.ts" },
+    { code: `new EventSource("/api/events");`, filename: "packages/panel/src/api/LiveEvents.ts" },
     { code: `client.health.healthz();`, filename: "packages/panel/src/fleet/Fleet.ts" },
   ],
   invalid: [
     {
-      code: `fetch("/v1/healthz");`,
+      code: `fetch("/api/healthz");`,
       filename: "packages/panel/src/fleet/Fleet.ts",
       errors: [{ message: /Do not call fetch\(\)/u }],
     },
-    { code: `window.fetch("/v1");`, filename: "packages/panel/src/App.ts", errors: 1 },
+    { code: `window.fetch("/api");`, filename: "packages/panel/src/App.ts", errors: 1 },
     {
-      code: `new EventSource("/v1/events");`,
+      code: `new EventSource("/api/events");`,
       filename: "packages/panel/src/fleet/Fleet.ts",
       errors: 1,
     },

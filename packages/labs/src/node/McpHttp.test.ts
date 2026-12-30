@@ -1,7 +1,7 @@
 /**
- * MCP over HTTP at `/v1/mcp` against the seeded fake node on a loopback port, as a client reaches
+ * MCP over HTTP at `/api/mcp` against the seeded fake node on a loopback port, as a client reaches
  * it: a bearer token on every request, sessions that belong to the token that opened them, a 2 MiB
- * body, and tools that call `/v1` with the request's own token.
+ * body, and tools that call `/api` with the request's own token.
  */
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import { freePort } from "@alloco/core/http/TestPorts.ts";
@@ -78,7 +78,7 @@ const ACCEPT = {
   accept: "application/json, text/event-stream",
 };
 
-/** One JSON-RPC message to `/v1/mcp`, with `headers` beside the MCP ones. */
+/** One JSON-RPC message to `/api/mcp`, with `headers` beside the MCP ones. */
 const mcp = Effect.fn("mcp")(function* (
   message: unknown,
   headers: Readonly<Record<string, string>>,
@@ -143,11 +143,11 @@ const call = Effect.fn("call")(function* (
   };
 });
 
-/** The seeded admin's session cookie, and what it does on `/v1`. */
+/** The seeded admin's session cookie, and what it does on `/api`. */
 const admin = Effect.gen(function* () {
   const origin = yield* Origin;
   const signedIn = yield* send(
-    HttpClientRequest.post(`${origin}/v1/auth/login`).pipe(
+    HttpClientRequest.post(`${origin}/api/auth/login`).pipe(
       HttpClientRequest.setHeader("origin", origin),
       HttpClientRequest.bodyText(
         '{"username":"admin","password":"alloco-fake-admin"}',
@@ -156,7 +156,7 @@ const admin = Effect.gen(function* () {
     ),
   );
   const cookie = (signedIn.headers["set-cookie"] ?? "").split(";")[0] ?? "";
-  const v1 = Effect.fn("v1")(function* (
+  const call = Effect.fn("call")(function* (
     method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
     body?: unknown,
@@ -175,7 +175,7 @@ const admin = Effect.gen(function* () {
     expiresIn = Duration.days(30),
   ) {
     const now = yield* DateTime.now;
-    const answered = yield* v1("POST", "/v1/me/tokens", {
+    const answered = yield* call("POST", "/api/me/tokens", {
       name: "mcp-http",
       grants: grants === "as-me" ? [] : grants,
       ...(grants === "as-me" ? { followsOwner: true } : {}),
@@ -185,8 +185,8 @@ const admin = Effect.gen(function* () {
     const created = yield* Effect.orDie(Effect.flatMap(decodeJson(answered.text), decodeMinted));
     return { id: created.token.id, secret: created.secret };
   });
-  const revoke = (id: string) => v1("DELETE", `/v1/me/tokens/${id}`);
-  return { v1, mint, revoke };
+  const revoke = (id: string) => call("DELETE", `/api/me/tokens/${id}`);
+  return { call, mint, revoke };
 });
 
 /** The project and the paper game the fake node seeds, read through `token`. */
@@ -317,7 +317,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("labs/node/McpHttp",
   });
 
   describe("tools", () => {
-    it.effect("calls /v1 with each request's own token, two tokens at the same time", () =>
+    it.effect("calls /api with each request's own token, two tokens at the same time", () =>
       Effect.gen(function* () {
         const { mint } = yield* admin;
         const writer = yield* mint("as-me");

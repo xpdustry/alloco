@@ -8,13 +8,16 @@ import * as TestStore from "#store/TestStore.ts";
 import { answers, bodyAs, inviteBob, mint, type Send, signIn, withSeed } from "./TestHttp.ts";
 
 const pinsOf = (send: Send, cookie: string) =>
-  Effect.map(send.get("/v1/me/pins", cookie).pipe(bodyAs(Pins.PinList)), ({ projects, files }) => ({
-    projects,
-    files,
-  }));
+  Effect.map(
+    send.get("/api/me/pins", cookie).pipe(bodyAs(Pins.PinList)),
+    ({ projects, files }) => ({
+      projects,
+      files,
+    }),
+  );
 
 const set = (send: Send, cookie: string, pin: unknown, pinned: boolean) =>
-  send("/v1/me/pins", { method: "PUT", cookie, json: { pin, pinned } });
+  send("/api/me/pins", { method: "PUT", cookie, json: { pin, pinned } });
 
 const NONE = { projects: [], files: [] };
 
@@ -34,12 +37,12 @@ layer(TestStore.platform, { buildPerTest: true })("pins", (it) => {
       }
       const pinned = { projects: [project.id], files: [motd, ops] };
       assert.deepStrictEqual(yield* pinsOf(send, bob), pinned);
-      const me = yield* send.get("/v1/me", bob).pipe(bodyAs(SessionEndpoints.MeSnapshot));
+      const me = yield* send.get("/api/me", bob).pipe(bodyAs(SessionEndpoints.MeSnapshot));
       assert.deepStrictEqual(me.pins, pinned);
       const token = yield* mint(send, bob, [
         { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
       ]);
-      const agent = yield* send("/v1/me", { bearer: token.secret }).pipe(
+      const agent = yield* send("/api/me", { bearer: token.secret }).pipe(
         bodyAs(SessionEndpoints.MeSnapshot),
       );
       assert.deepStrictEqual(agent.pins, NONE);

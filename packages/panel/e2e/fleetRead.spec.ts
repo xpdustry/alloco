@@ -9,10 +9,10 @@ test("Fleet starts with four reads and replays edits made before the stream open
   const reads: string[] = [];
   page.on("request", (request) => {
     const path = pathOf(request.url());
-    if (path.startsWith("/v1/")) reads.push(path);
+    if (path.startsWith("/api/")) reads.push(path);
   });
-  const stream = await holdRoute(page, "**/v1/events?**");
-  const path = `/v1/projects/${node.project}`;
+  const stream = await holdRoute(page, "**/api/events?**");
+  const path = `/api/projects/${node.project}`;
   const rename = async (name: string) => {
     const { project } = await node.call<{ project: { revision: number } }>("GET", path);
     await node.call("PATCH", path, { name, revision: project.revision });
@@ -23,11 +23,11 @@ test("Fleet starts with four reads and replays edits made before the stream open
   await expect
     .poll(() => reads.toSorted())
     .toEqual([
-      "/v1/events",
-      "/v1/me",
-      "/v1/node",
-      "/v1/notifications",
-      `/v1/orgs/${node.org}/fleet`,
+      "/api/events",
+      "/api/me",
+      "/api/node",
+      "/api/notifications",
+      `/api/orgs/${node.org}/fleet`,
     ]);
   try {
     await rename("before-connect");
@@ -40,7 +40,7 @@ test("Fleet starts with four reads and replays edits made before the stream open
 });
 
 test("Fleet catches a second edit during a slow refresh", async ({ page, node }) => {
-  const path = `/v1/units/${node.paper}`;
+  const path = `/api/units/${node.paper}`;
   const rename = async (name: string) => {
     const { unit } = await node.call<{ unit: { revision: number } }>("GET", path);
     await node.call("PATCH", path, { name, revision: unit.revision });
@@ -51,7 +51,7 @@ test("Fleet catches a second edit during a slow refresh", async ({ page, node })
   const slow = Promise.withResolvers<void>();
   const captured = Promise.withResolvers<void>();
   await page.route(
-    "**/v1/orgs/*/fleet",
+    "**/api/orgs/*/fleet",
     async (route) => {
       const response = await route.fetch();
       captured.resolve();

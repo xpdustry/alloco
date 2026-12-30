@@ -11,7 +11,7 @@ export const expectOk = async <T>(response: Promise<APIResponse>): Promise<T> =>
 
 export const signIn = async (request: APIRequest, url: string) => {
   const api = await request.newContext({ baseURL: url, extraHTTPHeaders: { origin: url } });
-  await expectOk(api.post("/v1/auth/login", { data: ADMIN }));
+  await expectOk(api.post("/api/auth/login", { data: ADMIN }));
   const call = <T = void>(method: string, path: string, data?: unknown) =>
     expectOk<T>(api.fetch(path, { method, ...(data === undefined ? {} : { data }) }));
   return { api, url, call, state: await api.storageState() };

@@ -20,7 +20,7 @@ test("finds text in the loaded part of a large file @mobile", async ({ page, nod
   const file = `/data/find-${project.name}.log`;
   const made = await node.call<{ id: string; chunkBytes: number }>(
     "POST",
-    `/v1/units/${id}/uploads`,
+    `/api/units/${id}/uploads`,
     {
       path: file,
       totalBytes: log.length,
@@ -28,13 +28,13 @@ test("finds text in the loaded part of a large file @mobile", async ({ page, nod
     },
   );
   for (let offset = 0; offset < log.length; offset += made.chunkBytes) {
-    const answer = await page.request.put(`/v1/uploads/${made.id}/chunks?offset=${offset}`, {
+    const answer = await page.request.put(`/api/uploads/${made.id}/chunks?offset=${offset}`, {
       data: log.subarray(offset, offset + made.chunkBytes),
       headers: { "content-type": "application/octet-stream", origin: node.url },
     });
     expect(answer.ok()).toBe(true);
   }
-  await node.call("POST", `/v1/uploads/${made.id}/complete`);
+  await node.call("POST", `/api/uploads/${made.id}/complete`);
 
   await expect(async () => {
     await page.goto(`${path}/files?file=${encodeURIComponent(file)}`);

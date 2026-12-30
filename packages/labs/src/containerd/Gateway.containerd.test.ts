@@ -77,7 +77,7 @@ const httpUnit = Effect.fn("GatewayLab.httpUnit")(function* (scene: Lab.Scene, n
     start: true,
   });
   const ports = yield* scene.send
-    .get(`/v1/units/${unit.id}/ports`, scene.cookie)
+    .get(`/api/units/${unit.id}/ports`, scene.cookie)
     .pipe(bodyAs(Catalog.PortList));
   const [port] = ports.ports;
   if (port === undefined) return yield* Effect.die("the unit has no port");
@@ -181,7 +181,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) 
         yield* Lab.httpsGet(
           TENANT,
           { referer: `https://${PANEL}/invite?code=lab-referer-code-2` },
-          "/v1/invites/preview?code=lab-preview-code-3",
+          "/api/invites/preview?code=lab-preview-code-3",
         );
         yield* Lab.httpsGet(TENANT, {}, "/go");
         // Everything else in a URL is logged byte for byte, as a log-based WAF reads it.
@@ -191,7 +191,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) 
           Effect.flatMap(FileSystem.FileSystem, (fs) =>
             fs.readFileString(`${dirs.logDir}/access.log`),
           ),
-          (text) => text.includes("/v1/invites/preview") && text.includes("DROP%20TABLE"),
+          (text) => text.includes("/api/invites/preview") && text.includes("DROP%20TABLE"),
         );
         for (const code of [
           "lab-invite-code-1",

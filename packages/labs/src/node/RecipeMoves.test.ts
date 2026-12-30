@@ -64,7 +64,7 @@ const database = (node: Node, revision: Ids.RecipeRevisionId) => ({
 
 const move = (node: Node, unit: Ids.UnitId, json: Readonly<Record<string, unknown>>) =>
   Effect.flatMap(unitOf(node, unit), ({ revision }) =>
-    node.send.patch(`/v1/units/${unit}`, node.cookie, { revision, ...json }),
+    node.send.patch(`/api/units/${unit}`, node.cookie, { revision, ...json }),
   );
 
 const ownRows = (unit: Ids.UnitId) =>
@@ -118,7 +118,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Recipe moves", (it)
           ],
         );
         const token = yield* node.send
-          .post(`/v1/units/${unit.id}/variables/APP_TOKEN/reveal`, node.cookie)
+          .post(`/api/units/${unit.id}/variables/APP_TOKEN/reveal`, node.cookie)
           .pipe(bodyAs(Catalog.RevealedSecret));
         assert.strictEqual(token.value, SECRET);
         const kept = yield* journal;
@@ -194,7 +194,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Recipe moves", (it)
         }).pipe(bodyAs(Catalog.UnitChange));
         yield* Deferred.await(lookup.reached);
         const edit = { op: "set", key: "APP_NAME", kind: "value", value: "theirs", revision: null };
-        const saved = yield* node.send.post(`/v1/units/${unit.id}/variables`, node.cookie, {
+        const saved = yield* node.send.post(`/api/units/${unit.id}/variables`, node.cookie, {
           edits: [edit],
         });
         yield* status(saved, 200);
@@ -203,7 +203,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Recipe moves", (it)
         const end = yield* ended(operationId);
         assert.strictEqual(end.state, "failed");
         assert.include(end.error ?? "", "APP_NAME changed since the move was asked for");
-        const told = yield* node.send.get(`/v1/operations/${end.id}`, node.cookie);
+        const told = yield* node.send.get(`/api/operations/${end.id}`, node.cookie);
         assert.nestedPropertyVal(told.json, "operation.problem.code", "stale_revision");
         const rows = yield* ownRows(unit.id);
         assert.deepStrictEqual(rows[0], ["APP_NAME", "value", "theirs"]);

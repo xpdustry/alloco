@@ -1,4 +1,4 @@
-/** A scripted `/v1` node and an `alloco` runner against it, for CLI tests. */
+/** A scripted `/api` node and an `alloco` runner against it, for CLI tests. */
 import * as BunServices from "@effect/platform-bun/BunServices";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
@@ -43,7 +43,7 @@ const NOT_FOUND: Answer = {
   json: { type: "https://alloco.dev/problems/not-found", title: "Resource not found", status: 404 },
 };
 
-/** `GET /v1/operations/:id` answering with an operation in `state`, refused with `problem`. */
+/** `GET /api/operations/:id` answering with an operation in `state`, refused with `problem`. */
 export const operationAt = (
   operationId: string,
   state: string,
@@ -74,7 +74,7 @@ export const BUILD = "bld_01m83gn9e8ef7bz15dxksj99sv";
 export const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
 const REPOSITORY = "https://github.com/acme/app";
 
-/** A build as `/v1` sends it. */
+/** A build as `/api` sends it. */
 export const buildJson = (overrides: Readonly<Record<string, unknown>> = {}) => ({
   id: BUILD,
   projectId: PROJECT,
@@ -99,7 +99,7 @@ export const buildJson = (overrides: Readonly<Record<string, unknown>> = {}) => 
 
 export const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
 
-/** A stopped app with no process, as `GET /v1/units/:unitId` reads it. */
+/** A stopped app with no process, as `GET /api/units/:unitId` reads it. */
 export const unitJson = (revision: number) => ({
   id: UNIT,
   projectId: "prj_01m83gn9e8ef7bz15dxksj99sv",

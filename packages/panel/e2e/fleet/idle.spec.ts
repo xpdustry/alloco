@@ -46,8 +46,8 @@ test("reads at a bounded rate while events pour in @mobile", async ({ page, node
   const started = Date.now();
   const did = await idle(async () => {
     for (let edit = 1; edit <= EDITS; edit += 1) {
-      const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/v1/units/${id}`);
-      await node.call("PATCH", `/v1/units/${id}`, {
+      const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/api/units/${id}`);
+      await node.call("PATCH", `/api/units/${id}`, {
         name: `busy-${edit}`,
         revision: unit.revision,
       });
@@ -56,9 +56,9 @@ test("reads at a bounded rate while events pour in @mobile", async ({ page, node
     await page.waitForTimeout(1000);
   });
   const seconds = (Date.now() - started) / 1000;
-  const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/v1/units/${id}`);
+  const { unit } = await node.call<{ unit: { revision: number } }>("GET", `/api/units/${id}`);
   const name = isCompactViewport(page) ? "pvp-us" : "survival-eu";
-  await node.call("PATCH", `/v1/units/${id}`, { name, revision: unit.revision });
+  await node.call("PATCH", `/api/units/${id}`, { name, revision: unit.revision });
   test.info().annotations.push({ type: "idle", description: JSON.stringify({ ...did, seconds }) });
   // A refresh a second, of the few lists that the screen shows.
   expect(did.requests, "requests").toBeLessThanOrEqual(4 + Math.ceil(4 * seconds));

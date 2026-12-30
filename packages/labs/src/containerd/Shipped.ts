@@ -35,7 +35,7 @@ export const shipped = Effect.fn("Shipped.shipped")(function* (slug: string) {
 /** The latest revision of the recipe the node seeded as `slug`. */
 const seededRevision = Effect.fn("Shipped.seededRevision")(function* (scene: Scene, slug: string) {
   const listed = yield* scene.send
-    .get("/v1/recipes", scene.cookie)
+    .get("/api/recipes", scene.cookie)
     .pipe(bodyAs(Catalog.RecipeList));
   const found = Arr.findFirst(listed.recipes, (recipe) => recipe.slug === slug);
   if (found._tag === "None") {
@@ -68,7 +68,7 @@ export const backedUp = Effect.fn("Shipped.backedUp")(function* (
   scene: Scene,
   volumeId: Ids.VolumeId,
 ) {
-  const sent = yield* scene.send.post(`/v1/volumes/${volumeId}/backups`, scene.cookie);
+  const sent = yield* scene.send.post(`/api/volumes/${volumeId}/backups`, scene.cookie);
   const body = yield* jsonText(sent.json);
   assert.strictEqual(sent.status, 202, body);
   const { operationId } = yield* TestNode.decodeAccepted(sent.json);
@@ -83,7 +83,11 @@ const created = Effect.fn("Shipped.created")(function* (
   scene: Pick<TestNode.Node, "send" | "cookie" | "project">,
   json: unknown,
 ) {
-  const sent = yield* scene.send.post(`/v1/projects/${scene.project.id}/units`, scene.cookie, json);
+  const sent = yield* scene.send.post(
+    `/api/projects/${scene.project.id}/units`,
+    scene.cookie,
+    json,
+  );
   const body = yield* jsonText(sent.json);
   assert.strictEqual(sent.status, 201, body);
   const change = yield* as(Catalog.UnitChange)(sent.json);
@@ -91,7 +95,7 @@ const created = Effect.fn("Shipped.created")(function* (
     const ended = yield* (yield* OperationRunner).awaitOperation(change.operationId);
     if (ended.state !== "done") {
       const log = yield* scene.send
-        .get(`/v1/operations/${change.operationId}/log`, scene.cookie)
+        .get(`/api/operations/${change.operationId}/log`, scene.cookie)
         .pipe(bodyAs(Runtime.OperationLog));
       for (const entry of log.entries) {
         if (entry.exitCode === 0) continue;
@@ -144,7 +148,7 @@ const measured = Effect.fn("Shipped.measured")(function* (
   const disk = yield* Effect.forEach(
     unit.config?.mounts ?? [],
     ({ volumeId, target }) =>
-      scene.send.get(`/v1/volumes/${volumeId}/usage`, scene.cookie).pipe(
+      scene.send.get(`/api/volumes/${volumeId}/usage`, scene.cookie).pipe(
         bodyAs(Runtime.VolumeUsageSnapshot),
         Effect.map(({ usage }) => `${usage.bytesUsed} bytes at ${target}`),
       ),
@@ -181,7 +185,7 @@ export const reachedFromOutside = Effect.fn("Shipped.reachedFromOutside")(functi
     readonly unproven?: Readonly<Record<number, string>>;
   } = {},
 ) {
-  const sent = yield* scene.send.get(`/v1/units/${unitId}/ports`, scene.cookie);
+  const sent = yield* scene.send.get(`/api/units/${unitId}/ports`, scene.cookie);
   const { ports } = yield* as(Catalog.PortList)(sent.json);
   const published = Arr.filter(ports, (port) => port.hostPort !== null);
   assert.isNotEmpty(published, "the server publishes a port");
@@ -254,7 +258,7 @@ export const madeFrom = Effect.fn("Shipped.madeFrom")(function* (
   const revision = yield* seededRevision(scene, slug);
   yield* Lab.imageId(recipe.runtime.image);
   if (options.ports !== undefined) {
-    const sent = yield* scene.send.post(`/v1/orgs/${scene.org}/port-ranges`, scene.cookie, {
+    const sent = yield* scene.send.post(`/api/orgs/${scene.org}/port-ranges`, scene.cookie, {
       fromPort: 31_000,
       toPort: 31_099,
     });

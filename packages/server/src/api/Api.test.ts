@@ -41,7 +41,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "guards every answer, refuses unknown hosts with 421",
       withApi(function* ({ send }) {
-        const health = yield* send("/v1/live");
+        const health = yield* send("/api/live");
         assert.strictEqual(health.status, 200);
         assert.deepStrictEqual(health.json, { status: "ok", version: "0.0.0", buildId: "0.0.0" });
         assert.strictEqual(health.headers["x-frame-options"], "DENY");
@@ -51,13 +51,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         assert.include(health.headers["content-security-policy"], "frame-ancestors 'none'");
         assert.include(health.headers["content-security-policy"], `ws://${HOST}`);
 
-        const rebound = yield* send("/v1/live", { host: `evil.test:${PORT}` });
+        const rebound = yield* send("/api/live", { host: `evil.test:${PORT}` });
         assert.strictEqual(rebound.status, 421);
         assert.strictEqual(rebound.headers["content-type"], "application/problem+json");
         assert.strictEqual(rebound.headers["x-frame-options"], "DENY");
         yield* as(Problem)(rebound.json);
 
-        const missing = yield* send("/v1/nowhere");
+        const missing = yield* send("/api/nowhere");
         assert.strictEqual(missing.status, 404);
         assert.strictEqual(missing.headers["content-type"], "application/problem+json");
         assert.strictEqual(missing.headers["x-content-type-options"], "nosniff");
@@ -73,15 +73,15 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       "refuses cookie mutations from other origins, not bearer ones",
       withAdmin(function* ({ send, cookie }, { org }) {
         const create = (request: Request) =>
-          send(`/v1/orgs/${org}/projects`, { method: "POST", json: PROJECT, ...request });
+          send(`/api/orgs/${org}/projects`, { method: "POST", json: PROJECT, ...request });
         yield* answersProblem(create({ cookie, origin: false }), 403);
         yield* answersProblem(create({ cookie, origin: "https://evil.test" }), 403);
         yield* answersProblem(
-          send(`/v1/orgs/${org}`, { cookie, origin: "https://evil.test" }),
+          send(`/api/orgs/${org}`, { cookie, origin: "https://evil.test" }),
           403,
         );
         yield* answersProblem(
-          send(`/v1/orgs/${org}/projects`, { method: "POST", cookie, text: "not json" }),
+          send(`/api/orgs/${org}/projects`, { method: "POST", cookie, text: "not json" }),
           415,
         );
         yield* answers(create({ cookie }), 201);
@@ -101,10 +101,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       "lists a token the organisations it holds a role in, not all its owner's",
       withAdmin(function* ({ send, cookie }, { org }) {
         const other = yield* send
-          .post("/v1/orgs", cookie, { name: "friends", budget: ADMIN.budget })
+          .post("/api/orgs", cookie, { name: "friends", budget: ADMIN.budget })
           .pipe(bodyAs(Access.Organisation));
         const listed = (request: Request) =>
-          send("/v1/orgs", request).pipe(
+          send("/api/orgs", request).pipe(
             bodyAs(Access.OrganisationList),
             Effect.map(({ organisations }) => Arr.map(organisations, ({ id }) => id)),
           );
@@ -115,13 +115,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const narrow = yield* listed({ bearer: minted.secret });
         assert.sameMembers(owners, [org, other.id]);
         assert.deepStrictEqual(narrow, [org]);
-        yield* answersProblem(send(`/v1/orgs/${other.id}`, { bearer: minted.secret }), 404);
+        yield* answersProblem(send(`/api/orgs/${other.id}`, { bearer: minted.secret }), 404);
       }),
     );
   });
 
   describe("auth", () => {
-    it.effect("bootstraps, signs in with an HttpOnly cookie, reads /v1/me and signs out", () =>
+    it.effect("bootstraps, signs in with an HttpOnly cookie, reads /api/me and signs out", () =>
       TestLifecycle.bare(
         Effect.gen(function* () {
           const { send, logged } = yield* harness;
@@ -135,13 +135,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             organisationName: ADMIN.organisationName,
             budget: ADMIN.budget,
           };
-          const made = yield* send("/v1/auth/bootstrap", { method: "POST", json: bootstrap });
+          const made = yield* send("/api/auth/bootstrap", { method: "POST", json: bootstrap });
           assert.strictEqual(made.status, 201);
           yield* as(Access.Bootstrapped)(made.json);
-          const again = yield* send("/v1/auth/bootstrap", { method: "POST", json: bootstrap });
+          const again = yield* send("/api/auth/bootstrap", { method: "POST", json: bootstrap });
           assert.strictEqual(again.status, 409);
 
-          const login = yield* send("/v1/auth/login", {
+          const login = yield* send("/api/auth/login", {
             method: "POST",
             json: { username: ADMIN.username, password: PASSWORD },
           });
@@ -152,26 +152,26 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           assert.isFalse(session.options?.secure);
           assert.strictEqual(session.options?.path, "/");
 
-          const me = yield* send.get("/v1/me", session.value);
+          const me = yield* send.get("/api/me", session.value);
           assert.strictEqual(me.status, 200);
           const read = yield* as(Access.Me)(me.json);
           assert.strictEqual(read.person.username, ADMIN.username);
           assert.isTrue(isCursor(read.cursor));
           assert.deepStrictEqual(read.node, Access.Permission.literals);
 
-          const out = yield* send.post("/v1/auth/logout", session.value);
+          const out = yield* send.post("/api/auth/logout", session.value);
           assert.strictEqual(out.status, 204);
           assert.strictEqual(sessionOf(out).value, "");
 
           // Revoking another session ends it.
           const primary = yield* signIn(send);
-          const extra = yield* send("/v1/auth/login", {
+          const extra = yield* send("/api/auth/login", {
             method: "POST",
             json: { username: ADMIN.username, password: PASSWORD },
           }).pipe(bodyAs(Access.SignedIn));
-          yield* answers(send.delete(`/v1/me/sessions/${extra.sessionId}`, primary), 204);
+          yield* answers(send.delete(`/api/me/sessions/${extra.sessionId}`, primary), 204);
 
-          const gone = yield* send.get("/v1/me", session.value);
+          const gone = yield* send.get("/api/me", session.value);
           assert.strictEqual(gone.status, 401);
           assert.strictEqual(gone.headers["content-type"], "application/problem+json");
           const problem = yield* as(Problem)(gone.json);
@@ -190,11 +190,11 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "answers malformed and unusable payloads as RFC 9457 problems",
       withAdmin(function* ({ send, cookie }, { org }) {
-        const malformed = yield* send.post(`/v1/orgs/${org}/projects`, cookie);
+        const malformed = yield* send.post(`/api/orgs/${org}/projects`, cookie);
         assert.strictEqual(malformed.status, 400);
         assert.strictEqual(malformed.headers["content-type"], "application/problem+json");
         const { project, first } = yield* seed(send, cookie, org);
-        const retuned = yield* send.patch(`/v1/units/${first.id}`, cookie, {
+        const retuned = yield* send.patch(`/api/units/${first.id}`, cookie, {
           limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 256 },
         });
         assert.strictEqual(
@@ -202,7 +202,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           400,
           "a change to what a server holds names its revision",
         );
-        const unreachable = yield* send.post(`/v1/projects/${project.id}/units`, cookie, {
+        const unreachable = yield* send.post(`/api/projects/${project.id}/units`, cookie, {
           name: "late",
           kind: "app",
           startsAfter: [`unt_${NOWHERE}`],
@@ -211,7 +211,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         assert.strictEqual(unreachable.headers["content-type"], "application/problem+json");
         const problem = yield* as(Problem)(unreachable.json);
         assert.strictEqual(problem.type, "https://alloco.dev/problems/validation");
-        const hidden = yield* send.get(`/v1/units/unt_${NOWHERE}`, cookie);
+        const hidden = yield* send.get(`/api/units/unt_${NOWHERE}`, cookie);
         assert.strictEqual(hidden.status, 404);
       }),
     );
@@ -222,9 +222,9 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       "makes up a secret, never returns it, and replaces one only by its revision",
       withAdmin(function* ({ send, cookie }, { org }) {
         const project = yield* send
-          .post(`/v1/orgs/${org}/projects`, cookie, PROJECT)
+          .post(`/api/orgs/${org}/projects`, cookie, PROJECT)
           .pipe(bodyAs(Catalog.Project));
-        const url = `/v1/projects/${project.id}/variables`;
+        const url = `/api/projects/${project.id}/variables`;
         const generate = (extra: object) =>
           send.post(url, cookie, { edits: [{ op: "generate", key: "RCON", ...extra }] });
         const reveal = Effect.fnUntraced(function* () {
@@ -268,7 +268,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       "answers a retryable 503 for a start while the engine recovers, and still stops",
       withSeed(function* ({ send, cookie, first }) {
         yield* TestLifecycle.desire(first.id);
-        const act = (verb: string) => send.post(`/v1/units/${first.id}/actions/${verb}`, cookie);
+        const act = (verb: string) => send.post(`/api/units/${first.id}/actions/${verb}`, cookie);
         yield* answers(act("start"), 200);
         const phase = yield* EngineAvailability;
         yield* phase.tell("full");
@@ -295,16 +295,16 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           const [[operationId] = []] = yield* select`SELECT id FROM operation LIMIT 1`;
           yield* (yield* EngineAvailability).tell("full");
           const calls = [
-            send.post(`/v1/operations/${String(operationId)}/recover`, cookie, {
+            send.post(`/api/operations/${String(operationId)}/recover`, cookie, {
               decision: "retry",
             }),
-            send.post(`/v1/units/${first.id}/actions/cancel-wait`, cookie),
-            send.post(`/v1/projects/${project.id}/units`, cookie, {
+            send.post(`/api/units/${first.id}/actions/cancel-wait`, cookie),
+            send.post(`/api/projects/${project.id}/units`, cookie, {
               name: "recovering",
               kind: "app",
               process: { image: "registry.example/paper@sha256:abc", user: { uid: 1, gid: 1 } },
             }),
-            send.patch(`/v1/units/${first.id}`, cookie, {
+            send.patch(`/api/units/${first.id}`, cookie, {
               revision: first.revision,
               limits: { cpuMillis: 500, memoryMiB: 256, pidsLimit: 128 },
             }),
@@ -313,7 +313,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             const refused = yield* answersProblem(call, 503);
             assert.strictEqual(refused.type, "https://alloco.dev/problems/unavailable");
           }
-          const abandon = send.post(`/v1/operations/${String(operationId)}/recover`, cookie, {
+          const abandon = send.post(`/api/operations/${String(operationId)}/recover`, cookie, {
             decision: "abandon",
           });
           const settled = yield* answersProblem(abandon, 409);
@@ -332,19 +332,19 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           yield* TestLifecycle.mount(first.id, volume.id, "/data");
           const backup = yield* TestLifecycle.backedUp(volume.id);
           const calls = (who: string) => [
-            send.post(`/v1/volumes/${volume.id}/backups`, who),
-            send.post(`/v1/backups/${backup}/restore`, who, {}),
-            send.post(`/v1/units/${first.id}/actions/update`, who),
-            send.delete(`/v1/units/${first.id}`, who),
-            send.post(`/v1/projects/${project.id}/builds`, who, {
+            send.post(`/api/volumes/${volume.id}/backups`, who),
+            send.post(`/api/backups/${backup}/restore`, who, {}),
+            send.post(`/api/units/${first.id}/actions/update`, who),
+            send.delete(`/api/units/${first.id}`, who),
+            send.post(`/api/projects/${project.id}/builds`, who, {
               repository: "https://github.com/acme/app",
               ref: "main",
             }),
-            send.post(`/v1/units/${first.id}/files/rename`, who, {
+            send.post(`/api/units/${first.id}/files/rename`, who, {
               from: "/data/a",
               to: "/data/b",
             }),
-            send.post(`/v1/units/${first.id}/files/delete`, who, { path: "/data/a" }),
+            send.post(`/api/units/${first.id}/files/delete`, who, { path: "/data/a" }),
           ];
           const journaled = select`
               SELECT (SELECT count(*) FROM operation), (SELECT count(*) FROM operation_lock)
@@ -352,7 +352,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           const before = yield* journaled;
 
           const otherOrg = yield* send
-            .post("/v1/orgs", cookie, { name: "outsider", budget: ADMIN.budget })
+            .post("/api/orgs", cookie, { name: "outsider", budget: ADMIN.budget })
             .pipe(bodyAs(Access.Organisation));
           yield* inviteBob(send, cookie, Access.orgScope(otherOrg.id), Access.OWNER_ROLE_ID);
           const bob = yield* signIn(send, "bob");

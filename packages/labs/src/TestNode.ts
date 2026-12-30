@@ -287,7 +287,7 @@ export const volumeIn = Effect.fn("volumeIn")(function* (
   options: { readonly shareGroupGid?: number; readonly capBytes?: number } = {},
 ) {
   const volume = yield* node.send
-    .post(`/v1/projects/${project}/volumes`, node.cookie, {
+    .post(`/api/projects/${project}/volumes`, node.cookie, {
       name,
       capBytes: 64 * MiB,
       ownerUid: 1000,
@@ -308,7 +308,7 @@ export const signedIn = Effect.fn("signedIn")(function* (name: string) {
   const { send } = yield* harnessOf(Assembly.buildRouter(ROUTER_OPTIONS), Layer.empty);
   const authenticator = yield* Authenticator;
   const code = yield* authenticator.createBootstrapToken;
-  const made = yield* send("/v1/auth/bootstrap", {
+  const made = yield* send("/api/auth/bootstrap", {
     method: "POST",
     json: {
       token: Redacted.value(code),
@@ -320,14 +320,14 @@ export const signedIn = Effect.fn("signedIn")(function* (name: string) {
   });
   assert.strictEqual(made.status, 201);
   const { organisationId: org } = yield* as(Access.Bootstrapped)(made.json);
-  const login = yield* send("/v1/auth/login", {
+  const login = yield* send("/api/auth/login", {
     method: "POST",
     json: { username: TestAccess.ADMIN.username, password: PASSWORD },
   });
   const session = yield* as(Access.SignedIn)(login.json);
   const cookie = sessionOf(login).value;
   const project = yield* send
-    .post(`/v1/orgs/${org}/projects`, cookie, { name })
+    .post(`/api/orgs/${org}/projects`, cookie, { name })
     .pipe(bodyAs(Catalog.Project));
   const admin: PrincipalLoader.Principal = { kind: "session", id: session.sessionId };
   return { send, cookie, admin, org, project };
@@ -337,7 +337,7 @@ export const recipeOf = (
   node: Pick<Node, "send" | "cookie">,
   recipe: { readonly slug: string; readonly name: string; readonly yaml: string },
 ) =>
-  node.send.post("/v1/recipes", node.cookie, recipe).pipe(
+  node.send.post("/api/recipes", node.cookie, recipe).pipe(
     bodyAs(Catalog.Recipe),
     Effect.map((recipe) => recipe.latestRevision.id),
   );
@@ -352,9 +352,9 @@ export const setUp = Effect.fn("setUp")(function* () {
 
 /** Saves `yaml` as the next revision of `recipe`, and gives that revision's ID. */
 export const revise = (node: Pick<Node, "send" | "cookie">, recipe: string, yaml: string) =>
-  revisionAt(node.send, node.cookie, `/v1/recipes/${recipe}`, "recipe").pipe(
+  revisionAt(node.send, node.cookie, `/api/recipes/${recipe}`, "recipe").pipe(
     Effect.flatMap((revision) =>
-      node.send.patch(`/v1/recipes/${recipe}`, node.cookie, { yaml, revision }),
+      node.send.patch(`/api/recipes/${recipe}`, node.cookie, { yaml, revision }),
     ),
     bodyAs(Catalog.Recipe),
     Effect.map((made) => made.latestRevision.id),
@@ -437,7 +437,7 @@ export const mortal = Effect.fn("mortal")(function* (
 });
 
 export const unitOf = (node: Pick<Node, "send" | "cookie">, unit: Ids.UnitId) =>
-  node.send.get(`/v1/units/${unit}`, node.cookie).pipe(
+  node.send.get(`/api/units/${unit}`, node.cookie).pipe(
     bodyAs(Catalog.UnitSnapshot),
     Effect.map((snapshot) => snapshot.unit),
   );
@@ -461,7 +461,7 @@ export const created = Effect.fn("created")(function* (
   json: unknown,
   project: Ids.ProjectId = node.project.id,
 ) {
-  const sent = yield* node.send.post(`/v1/projects/${project}/units`, node.cookie, json);
+  const sent = yield* node.send.post(`/api/projects/${project}/units`, node.cookie, json);
   const change = yield* changeOf(sent, 201);
   return yield* unitOf(node, change.unit.id);
 });
@@ -472,7 +472,7 @@ export const edited = Effect.fn("edited")(function* (
   json: Readonly<Record<string, unknown>>,
 ) {
   const { revision } = yield* unitOf(node, unit);
-  const sent = yield* node.send.patch(`/v1/units/${unit}`, node.cookie, { revision, ...json });
+  const sent = yield* node.send.patch(`/api/units/${unit}`, node.cookie, { revision, ...json });
   const change = yield* changeOf(sent, 200);
   return yield* unitOf(node, change.unit.id);
 });
@@ -482,7 +482,7 @@ export const powered = Effect.fn("powered")(function* (
   unit: Ids.UnitId,
   action: "start" | "stop" | "restart",
 ) {
-  const sent = yield* node.send.post(`/v1/units/${unit}/actions/${action}`, node.cookie);
+  const sent = yield* node.send.post(`/api/units/${unit}/actions/${action}`, node.cookie);
   const sentBody = yield* jsonText(sent.json);
   assert.strictEqual(sent.status, 200, sentBody);
   if (action !== "stop") yield* TestLifecycle.started(unit);
@@ -494,7 +494,7 @@ export const recipeRun = Effect.fn("recipeRun")(function* (
   unit: Ids.UnitId,
   phase: "install" | "update" | "reinstall",
 ) {
-  const sent = yield* node.send.post(`/v1/units/${unit}/actions/${phase}`, node.cookie);
+  const sent = yield* node.send.post(`/api/units/${unit}/actions/${phase}`, node.cookie);
   const sentBody = yield* jsonText(sent.json);
   assert.strictEqual(sent.status, 202, sentBody);
   const { operationId } = yield* decodeAccepted(sent.json);
@@ -506,7 +506,9 @@ export const restoreOf = Effect.fn("restoreOf")(function* (
   backup: Ids.BackupId,
   keepStopped = false,
 ) {
-  const sent = yield* node.send.post(`/v1/backups/${backup}/restore`, node.cookie, { keepStopped });
+  const sent = yield* node.send.post(`/api/backups/${backup}/restore`, node.cookie, {
+    keepStopped,
+  });
   const sentBody = yield* jsonText(sent.json);
   assert.strictEqual(sent.status, 202, sentBody);
   const { operationId } = yield* decodeAccepted(sent.json);
@@ -515,7 +517,7 @@ export const restoreOf = Effect.fn("restoreOf")(function* (
 
 export const unitNamed = Effect.fn("unitNamed")(function* (node: Node, name: string) {
   const listed = yield* node.send
-    .get(`/v1/projects/${node.project.id}/units`, node.cookie)
+    .get(`/api/projects/${node.project.id}/units`, node.cookie)
     .pipe(bodyAs(Catalog.UnitList));
   return Arr.findFirst(listed.units, (unit) => unit.name === name);
 });

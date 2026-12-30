@@ -43,7 +43,7 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
           ),
         );
         yield* Installed.gatewayOf(node);
-        const api = yield* Installed.v1(node.cookie);
+        const api = yield* Installed.client(node.cookie);
         const me = yield* api.auth.me();
         assert.strictEqual(me.person.username, ADMIN.username);
       }),
@@ -79,7 +79,7 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         const healthy = yield* Installed.run(node, ["recover", "doctor"]);
         assert.strictEqual(healthy.code, 0, healthy.output);
         const cookie = yield* Installed.signIn(node.password);
-        const api = yield* Installed.v1(cookie);
+        const api = yield* Installed.client(cookie);
         const projects = yield* api.catalog.listProjects({ params: { orgId: node.org } });
         assert.deepStrictEqual(
           Arr.map(projects.projects, (project) => project.name),
@@ -118,7 +118,9 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         // The admin socket outlived the node: Caddy keeps running, and takes the node's config again.
         yield* Lab.eventually(
           Effect.gen(function* () {
-            const readiness = yield* Effect.flatMap(Installed.v1(), (api) => api.health.ready());
+            const readiness = yield* Effect.flatMap(Installed.client(), (api) =>
+              api.health.ready(),
+            );
             const check = readiness.checks.find(({ name }) => name === "gateway");
             assert.include(check?.detail ?? "", "Serving configuration");
           }),
@@ -127,7 +129,7 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         const after = yield* Installed.gatewayOf(node);
         assert.strictEqual(after, gateway);
         // The session from before still holds.
-        const api = yield* Installed.v1(node.cookie);
+        const api = yield* Installed.client(node.cookie);
         yield* api.auth.me();
       }),
     );

@@ -1,5 +1,5 @@
 /**
- * Live node readiness checks for `/v1/ready`, `HEALTHCHECK`, installer/updater, and Node Health:
+ * Live node readiness checks for `/api/ready`, `HEALTHCHECK`, installer/updater, and Node Health:
  * verifies SQLite read/write, containerd, and a running managed gateway with applied config.
  */
 import type { Catalog, ReadinessCheck, System } from "@alloco/contract";
@@ -87,7 +87,7 @@ const fencedOf = ({ fenced: { addresses, hostnames } }: Sync) => {
 };
 
 /**
- * Whom a check's detail is worded for. Node Health reads all of it as a node admin; `/v1/ready`
+ * Whom a check's detail is worded for. Node Health reads all of it as a node admin; `/api/ready`
  * answers anyone, signed in or not, so it names the state a dependency is in, or a host port that is
  * taken, and never a version, a revision, a count or an error's text.
  */
@@ -208,7 +208,7 @@ const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): Re
 
 const looks = Effect.all([store, engine, gatewaySeen], { concurrency: "unbounded" });
 
-/** Readiness as `/v1/ready` tells it to anyone who asks. */
+/** Readiness as `/api/ready` tells it to anyone who asks. */
 export const check = Effect.map(looks, ([seenStore, seenEngine, seen]) => [
   seenStore,
   seenEngine.ready ? { ...seenEngine, detail: ENGINE_ANSWERS } : seenEngine,

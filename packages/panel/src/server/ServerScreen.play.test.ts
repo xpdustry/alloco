@@ -159,13 +159,13 @@ layer(PanelTest, { buildPerTest: true })("ServerScreen", (it) => {
   it.effect("catches up with a burst of events without cutting off a read", () =>
     Effect.gen(function* () {
       const node = yield* TestNode;
-      yield* node.answer("GET /v1/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
+      yield* node.answer("GET /api/me", bodyOf(SessionEndpoints.MeSnapshot, testMe()));
       const play = yield* HtmlPlay.make(Stage, { unitId });
       yield* pass(100);
       yield* play.expect(title).toHaveText(/^survivalRunning/u);
       const reads = Effect.map(
         node.asked,
-        (asked) => asked.filter((each) => each === `GET /v1/units/${unitId}`).length,
+        (asked) => asked.filter((each) => each === `GET /api/units/${unitId}`).length,
       );
       const before = yield* reads;
 
@@ -186,7 +186,7 @@ layer(PanelTest, { buildPerTest: true })("ServerScreen", (it) => {
   it.effect("never shows the old name again once someone renames", () =>
     Effect.gen(function* () {
       const node = yield* TestNode;
-      yield* node.answer("POST /v1/checks", allowEverything);
+      yield* node.answer("POST /api/checks", allowEverything);
       const play = yield* HtmlPlay.make(Stage, { unitId });
       yield* pass(100);
       yield* node.rename("survival-eu");
@@ -241,7 +241,7 @@ layer(PanelTest, { buildPerTest: true })("ServerScreen", (it) => {
       const node = yield* TestNode;
       const play = yield* HtmlPlay.make(Stage, { unitId });
       yield* pass(100);
-      const read = `GET /v1/units/${unitId}`;
+      const read = `GET /api/units/${unitId}`;
       yield* node.answer(read, Effect.succeed(refusal(503, "The node is starting")));
       yield* node.rename("survival-eu");
       yield* outlastRetries;
@@ -274,8 +274,8 @@ layer(PanelTest, { buildPerTest: true })("ServerScreen", (it) => {
     Effect.gen(function* () {
       const node = yield* TestNode;
       const { reply, sent } = yield* slowly("300 millis", { status, body });
-      yield* node.answer(`POST /v1/units/${unitId}/actions/stop`, reply);
-      yield* node.answer("POST /v1/checks", allowEverything);
+      yield* node.answer(`POST /api/units/${unitId}/actions/stop`, reply);
+      yield* node.answer("POST /api/checks", allowEverything);
       const play = yield* HtmlPlay.make(Stage, { unitId });
       yield* pass(100);
       yield* play.click(HtmlLocator.role("button", { name: "Stop" }));
@@ -297,8 +297,8 @@ layer(PanelTest, { buildPerTest: true })("ServerScreen", (it) => {
       const node = yield* TestNode;
       const { setArriving } = yield* Navigation;
       const { reply, sent } = yield* slowly("300 millis", refusal(409, "The server is busy"));
-      yield* node.answer(`POST /v1/units/${unitId}/actions/stop`, reply);
-      yield* node.answer("POST /v1/checks", allowEverything);
+      yield* node.answer(`POST /api/units/${unitId}/actions/stop`, reply);
+      yield* node.answer("POST /api/checks", allowEverything);
       const play = yield* HtmlPlay.make(Stage, { unitId });
       const toasts = Locator.className("toast-root");
       yield* pass(100);
@@ -320,8 +320,8 @@ layer(PanelTest, { buildPerTest: true })("ServerScreen", (it) => {
       const node = yield* TestNode;
       const { setArriving } = yield* Navigation;
       const { reply, sent } = yield* slowly("300 millis", refusal(409, "The server is busy"));
-      yield* node.answer(`POST /v1/units/${unitId}/actions/stop`, reply);
-      yield* node.answer("POST /v1/checks", allowEverything);
+      yield* node.answer(`POST /api/units/${unitId}/actions/stop`, reply);
+      yield* node.answer("POST /api/checks", allowEverything);
       const play = yield* HtmlPlay.make(Stage, { unitId, tab: "console" });
       yield* pass(100);
       yield* play.click(HtmlLocator.role("button", { name: "Stop" }));

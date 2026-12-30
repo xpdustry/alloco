@@ -33,7 +33,7 @@ const shared = Effect.fn("Shares.shared")(function* (send: Send, org: Ids.OrgId)
   yield* inviteBob(send, admin, Access.orgScope(other.org.id), Access.OWNER_ROLE_ID);
   const bob = yield* signIn(send, "bob");
   const share = yield* send
-    .post("/v1/shares", admin, { scope: Access.unitScope(first.id), receivingOrgId: other.org.id })
+    .post("/api/shares", admin, { scope: Access.unitScope(first.id), receivingOrgId: other.org.id })
     .pipe(bodyAs(Access.Share));
   return { admin, bob, first, other, share };
 });
@@ -56,16 +56,16 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
     "never bring a shared server's events to its receivers",
     withApi(function* ({ send }, { org }) {
       const { admin, bob, first, other } = yield* shared(send, org);
-      const opened = yield* send.get("/v1/events?scope=all", bob);
+      const opened = yield* send.get("/api/events?scope=all", bob);
       assert.strictEqual(opened.status, 200);
       const live = yield* watch(opened);
       const opening = yield* live.next;
       assert.strictEqual(opening, ": open");
       yield* TestLifecycle.desire(first.id);
-      yield* answers(send.post(`/v1/units/${first.id}/actions/start`, admin), 200);
+      yield* answers(send.post(`/api/units/${first.id}/actions/start`, admin), 200);
       yield* TestLifecycle.started(first.id);
       const own = yield* send
-        .post(`/v1/orgs/${other.org.id}/projects`, bob, { name: "sentinel" })
+        .post(`/api/orgs/${other.org.id}/projects`, bob, { name: "sentinel" })
         .pipe(bodyAs(Catalog.Project));
       const frames: Array<string> = [];
       while (!frames.some((frame) => frame.includes(own.id))) {
@@ -85,17 +85,17 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
       const { admin, bob, first, other, share } = yield* shared(send, org);
       yield* startsAfter(other.unit.id, first.id);
       const unit = (who: string) =>
-        send.get(`/v1/units/${other.unit.id}`, who).pipe(
+        send.get(`/api/units/${other.unit.id}`, who).pipe(
           bodyAs(Catalog.UnitSnapshot),
           Effect.map((snapshot) => snapshot.unit),
         );
       const before = yield* unit(bob);
       assert.deepStrictEqual(before.startsAfter, [first.id]);
-      const opened = yield* send.get("/v1/events?scope=all", bob);
+      const opened = yield* send.get("/api/events?scope=all", bob);
       const live = yield* watch(opened);
       assert.strictEqual(yield* live.next, ": open");
 
-      yield* answers(send.delete(`/v1/shares/${share.id}`, admin), 204);
+      yield* answers(send.delete(`/api/shares/${share.id}`, admin), 204);
       const after = yield* unit(bob);
       assert.deepStrictEqual(after.startsAfter, [], "the foreign server is named no more");
       assert.isAbove(after.revision, before.revision, "an edit made over it is stale");
@@ -103,7 +103,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
       while (!(typeOf(frame) === "resource.changed" && frame.includes(other.unit.id))) {
         frame = yield* live.next;
       }
-      yield* done(send, admin, send.delete(`/v1/units/${first.id}`, admin));
+      yield* done(send, admin, send.delete(`/api/units/${first.id}`, admin));
     }),
   );
 
@@ -112,22 +112,22 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
     withApi(function* ({ send }, { org }) {
       const { admin, first, other } = yield* shared(send, org);
       // Elsewhere shares its server back; behind it, one it shares with nobody closes the loop.
-      yield* send.post("/v1/shares", admin, {
+      yield* send.post("/api/shares", admin, {
         scope: Access.unitScope(other.unit.id),
         receivingOrgId: org,
       });
       const hidden = yield* send
-        .post(`/v1/projects/${other.project.id}/units`, admin, { name: "hidden", kind: "game" })
+        .post(`/api/projects/${other.project.id}/units`, admin, { name: "hidden", kind: "game" })
         .pipe(asUnit);
       yield* startsAfter(other.unit.id, hidden.id);
       yield* startsAfter(hidden.id, first.id);
       yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID, "cid");
       const cid = yield* signIn(send, "cid");
       const { unit } = yield* send
-        .get(`/v1/units/${first.id}`, cid)
+        .get(`/api/units/${first.id}`, cid)
         .pipe(bodyAs(Catalog.UnitSnapshot));
       const looped = yield* refused(
-        send.patch(`/v1/units/${first.id}`, cid, {
+        send.patch(`/api/units/${first.id}`, cid, {
           revision: unit.revision,
           startsAfter: [other.unit.id],
         }),
@@ -143,7 +143,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
   /** Each end of a share in `org`'s History: who, why, and all it says. */
   const endsIn = Effect.fn("Shares.endsIn")(function* (send: Send, cookie: string, org: Ids.OrgId) {
     const { entries } = yield* send
-      .get(`/v1/history?scope=org:${org}&category=access`, cookie)
+      .get(`/api/history?scope=org:${org}&category=access`, cookie)
       .pipe(bodyAs(History.HistoryPage));
     return Arr.map(
       Arr.filter(entries, (entry) => entry.verb === "access.share.revoked"),
@@ -160,13 +160,13 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
       const bob = yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID);
       const cookie = yield* signIn(send, "bob");
       yield* answers(
-        send.post("/v1/shares", admin, {
+        send.post("/api/shares", admin, {
           scope: Access.unitScope(first.id),
           receivingOrgId: other.org.id,
         }),
         201,
       );
-      yield* done(send, cookie, send.delete(`/v1/units/${first.id}`, cookie));
+      yield* done(send, cookie, send.delete(`/api/units/${first.id}`, cookie));
       const source = yield* endsIn(send, admin, org);
       assert.deepStrictEqual(source, [[`person:${bob.person.id}`, "bob", "server_deleted"]]);
       const receiver = yield* endsIn(send, admin, other.org.id);
@@ -180,10 +180,10 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
       withApi(function* ({ send }, { org }) {
         const admin = yield* signIn(send);
         const doomed = yield* send
-          .post("/v1/orgs", admin, { name: "doomed", budget: ADMIN.budget })
+          .post("/api/orgs", admin, { name: "doomed", budget: ADMIN.budget })
           .pipe(bodyAs(Access.Organisation));
         const project = yield* send
-          .post(`/v1/orgs/${org}/projects`, admin, { name: "empty" })
+          .post(`/api/orgs/${org}/projects`, admin, { name: "empty" })
           .pipe(bodyAs(Catalog.Project));
         const gone = yield* Ids.make("unt");
         const scope = {
@@ -203,7 +203,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
           ),
         );
         const place = named === "project" ? `projects/${project.id}` : `orgs/${doomed.id}`;
-        yield* answers(send.delete(`/v1/${place}`, admin), 204);
+        yield* answers(send.delete(`/api/${place}`, admin), 204);
         const ended = yield* select`SELECT revoked_at IS NOT NULL FROM share WHERE id = ${share}`;
         assert.deepStrictEqual(ended, [[1]]);
         const filed = yield* endsIn(send, admin, org);

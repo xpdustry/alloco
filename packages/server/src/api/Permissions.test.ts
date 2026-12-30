@@ -763,35 +763,35 @@ const snapshot = Effect.fn("Permissions.snapshot")(function* (
   ids: Ids,
 ) {
   const reads = [
-    `/v1/orgs/${ids.orgId}`,
-    `/v1/orgs/${ids.orgId}/projects`,
-    `/v1/orgs/${ids.orgId}/roles`,
-    `/v1/orgs/${ids.orgId}/invites`,
-    `/v1/orgs/${ids.orgId}/shares`,
-    `/v1/orgs/${ids.orgId}/integrations`,
-    `/v1/orgs/${ids.orgId}/backup-policies`,
-    `/v1/memberships?scope=org:${ids.orgId}`,
-    `/v1/projects/${ids.projectId}`,
-    `/v1/projects/${ids.projectId}/units`,
-    `/v1/projects/${ids.projectId}/variables`,
-    `/v1/projects/${ids.projectId}/volumes`,
-    `/v1/projects/${ids.projectId}/backups`,
-    `/v1/projects/${ids.projectId}/builds`,
-    `/v1/units/${ids.unitId}`,
-    `/v1/units/${ids.unitId}/ports`,
-    `/v1/units/${ids.unitId}/variables`,
-    `/v1/units/${ids.unitId}/managed-files`,
-    `/v1/units/${ids.unitId}/key-patches`,
-    `/v1/units/${ids.unitId}/domains`,
-    `/v1/units/${ids.unitId}/files?path=%2Fdata`,
-    `/v1/volumes/${ids.volumeId}`,
-    `/v1/backups/${ids.backupId}`,
-    `/v1/builds/${ids.buildId}`,
-    `/v1/operations/${ids.operationId}`,
-    "/v1/me/tokens",
-    "/v1/node/roles",
-    "/v1/people",
-    "/v1/system/backups",
+    `/api/orgs/${ids.orgId}`,
+    `/api/orgs/${ids.orgId}/projects`,
+    `/api/orgs/${ids.orgId}/roles`,
+    `/api/orgs/${ids.orgId}/invites`,
+    `/api/orgs/${ids.orgId}/shares`,
+    `/api/orgs/${ids.orgId}/integrations`,
+    `/api/orgs/${ids.orgId}/backup-policies`,
+    `/api/memberships?scope=org:${ids.orgId}`,
+    `/api/projects/${ids.projectId}`,
+    `/api/projects/${ids.projectId}/units`,
+    `/api/projects/${ids.projectId}/variables`,
+    `/api/projects/${ids.projectId}/volumes`,
+    `/api/projects/${ids.projectId}/backups`,
+    `/api/projects/${ids.projectId}/builds`,
+    `/api/units/${ids.unitId}`,
+    `/api/units/${ids.unitId}/ports`,
+    `/api/units/${ids.unitId}/variables`,
+    `/api/units/${ids.unitId}/managed-files`,
+    `/api/units/${ids.unitId}/key-patches`,
+    `/api/units/${ids.unitId}/domains`,
+    `/api/units/${ids.unitId}/files?path=%2Fdata`,
+    `/api/volumes/${ids.volumeId}`,
+    `/api/backups/${ids.backupId}`,
+    `/api/builds/${ids.buildId}`,
+    `/api/operations/${ids.operationId}`,
+    "/api/me/tokens",
+    "/api/node/roles",
+    "/api/people",
+    "/api/system/backups",
   ];
   return yield* Effect.forEach(
     reads,
@@ -816,57 +816,57 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
   const post = (route: string, json: unknown, method: Request["method"] = "POST") =>
     send(route, { method, cookie, json });
   const { project, first: unit } = yield* seed(send, cookie, orgId);
-  const range = yield* post(`/v1/orgs/${orgId}/port-ranges`, {
+  const range = yield* post(`/api/orgs/${orgId}/port-ranges`, {
     fromPort: 30_000,
     toPort: 30_010,
   }).pipe(bodyAs(Access.PortRange));
-  const port = yield* post(`/v1/units/${unit.id}/ports`, {
+  const port = yield* post(`/api/units/${unit.id}/ports`, {
     containerPort: 8080,
     protocol: "tcp",
     http: true,
   }).pipe(bodyAs(Catalog.UnitPort));
-  const role = yield* post(`/v1/orgs/${orgId}/roles`, {
+  const role = yield* post(`/api/orgs/${orgId}/roles`, {
     name: "Watcher",
     permissions: SEES,
   }).pipe(bodyAs(Access.Role));
-  const nodeRole = yield* post("/v1/node/roles", {
+  const nodeRole = yield* post("/api/node/roles", {
     name: "Watcher",
     permissions: ["node.read"],
   }).pipe(bodyAs(Access.Role));
-  const carol = yield* post("/v1/people", {
+  const carol = yield* post("/api/people", {
     username: "carol",
     password: PASSWORD,
   }).pipe(bodyAs(System.Person));
-  const membership = yield* post("/v1/memberships", {
+  const membership = yield* post("/api/memberships", {
     personId: carol.id,
     scope: Access.orgScope(orgId),
     roleId: Access.VIEWER_ROLE_ID,
   }).pipe(bodyAs(Access.Membership));
-  const invite = yield* post("/v1/invites", {
+  const invite = yield* post("/api/invites", {
     scope: Access.orgScope(orgId),
     roleId: Access.VIEWER_ROLE_ID,
   }).pipe(bodyAs(Access.InviteCreated));
-  const token = yield* post("/v1/me/tokens", {
+  const token = yield* post("/api/me/tokens", {
     expiresAt: null,
     name: "agent",
     grants: [{ scope: `org:${orgId}`, roleId: Access.VIEWER_ROLE_ID }],
   }).pipe(bodyAs(Created));
-  const third = yield* post("/v1/orgs", { name: "third", budget: ADMIN.budget }).pipe(
+  const third = yield* post("/api/orgs", { name: "third", budget: ADMIN.budget }).pipe(
     bodyAs(Access.Organisation),
   );
-  const share = yield* post("/v1/shares", {
+  const share = yield* post("/api/shares", {
     scope: `unit:${unit.id}`,
     receivingOrgId: third.id,
   }).pipe(bodyAs(Access.Share));
-  const sessions = yield* send.get("/v1/me/sessions", cookie).pipe(bodyAs(Access.SessionList));
+  const sessions = yield* send.get("/api/me/sessions", cookie).pipe(bodyAs(Access.SessionList));
   const volume = yield* makeVolume(send, cookie, project.id, "world");
   yield* TestLifecycle.mount(unit.id, volume.id, "/data");
-  const file = yield* post(`/v1/units/${unit.id}/managed-files`, {
+  const file = yield* post(`/api/units/${unit.id}/managed-files`, {
     target: "/data/motd.txt",
     content: "hi",
   }).pipe(bodyAs(Runtime.ManagedFile));
   yield* post(
-    `/v1/units/${unit.id}/key-patches`,
+    `/api/units/${unit.id}/key-patches`,
     {
       target: "/data/server.properties",
       format: "properties",
@@ -875,29 +875,29 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     },
     "PUT",
   );
-  const integration = yield* post(`/v1/orgs/${orgId}/integrations`, {
+  const integration = yield* post(`/api/orgs/${orgId}/integrations`, {
     name: "dns",
     kind: "cloudflare",
     address: "example.com",
     credential: "cf-token-0123456789abcdef",
   }).pipe(bodyAs(Gateway.Integration));
-  const domain = yield* post(`/v1/units/${unit.id}/domains`, {
+  const domain = yield* post(`/api/units/${unit.id}/domains`, {
     portId: port.id,
     hostname: "play.example.com",
   }).pipe(bodyAs(Gateway.Domain));
-  const upload = yield* post(`/v1/units/${unit.id}/uploads`, {
+  const upload = yield* post(`/api/units/${unit.id}/uploads`, {
     path: "/data/up.bin",
     totalBytes: 2,
     ifMatch: null,
   }).pipe(bodyAs(Files.Upload));
-  const policy = yield* post(`/v1/orgs/${orgId}/backup-policies`, {
+  const policy = yield* post(`/api/orgs/${orgId}/backup-policies`, {
     name: "nightly",
     tiers: { daily: 7 },
     destination: { kind: "local" },
   }).pipe(bodyAs(Backups.BackupPolicy));
   const backupId = yield* TestLifecycle.backedUp(volume.id);
   const buildId = yield* TestBuilds.built(project.id);
-  const systemBackup = yield* post("/v1/system/backups", undefined).pipe(
+  const systemBackup = yield* post("/api/system/backups", undefined).pipe(
     bodyAs(System.SystemBackup),
   );
   const runId = yield* ContractIds.make("run");
@@ -913,17 +913,17 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
       ),
     ),
   );
-  const pairing = yield* send("/v1/auth/pairings", {
+  const pairing = yield* send("/api/auth/pairings", {
     method: "POST",
     json: { name: "agent" },
   }).pipe(bodyAs(Pairings.PairingStarted));
   const operationId = yield* TestLifecycle.stuckOperation(admin, unit.id);
   const alertId = yield* TestOps.alerted(Access.unitScope(unit.id), `unit:${unit.id}`);
-  const recipe = yield* post("/v1/recipes", { ...RECIPE, slug: "paper", name: "Paper" }).pipe(
+  const recipe = yield* post("/api/recipes", { ...RECIPE, slug: "paper", name: "Paper" }).pipe(
     bodyAs(Catalog.Recipe),
   );
   const revisions = yield* send
-    .get(`/v1/recipes/${recipe.id}/revisions`, cookie)
+    .get(`/api/recipes/${recipe.id}/revisions`, cookie)
     .pipe(bodyAs(Catalog.RecipeRevisionList));
   const ids: Ids = {
     orgId,
@@ -986,12 +986,12 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
         ["project", project.id],
         ["unit", first.id],
       ] as const) {
-        const link = yield* send.get(`/v1/links/${kind}/${IdSuffix.linkCodeOf(id)}`, cookie);
+        const link = yield* send.get(`/api/links/${kind}/${IdSuffix.linkCodeOf(id)}`, cookie);
         assert.deepStrictEqual(link.json, { id, organisationId: org }, kind);
       }
       const hidden = IdSuffix.linkCodeOf(second.id);
-      yield* answersProblem(send.get(`/v1/links/unit/${hidden}`, cookie), 404);
-      yield* answersProblem(send.get("/v1/links/unit/short", cookie), 400);
+      yield* answersProblem(send.get(`/api/links/unit/${hidden}`, cookie), 404);
+      yield* answersProblem(send.get("/api/links/unit/short", cookie), 400);
     }),
   );
 
@@ -1015,11 +1015,11 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           ),
         ),
       );
-      yield* answersProblem(send.get("/v1/links/org/k7m4t9k7m4", cookie), 404);
-      yield* answersProblem(send.get("/v1/links/org/0k7m4t9k7m", cookie), 404);
-      yield* answersProblem(send.get("/v1/links/org/zzzzzzzzzz", cookie), 404);
-      yield* answers(send.get(`/v1/orgs/${live}`, cookie), 200);
-      yield* answers(send.get(`/v1/orgs/${org}`, cookie), 200);
+      yield* answersProblem(send.get("/api/links/org/k7m4t9k7m4", cookie), 404);
+      yield* answersProblem(send.get("/api/links/org/0k7m4t9k7m", cookie), 404);
+      yield* answersProblem(send.get("/api/links/org/zzzzzzzzzz", cookie), 404);
+      yield* answers(send.get(`/api/orgs/${live}`, cookie), 200);
+      yield* answers(send.get(`/api/orgs/${org}`, cookie), 200);
     }),
   );
 
@@ -1038,11 +1038,11 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
         ),
       );
       for (const id of ids) {
-        const link = yield* send.get(`/v1/links/org/${IdSuffix.linkCodeOf(id)}`, cookie);
+        const link = yield* send.get(`/api/links/org/${IdSuffix.linkCodeOf(id)}`, cookie);
         assert.deepStrictEqual(link.json, { id, organisationId: id });
       }
       // Never by a part of one: only a long ID is linked by its last ten digits.
-      yield* answersProblem(send.get("/v1/links/org/m4t9k7m4t9", cookie), 404);
+      yield* answersProblem(send.get("/api/links/org/m4t9k7m4t9", cookie), 404);
     }),
   );
 
@@ -1051,7 +1051,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
     withAdmin(function* ({ send, cookie }, { admin, org }) {
       const ids = yield* orgA(send, cookie, admin, org);
       const run = ids.runId;
-      const parentOf = (id: string, who = cookie) => send.get(`/v1/resources/${id}/parent`, who);
+      const parentOf = (id: string, who = cookie) => send.get(`/api/resources/${id}/parent`, who);
       for (const [id, parentId] of [
         [ids.portId, ids.unitId],
         [ids.domainId, ids.unitId],
@@ -1119,7 +1119,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
 
           const { send, cookie } = yield* asAdmin;
           const orgB = yield* send
-            .post("/v1/orgs", cookie, { name: "beta", budget: ADMIN.budget })
+            .post("/api/orgs", cookie, { name: "beta", budget: ADMIN.budget })
             .pipe(bodyAs(Access.Organisation));
           yield* inviteBob(send, cookie, Access.orgScope(orgB.id), Access.OWNER_ROLE_ID);
           const stranger = yield* signIn(send, "bob");
@@ -1134,7 +1134,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           );
           const viewer = yield* signIn(send, "carol");
           const third = Arr.findFirst(
-            (yield* send.get("/v1/orgs", cookie).pipe(bodyAs(Access.OrganisationList)))
+            (yield* send.get("/api/orgs", cookie).pipe(bodyAs(Access.OrganisationList)))
               .organisations,
             (each) => each.name === "third",
           );
@@ -1266,9 +1266,9 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
             Access.orgScope(org),
             Access.OWNER_ROLE_ID,
           );
-          const { person } = yield* send.get("/v1/me", nora).pipe(bodyAs(Access.Me));
+          const { person } = yield* send.get("/api/me", nora).pipe(bodyAs(Access.Me));
           yield* answers(
-            send.post("/v1/memberships", cookie, {
+            send.post("/api/memberships", cookie, {
               personId: person.id,
               scope: Access.NODE_SCOPE,
               roleId: Access.NODE_ADMIN_ROLE_ID,
@@ -1277,8 +1277,8 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           );
           const viewing = yield* signIn(send);
           // Checked once already, so each walk finds the same release waiting.
-          yield* answers(send.post("/v1/system/update/check", cookie), 200);
-          yield* answers(send.post(`/v1/people/${person.id}/view`, viewing), 204);
+          yield* answers(send.post("/api/system/update/check", cookie), 200);
+          yield* answers(send.post(`/api/people/${person.id}/view`, viewing), 204);
 
           const calls = Arr.flatMap(endpointsOf(), (endpoint) => {
             const entry = CASES[endpoint.key];

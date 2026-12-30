@@ -66,37 +66,37 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
           const bob = yield* signIn(send, "bob");
 
           const listed = yield* send
-            .get(`/v1/projects/${project.id}/backups`, bob)
+            .get(`/api/projects/${project.id}/backups`, bob)
             .pipe(bodyAs(Backups.BackupList));
           assert.sameMembers(
             Arr.map(listed.backups, (backup) => backup.id),
             [kept, spare],
           );
           const volumes = yield* send
-            .get(`/v1/projects/${project.id}/volumes`, bob)
+            .get(`/api/projects/${project.id}/volumes`, bob)
             .pipe(bodyAs(Runtime.VolumeList));
           assert.deepStrictEqual(
             Arr.map(volumes.volumes, (volume) => volume.name),
             ["logs", "world"],
           );
           // Each locks the server: one runs to its end before the next starts.
-          const backing = yield* accepted(send.post(`/v1/volumes/${logs.id}/backups`, bob));
+          const backing = yield* accepted(send.post(`/api/volumes/${logs.id}/backups`, bob));
           const restoring = yield* accepted(
-            send.post(`/v1/backups/${kept}/restore`, bob, { keepStopped: true }),
+            send.post(`/api/backups/${kept}/restore`, bob, { keepStopped: true }),
           );
           // Both are filed on their server, which they read; the shared volume's is the project's.
-          const others = yield* accepted(send.post(`/v1/volumes/${shared.id}/backups`, cookie));
-          yield* answers(send.get(`/v1/operations/${backing}`, bob), 200);
-          yield* answers(send.get(`/v1/operations/${restoring}`, bob), 200);
-          yield* answersProblem(send.get(`/v1/operations/${others}`, bob), 404);
-          yield* answers(send.delete(`/v1/backups/${spare}`, bob), 204);
+          const others = yield* accepted(send.post(`/api/volumes/${shared.id}/backups`, cookie));
+          yield* answers(send.get(`/api/operations/${backing}`, bob), 200);
+          yield* answers(send.get(`/api/operations/${restoring}`, bob), 200);
+          yield* answersProblem(send.get(`/api/operations/${others}`, bob), 404);
+          yield* answers(send.delete(`/api/backups/${spare}`, bob), 204);
 
           for (const call of [
-            send.get(`/v1/volumes/${shared.id}`, bob),
-            send.get(`/v1/backups/${theirs}`, bob),
-            send.post(`/v1/volumes/${shared.id}/backups`, bob),
-            send.delete(`/v1/backups/${theirs}`, bob),
-            send.delete(`/v1/volumes/${shared.id}`, bob),
+            send.get(`/api/volumes/${shared.id}`, bob),
+            send.get(`/api/backups/${theirs}`, bob),
+            send.post(`/api/volumes/${shared.id}/backups`, bob),
+            send.delete(`/api/backups/${theirs}`, bob),
+            send.delete(`/api/volumes/${shared.id}`, bob),
           ]) {
             const told = yield* call.pipe(
               Effect.tap((sent) => answersProblem(Effect.succeed(sent), 403)),
@@ -109,7 +109,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
           }
           // Deleting a volume is the project's, as creating one is: only an unmounted one goes.
           const checked = yield* send
-            .post("/v1/checks", bob, {
+            .post("/api/checks", bob, {
               checks: [{ action: "volume.delete", targets: { volume: world.id } }],
             })
             .pipe(bodyAs(Access.CheckResult));
@@ -128,7 +128,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
               ],
             ],
           );
-          const deleting = yield* send.delete(`/v1/backups/${theirs}`, bob).pipe(bodyAs(Told));
+          const deleting = yield* send.delete(`/api/backups/${theirs}`, bob).pipe(bodyAs(Told));
           assert.deepStrictEqual(deleting, {
             detail: "Missing rights. Another server uses this volume.",
             missing: [
@@ -142,19 +142,19 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
             VALUES (${second.id}, ${first.id})
           `;
           yield* TestStore.write(WriteSql.use(dependency));
-          const held = yield* send.delete(`/v1/units/${first.id}`, bob);
+          const held = yield* send.delete(`/api/units/${first.id}`, bob);
           yield* answersProblem(Effect.succeed(held), 422);
           assert.deepInclude(held.json, {
             detail: "1 server starts after first. Change their start order first.",
           });
-          const told = yield* send.delete(`/v1/units/${first.id}`, cookie);
+          const told = yield* send.delete(`/api/units/${first.id}`, cookie);
           assert.deepInclude(told.json, {
             detail: "second starts after first. Change their start order first.",
           });
           yield* TestStore.write(WriteSql.use((sql) => sql`DELETE FROM unit_dependency`));
-          const gone = yield* accepted(send.delete(`/v1/units/${first.id}`, bob));
+          const gone = yield* accepted(send.delete(`/api/units/${first.id}`, bob));
           // Their only grant went with the server: they still read how the delete ended.
-          yield* answers(send.get(`/v1/operations/${gone}`, bob), 200);
+          yield* answers(send.get(`/api/operations/${gone}`, bob), 200);
         },
         { helpers: quiet },
       ),
@@ -181,7 +181,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
             Access.HOST_ROLE_ID,
           );
           yield* answers(
-            send.post("/v1/memberships", cookie, {
+            send.post("/api/memberships", cookie, {
               personId: membership.person.id,
               scope: Access.unitScope(second.id),
               roleId: Access.HOST_ROLE_ID,
@@ -190,7 +190,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
           );
           const bob = yield* signIn(send, "bob");
           const restoring = yield* accepted(
-            send.post(`/v1/backups/${source}/restore`, bob, {
+            send.post(`/api/backups/${source}/restore`, bob, {
               keepStopped: true,
               volumeId: world.id,
             }),

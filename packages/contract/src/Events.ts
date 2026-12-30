@@ -1,5 +1,5 @@
 /**
- * Wire schemas for the `/v1/events` SSE stream, discriminated by `type`. Committed events carry
+ * Wire schemas for the `/api/events` SSE stream, discriminated by `type`. Committed events carry
  * a cursor `id`; `unit.metrics` and `reset` are stream-only and omit `id` so they never advance
  * a client's `Last-Event-ID`.
  */

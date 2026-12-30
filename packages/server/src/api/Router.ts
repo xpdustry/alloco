@@ -28,8 +28,8 @@ import * as SystemHandlers from "./SystemHandlers.ts";
 import * as Undeclared from "./UndeclaredFields.ts";
 
 /**
- * How every server serves the router. One spelling per path: `/V1/units`, `//v1/mcp` or
- * `/v1/mcp/` would otherwise reach a route that `Security`'s path rules (no-store, the MCP
+ * How every server serves the router. One spelling per path: `/API/units`, `//api/mcp` or
+ * `/api/mcp/` would otherwise reach a route that `Security`'s path rules (no-store, the MCP
  * exemptions) did not recognise. No Effect request logger: it logs full URLs, invite codes
  * included; `Security` logs `http.request` instead.
  */

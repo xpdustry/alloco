@@ -21,7 +21,7 @@ import * as Credentials from "./CredentialStore.ts";
 const BEARER_VARIABLE = "ALLOCO_MCP_BEARER";
 
 const http = (origin: string) => {
-  const url = `${origin}/v1/mcp`;
+  const url = `${origin}/api/mcp`;
   return Calls.print({ ok: true, url, variable: BEARER_VARIABLE }, [
     `MCP over HTTP: ${url}`,
     `Create a token under Account → Agent tokens in the panel, and set ${BEARER_VARIABLE} to it where the client runs.`,
