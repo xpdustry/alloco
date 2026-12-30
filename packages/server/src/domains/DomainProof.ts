@@ -15,8 +15,8 @@ import {
 } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import { type Actor, actorKey } from "#access/PrincipalLoader.ts";
 import { type Detail, fileHistory } from "#ops/HistoryEntries.ts";
@@ -33,6 +33,8 @@ export interface Proof {
   readonly zone: string | null;
 }
 
+type Named = Pick<Claim, "orgId" | "hostname">;
+
 /** An integration's zone as it was read: a new token or address raises its revision. */
 const CloudflareZone = Schema.Struct({
   id: Ids.IntegrationId,
@@ -42,19 +44,28 @@ const CloudflareZone = Schema.Struct({
 });
 export type CloudflareZone = typeof CloudflareZone.Type;
 
-export const cloudflareZones = (org: Ids.OrgId, hostname: string) =>
+const selectCloudflareZones = (orgs: ReadonlyArray<Ids.OrgId>) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT id, address AS zone, revision, credential_secret_version_id AS credential
+      SELECT organisation_id AS org, id, address AS zone, revision,
+        credential_secret_version_id AS credential
       FROM integration
-      WHERE kind = 'cloudflare' AND organisation_id = ${org}
+      WHERE kind = 'cloudflare' AND ${sql.in("organisation_id", orgs)}
         AND credential_secret_version_id IS NOT NULL
       ORDER BY length(address) DESC, id
-    `.pipe(
-      Rows.all(CloudflareZone),
-      Effect.map(Arr.filter(({ zone }) => Hostnames.covers(zone, hostname))),
-    ),
+    `.pipe(Rows.all(Schema.Struct({ ...CloudflareZone.fields, org: Ids.OrgId }))),
   );
+
+const zonesCovering = (
+  zones: Effect.Success<ReturnType<typeof selectCloudflareZones>>,
+  { orgId, hostname }: Named,
+): ReadonlyArray<CloudflareZone> =>
+  zones
+    .filter(({ org, zone }) => org === orgId && Hostnames.covers(zone, hostname))
+    .map(Struct.omit(["org"]));
+
+export const cloudflareZones = (orgId: Ids.OrgId, hostname: string) =>
+  Effect.map(selectCloudflareZones([orgId]), (zones) => zonesCovering(zones, { orgId, hostname }));
 
 const Approval = Schema.Struct({
   hostnames: Schema.fromJsonString(Schema.Array(Schema.String)),
@@ -62,46 +73,64 @@ const Approval = Schema.Struct({
   updatedAt: Schema.NullOr(Schema.DateTimeUtcFromMillis),
 });
 
-export const approvalOf = (org: Ids.OrgId) =>
+const selectApprovals = (orgs: ReadonlyArray<Ids.OrgId>) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT hostnames_json AS hostnames, revision, updated_at AS updatedAt
-      FROM domain_approval WHERE organisation_id = ${org}
-    `.pipe(
-      Rows.oneOption(Approval),
-      Effect.map(Option.getOrElse(() => ({ hostnames: [], revision: 0, updatedAt: null }))),
-    ),
+      SELECT organisation_id AS org, hostnames_json AS hostnames, revision, updated_at AS updatedAt
+      FROM domain_approval WHERE ${sql.in("organisation_id", orgs)}
+    `.pipe(Rows.all(Schema.Struct({ ...Approval.fields, org: Ids.OrgId }))),
   );
 
-/** What the node's own records say of a claim, with nothing asked of DNS or Cloudflare. */
-export const factsOf = Effect.fn("DomainProof.factsOf")(function* ({
-  orgId,
-  hostname,
-}: Pick<Claim, "orgId" | "hostname">) {
-  const sql = yield* ReadSql;
-  const zone = Hostnames.zoneOf(hostname);
-  const holder = yield* sql`
-    SELECT organisation_id AS org FROM domain_zone WHERE zone = ${zone}
-  `.pipe(Rows.oneOption(Schema.Struct({ org: Ids.OrgId })), Effect.map(Option.getOrNull));
-  const { hostnames } = yield* approvalOf(orgId);
-  const foreign = holder !== null && holder.org !== orgId;
-  const approval = foreign ? undefined : ApprovedDomains.approving(hostnames, hostname);
-  const standing: Proof | null =
-    holder?.org === orgId
-      ? { method: "zone", zone }
-      : approval === undefined
-        ? null
-        : { method: "org_override", zone: approval };
-  return {
-    zone,
-    /** Why nothing but a live proof of its own serves the claim. */
-    foreign: foreign ? `Another organisation has proven ${zone}.` : null,
-    /** Served whatever its DNS says. */
-    approved: approval !== undefined,
-    standing,
-    cloudflare: yield* cloudflareZones(orgId, hostname),
+export const approvalOf = (org: Ids.OrgId) =>
+  Effect.map(selectApprovals([org]), ([row]): typeof Approval.Type =>
+    row === undefined ? { hostnames: [], revision: 0, updatedAt: null } : Struct.omit(row, ["org"]),
+  );
+
+const ProvenZone = Schema.Struct({ zone: Schema.String, org: Ids.OrgId });
+
+const selectProvenZones = (zones: ReadonlyArray<string>) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT zone, organisation_id AS org FROM domain_zone WHERE ${sql.in("zone", zones)}
+    `.pipe(Rows.all(ProvenZone)),
+  );
+
+/** What the node's own records say of claims, with nothing asked of DNS or Cloudflare. */
+export const readFacts = Effect.fn("DomainProof.readFacts")(function* (
+  claims: ReadonlyArray<Named>,
+) {
+  const orgs = Arr.dedupe(claims.map(({ orgId }) => orgId));
+  const zones = claims.flatMap(({ hostname }) => Hostnames.zoneOf(hostname) ?? []);
+  const proven = yield* selectProvenZones(Arr.dedupe(zones));
+  const approvals = yield* selectApprovals(orgs);
+  const cloudflare = yield* selectCloudflareZones(orgs);
+  return (claim: Named) => {
+    const { orgId, hostname } = claim;
+    const zone = Hostnames.zoneOf(hostname);
+    const holder = proven.find((each) => each.zone === zone);
+    const foreign = holder !== undefined && holder.org !== orgId;
+    const hostnames = approvals.find(({ org }) => org === orgId)?.hostnames ?? [];
+    const approval = foreign ? undefined : ApprovedDomains.approving(hostnames, hostname);
+    const standing: Proof | null =
+      holder?.org === orgId
+        ? { method: "zone", zone }
+        : approval === undefined
+          ? null
+          : { method: "org_override", zone: approval };
+    return {
+      zone,
+      /** Why nothing but a live proof of its own serves the claim. */
+      foreign: foreign ? `Another organisation has proven ${zone}.` : null,
+      /** Served whatever its DNS says. */
+      approved: approval !== undefined,
+      standing,
+      cloudflare: zonesCovering(cloudflare, claim),
+    };
   };
 });
+
+export const factsOf = (claim: Named) =>
+  Effect.map(readFacts([claim]), (factsAt) => factsAt(claim));
 
 /** Matches the stored names that `hostname` equals, covers or is covered by. */
 const overlaps = (column: "d.hostname" | "value", hostname: string) =>

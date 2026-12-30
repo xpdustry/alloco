@@ -109,6 +109,38 @@ const scene = Effect.fn("scene")(function* ({ admin, org }: TestAccess.World) {
 });
 
 layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
+  it.effect("allows on many servers at once what it allows on each", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const { agent, far, lena, lobby, onPaper, paper } = yield* scene(world);
+        const narrow = yield* TestAccess.agent(lena, [right("status.read", onPaper)]);
+        const gone = yield* Ids.make("unt");
+        const units = [paper, lobby, far, gone];
+        const seen = [];
+        for (const principal of [world.admin, lena, agent, narrow]) {
+          for (const action of ["power.read", "network.read", "config.read"] as const) {
+            const { value } = yield* authorizer.read(
+              principal,
+              Effect.fnUntraced(function* (viewer) {
+                const each = yield* Effect.filter(units, (unit) =>
+                  viewer.allows(
+                    action,
+                    action === "power.read" ? { unit } : { scope: Access.unitScope(unit) },
+                  ),
+                );
+                return { each, together: [...(yield* viewer.allowedUnits(action, units))] };
+              }),
+            );
+            assert.deepStrictEqual(value.together, value.each);
+            seen.push(value.each.length);
+          }
+        }
+        assert.deepStrictEqual(seen, [3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 0]);
+      }),
+    ),
+  );
+
   it.effect("runs what a token holds, and refuses the rest with a link before anything runs", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
