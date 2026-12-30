@@ -18,7 +18,7 @@ const session = (id: string, changes: Partial<Access.Session>): Access.Session =
   createdAt: at("01"),
   lastSeenAt: at("01"),
   expiresAt: at("30"),
-  userAgent: "alloco-cli/1.0",
+  userAgent: "alloco-cli/2026.12.16",
   ip: "203.0.113.7",
   ...changes,
 });

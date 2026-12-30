@@ -7,7 +7,7 @@
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 
-import { Catalog, type Ids } from "@alloco/contract";
+import { Catalog, type Ids, userAgent } from "@alloco/contract";
 import type { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -104,7 +104,7 @@ const http = (address: string, check: Extract<Check, { readonly type: "http" }>)
         timeout: timeoutMs,
         // The answer is the status line: the body is never read, and headers past this fail it.
         maxHeaderSize: MAX_HEADER_BYTES,
-        headers: { connection: "close", "user-agent": "alloco-readiness" },
+        headers: { connection: "close", "user-agent": userAgent("readiness") },
       },
       (response) => {
         const status = response.statusCode ?? 0;

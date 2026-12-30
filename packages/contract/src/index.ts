@@ -86,4 +86,4 @@ export {
   SystemGroup,
   Undeclared,
 } from "./Api.ts";
-export { BUILDER_IMAGE, VERSION } from "./Version.ts";
+export { BUILDER_IMAGE, userAgent, VERSION } from "./Version.ts";

@@ -17,6 +17,7 @@ import { StorageGroup } from "./api/StorageGroup.ts";
 import { withStreams } from "./api/Streams.ts";
 import { SystemGroup } from "./api/SystemGroup.ts";
 import { Undeclared } from "./api/Undeclared.ts";
+import { VERSION } from "./Version.ts";
 
 export {
   Authentication,
@@ -72,4 +73,6 @@ export class Api extends HttpApi.make("alloco")
   .middleware(Undeclared)
   .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
   .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" })
-  .annotateMerge(OpenApi.annotations({ title: "alloco", transform: withStreams })) {}
+  .annotateMerge(
+    OpenApi.annotations({ title: "alloco", version: VERSION, transform: withStreams }),
+  ) {}

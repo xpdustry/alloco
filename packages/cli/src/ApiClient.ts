@@ -1,4 +1,4 @@
-import { Api, LostAnswers, Routes, SESSION_COOKIE } from "@alloco/contract";
+import { Api, LostAnswers, Routes, SESSION_COOKIE, userAgent } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -12,7 +12,7 @@ import * as Credentials from "./CredentialStore.ts";
 /** Without the node's own `Origin` it refuses a change made with a session cookie. */
 const headersOf = ({ server, credential }: Credentials.Connection) => ({
   origin: server.origin,
-  "user-agent": "alloco-cli",
+  "user-agent": userAgent("cli"),
   ...Option.match(credential, {
     onNone: () => ({}),
     onSome: ({ kind, secret }): Readonly<Record<string, string>> =>
