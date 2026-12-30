@@ -12,7 +12,7 @@ import {
 } from "../popups.ts";
 import { waitUntilSettled } from "../visualHelpers.ts";
 import { type FleetNode, test } from "./harness.ts";
-import { screensOf } from "./screens.ts";
+import { gitScreens, seededScreens } from "./screens.ts";
 
 test.use({ contextOptions: { reducedMotion: "reduce" } });
 
@@ -37,7 +37,7 @@ interface Area {
 }
 
 const fleetScreens = (names: RegExp) => async (node: FleetNode) =>
-  (await screensOf(node)).filter(([name]) => names.test(name));
+  (await seededScreens(node)).filter(([name]) => names.test(name));
 
 /** Loading a screen takes most of the time, so an area holds no more than one test has time for. */
 const AREAS: Readonly<Record<string, Area>> = {
@@ -50,7 +50,8 @@ const AREAS: Readonly<Record<string, Area>> = {
     reaches: [/^server: Network breakdown/u],
   },
   "a stopped server and one from Git": {
-    screens: fleetScreens(/^(?:git|stopped)/u),
+    screens: async (node) =>
+      (await Promise.all([fleetScreens(/^stopped/u)(node), gitScreens(node)])).flat(),
     reaches: [/^git server: Network breakdown/u],
   },
   "the settings": {

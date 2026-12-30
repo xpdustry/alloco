@@ -287,13 +287,15 @@ for (const motion of ["no-preference", "reduce"] as const) {
       await page.evaluate(() => {
         const seen = new Set<string>();
         Object.assign(globalThis, { seen });
-        document.addEventListener("transitionrun", ({ target }) => {
-          if (target instanceof Element && target.matches('[data-slot="sheet-content"]'))
-            seen.add(target.matches("[data-ending-style], [aria-hidden]") ? "leaves" : "comes");
+        document.addEventListener("transitionrun", ({ target, propertyName }) => {
+          if (!(target instanceof Element && target.matches('[data-slot="sheet-content"]'))) return;
+          const leaves = target.matches("[data-ending-style], [aria-hidden]");
+          seen.add(`${leaves ? "leaves" : "comes"} by ${propertyName}`);
         });
       });
       await page.getByRole("button", { name: "Details of Viewer" }).click();
       await shown(page.getByRole("dialog"));
+      await expect(page.getByRole("dialog")).toHaveAttribute("data-slot", "sheet-content");
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog")).toHaveCount(0);
       // The copy goes once it has moved, and none is left behind.
@@ -301,7 +303,11 @@ for (const motion of ["no-preference", "reduce"] as const) {
       const seen = await page.evaluate(() => [
         ...(globalThis as unknown as { seen: ReadonlySet<string> }).seen,
       ]);
-      expect(seen).toEqual(motion === "reduce" ? [] : ["comes", "leaves"]);
+      expect(seen.toSorted()).toEqual(
+        motion === "reduce"
+          ? []
+          : ["comes by opacity", "comes by translate", "leaves by opacity", "leaves by translate"],
+      );
     });
 
     test("keeps the sidebar's page in step", async ({ page, node }) => {

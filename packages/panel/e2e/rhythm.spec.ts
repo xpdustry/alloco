@@ -609,14 +609,18 @@ const cardsOn = (page: Page) =>
 /** Waits until every read of the page has its answer and shows, except those that match `held`. */
 const watchAnswers = (page: Page) => {
   const asked = new Set<Request>();
+  let quiet = 0;
   page.on("request", (request) => {
-    if (/\/api\/(?!events)/u.test(request.url())) asked.add(request);
+    if (!/\/api\/(?!events)/u.test(request.url())) return;
+    asked.add(request);
+    // It may have its answer before the next look.
+    quiet = 0;
   });
   page.on("requestfinished", (request) => asked.delete(request));
   page.on("requestfailed", (request) => asked.delete(request));
   return async (held?: RegExp) => {
     // An answer may ask for more, once it is drawn.
-    let quiet = 0;
+    quiet = 0;
     await expect
       .poll(
         async () => {

@@ -14,12 +14,17 @@ const failedDeploy = async (node: FleetNode) => {
   return server;
 };
 
-export const screensOf = async (node: FleetNode) => {
-  const [running, stopped, built] = await Promise.all([
-    node.unit("survival"),
-    node.unit("sandbox"),
-    failedDeploy(node),
-  ]);
+/** Makes a server of its own on every call. */
+export const gitScreens = async (node: FleetNode) => {
+  const built = await failedDeploy(node);
+  return [
+    ["git server", built.path] as const,
+    ["git server settings", `${built.path}/settings`] as const,
+  ];
+};
+
+export const seededScreens = async (node: FleetNode) => {
+  const [running, stopped] = await Promise.all([node.unit("survival"), node.unit("sandbox")]);
   return [
     ["fleet", "/"] as const,
     ["settings", "/settings"] as const,
@@ -30,14 +35,15 @@ export const screensOf = async (node: FleetNode) => {
     ...["console", "files", "backups", "variables", "volumes", "settings", "network"].map(
       (tab) => [`server ${tab}`, `${running.path}/${tab}`] as const,
     ),
-    ["git server", built.path] as const,
-    ["git server settings", `${built.path}/settings`] as const,
     ["stopped server", stopped.path] as const,
     ["stopped console", `${stopped.path}/console`] as const,
     ["missing server", "/servers/000000"] as const,
     ["missing page", "/nowhere"] as const,
   ];
 };
+
+export const screensOf = async (node: FleetNode) =>
+  (await Promise.all([seededScreens(node), gitScreens(node)])).flat();
 
 export const openMenu = async (page: Page) => {
   await page.getByRole("button", { name: "More actions", exact: true }).click();

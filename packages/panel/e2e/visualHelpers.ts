@@ -13,9 +13,9 @@ export const test = baseTest.extend({ reducedMotion: "reduce" });
 const moves = (root: Element, within: string | null) => {
   const at = within === null ? root : root.querySelector(within);
   if (at === null) return false;
-  // A fold has no animation yet while it has its starting style, a frame or more.
-  if (at.querySelector('[data-slot="disclosure-panel"][data-open][data-starting-style]') !== null)
-    return true;
+  // A fold or a sheet has no animation yet while it has its starting style, a frame or more.
+  const starting = "[data-open][data-starting-style]";
+  if (at.matches(starting) || at.querySelector(starting) !== null) return true;
   return at
     .getAnimations({ subtree: true })
     .some(

@@ -86,6 +86,9 @@ test.describe("on a node nobody changes", () => {
       const idle = await watchIdle(page);
       await page.goto(paths[screen.path]);
       await expect(page.getByRole("main")).toBeVisible();
+      // The console's history is not new lines.
+      if (screen.path === "server")
+        await expect(page.locator("[role=log] [data-seq]").first()).toBeVisible();
       // The busy node changes nothing once the tests start (see playwright.config.ts): idle starts
       // once the page's own loading is done, two seconds without a request.
       await expect
