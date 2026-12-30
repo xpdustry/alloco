@@ -4,13 +4,12 @@ import * as Struct from "effect/Struct";
 import { Html } from "effect/ui/html";
 
 import { GetNodeSettings } from "../access/accountOrgNodeApi.ts";
-import { gateOf } from "../api/accessGates.ts";
+import { ALLOWED, gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
-import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { cores } from "../ui/format.ts";
-import { SelectRow, TextRow, ValueRow, WideRow } from "../ui/FormRows.ts";
-import { Icon } from "../ui/Icons.ts";
+import { SelectRow, TextRow, ValueRow, WaitingMark, WideRow } from "../ui/FormRows.ts";
+import { GatedButton } from "../ui/GatedButton.ts";
 import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
@@ -69,10 +68,7 @@ const HeaderRow = <M>(
             .children(
               h.span
                 .class("flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm font-medium")
-                .children(
-                  label,
-                  mark === undefined ? null : Badge(h, { variant: "warning" }).children(mark),
-                ),
+                .children(label, WaitingMark(h, mark)),
               h.p
                 .class("text-xs text-pretty text-muted-foreground")
                 .children("Stored encrypted and never shown again."),
@@ -101,56 +97,56 @@ const HeaderRow = <M>(
     description: removing
       ? "Removed when you save."
       : stored
-        ? "Sent with every export. Write-only."
+        ? "Stored encrypted and sent with every export."
         : "Optional, such as a collector's API key.",
+    short: true,
     children: [
-      stored && !removing
-        ? h.span
-            .class("inline-flex items-center gap-1 text-sm")
-            .children(Icon(h, "lock", "size-3"), "Headers stored")
-        : h.span
-            .class("text-sm text-muted-foreground")
-            .children(removing ? "Headers will be removed" : "None"),
-      Button(h, {
-        size: "sm",
-        disabled,
-        reveals: true,
-        onPress: onChange(HeadersDraft.Replace({ rows: [] })),
-        children: [stored ? "Replace" : "Add headers"],
-      }),
-      stored
-        ? Button(h, {
-            variant: "ghost",
+      removing
+        ? null
+        : Button(h, {
             size: "sm",
             disabled,
-            onPress: onChange(removing ? HeadersDraft.Keep() : HeadersDraft.Remove()),
-            children: removing ? ["Undo"] : [Icon(h, "trash"), "Remove"],
+            reveals: true,
+            onPress: onChange(HeadersDraft.Replace({ rows: [] })),
+            label: stored ? "Replace the OTLP headers" : "Add OTLP headers",
+            children: [stored ? "Replace" : "Add"],
+          }),
+      // One button for both, so that the keyboard stays on it.
+      stored
+        ? GatedButton(h, {
+            key: "remove",
+            props: {
+              ...(removing
+                ? { label: "Undo", size: "sm" }
+                : {
+                    label: "Remove the OTLP headers",
+                    icon: "trash",
+                    compact: true,
+                    quiet: true,
+                    size: "icon-sm",
+                  }),
+              variant: "ghost",
+              gate: ALLOWED,
+              disabled,
+            },
+            onEmit: {
+              Pressed: () => onChange(removing ? HeadersDraft.Keep() : HeadersDraft.Remove()),
+            },
           })
         : null,
     ],
   });
 };
 
-const limitHint = <M>(
-  h: Html.H<M>,
-  options: {
-    readonly waiting: boolean;
-    readonly unknown: string;
-    readonly host: string | null;
-    readonly beyond: boolean;
-  },
-) => {
-  const { waiting, unknown, host, beyond } = options;
-  return [
-    h.span
-      .class("inline-flex flex-wrap items-center gap-1.5")
-      .children(
-        waiting ? Badge(h, { variant: "warning" }).children(WAITING) : null,
-        host === null
-          ? unknown
-          : `This host has ${host}${beyond ? ", less than the gateway may use" : ""}.`,
-      ),
-  ];
+const limitHint = (options: {
+  readonly unknown: string;
+  readonly host: string | null;
+  readonly beyond: boolean;
+}) => {
+  const { unknown, host, beyond } = options;
+  return host === null
+    ? unknown
+    : `This host has ${host}${beyond ? ", less than the gateway may use" : ""}.`;
 };
 
 const isBeyond = (typed: string, ceiling: number | null) =>
@@ -271,8 +267,8 @@ const NodeSettingsForm = settingsForm({
         value: draft.gatewayCores,
         disabled,
         error: problems.gatewayCores,
-        hint: limitHint(h, {
-          waiting: waits("gatewayCpuMillis"),
+        mark: waits("gatewayCpuMillis") ? WAITING : undefined,
+        hint: limitHint({
           unknown: "How much CPU the gateway may use.",
           host: host.cpu,
           beyond: isBeyond(draft.gatewayCores, host.cores),
@@ -287,8 +283,8 @@ const NodeSettingsForm = settingsForm({
         value: draft.gatewayMemoryGiB,
         disabled,
         error: problems.gatewayMemoryGiB,
-        hint: limitHint(h, {
-          waiting: waits("gatewayMemoryMib"),
+        mark: waits("gatewayMemoryMib") ? WAITING : undefined,
+        hint: limitHint({
           unknown: "How much memory the gateway may use.",
           host: host.memory,
           beyond: isBeyond(draft.gatewayMemoryGiB, host.memoryGiB),

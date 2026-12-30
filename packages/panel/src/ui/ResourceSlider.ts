@@ -5,12 +5,12 @@ import { Field, Input } from "effect/ui/kit";
 
 import { cn } from "./cn.ts";
 import { FIELD_LABEL } from "./FormField.ts";
-import { LabelledCheckbox, WideRow } from "./FormRows.ts";
+import { LabelledCheckbox, WaitingMark, WideRow } from "./FormRows.ts";
 import { Icon } from "./Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "./InfoPopover.ts";
 import { parseAmount, shownAmount } from "./sliderStops.ts";
 import { percent, SliderTrack } from "./SliderTrack.ts";
-import { INPUT } from "./TextField.ts";
+import { AMOUNT_INPUT, AmountRoom } from "./TextField.ts";
 
 interface SliderOptions<M> {
   readonly key: string;
@@ -111,11 +111,13 @@ export const ResourceSlider = <M, const N extends string | View.Children<M> = st
   options: SliderOptions<M> & {
     readonly hint?: N | undefined;
     readonly info?: string | undefined;
+    readonly mark?: string | undefined;
     readonly unlimited?: { readonly on: boolean; readonly onToggle: (on: boolean) => M };
     readonly className?: string | undefined;
   },
 ) => {
-  const { key, label, unit, value, disabled, hint, info, unlimited, className, onChange } = options;
+  const { key, label, unit, value, disabled, hint, info, mark, unlimited, className, onChange } =
+    options;
   const uncapped = unlimited?.on === true;
   const error = options.error ?? (uncapped ? null : overBudget(options));
   const complains =
@@ -126,31 +128,37 @@ export const ResourceSlider = <M, const N extends string | View.Children<M> = st
     view: (field) => {
       const name = field.label(h.label.class(FIELD_LABEL)).children(label);
       const title =
-        info === undefined
+        info === undefined && mark === undefined
           ? name
-          : h.span.class("inline-flex min-w-0 items-center gap-1").children(
+          : h.span.class("inline-flex min-w-0 items-center gap-1.5").children(
               name,
-              InfoPopover(h, {
-                key: `about:${key}`,
-                props: {},
-                view: (popover) =>
-                  h.span.class("contents").children(
-                    popover
-                      .trigger({ element: h.button, openOnHover: true, delay: 250 })
-                      .class(
-                        "touch-target relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:text-foreground",
-                      )
-                      .attrs({ type: "button", "aria-label": `About ${labelInSentence(label)}` })
-                      .children(Icon(h, "info", "size-3.5")),
-                    popover
-                      .portal(h.div)
-                      ?.children(
+              WaitingMark(h, mark),
+              info === undefined
+                ? null
+                : InfoPopover(h, {
+                    key: `about:${key}`,
+                    props: {},
+                    view: (popover) =>
+                      h.span.class("contents").children(
                         popover
-                          .positioner(h.div.class(INFO_POSITIONER))
-                          .children(popover.popup(h.div.class(INFO_POPUP.note)).children(info)),
-                      ) ?? null,
-                  ),
-              }),
+                          .trigger({ element: h.button, openOnHover: true, delay: 250 })
+                          .class(
+                            "touch-target relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:text-foreground",
+                          )
+                          .attrs({
+                            type: "button",
+                            "aria-label": `About ${labelInSentence(label)}`,
+                          })
+                          .children(Icon(h, "info", "size-3.5")),
+                        popover
+                          .portal(h.div)
+                          ?.children(
+                            popover
+                              .positioner(h.div.class(INFO_POSITIONER))
+                              .children(popover.popup(h.div.class(INFO_POPUP.note)).children(info)),
+                          ) ?? null,
+                      ),
+                  }),
             );
       const note =
         error === null
@@ -165,27 +173,24 @@ export const ResourceSlider = <M, const N extends string | View.Children<M> = st
         StopLabels(h, { ...options, unlimited: uncapped }),
       ];
       const amount = [
-        Input(h, {
-          element: field.control(
-            h.input
-              .class(
-                cn(
-                  INPUT,
-                  "h-7 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 desk:text-xs",
-                ),
-              )
-              .attrs({
-                type: "number",
-                inputmode: "decimal",
-                min: "0",
-                step: "any",
-                autocomplete: "off",
-                placeholder: uncapped ? "∞" : undefined,
-              }),
-          ),
-          props: { disabled: disabled || uncapped, value },
-          onUpdate: (typed) => onChange(typed.value),
-        }),
+        AmountRoom(h).children(
+          Input(h, {
+            element: field.control(
+              h.input
+                .class(cn(AMOUNT_INPUT, "w-20 placeholder:font-sans disabled:opacity-70 sm:w-24"))
+                .attrs({
+                  type: "number",
+                  inputmode: "decimal",
+                  min: "0",
+                  step: "any",
+                  autocomplete: "off",
+                  placeholder: uncapped ? "∞" : undefined,
+                }),
+            ),
+            props: { disabled: disabled || uncapped, value },
+            onUpdate: (typed) => onChange(typed.value),
+          }),
+        ),
         h.span
           .class("w-8 shrink-0 text-xs text-muted-foreground sm:w-9 phone:w-10.5 phone:text-sm")
           .children(unit),
@@ -242,6 +247,7 @@ export const SliderRow = <M, const N extends string | View.Children<M> = string>
   options: SliderOptions<M> & {
     readonly hint?: N | undefined;
     readonly info?: string | undefined;
+    readonly mark?: string | undefined;
   },
 ) =>
   WideRow(h, {

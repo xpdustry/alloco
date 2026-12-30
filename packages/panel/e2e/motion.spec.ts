@@ -517,7 +517,7 @@ test("moves in why a range cannot shrink", EVERYWHERE, async ({ page, node }) =>
 test("keeps one move on each row, and none for many", EVERYWHERE, async ({ page }) => {
   await page.goto("/node/system");
   await waitUntilSettled(page);
-  await page.getByRole("button", { name: "Add headers" }).click();
+  await page.getByRole("button", { name: "Add OTLP headers" }).click();
   const list = page.getByRole("list", { name: "OTLP headers" });
   await expect(list.getByLabel("Header 1, name")).toBeFocused();
   await waitUntilSettled(page);

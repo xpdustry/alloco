@@ -6,6 +6,16 @@ import { cn } from "./cn.ts";
 export const INPUT =
   "h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/35 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 pointer-coarse:h-11 desk:text-sm";
 
+/** The figure beside a slider. It paints as tall as a button, inside an `AmountRoom`. */
+export const AMOUNT_INPUT = cn(
+  INPUT,
+  "h-7 min-w-0 text-right font-mono tabular-nums pointer-coarse:h-8 desk:text-xs",
+);
+
+/** An input has no hit area outside its box, so the label around it takes the rest of a finger's 44px. */
+export const AmountRoom = <M>(h: Html.H<M>) =>
+  h.label.class("flex min-w-0 items-center pointer-coarse:min-h-11");
+
 export const FIELD_LABEL =
   "w-fit min-w-0 text-xs leading-snug font-medium text-muted-foreground select-none phone:text-sm phone:text-foreground/90";
 
