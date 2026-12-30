@@ -206,7 +206,6 @@ const Lane = (
                   .ref(LaneInput.at(tier))
                   .class(cn(AMOUNT_INPUT, "w-16"))
                   .attrs({
-                    "data-slot": "input",
                     type: "text",
                     inputmode: "numeric",
                     autocomplete: "off",

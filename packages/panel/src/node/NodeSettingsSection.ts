@@ -4,14 +4,14 @@ import * as Struct from "effect/Struct";
 import { Html } from "effect/ui/html";
 
 import { GetNodeSettings } from "../access/accountOrgNodeApi.ts";
-import { gateOf } from "../api/accessGates.ts";
+import { ALLOWED, gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Button } from "../ui/Button.ts";
 import { cores } from "../ui/format.ts";
 import { SelectRow, TextRow, ValueRow, WaitingMark, WideRow } from "../ui/FormRows.ts";
+import { GatedButton } from "../ui/GatedButton.ts";
 import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { groupRead } from "../ui/ReadState.ts";
-import { RemoveButton } from "../ui/RemoveButton.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
 import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
 import { parseAmount } from "../ui/sliderStops.ts";
@@ -111,22 +111,29 @@ const HeaderRow = <M>(
             label: stored ? "Replace the OTLP headers" : "Add OTLP headers",
             children: [stored ? "Replace" : "Add"],
           }),
-      removing
-        ? Button(h, {
-            variant: "ghost",
-            size: "sm",
-            disabled,
-            onPress: onChange(HeadersDraft.Keep()),
-            children: ["Undo"],
-          })
-        : stored
-          ? RemoveButton(h, {
-              key: "remove",
-              label: "Remove the OTLP headers",
+      // One button for both, so that the keyboard stays on it.
+      stored
+        ? GatedButton(h, {
+            key: "remove",
+            props: {
+              ...(removing
+                ? { label: "Undo", size: "sm" }
+                : {
+                    label: "Remove the OTLP headers",
+                    icon: "trash",
+                    compact: true,
+                    quiet: true,
+                    size: "icon-sm",
+                  }),
+              variant: "ghost",
+              gate: ALLOWED,
               disabled,
-              onPress: onChange(HeadersDraft.Remove()),
-            })
-          : null,
+            },
+            onEmit: {
+              Pressed: () => onChange(removing ? HeadersDraft.Keep() : HeadersDraft.Remove()),
+            },
+          })
+        : null,
     ],
   });
 };
