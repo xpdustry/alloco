@@ -14,6 +14,10 @@ const PlainValueMessage = UiSchema.TaggedEnum({
   ToggledFold: {},
 });
 
+/** Two lines of 16px show folded. */
+const isLong = (box: HTMLElement) =>
+  (box.querySelector("[data-slot=value-text]")?.scrollHeight ?? 0) > 33;
+
 /** Against the whole box, so the chevron cannot keep a value cut that fits without it. */
 const isCut = (box: HTMLElement) => {
   const line = box.querySelector("[data-slot=value-preview], [data-slot=value-text]");
@@ -32,7 +36,12 @@ const MeasureCut = Mount.makeStream(
     Stream.callback<ReturnType<typeof PlainValueMessage.MeasuredCut>>((queue) =>
       Effect.gen(function* () {
         const read = () =>
-          Queue.offerUnsafe(queue, PlainValueMessage.MeasuredCut({ cut: isCut(box) }));
+          Queue.offerUnsafe(
+            queue,
+            PlainValueMessage.MeasuredCut({
+              cut: "pressed" in box.dataset ? isLong(box) : isCut(box),
+            }),
+          );
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             const observer = new ResizeObserver(read);
@@ -46,17 +55,32 @@ const MeasureCut = Mount.makeStream(
     ).pipe(Stream.changesWith((one, other) => one.cut === other.cut)),
 );
 
-/** One cut line over the whole text, which opens below it. */
+/** One cut line, or two, over the whole text, which opens below. */
 const UnfoldingText = <M>(
   h: Html.H<M>,
-  { id, text, open }: { readonly id: string; readonly text: string; readonly open: boolean },
+  {
+    id,
+    text,
+    open,
+    pressed,
+  }: {
+    readonly id: string;
+    readonly text: string;
+    readonly open: boolean;
+    readonly pressed: boolean;
+  },
 ) =>
   h.span
-    .class("value-disclosure")
+    .class("value-disclosure", pressed && "[--folded:2rem]")
     .attr("data-open", open ? "true" : undefined)
     .children(
       h.span
-        .class("absolute inset-x-0 top-0 h-4 truncate whitespace-pre select-none")
+        .class(
+          "absolute inset-x-0 top-0 select-none",
+          pressed
+            ? "line-clamp-2 wrap-anywhere whitespace-pre-wrap"
+            : "h-4 truncate whitespace-pre",
+        )
         .attrs({ "aria-hidden": "true", "data-slot": "value-preview" })
         .children(text),
       h.span
@@ -102,6 +126,8 @@ export const PlainValue = Html.component({
     text: Schema.String,
     what: Schema.String,
     look: Schema.optionalKey(Schema.String),
+    /** Shows two lines, and a press on the text unfolds the rest: for a finger, in place of a chevron. */
+    pressed: Schema.optionalKey(Schema.Boolean),
   }),
   model: Schema.Struct({ cut: Schema.Boolean, open: Schema.Boolean }),
   message: PlainValueMessage,
@@ -112,25 +138,47 @@ export const PlainValue = Html.component({
     ToggledFold: ($) => $.evolve({ open: !$.model.open }),
   },
   view: (h, { cut, open }) => {
-    const { text, what, look } = h.props;
+    const { text, what, look, pressed = false } = h.props;
     const id = h.id("text");
     return h.span
-      .class("inline-flex max-w-full min-w-0 items-start align-middle")
+      .class("inline-flex max-w-full min-w-0 items-start align-middle", pressed && "w-full")
+      .attr("data-pressed", pressed ? "" : undefined)
       .onMount(MeasureCut({ text }))
       .children(
-        h.span
-          .class(cn("plain-value", look))
-          .attr("data-slot", "plain-value")
-          .children(
-            cut
-              ? UnfoldingText(h, { id, text, open })
-              : h.span
-                  .class("min-w-0 truncate whitespace-pre select-text")
-                  .id(id)
-                  .attr("data-slot", "value-text")
-                  .children(text),
-          ),
-        cut ? UnfoldButton(h, { id, what, open, onPress: PlainValueMessage.ToggledFold() }) : null,
+        pressed && cut
+          ? h.button
+              .key("press")
+              .class(cn("touch-target plain-value flex-1 rounded-md focus-ring", look))
+              .attrs({
+                type: "button",
+                "data-slot": "plain-value",
+                "aria-label": `${open ? "Collapse" : "Expand"} ${inSentence(what)}`,
+                "aria-describedby": id,
+                "aria-expanded": `${open}`,
+              })
+              .on("click", PlainValueMessage.ToggledFold())
+              .children(UnfoldingText(h, { id, text, open, pressed }))
+          : h.span
+              .key("read")
+              .class(cn("plain-value", look))
+              .attr("data-slot", "plain-value")
+              .children(
+                cut
+                  ? UnfoldingText(h, { id, text, open, pressed })
+                  : h.span
+                      .class(
+                        "min-w-0 select-text",
+                        pressed
+                          ? "block wrap-anywhere whitespace-pre-wrap"
+                          : "truncate whitespace-pre",
+                      )
+                      .id(id)
+                      .attr("data-slot", "value-text")
+                      .children(text),
+              ),
+        cut && !pressed
+          ? UnfoldButton(h, { id, what, open, onPress: PlainValueMessage.ToggledFold() })
+          : null,
       );
   },
 });

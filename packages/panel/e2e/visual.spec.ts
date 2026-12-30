@@ -1016,7 +1016,9 @@ test("a cut value lets a drag pick a part, and unfolds from its chevron in place
 }) => {
   const vars = `/api/units/${node.paper}/variables`;
   const key = "PANEL_WRAP_EXAMPLE";
-  const value = "-Xms1g -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled";
+  const value =
+    "-Xms1g -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled " +
+    "-XX:+AlwaysPreTouch";
   await page.route(`**${vars}`, (route) =>
     route.fulfill({
       json: {
@@ -1034,7 +1036,7 @@ test("a cut value lets a drag pick a part, and unfolds from its chevron in place
       },
     }),
   );
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 1024, height: 844 });
   await page.goto(`${node.paperPath}/variables`);
   const expand = page.getByRole("button", { name: `Expand ${key} value` });
   const collapse = page.getByRole("button", { name: `Collapse ${key} value` });
@@ -1065,7 +1067,7 @@ test("a cut value lets a drag pick a part, and unfolds from its chevron in place
   await waitUntilSettled(page);
   expect((await boxOf(shown)).height).toBe(text.height);
 
-  await page.setViewportSize({ width: 1800, height: 900 });
+  await page.setViewportSize({ width: 3200, height: 900 });
   await expect(shown).toHaveText(value);
   await expect(expand).toHaveCount(0);
 });

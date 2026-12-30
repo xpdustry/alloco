@@ -29,6 +29,7 @@ import { PlainValue } from "../ui/PlainValue.ts";
 import { problemOf } from "../ui/problem.ts";
 import { groupRead, sectionColumn } from "../ui/ReadState.ts";
 import { COLUMN_ROW, nextSort, Sort, SortedTable, sortedRows } from "../ui/SortedTable.ts";
+import { Viewport } from "../ui/Viewport.ts";
 import { VariableDialog } from "./unitVariableDialogs.ts";
 import { VariableAction } from "./unitVariableDraft.ts";
 import {
@@ -85,7 +86,7 @@ const UNMASKED = {
   long: "Too long to hide in every form in logs",
 };
 
-const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean) => {
+const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean, phone: boolean) => {
   if (variable.kind === "secret")
     return h.div.class("grid min-w-0 gap-1").children(
       UnitSecretValue(h, {
@@ -108,6 +109,7 @@ const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean) =>
           text: variable.value,
           what: `${variable.key} value`,
           look: VALUE_LOOK,
+          pressed: phone,
         },
       });
 };
@@ -127,6 +129,7 @@ const VARIABLE_TABLE =
 
 interface TableOptions {
   readonly showSource: boolean;
+  readonly phone: boolean;
   readonly writes: { readonly value: boolean; readonly secret: boolean };
   readonly mayReveal: (owner: VariableOwner) => boolean;
 }
@@ -191,7 +194,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
             mayWriteAny && "@max-xl/group:me-8 phone:@max-xl/group:me-10",
           ),
         )
-        .children(RowValue(h, row, options.mayReveal(row.owner))),
+        .children(RowValue(h, row, options.mayReveal(row.owner), options.phone)),
       showSource
         ? h.td
             .class(
@@ -335,7 +338,7 @@ const builtinWords = ({ overridden, unavailable, value }: Catalog.BuiltinVariabl
     ? "Overridden by a variable"
     : (unavailable ?? (value === null ? "Unavailable" : null));
 
-const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>) =>
+const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>, phone: boolean) =>
   Group(h, {
     id: h.id("builtins"),
     title: "Built-in variables",
@@ -376,6 +379,7 @@ const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>) =>
                           text: builtin.value,
                           what: `${builtin.key} value`,
                           look: VALUE_LOOK,
+                          pressed: phone,
                         },
                       }),
                   builtin.fixed
@@ -468,6 +472,7 @@ const UnitVariablesPanelNoDeps = Html.component({
   props: Schema.Struct({ owner: VariableOwner }),
   model: VariablesModel,
   message: UnitVariablesMessage,
+  reads: { viewport: Viewport },
   queries: {
     unit: {
       query: GetUnit,
@@ -554,6 +559,7 @@ const UnitVariablesPanelNoDeps = Html.component({
   view: (h, model) => {
     const { queries } = h;
     const { owner } = h.props;
+    const phone = h.reads.viewport.shell === "phone";
     const right = rightsOf(queries.rights, UNIT_ACTIONS);
     const projectRight = rightsOf(queries.projectRights, PROJECT_ACTIONS);
     const writes = {
@@ -599,6 +605,7 @@ const UnitVariablesPanelNoDeps = Html.component({
             : VariableTable(h, shown, {
                 sort: model.sort,
                 showSource: inherited.length > 0,
+                phone,
                 writes,
                 mayReveal: (from) =>
                   from.kind === owner.kind
@@ -628,7 +635,7 @@ const UnitVariablesPanelNoDeps = Html.component({
         ],
         children: [...table.children, RightNote(h, mayWrite)],
       }),
-      builtins.length === 0 ? null : BuiltinGroup(h, builtins),
+      builtins.length === 0 ? null : BuiltinGroup(h, builtins, phone),
       VariableDialog(h, {
         key: "variable",
         props: {

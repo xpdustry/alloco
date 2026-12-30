@@ -896,8 +896,8 @@
   flex: 1;
   min-width: 0;
   display: grid;
-  /* The first line is the padding, so only the lines after it unfold. */
-  padding-top: 1rem;
+  /* What shows folded is the padding, so only the lines after it unfold. */
+  padding-top: var(--folded, 1rem);
   grid-template-rows: 0fr;
   transition: grid-template-rows var(--duration-fold) var(--ease-panel);
 
@@ -905,7 +905,7 @@
     transition: opacity 0.15s var(--ease-panel);
   }
   > :last-child {
-    margin-top: -1rem;
+    margin-top: calc(-1 * var(--folded, 1rem));
     opacity: 0;
   }
   &[data-open] {
