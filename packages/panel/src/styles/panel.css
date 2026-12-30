@@ -500,9 +500,9 @@
     @apply mx-0 w-full max-w-full border border-border bg-background p-2 hover:bg-muted;
   }
 }
-/* Stands on the same line as a `copy-value`, without its paint or its press. */
+/* Stands on the same line as a `copy-value`, without its paint or its press. Above a press that covers its row, so its text can be selected. */
 @utility plain-value {
-  @apply inline-flex min-w-0 items-start text-left align-middle font-mono text-xs tracking-tight;
+  @apply relative z-2 inline-flex min-w-0 items-start text-left align-middle font-mono text-xs tracking-tight;
   min-height: 1.5rem;
   padding-block: 0.25rem;
   /* Its first line stays level with the chevron, which takes a finger's height. */

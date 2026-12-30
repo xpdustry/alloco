@@ -117,7 +117,8 @@ const ROW = cn(
   COLUMN_ROW,
   "@max-xl/group:grid @max-xl/group:items-center @max-xl/group:gap-x-3 @max-xl/group:gap-y-0.5 @max-xl/group:px-4 @max-xl/group:py-2.5 @max-xl/group:[&>td]:h-auto @max-xl/group:[&>td]:min-w-0 @max-xl/group:[&>td]:px-0",
 );
-const NAME_LOOK = "phone:font-semibold";
+const NAME_LOOK =
+  "min-w-0 py-1 font-mono text-xs tracking-tight wrap-anywhere select-text phone:font-semibold";
 const VALUE_LOOK = "phone:text-muted-foreground";
 
 const NAME_COLUMN = "w-52 @2xl/group:w-3/10";
@@ -167,14 +168,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
               ),
             )
             .children(
-              PlainValue(h, {
-                key: `${variable.id}-name`,
-                props: {
-                  text: variable.key,
-                  what: `${variable.key} name`,
-                  look: NAME_LOOK,
-                },
-              }),
+              h.span.class(NAME_LOOK).children(variable.key),
               isFixed
                 ? Hint(h, {
                     key: `${variable.id}-fixed`,
@@ -194,6 +188,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
           cn(
             CELL,
             "@max-xl/group:col-span-2 @max-xl/group:row-start-2 @max-xl/group:min-w-0 @xl/group:py-2",
+            mayWriteAny && "@max-xl/group:me-8 phone:@max-xl/group:me-10",
           ),
         )
         .children(RowValue(h, row, options.mayReveal(row.owner))),
@@ -370,12 +365,7 @@ const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>) =>
             .key(builtin.key)
             .class(ROW)
             .children(
-              h.td.class(CELL).children(
-                PlainValue(h, {
-                  key: `${builtin.key}-builtin-name`,
-                  props: { text: builtin.key, what: `${builtin.key} name`, look: NAME_LOOK },
-                }),
-              ),
+              h.td.class(CELL).children(h.span.class(NAME_LOOK).children(builtin.key)),
               h.td.class(cn(CELL, "@xl/group:py-1")).children(
                 h.div.class("flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1").children(
                   quiet !== null || builtin.value === null

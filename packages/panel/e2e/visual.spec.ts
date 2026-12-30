@@ -1070,6 +1070,73 @@ test("a cut value lets a drag pick a part, and unfolds from its chevron in place
   await expect(expand).toHaveCount(0);
 });
 
+test("a folded value of many lines keeps to its row, and is selected once", async ({
+  page,
+  node,
+}) => {
+  const value = ["first line", "second line", "third line", "fourth line"].join("\n");
+  await page.route(`**/api/units/${node.paper}/variables`, (route) =>
+    route.fulfill({
+      json: {
+        cursor: "1:1",
+        variables: [
+          {
+            id: "var_examp2",
+            key: "BANNER",
+            kind: "value",
+            revision: 1,
+            value,
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto(`${node.paperPath}/variables`);
+  const row = page.getByRole("row", { name: /BANNER/u });
+  await expect(page.getByRole("button", { name: "Expand BANNER value" })).toBeVisible();
+  await waitUntilSettled(page);
+  expect((await boxOf(row.locator('[data-slot="value-preview"]'))).height).toBeLessThanOrEqual(16);
+
+  const name = await boxOf(row.getByText("BANNER", { exact: true }));
+  const shown = await boxOf(row.locator('[data-slot="plain-value"]').last());
+  await page.mouse.move(name.x + 1, name.y + name.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(shown.x + shown.width - 2, shown.y + shown.height - 2, { steps: 8 });
+  await page.mouse.up();
+  const picked = await page.evaluate(() => getSelection()?.toString() ?? "");
+  expect(picked).toContain("first line");
+  expect(picked.split("first line")).toHaveLength(2);
+});
+
+test("a copyable value copies from its text, and leaves a drag and a refusal to the person", async ({
+  page,
+  node,
+}) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  const selected = () => page.evaluate(() => getSelection()?.toString() ?? "");
+  await page.goto(`${node.orgPath}/settings`);
+  const copy = page.getByRole("main").getByRole("button", { name: /^Copy organisation ID/u });
+  await copy.click({ position: { x: 20, y: 8 } });
+  await expect.poll(clipboard).toBe(node.org);
+
+  await page.evaluate(() => navigator.clipboard.writeText("before"));
+  const text = await boxOf(copy.locator('[data-slot="copy-text"]'));
+  await page.mouse.move(text.x + 4, text.y + text.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(text.x + 50, text.y + text.height / 2, { steps: 4 });
+  await page.mouse.up();
+  const part = await selected();
+  expect(part.length).toBeGreaterThan(2);
+  expect(node.org).toContain(part);
+  expect(await clipboard()).toBe("before");
+
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await copy.click({ position: { x: 20, y: 8 } });
+  await expect.poll(selected).toBe(node.org);
+});
+
 test("unfolding a clipped redirect leaves domain details closed", async ({ page, node }) => {
   const hostname = "redirect.example.org";
   const to = "https://example.org/" + "long-path/".repeat(12);
@@ -1122,6 +1189,17 @@ test("unfolding a clipped redirect leaves domain details closed", async ({ page,
   await page.goto(`${node.paperPath}/network`);
   await page.getByRole("button", { name: "Expand redirect URL" }).click();
   await expect(page.getByRole("button", { name: "Collapse redirect URL" })).toBeVisible();
+  await waitUntilSettled(page);
+  const shown = await boxOf(
+    page.getByRole("main").locator('[data-slot="plain-value"]').filter({ hasText: to }),
+  );
+  await page.mouse.move(shown.x + 4, shown.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(shown.x + 80, shown.y + 12, { steps: 4 });
+  await page.mouse.up();
+  const part = await page.evaluate(() => getSelection()?.toString() ?? "");
+  expect(part.length).toBeGreaterThan(2);
+  expect(to).toContain(part);
   await expect(page.getByRole("button", { name: `Details for ${hostname}` })).toHaveAttribute(
     "aria-expanded",
     "false",

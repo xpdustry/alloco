@@ -132,6 +132,7 @@ const Details = (h: H, build: Builds.Build, open: boolean) => {
         .children(
           copied("Repository", "Repository", build.repository),
           copied("Git ref", "Git ref", build.ref),
+          build.commit === null ? null : copied("Commit", "Commit", build.commit),
           copied("Dockerfile", "Dockerfile path", path),
           build.imageBytes === null
             ? null

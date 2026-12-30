@@ -131,6 +131,33 @@ test("gives a server's middle tabs 44px targets", { tag: "@touch" }, async ({ pa
   await checkScreens(page, serverScreens(node).slice(3, 5));
 });
 
+test("keeps a long variable's chevron off its menu", { tag: "@touch" }, async ({ page, node }) => {
+  const long = (words: string) => `${words} `.repeat(12).trim();
+  const row = (id: string, key: string, value: string) => ({
+    id: `var_${id}`,
+    key,
+    kind: "value",
+    revision: 1,
+    value,
+    createdAt: "2026-01-01T00:00:00Z",
+  });
+  await page.route(`**/api/units/${node.paper}/variables`, (route) =>
+    route.fulfill({
+      json: {
+        cursor: "1:1",
+        variables: [
+          row("examp1", "JAVA_OPTS", long("-Xms1g")),
+          row("examp2", "A_NAME_THAT_IS_TOO_LONG".repeat(3), long("-Xmx2g")),
+        ],
+      },
+    }),
+  );
+  await page.goto(`${node.paperPath}/variables`);
+  await expect(page.getByRole("button", { name: "Expand JAVA_OPTS value" })).toBeVisible();
+  await waitUntilSettled(page);
+  await expectNoMisses(page, "long variables");
+});
+
 test("gives a server's other tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
   await checkScreens(page, serverScreens(node).slice(5));
 });

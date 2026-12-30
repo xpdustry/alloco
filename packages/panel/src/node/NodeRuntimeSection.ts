@@ -41,7 +41,6 @@ const uptimeText = (seconds: number) => {
         .join(" ");
 };
 
-/** The name and the start of the digest tell an image from another. Copying gives all of it. */
 export const NodeRuntimeSection = Html.component({
   name: "NodeRuntimeSection",
   model: Schema.Struct({}),

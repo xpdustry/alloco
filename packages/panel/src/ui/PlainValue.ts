@@ -18,7 +18,11 @@ const PlainValueMessage = UiSchema.TaggedEnum({
 const isCut = (box: HTMLElement) => {
   const line = box.querySelector("[data-slot=value-preview], [data-slot=value-text]");
   if (line === null) return false;
-  return /[\r\n]/u.test(line.textContent ?? "") || line.scrollWidth > box.clientWidth + 1;
+  if (/[\r\n]/u.test(line.textContent ?? "")) return true;
+  // `scrollWidth` rounds, and a value cut by a part of a pixel already ends in an ellipsis.
+  const text = document.createRange();
+  text.selectNodeContents(line);
+  return text.getBoundingClientRect().width > box.getBoundingClientRect().width + 0.05;
 };
 
 const MeasureCut = Mount.makeStream(
@@ -52,7 +56,7 @@ const UnfoldingText = <M>(
     .attr("data-open", open ? "true" : undefined)
     .children(
       h.span
-        .class("absolute inset-x-0 top-0 truncate whitespace-pre")
+        .class("absolute inset-x-0 top-0 h-4 truncate whitespace-pre select-none")
         .attrs({ "aria-hidden": "true", "data-slot": "value-preview" })
         .children(text),
       h.span
