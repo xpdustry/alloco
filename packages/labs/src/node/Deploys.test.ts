@@ -726,6 +726,35 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     }),
   );
 
+  it.effect("goes back from a crash after the watch ended on a failing check", () =>
+    onNode(function* (node) {
+      const { unit, asked, health } = yield* checked(node);
+      yield* TestClock.adjust("52 seconds");
+      yield* health("unhealthy");
+      yield* TestClock.adjust("8 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      yield* TestLifecycle.started(unit);
+      const back = yield* TestLifecycle.containerOf(unit);
+      yield* (yield* FakeEngine.FakeEngineControl).setHealth(back, "healthy");
+      yield* TestClock.adjust("20 seconds");
+      assert.strictEqual((yield* ended(asked.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
+    }),
+  );
+
+  it.effect("waits for a health check that starts over, and does not count it as failed", () =>
+    onNode(function* (node) {
+      const { unit, asked, health } = yield* checked(node);
+      yield* health("starting");
+      yield* TestClock.adjust("70 seconds");
+      assert.strictEqual((yield* sourceOf(node, unit)).deploy?.state, "watching");
+      yield* health("healthy");
+      yield* TestClock.adjust("6 seconds");
+      yield* landed(asked);
+    }),
+  );
+
   it.effect("goes back without a backup where they are off", () =>
     onNode(function* (node) {
       const unit = yield* watched(node, false);

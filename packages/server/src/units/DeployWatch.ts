@@ -149,9 +149,11 @@ const FAILED_CHECKS = 3;
 interface Health {
   readonly good: boolean;
   readonly trouble: string | null;
+  /** Its last check failed, so having run long enough proves nothing. */
+  readonly failing: boolean;
 }
-const UNSEEN: Health = { good: false, trouble: null };
-const GOOD: Health = { good: true, trouble: null };
+const UNSEEN: Health = { good: false, trouble: null, failing: false };
+const GOOD: Health = { good: true, trouble: null, failing: false };
 
 export const make = Effect.fnUntraced(function* (options: {
   readonly putBack: Effect.Success<typeof DeployStep.make>["putBack"];
@@ -226,7 +228,7 @@ export const make = Effect.fnUntraced(function* (options: {
       seen.state === "running" &&
       seen.readyAt !== null &&
       now - seen.readyAt >= lasts;
-    const proven = lasting || seen.outlasted;
+    const proven = lasting || (seen.outlasted && !health.failing);
     return Watch.transition(state, {
       _tag: "Look",
       ours: seen.deployId === operationId,
@@ -260,17 +262,21 @@ export const make = Effect.fnUntraced(function* (options: {
       const settledFrom = Effect.fnUntraced(function* (from: State) {
         let failures = 0;
         let askedAt = 0;
+        let askedRun: Ids.RunId | null = null;
+        const unseen = (): Health => ({ ...UNSEEN, failing: failures > 0 });
         const check = Effect.fnUntraced(function* () {
           askedAt = yield* Clock.currentTimeMillis;
           const health = yield* healthOf(unitId).pipe(
             Effect.orElseSucceed(() => ({ _tag: "unknown" }) as const),
           );
-          if (health._tag === "unknown") return UNSEEN;
+          if (health._tag === "unknown") return unseen();
+          if (health.runId !== askedRun) failures = 0;
+          askedRun = health.runId;
           failures = health._tag === "healthy" ? 0 : failures + 1;
           if (health._tag === "healthy") return GOOD;
           return failures < FAILED_CHECKS
-            ? UNSEEN
-            : { good: false, trouble: `stopped passing its readiness check (${health.detail})` };
+            ? unseen()
+            : { ...unseen(), trouble: `stopped passing its readiness check (${health.detail})` };
         });
         const step = Effect.gen(function* () {
           const next = yield* readDb.read(look(from, operationId, input, GOOD));
@@ -278,7 +284,7 @@ export const make = Effect.fnUntraced(function* (options: {
           const settles = next._tag !== from._tag;
           const isDue = now - askedAt >= CHECK_EVERY_MS || (settles && failures === 0);
           if (!isDue && !settles) return next;
-          const health = isDue ? yield* check() : UNSEEN;
+          const health = isDue ? yield* check() : unseen();
           return yield* readDb.read(look(from, operationId, input, health));
         });
         return yield* step.pipe(

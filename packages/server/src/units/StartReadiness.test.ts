@@ -91,7 +91,8 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
         assert.strictEqual((yield* healthOf(db.id))._tag, "healthy");
         open.delete(db.bridgeIp);
         const detail = `Port ${PORT} refused the connection.`;
-        assert.deepStrictEqual(yield* healthOf(db.id), { _tag: "failing", detail });
+        const failing = yield* healthOf(db.id);
+        assert.deepInclude(failing, { _tag: "failing", detail });
         assert.isNotNull((yield* runtimeOf(db.id)).readyAt);
       },
       { readiness: probe },

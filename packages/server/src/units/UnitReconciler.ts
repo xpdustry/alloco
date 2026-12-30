@@ -84,8 +84,7 @@ interface Stop extends By {
 }
 
 /** An inspection waits for the container's lock while a start holds it. */
-const HEALTHY = { _tag: "healthy" } as const;
-/** It is not ready, paused, or not running. */
+/** It is not ready, paused, not running, or not asked yet. */
 const UNKNOWN = { _tag: "unknown" } as const;
 
 const INSPECT_TIMEOUT = Duration.seconds(5);
@@ -440,17 +439,21 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     if (container?.running !== true || Option.isNone(found) || run === null) return UNKNOWN;
     // A paused one cannot answer.
     if (container.paused || run.readyAt === null) return UNKNOWN;
+    const { runId } = run;
+    const healthy = { _tag: "healthy", runId } as const;
     const { type } = found.value.readiness;
-    if (type === "running" || type === "console") return HEALTHY;
+    if (type === "running" || type === "console") return healthy;
+    // The engine starts its count again when alloco does.
+    if (type === "docker" && container.health === "starting") return UNKNOWN;
     const answer =
       type === "docker"
         ? Decisions.healthAnswer(container.health)
         : (yield* readinessOf(unitId, found.value, run, null)).answer;
-    if (answer.ok) return HEALTHY;
+    if (answer.ok) return healthy;
     // It may have been paused while it was asked.
     const after = yield* inspect(unitId);
     return after?.running === true && !after.paused
-      ? ({ _tag: "failing", detail: answer.detail } as const)
+      ? ({ _tag: "failing", runId, detail: answer.detail } as const)
       : UNKNOWN;
   });
 
