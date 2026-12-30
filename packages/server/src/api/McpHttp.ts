@@ -3,6 +3,7 @@
  * every request and bind each session to its opening token. Forward the caller's token to
  * `/api` so tool calls go through the usual permission checks.
  */
+import { userAgent } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as McpProtocol from "effect/ai/McpProtocol";
 import * as ByteSize from "effect/ByteSize";
@@ -209,7 +210,7 @@ export const client = (port: number) =>
       Effect.map(Effect.serviceOption(HttpServerRequest.HttpServerRequest), (incoming) => {
         const named = outgoing.pipe(
           HttpClientRequest.prependUrl(`http://127.0.0.1:${port}`),
-          HttpClientRequest.setHeader("user-agent", "alloco-mcp"),
+          HttpClientRequest.setHeader("user-agent", userAgent("mcp")),
         );
         const bearer = Option.flatMapNullishOr(incoming, (request) =>
           bearerOf(request.headers["authorization"]),

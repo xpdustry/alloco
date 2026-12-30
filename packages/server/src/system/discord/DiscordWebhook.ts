@@ -4,6 +4,7 @@
  * words. Only `https://discord.com` is ever called (`DiscordUrls` accepts no other), following no
  * redirect.
  */
+import { VERSION } from "@alloco/contract";
 import { readText } from "@alloco/core/http/BoundedBody.ts";
 import * as TxScope from "@alloco/core/locks/TxScope.ts";
 import * as Clock from "effect/Clock";
@@ -51,7 +52,7 @@ export interface Options {
 }
 
 const MAX_BODY = 64 * 1024;
-const USER_AGENT = "DiscordBot (https://github.com/xpdustry/alloco, 1)";
+const USER_AGENT = `DiscordBot (https://github.com/xpdustry/alloco, ${VERSION})`;
 
 const Answer = Schema.Struct({
   id: Schema.optionalKey(Schema.String),

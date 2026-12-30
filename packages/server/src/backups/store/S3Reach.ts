@@ -2,6 +2,7 @@
  * The HTTP client for buckets. An organisation names its own endpoint, so each request resolves the
  * name, refuses the node's own networks, and then connects to the address it checked.
  */
+import { userAgent } from "@alloco/contract";
 import * as BunHttpClient from "@effect/platform-bun/BunHttpClient";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -132,7 +133,11 @@ export const httpClient = (
             ? { tls: { serverName, ca, rejectUnauthorized: true } }
             : {}),
         };
-        const signed = HttpClientRequest.setHeader(request, "host", url.host);
+        // The S3 client names itself, and the signature leaves that header out.
+        const signed = HttpClientRequest.setHeaders(request, {
+          host: url.host,
+          "user-agent": userAgent(),
+        });
         const sendTo = (address: NetAddress.IpAddress) => {
           const target = new URL(url);
           target.hostname = NetAddress.formatUrlHost(address);

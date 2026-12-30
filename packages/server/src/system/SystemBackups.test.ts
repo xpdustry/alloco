@@ -190,8 +190,15 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         Effect.scoped(
           Effect.gen(function* () {
             yield* (yield* SystemBackups).schedule;
-            // The hour starts only then.
             yield* Deferred.await(failed);
+            // The hour starts only once the loop sleeps, which it does after the failure.
+            yield* TestClock.testClockWith((clock) =>
+              Effect.yieldNow.pipe(
+                Effect.repeat({
+                  until: () => clock.stateUnsafe().sleeps.some(([at]) => at === 3_600_000),
+                }),
+              ),
+            );
             yield* TestClock.adjust("59 minutes");
             isBroken = false;
             yield* TestClock.adjust("1 minute");
