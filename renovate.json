@@ -1,0 +1,163 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "docker:pinDigests"],
+  "labels": ["dependencies"],
+  "commitMessagePrefix": "chore(deps): ",
+  "schedule": ["* * 1 * *"],
+  "pinDigest": {
+    "schedule": ["* * * * *"]
+  },
+  "packageRules": [
+    {
+      "description": "bunfig.toml refuses to install a release younger than a day",
+      "matchDatasources": ["npm"],
+      "minimumReleaseAge": "1 day"
+    },
+    {
+      "description": "CI does not build the flake, so nothing else reports a stale hash",
+      "matchManagers": ["bun"],
+      "prBodyNotes": [
+        "If this changes a dependency of the CLI or the server, update `nodeModules` in `nix/hashes.json`. CI does not check it."
+      ]
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "build systems"
+    },
+    {
+      "matchPackageNames": ["effect", "@effect/**", "!@effect/tsgo"],
+      "groupName": "effect"
+    },
+    {
+      "matchPackageNames": ["@codemirror/**", "@lezer/**", "style-mod"],
+      "groupName": "codemirror"
+    },
+    {
+      "description": "effect-tsgo runs oxlint's type-aware rules, so they move together",
+      "matchPackageNames": ["@effect/tsgo", "@oxlint/plugins", "oxfmt", "oxlint", "tsrs"],
+      "groupName": "lint and type checks"
+    },
+    {
+      "matchPackageNames": ["caddy", "caddy-dns/cloudflare"],
+      "groupName": "caddy"
+    },
+    {
+      "description": "The custom manager below moves the image and its apt snapshot together",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["debian"],
+      "enabled": false
+    },
+    {
+      "description": "Recipes follow tags. A new major can refuse the data of the last one",
+      "matchFileNames": ["recipes/**"],
+      "groupName": "recipes",
+      "pinDigests": false
+    },
+    {
+      "matchFileNames": ["recipes/**"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Renovate's preset for Grafana refuses tags without a patch",
+      "matchFileNames": ["recipes/grafana.yaml"],
+      "versioning": "docker"
+    },
+    {
+      "matchFileNames": ["packages/labs/src/containerd/*.ts"],
+      "groupName": "lab images",
+      "pinDigests": false
+    },
+    {
+      "matchFileNames": ["packages/labs/src/containerd/provision.sh"],
+      "groupName": "lab engine",
+      "prBodyNotes": [
+        "Update the matching checksums in `packages/labs/src/containerd/provision.sh`. The labs fail until then."
+      ]
+    },
+    {
+      "description": "The release resolves the digest of BUILDER_IMAGE itself",
+      "matchPackageNames": ["moby/buildkit"],
+      "groupName": "buildkit",
+      "pinDigests": false
+    },
+    {
+      "matchPackageNames": ["bun", "oven/bun", "oven-sh/bun", "@types/bun"],
+      "groupName": "bun",
+      "separateMajorMinor": false,
+      "prBodyNotes": [
+        "Update the `bun` hashes in `nix/hashes.json` (CI does not check them) and `bun_sum` in `packages/labs/src/containerd/provision.sh` (the labs fail until then)."
+      ]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The Debian image and the apt snapshot of the same day",
+      "managerFilePatterns": ["/^docker/alloco\\.Dockerfile$/"],
+      "matchStrings": [
+        "ARG DEBIAN_IMAGE=debian:(?<currentValue>trixie-\\d{8}-slim)@(?<currentDigest>sha256:[a-f0-9]{64})\\nARG DEBIAN_SNAPSHOT=\\d{8}T000000Z"
+      ],
+      "depNameTemplate": "debian",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "regex:^trixie-(?<patch>\\d{8})-slim$",
+      "autoReplaceStringTemplate": "ARG DEBIAN_IMAGE=debian:{{{newValue}}}@{{{newDigest}}}\nARG DEBIAN_SNAPSHOT={{{replace '[^0-9]' '' newValue}}}T000000Z"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^docker/gateway\\.Dockerfile$/"],
+      "matchStrings": ["ARG CADDY_DNS_CLOUDFLARE=(?<currentValue>\\S+)"],
+      "depNameTemplate": "caddy-dns/cloudflare",
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^recipes/.+\\.yaml$/"],
+      "matchStrings": ["\\n  image: (?<depName>[^\\s:]+):(?<currentValue>\\S+)"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^packages/contract/src/Version\\.ts$/",
+        "/^packages/labs/src/containerd/(CheckoutImages|EngineLab)\\.ts$/"
+      ],
+      "matchStrings": [
+        "(?:(?:ALPINE|_IMAGE) =|caddy:|node:) \"(?<depName>[^\\s:\"]+):(?<currentValue>[^\\s\"]+)\""
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
+      "matchStrings": ["\\ncontainerd=(?<currentValue>\\S+)"],
+      "depNameTemplate": "containerd/containerd",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
+      "matchStrings": [" runc=(?<currentValue>\\S+)"],
+      "depNameTemplate": "opencontainers/runc",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
+      "matchStrings": [" buildkit=(?<currentValue>\\S+)"],
+      "depNameTemplate": "moby/buildkit",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
+      "matchStrings": [" bun=(?<currentValue>\\S+)"],
+      "depNameTemplate": "oven-sh/bun",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^bun-v(?<version>.+)$"
+    }
+  ]
+}

@@ -67,6 +67,7 @@ export const RULES = [
   // The GitHub Action has a workflow of its own (action.yaml); here it only needs static checks.
   [/^action\.yml$/u, () => ({})],
   [/^action\//u, () => ({})],
+  [/^renovate\.json$/u, () => ({})],
   [
     /^packages\/labs\/src\/containerd\/[\w-]+\.containerd\.test\.ts$/u,
     (file) => ({ labs: [file] }),
