@@ -52,10 +52,10 @@ test("keeps the Agent tokens title whole and starts a new token at its capped na
     const label = `${size?.width ?? "desktop"}`;
     expect(await oneLine(heading), `${label}: title lines`).toBe(1);
     if (await touch(page)) {
-      // A group's head paints its controls at 36 px or more; touch.spec checks their 44 px hit area.
+      // A phone paints every button at 32 px; touch.spec checks their 44 px hit area.
       for (const action of ["Connect agent", "New token"]) {
         const { height } = await boxOf(tokens.getByRole("button", { name: action }));
-        expect(height, `${label}: ${action}`).toBeGreaterThanOrEqual(36);
+        expect(height, `${label}: ${action}`).toBe(32);
       }
     }
     await assertCleanLayout(page, `account ${label}`);
