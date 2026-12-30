@@ -503,8 +503,13 @@
 /* Stands on the same line as a `copy-value`, without its paint or its press. */
 @utility plain-value {
   @apply inline-flex min-w-0 items-start text-left align-middle font-mono text-xs tracking-tight;
-  min-height: var(--copy-room, 1.5rem);
-  padding-block: calc((var(--copy-room, 1.5rem) - 1rem) / 2);
+  min-height: 1.5rem;
+  padding-block: 0.25rem;
+  /* Its first line stays level with the chevron, which takes a finger's height. */
+  &:has(+ button) {
+    min-height: var(--copy-room, 1.5rem);
+    padding-block: calc((var(--copy-room, 1.5rem) - 1rem) / 2);
+  }
 }
 /* A bare icon that ends a row: its glyph, not its hover paint, stops where the row's text would. */
 @utility ends-row {

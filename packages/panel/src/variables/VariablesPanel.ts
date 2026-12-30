@@ -159,7 +159,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
           h.div
             .class(
               cn(
-                "flex min-w-0 items-center gap-2",
+                "flex min-h-(--copy-room,1.5rem) min-w-0 items-center gap-2",
                 mayWriteAny && !showSource && "@max-xl/group:me-8 phone:@max-xl/group:me-10",
               ),
             )
