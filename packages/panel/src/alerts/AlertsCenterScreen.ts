@@ -24,14 +24,7 @@ import { Page } from "../ui/Page.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { AlertDetail } from "./AlertDetail.ts";
 import { ListAlerts } from "./alertsApi.ts";
-import {
-  alertFault,
-  type Fault,
-  GROUP_LABELS,
-  grouped,
-  operationFault,
-  unitOf,
-} from "./faultSummary.ts";
+import { alertFault, type Fault, operationFault, ordered, unitOf } from "./faultSummary.ts";
 
 const SeverityChoice = Schema.Literals(["all", ...Alerts.AlertSeverity.literals]);
 
@@ -251,25 +244,16 @@ export const AlertsCenter = Html.component({
                       className: "py-12",
                     })
                 : null,
-              ...grouped(faults).map(({ group, rows }) =>
-                h.section
-                  .key(group)
-                  .class("not-first:border-t")
-                  .attr("aria-labelledby", h.id(group))
-                  .children(
-                    h.h2
-                      .id(h.id(group))
-                      .class("px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground")
-                      .children(GROUP_LABELS[group]),
-                    h.ul
-                      .class("divide-y")
-                      .children(
-                        rows.map((fault) =>
-                          FaultRow(h, fault, places, model.opened.includes(fault.key)),
-                        ),
+              faults.length === 0
+                ? null
+                : h.ul
+                    .key("faults")
+                    .class("divide-y")
+                    .children(
+                      ordered(faults).map((fault) =>
+                        FaultRow(h, fault, places, model.opened.includes(fault.key)),
                       ),
-                  ),
-              ),
+                    ),
             ];
           },
         }),
