@@ -7,6 +7,13 @@
   "pinDigest": {
     "schedule": ["* * * * *"]
   },
+  "nix": {
+    "enabled": true,
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": ["* * 1 * *"]
+    }
+  },
   "packageRules": [
     {
       "description": "bunfig.toml refuses to install a release younger than a day",
@@ -49,7 +56,8 @@
     {
       "matchFileNames": ["recipes/**"],
       "matchUpdateTypes": ["major"],
-      "dependencyDashboardApproval": true
+      "dependencyDashboardApproval": true,
+      "groupName": null
     },
     {
       "description": "Renovate's preset for Grafana refuses tags without a patch",
@@ -72,9 +80,11 @@
       "pinDigests": false
     },
     {
+      "description": "Its npm, Docker and GitHub releases wait together, or a PR could bump only some",
       "matchPackageNames": ["bun", "oven/bun", "oven-sh/bun", "@types/bun"],
       "groupName": "bun",
-      "separateMajorMinor": false
+      "separateMajorMinor": false,
+      "minimumReleaseAge": "1 day"
     }
   ],
   "customManagers": [
@@ -135,16 +145,6 @@
     },
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
-      "matchStrings": [
-        "\\sbuildkit=(?<currentValue>\\S+) buildkit_sum=(?<currentDigest>[a-f0-9]{64})"
-      ],
-      "depNameTemplate": "moby/buildkit",
-      "datasourceTemplate": "github-release-attachments",
-      "versioningTemplate": "semver"
-    },
-    {
-      "customType": "regex",
       "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/", "/^flake\\.nix$/"],
       "matchStrings": [
         "\\sbun=(?<currentValue>\\S+) bun_sum=(?<currentDigest>[a-f0-9]{64})",
@@ -153,6 +153,14 @@
       "depNameTemplate": "oven-sh/bun",
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "regex:^bun-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
+      "matchStrings": [
+        "\\nbuildkit=(?<depName>[^\\s:]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ]
 }

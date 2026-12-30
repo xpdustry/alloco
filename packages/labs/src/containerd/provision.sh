@@ -3,18 +3,18 @@
 set -euxo pipefail
 [[ $(id -u) -eq 0 ]] || { echo "run as root" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
+# BuildKit's releases have no checksum file, so its programs come from its image.
+buildkit=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
 # Renovate moves a version and its checksum together, so they share a line.
 case $(uname -m) in
   x86_64)
     arch=amd64 bun_arch=x64
     containerd=v2.4.4 containerd_sum=303459653ef8ca12ed05e636a7c0e320e5b801d71db10f66cb65e01add55c39b
-    buildkit=v0.35.1 buildkit_sum=b248c2b91698aafef11818fe8b681dc5e341581f7d5676709ff45ca1f29b0408
     runc=v1.6.1 runc_sum=6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8
     bun=bun-v1.5.0 bun_sum=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e ;;
   aarch64)
     arch=arm64 bun_arch=aarch64
     containerd=v2.4.4 containerd_sum=e103a31bb430f621cab5491fae107446de4692ca4e4324e12f316a6169c63ed1
-    buildkit=v0.35.1 buildkit_sum=46c7d1799250bd8b31266ed718715ab9d3464bad0455d5bfbe48e2eeb92ca965
     runc=v1.6.1 runc_sum=ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5
     bun=bun-v1.5.0 bun_sum=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159 ;;
   *) exit 1 ;;
@@ -52,11 +52,9 @@ fetch() {
   cp "$cached" "$file"
 }
 fetch "$containerd_sum" containerd.tgz "$github/containerd/containerd/releases/download/$containerd/containerd-${containerd#v}-linux-$arch.tar.gz"
-fetch "$buildkit_sum" buildkit.tgz "$github/moby/buildkit/releases/download/$buildkit/buildkit-$buildkit.linux-$arch.tar.gz"
 fetch "$runc_sum" runc "$github/opencontainers/runc/releases/download/$runc/runc.$arch"
 fetch "$bun_sum" bun.zip "$github/oven-sh/bun/releases/download/$bun/bun-linux-$bun_arch.zip"
 tar -C /usr/local -xzf containerd.tgz
-tar -C /usr/local -xzf buildkit.tgz bin/buildkitd bin/buildctl
 install -m 0755 runc /usr/local/sbin/runc
 unzip -qj bun.zip && install -m 0755 bun /usr/local/bin/bun
 
@@ -116,4 +114,12 @@ ExecStart=/usr/local/bin/buildkitd --oci-worker=false --containerd-worker=true -
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now containerd buildkitd
+systemctl enable --now containerd
+images=(ctr --namespace provision images)
+"${images[@]}" pull --hosts-dir /etc/containerd/certs.d "docker.io/$buildkit" >/dev/null
+mkdir buildkit
+"${images[@]}" mount "docker.io/$buildkit" buildkit
+install -m 0755 buildkit/usr/bin/{buildkitd,buildctl} /usr/local/bin/
+"${images[@]}" unmount --rm buildkit
+"${images[@]}" rm --sync "docker.io/$buildkit"
+systemctl enable --now buildkitd
