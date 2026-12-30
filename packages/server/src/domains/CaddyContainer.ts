@@ -264,6 +264,9 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     yield* ensureDirectories;
     const { data, config } = volumeNames(engine.installation);
     yield* Effect.andThen(ensureVolume(data), ensureVolume(config));
+    // Another image may lack a module that the saved config names, and Caddy would never start on it.
+    const saved = yield* engine.inspectVolume(config);
+    yield* fs.remove(path.join(saved.mountpoint, "caddy/autosave.json"), { force: true });
     const mounts = yield* gatewayMounts(engine, spec.mounts ?? []);
     const id = yield* engine.createContainer({ ...spec, mounts });
     yield* logger.emit("gateway.container.created", { image: options.image });

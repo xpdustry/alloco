@@ -1,9 +1,12 @@
+import * as NodeHttp from "node:http";
+
 import { Access, Alerts, Catalog, type Ids, System } from "@alloco/contract";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -12,6 +15,7 @@ import * as TestCatalog from "#catalog/TestCatalog.ts";
 import * as GatewayConfig from "#domains/CaddyConfig.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import { Domains } from "#domains/Domains.ts";
+import { FakeCaddyControl } from "#domains/FakeCaddy.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { ATTEMPTS } from "#system/LoginThrottle.ts";
 import { ensureBackupAlert } from "#system/MasterKey.ts";
@@ -67,6 +71,31 @@ const PanelProxyConfig = Schema.Struct({
 });
 const decodePanelProxyConfig = Schema.decodeUnknownEffect(PanelProxyConfig);
 
+/** A CrowdSec Local API that knows one key, listening until the scope closes. */
+const localApi = Effect.fn("SystemTest.localApi")(function* (key: string) {
+  const asked: Array<string> = [];
+  const server = NodeHttp.createServer((request, response) => {
+    asked.push(`${request.method ?? ""} ${request.url ?? ""}`);
+    const appsec = request.headers["x-crowdsec-appsec-api-key"];
+    if (appsec === undefined) {
+      response.writeHead(request.headers["x-api-key"] === key ? 200 : 403).end();
+    } else response.writeHead(appsec === key ? 200 : 401).end();
+  });
+  const close = Effect.callback<void>((resume) => {
+    server.closeAllConnections();
+    server.close(() => resume(Effect.void));
+  });
+  yield* Effect.acquireRelease(
+    Effect.callback<void>((resume) => {
+      server.listen(0, "127.0.0.1", () => resume(Effect.void));
+    }),
+    () => close,
+  );
+  const address = server.address();
+  if (address === null || Predicate.isString(address)) return yield* Effect.die("no port");
+  return { url: `http://127.0.0.1:${address.port}`, asked, close };
+});
+
 /** Someone made by the node admin with the test password, holding nothing yet. */
 const createPerson = (send: Send, cookie: string, username: string) =>
   send.post("/v1/people", cookie, { username, password: PASSWORD }).pipe(
@@ -90,6 +119,59 @@ const login = (send: Send, username: string, password: string) =>
   send("/v1/auth/login", { method: "POST", json: { username, password } });
 
 layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
+  it.effect(
+    "says in Node › Health whether CrowdSec works, as soon as its setting changes",
+    withAdmin(function* ({ send, cookie }) {
+      const crowdsec = yield* localApi("right-key");
+      const { url } = crowdsec;
+      const seen = Effect.gen(function* () {
+        const { report } = yield* send
+          .get("/v1/node/health", cookie)
+          .pipe(bodyAs(Catalog.NodeHealthSnapshot));
+        const checks = report.checks.filter(({ id }) => id === "crowdsec");
+        return checks.map(({ status, title }) => [status, title]);
+      });
+      const save = (revision: number, change: System.CrowdSecUpdate | null) =>
+        send.patch("/v1/system/settings", cookie, { revision, crowdsec: change });
+      assert.deepStrictEqual(yield* seen, [["pass", "CrowdSec"]]);
+      assert.deepStrictEqual(crowdsec.asked, [], "off asks nobody");
+
+      const wrong = yield* save(1, { url, key: "wrong-key" });
+      assert.strictEqual(wrong.status, 200);
+      assert.notInclude(yield* encodeJson(wrong.json), "wrong-key");
+      assert.deepStrictEqual(yield* seen, [["degraded", "CrowdSec refuses the key"]]);
+      yield* save(2, { url, key: "right-key" });
+      const networks = [["degraded", "CrowdSec waits for Cloudflare's networks"]];
+      assert.deepStrictEqual(yield* seen, networks);
+      const gateway = yield* CaddySync;
+      const caddy = yield* FakeCaddyControl;
+      const waits = [["report", "CrowdSec is not in use yet"]];
+      yield* caddy.setOffline(true);
+      yield* gateway.refreshCloudflare;
+      yield* gateway.reconcileNow;
+      assert.deepStrictEqual(yield* seen, waits, "the gateway is offline");
+      yield* caddy.setOffline(false);
+      yield* caddy.setBans(false);
+      yield* gateway.reconcileNow;
+      assert.deepStrictEqual(yield* seen, waits, "the gateway has no bans yet");
+      yield* caddy.setBans(true);
+      assert.deepStrictEqual(yield* seen, [["pass", "CrowdSec"]]);
+      const asked = new Set(crowdsec.asked);
+      assert.deepStrictEqual([...asked], ["HEAD /v1/decisions?ip=192.0.2.1"]);
+      const appsec = yield* localApi("another-key");
+      yield* save(3, { url, appsecUrl: appsec.url });
+      yield* gateway.reconcileNow;
+      assert.deepStrictEqual(yield* seen, [["degraded", "CrowdSec AppSec does not work"]]);
+      yield* save(4, { url, appsecUrl: url });
+      yield* gateway.reconcileNow;
+      assert.deepStrictEqual(yield* seen, [["pass", "CrowdSec"]]);
+      yield* crowdsec.close;
+      assert.deepStrictEqual(yield* seen, [["degraded", "CrowdSec does not answer"]]);
+      yield* save(5, null);
+      assert.deepStrictEqual(yield* seen, [["pass", "CrowdSec"]]);
+    }),
+  );
+
   it.effect(
     "hands the master key to a node admin who enters their password again, and to no one else",
     withAdmin(function* ({ send, cookie }) {

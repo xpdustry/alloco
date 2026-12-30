@@ -1,5 +1,5 @@
 /**
- * The account's tokens and the forms that hold credentials (integrations, Docker Hub), at desktop
+ * The account's tokens and the forms that hold credentials (integrations, Docker Hub, CrowdSec), at desktop
  * and phone widths: titles that stay whole, limits the server would refuse, and saves that change
  * nothing.
  */
@@ -139,4 +139,54 @@ test("adds, edits and removes the Docker Hub account with touch-sized actions @m
   await page.getByRole("button", { name: "Remove account" }).click();
   await expect(hub.getByRole("button", { name: "Add account" })).toBeVisible();
   await expect(hub).toContainText("Anonymous pulls");
+});
+
+test("connects CrowdSec, keeps its key on an edit, and turns it off @mobile", async ({ page }) => {
+  if (isCompactViewport(page)) await page.setViewportSize(PHONE.at(-1)!);
+  await page.goto("/node/system?section=crowdsec");
+  const crowdsec = card(page, "CrowdSec");
+  const turnOff = async () => {
+    await crowdsec.getByRole("button", { name: "Turn off", exact: true }).click();
+    await expect(page.getByRole("alertdialog")).toContainText("about a day later");
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Turn off", exact: true })
+      .click();
+    await expect(crowdsec).toContainText("Off");
+  };
+  // Start without it whatever an earlier run left behind.
+  await expect(crowdsec.getByRole("button", { name: /^(?:Connect|Edit)$/u })).toBeVisible();
+  if (await crowdsec.getByRole("button", { name: "Turn off", exact: true }).isVisible()) {
+    await turnOff();
+  }
+  await crowdsec.getByRole("button", { name: "Connect", exact: true }).click();
+  const adding = page.getByRole("dialog", { name: "Connect CrowdSec" });
+  await checkTaskSurface(adding);
+  await expect(adding).toContainText("cscli bouncers add alloco");
+  // Nothing listens there.
+  await adding.getByLabel("Address", { exact: true }).fill("http://127.0.0.1:9");
+  await adding.getByLabel("Bouncer key", { exact: true }).fill("bouncer-key-of-the-spec");
+  await adding.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(adding).toBeHidden();
+  await expect(crowdsec).toContainText("http://127.0.0.1:9");
+  await assertCleanLayout(page, "CrowdSec connected");
+
+  await crowdsec.getByRole("button", { name: "Edit", exact: true }).click();
+  const editing = page.getByRole("dialog", { name: "Edit CrowdSec" });
+  await expect(editing.getByLabel("New bouncer key", { exact: true })).toHaveValue("");
+  await editing.getByLabel("Address", { exact: true }).fill("http://127.0.0.1:19");
+  const guardPanel = editing.getByRole("switch", { name: /from the panel too/u });
+  await expect(guardPanel).not.toBeChecked();
+  await guardPanel.click();
+  await editing.getByLabel(/^AppSec address/u).fill("http://127.0.0.1:29");
+  await editing.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(crowdsec).toContainText("http://127.0.0.1:19");
+  await expect(crowdsec).toContainText("http://127.0.0.1:29");
+  await expect(crowdsec).toContainText(/Bans on the panel\s*On/u);
+
+  await page.goto("/node/health");
+  await expect(page.getByText("CrowdSec does not answer")).toBeVisible();
+
+  await page.goto("/node/system?section=crowdsec");
+  await turnOff();
 });

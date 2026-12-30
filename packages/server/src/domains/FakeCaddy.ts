@@ -48,6 +48,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
   let fails: Reason | undefined;
   let loses: Reason | undefined;
   let duringRead: Effect.Effect<void> = Effect.void;
+  let hasBans = true;
   let attempts = 0;
   let reads = 0;
   let restarts = 0;
@@ -102,6 +103,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
       yield* hook;
       return config;
     }),
+    hasBans: Effect.sync(() => hasBans),
     certificate: Effect.fn("FakeCaddy.certificate")(function* (identifier: string) {
       const now = yield* Clock.currentTimeMillis;
       const seen = issued.get(identifier);
@@ -146,6 +148,8 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
     failWhen: (reason: Reason | undefined) => Effect.sync(() => void (fails = reason)),
     /** Applies matching loads, then loses the answer. */
     loseReplyWhen: (reason: Reason | undefined) => Effect.sync(() => void (loses = reason)),
+    /** Whether the CrowdSec module has had an answer. */
+    setBans: (value: boolean) => Effect.sync(() => void (hasBans = value)),
     /** Holds the answers of loads already applied until `release`. */
     hold: Effect.andThen(gate.close, Queue.clear(started)),
     release: Effect.asVoid(gate.open),

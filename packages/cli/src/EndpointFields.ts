@@ -50,10 +50,14 @@ const flagOf = (key: string) =>
 const SECRET: ReadonlySet<string> = new Set([
   "code",
   "credential",
+  "crowdsec.key",
   "otlpHeaders",
   "password",
   "secretAccessKey",
 ]);
+
+const isSecret = (path: ReadonlyArray<string>) =>
+  SECRET.has(path.at(-1) ?? "") || SECRET.has(path.join("."));
 
 type Part = "params" | "query" | "payload";
 
@@ -267,7 +271,7 @@ const describe = ({ path, ast, needed, inNeeded, clears }: Field) => {
 const flagsFor = (field: Field): Readonly<Record<string, Flag.Flag<Given>>> => {
   const { flag, path, ast } = field;
   const description = describe(field);
-  if (SECRET.has(path.at(-1) ?? "")) {
+  if (isSecret(path)) {
     const { file, env } = Input.secretFlags(flag, `the ${flag}`);
     return { [`${flag}-file`]: file, [`${flag}-env`]: env };
   }
@@ -344,7 +348,7 @@ export const fieldsAt = (key: Routes.Route): ReadonlyArray<Field> => {
 export const spelled = (fields: ReadonlyArray<Field>) =>
   Arr.join(
     Arr.map(fields, ({ flag, path }) =>
-      SECRET.has(path.at(-1) ?? "") ? `--${flag}-file (- for stdin) or --${flag}-env` : `--${flag}`,
+      isSecret(path) ? `--${flag}-file (- for stdin) or --${flag}-env` : `--${flag}`,
     ),
     " or ",
   );
@@ -371,7 +375,7 @@ export const valueOf = Effect.fn("Endpoint.valueOf")(function* (
   const given = typed(flag);
   const reader = readers?.[flag] ?? ((text: string) => readValue(field, text));
   const some = (value: unknown) => Option.some(value);
-  if (SECRET.has(path.at(-1) ?? "")) {
+  if (isSecret(path)) {
     const source = { file: textOf(typed(`${flag}-file`)), env: textOf(typed(`${flag}-env`)) };
     const secret = yield* Input.secret(flag, source);
     if (Option.isSome(secret)) return some(Redacted.value(secret.value));

@@ -1,4 +1,4 @@
-import { Access, DnsWarnings, Ids } from "@alloco/contract";
+import { Access, DnsWarnings, Ids, type System } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -20,12 +20,17 @@ import { join, refusal, select } from "#access/TestAccess.ts";
 import { Integrations } from "#catalog/Integrations.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/Units.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
+// fallow-ignore-next-line boundary-violation -- the tests save CrowdSec as the API does.
+import * as NodeSettings from "#system/NodeSettings.ts";
 
 import * as GatewayConfig from "./CaddyConfig.ts";
 import { CaddySync } from "./CaddySync.ts";
+import { CrowdSec } from "./CrowdSec.ts";
 import { Domains } from "./Domains.ts";
 import * as FakeCaddy from "./FakeCaddy.ts";
 import { GatewayCertificates } from "./GatewayCertificates.ts";
@@ -131,6 +136,23 @@ const panelSettings = Effect.map(
   `,
   (rows) => rows[0],
 );
+
+/** Saves CrowdSec in the node settings, as the API does. */
+const saveCrowdsec = Effect.fn("GatewayTest.saveCrowdsec")(function* (
+  crowdsec: System.CrowdSecUpdate | null,
+) {
+  const settings = yield* NodeSettings.NodeSettings;
+  const commits = yield* CommitCoordinator;
+  const { revision } = yield* ReadDb.use((db) => db.read(settings.read));
+  yield* commits.commit(
+    Effect.map(settings.write({ revision, crowdsec }, 1), ({ hotUpdates }) => ({
+      result: undefined,
+      hotUpdates,
+    })),
+  );
+}, Effect.provide(NodeSettings.defaults));
+
+const guards = (config: unknown) => GatewayConfig.canonical(config).includes('"crowdsec"');
 
 /** The routes of the last config Caddy took. */
 const lastRoutes = Effect.map(lastApplied, routesOf);
@@ -1062,6 +1084,123 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         const taken = yield* caddySync.status;
         assert.strictEqual(stateOf(taken), "synced");
         assert.strictEqual(taken.lastError, null);
+      }),
+    );
+
+    it.effect(
+      "serves without CrowdSec on a gateway that lacks its module, and tries again only now and then",
+      onGateway(function* (scene) {
+        const caddySync = yield* CaddySync;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const url = "http://127.0.0.1:8080";
+        const key = "bouncer-key-7";
+        yield* control.rejectWhen((config) =>
+          guards(config)
+            ? `unknown module: http.handlers.crowdsec in ${GatewayConfig.canonical(config)}`
+            : undefined,
+        );
+        yield* caddySync.refreshCloudflare;
+        yield* saveCrowdsec({ url, key });
+        const target = yield* httpUnit(scene.admin, scene.org);
+        yield* served(scene, target, "play.example.com");
+        const status = yield* caddySync.reconcileNow;
+        assert.strictEqual(stateOf(status), "synced");
+        assert.deepInclude(status, { lastError: null, failures: 0 });
+        assert.include(status.crowdsecRefused?.detail ?? "", "unknown module");
+        assert.notInclude(GatewayConfig.canonical(status), key);
+        assert.deepStrictEqual(hostsOf((yield* lastRoutes).at(-1)), ["play.example.com"]);
+
+        const loads = yield* control.attempts;
+        yield* TestClock.adjust("5 minutes");
+        assert.strictEqual(yield* control.attempts, loads, "it is not asked again on each pass");
+        yield* control.rejectWhen(undefined);
+        yield* TestClock.adjust("6 minutes");
+        assert.isTrue(guards(yield* lastApplied), "a gateway that got the module takes it");
+        assert.isNull((yield* caddySync.status).crowdsecRefused);
+
+        yield* saveCrowdsec(null);
+        yield* caddySync.reconcileNow;
+        assert.isFalse(guards(yield* lastApplied));
+      }),
+    );
+
+    it.effect(
+      "blames the rest of the config, not CrowdSec, when Caddy refuses it either way",
+      onGateway(function* (scene) {
+        const caddySync = yield* CaddySync;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const target = yield* httpUnit(scene.admin, scene.org);
+        yield* caddySync.refreshCloudflare;
+        yield* control.rejectWhen(() => "listen tcp :443: bind: address already in use");
+        yield* saveCrowdsec({ url: "http://127.0.0.1:8080", key: "bouncer-key-7" });
+        yield* served(scene, target, "play.example.com");
+        const status = yield* caddySync.reconcileNow;
+        assert.strictEqual(stateOf(status), "rejected");
+        assert.include(status.lastError?.detail ?? "", "address already in use");
+        assert.isNull(status.crowdsecRefused);
+      }),
+    );
+
+    it.effect(
+      "takes CrowdSec back at the next check after a refusal that passed, but not on each change",
+      onGateway(function* (scene) {
+        const caddySync = yield* CaddySync;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const target = yield* httpUnit(scene.admin, scene.org);
+        yield* caddySync.refreshCloudflare;
+        yield* caddySync.reconcileNow;
+        yield* control.rejectWhen((config) =>
+          guards(config) ? "provision http: too many open files" : undefined,
+        );
+        yield* saveCrowdsec({ url: "http://127.0.0.1:8080", key: "bouncer-key-7" });
+        yield* caddySync.reconcileNow;
+        const loads = yield* control.attempts;
+        yield* served(scene, target, "play.example.com");
+        yield* caddySync.reconcileNow;
+        assert.strictEqual(yield* control.attempts, loads + 1, "only the new route is loaded");
+        yield* control.rejectWhen(undefined);
+        yield* TestClock.adjust("30 seconds");
+        assert.isTrue(guards(yield* lastApplied));
+        assert.isNull((yield* caddySync.status).crowdsecRefused);
+      }),
+    );
+
+    it.effect(
+      "changes routes without CrowdSec while its key cannot be read",
+      onGateway(function* (scene) {
+        const caddySync = yield* CaddySync;
+        const crowdsec = yield* CrowdSec;
+        const target = yield* httpUnit(scene.admin, scene.org);
+        yield* caddySync.refreshCloudflare;
+        yield* saveCrowdsec({ url: "http://127.0.0.1:8080", key: "bouncer-key-7" });
+        yield* caddySync.reconcileNow;
+        assert.isTrue(guards(yield* lastApplied));
+        yield* (yield* CommitCoordinator).commit(
+          WriteSql.use((sql) =>
+            Effect.as(sql`DELETE FROM secret_version WHERE key_name = 'crowdsec:key'`, {
+              result: undefined,
+            }),
+          ),
+        );
+        yield* served(scene, target, "play.example.com");
+        const status = yield* caddySync.reconcileNow;
+        assert.strictEqual(stateOf(status), "synced");
+        assert.deepStrictEqual(hostsOf((yield* lastRoutes).at(-1)), ["play.example.com"]);
+        assert.isFalse(guards(yield* lastApplied));
+        assert.deepStrictEqual(yield* crowdsec.state(status), { state: "key_unreadable" });
+      }),
+    );
+
+    it.effect(
+      "asks CrowdSec only once Cloudflare's networks are known, or a ban could hit its edge",
+      onGateway(function* () {
+        const caddySync = yield* CaddySync;
+        yield* saveCrowdsec({ url: "http://127.0.0.1:8080", key: "bouncer-key-7" });
+        yield* caddySync.reconcileNow;
+        assert.isFalse(guards(yield* lastApplied));
+        yield* caddySync.refreshCloudflare;
+        yield* caddySync.reconcileNow;
+        assert.isTrue(guards(yield* lastApplied));
       }),
     );
 

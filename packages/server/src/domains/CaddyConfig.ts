@@ -37,6 +37,14 @@ export interface DomainRoute {
   readonly originLock: boolean;
 }
 
+export interface CrowdSec {
+  readonly url: string;
+  readonly key: Redacted.Redacted<string>;
+  /** Off by default: a wrong ban locks the admin out. */
+  readonly guardPanel: boolean;
+  readonly appsecUrl: string | null;
+}
+
 export interface Desired {
   readonly adminSocket: string;
   readonly panel: {
@@ -49,13 +57,14 @@ export interface Desired {
   /** Cloudflare's networks; empty until they were fetched once. */
   readonly cloudflare: ReadonlyArray<string>;
   readonly domains: ReadonlyArray<DomainRoute>;
+  readonly crowdsec?: CrowdSec | null | undefined;
   readonly accessLog: string;
   readonly tlsLog: string;
   readonly gatewayPorts?: GatewayPorts.GatewayPorts | undefined;
 }
 
 export interface Rendered {
-  /** Holds DNS tokens. */
+  /** Holds DNS tokens and CrowdSec's key. */
   readonly json: Redacted.Redacted<string>;
   readonly hash: string;
 }
@@ -147,10 +156,43 @@ const proxyTo = (
   },
 });
 
+/** How long a ban takes to reach the gateway: the bouncer's own default is a minute. */
+const CROWDSEC_EVERY = "10s";
+
+/** AppSec gets this much of a body: the bouncer holds all it sends in memory. */
+const APPSEC_BODY_BYTES = 1024 * 1024;
+
+const crowdsecApp = ({ url, key, appsecUrl }: CrowdSec): Json => ({
+  api_url: url,
+  api_key: Redacted.value(key),
+  ticker_interval: CROWDSEC_EVERY,
+  ...(appsecUrl === null
+    ? {}
+    : {
+        appsec_url: appsecUrl,
+        appsec_max_body_bytes: APPSEC_BODY_BYTES,
+        appsec_fail_open: true,
+      }),
+});
+
 const tag = ({ unit }: Upstream): Json => ({ handler: "log_append", key: UNIT_FIELD, value: unit });
 
-const proxied = (upstream: Upstream): ReadonlyArray<Json> => [
+const BANS: Json = { handler: "crowdsec" };
+
+/** The panel's domain never gets AppSec: config files saved there can look like attacks. */
+const guardsOf = (crowdsec: CrowdSec | null): ReadonlyArray<Json> => {
+  if (crowdsec === null) return [];
+  return crowdsec.appsecUrl === null ? [BANS] : [BANS, { handler: "appsec" }];
+};
+
+/** What every request to a unit's domain passes first. A refused one still names its unit in the log. */
+const entry = (upstream: Upstream, guards: ReadonlyArray<Json>): ReadonlyArray<Json> => [
   tag(upstream),
+  ...guards,
+];
+
+const proxied = (upstream: Upstream, guards: ReadonlyArray<Json>): ReadonlyArray<Json> => [
+  ...entry(upstream, guards),
   proxyTo(`${upstream.ip}:${upstream.port}`),
 ];
 
@@ -159,23 +201,26 @@ const locationOf = (redirect: DomainRouting.Redirect): string => {
   return redirect.preservePath ? `${to.replace(/\/$/u, "")}{http.request.uri}` : to;
 };
 
-const pathRoute = (route: PathRoute): Json => {
+const pathRoute = (route: PathRoute, guards: ReadonlyArray<Json>): Json => {
   const prefix = DomainRouting.prefixOf(route.path);
   return {
     match: [{ path: [prefix, route.path] }],
     handle: [
       ...(route.stripPrefix ? [{ handler: "rewrite", strip_path_prefix: prefix }] : []),
-      ...proxied(route.upstream),
+      ...proxied(route.upstream, guards),
     ],
     terminal: true,
   };
 };
 
-const handlersOf = ({ hostname, redirect, paths, upstream }: DomainRoute): ReadonlyArray<Json> => {
+const handlersOf = (
+  { hostname, redirect, paths, upstream }: DomainRoute,
+  guards: ReadonlyArray<Json>,
+): ReadonlyArray<Json> => {
   // A redirect stored under older rules could hold a Caddy placeholder.
   if (redirect !== null && DomainRouting.redirectProblem(hostname, redirect) === undefined) {
     return [
-      tag(upstream),
+      ...entry(upstream, guards),
       {
         handler: "static_response",
         status_code: redirect.status,
@@ -183,10 +228,10 @@ const handlersOf = ({ hostname, redirect, paths, upstream }: DomainRoute): Reado
       },
     ];
   }
-  if (paths.length === 0) return proxied(upstream);
+  if (paths.length === 0) return proxied(upstream, guards);
   const routes = [
-    ...Arr.map(DomainRouting.byPrecedence(paths), pathRoute),
-    { handle: proxied(upstream), terminal: true },
+    ...Arr.map(DomainRouting.byPrecedence(paths), (route) => pathRoute(route, guards)),
+    { handle: proxied(upstream, guards), terminal: true },
   ];
   return [{ handler: "subroute", routes }];
 };
@@ -270,7 +315,8 @@ const fileLogger = (filename: string, include: string, roll: Json, encoder: Json
 });
 
 export const render = (desired: Desired): Rendered => {
-  const { cloudflare, panel } = desired;
+  const { cloudflare, panel, crowdsec = null } = desired;
+  const guards = guardsOf(crowdsec);
   const served = servedDomains(desired);
   const hostnames = servedHostnames(desired);
   const gatewayPorts = desired.gatewayPorts ?? GatewayPorts.DEFAULT;
@@ -285,13 +331,13 @@ export const render = (desired: Desired): Rendered => {
       ? []
       : hostRoutes(
           panel.hostname,
-          [toPanel],
+          [...(crowdsec?.guardPanel === true ? [BANS] : []), toPanel],
           panel.originLock ? { cloudflare, handle: [refusal] } : null,
         );
   const tenantRoutes = Arr.flatMap(served, (domain) =>
     hostRoutes(
       domain.hostname,
-      handlersOf(domain),
+      handlersOf(domain, guards),
       domain.originLock ? { cloudflare, handle: [tag(domain.upstream), refusal] } : null,
     ),
   );
@@ -333,6 +379,7 @@ export const render = (desired: Desired): Rendered => {
           ...(redirects ? { [REDIRECT_SERVER]: redirectServer(gatewayPorts, hostnames) } : {}),
         },
       },
+      ...(crowdsec === null ? {} : { crowdsec: crowdsecApp(crowdsec) }),
       ...(policies.length === 0 ? {} : { tls: { automation: { policies } } }),
     },
   });

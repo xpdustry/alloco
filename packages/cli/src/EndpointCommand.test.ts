@@ -44,6 +44,7 @@ const SETTINGS = {
     prefix: "p",
     accessKeyId: "AKIA",
   },
+  crowdsec: { url: "http://127.0.0.1:8080", guardPanel: false, appsecUrl: null },
   revision: 4,
 };
 
@@ -192,6 +193,16 @@ const CHANGES: ReadonlyArray<readonly [string, string, unknown]> = [
     `system backups offsite set --endpoint none`,
     `PATCH /v1/system/settings`,
     { systemBackupS3: null, revision: 4 },
+  ],
+  [
+    `system crowdsec set --guard-panel`,
+    `PATCH /v1/system/settings`,
+    { crowdsec: { url: SETTINGS.crowdsec.url, guardPanel: true }, revision: 4 },
+  ],
+  [
+    `system crowdsec set --appsec-url none`,
+    `PATCH /v1/system/settings`,
+    { crowdsec: { url: SETTINGS.crowdsec.url, appsecUrl: null }, revision: 4 },
   ],
   [
     `domain claim a.test --unit ${UNIT} --port ${PORT} --redirect https://b.test --route /api/*=${PORT}:strip`,

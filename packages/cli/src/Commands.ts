@@ -541,6 +541,17 @@ const system = group("system", "Manage the node", [
       restarts: true,
     }),
   ]),
+  group("crowdsec", "Refuse the visitors that CrowdSec bans", [
+    call(
+      "set",
+      "Choose CrowdSec's address, key and what it guards; --url none turns it off",
+      "system.updateNodeSettings",
+      {
+        only: "url key guard-panel appsec-url revision",
+        current: "system.getNodeSettings",
+      },
+    ),
+  ]),
   call("restart", "Restart alloco. Servers keep running", "system.restartSystem"),
   call("logs", "Print alloco's own log, newest last", "system.readSystemLogs", {
     lines: programLines("entries", "message", "timestamp"),

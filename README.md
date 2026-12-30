@@ -138,6 +138,26 @@ sudo alloco recover logs                  # Read the whole log
 sudo alloco install --reconfigure --help  # Change the install settings
 ```
 
+### Block visitors with CrowdSec
+
+The gateway can refuse the visitors that [CrowdSec](https://docs.crowdsec.net/) bans. The panel's domain is left out unless you turn that on. On the host, run `cscli collections install crowdsecurity/caddy`, then let CrowdSec read the gateway's log with `/etc/crowdsec/acquis.d/alloco.yaml`:
+
+```yaml
+filenames: [/srv/alloco/logs/gateway/access.log]
+labels: { type: caddy }
+```
+
+Restart CrowdSec, run `cscli bouncers add alloco`, and enter the key under **Node → System → CrowdSec**. **Node → Health** says whether it works.
+
+CrowdSec's [AppSec](https://docs.crowdsec.net/docs/appsec/intro) can also inspect each request and block known attacks. Run `cscli collections install crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules`, add `/etc/crowdsec/acquis.d/appsec.yaml`, restart CrowdSec, and enter `http://127.0.0.1:7422` as the AppSec address:
+
+```yaml
+source: appsec
+listen_addr: 127.0.0.1:7422
+appsec_config: crowdsecurity/appsec-default
+labels: { type: appsec }
+```
+
 ### Send logs to Grafana
 
 [Grafana Alloy](https://grafana.com/docs/alloy/) can read the logs of every server and build, and of the gateway. Add this to its configuration, and point the last line to your own destination:

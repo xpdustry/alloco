@@ -17,6 +17,7 @@ import * as Predicate from "effect/Predicate";
 
 import type { Probe } from "#builds/BuildKit.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
+import { lacksModule, type State as CrowdSecState } from "#domains/CrowdSec.ts";
 import type * as GatewayPorts from "#domains/GatewayPorts.ts";
 import { belowReserve, reserveOf } from "#storage/DiskRoom.ts";
 
@@ -455,6 +456,111 @@ export const unlistedObjects = (why: string): Check => ({
   effect: "Copies of servers, and containers and volumes the database does not know, stay unseen.",
   fix: say("Check again once the engine answers."),
 });
+
+const CROWDSEC_SETTINGS = "Node → System → CrowdSec";
+
+export const crowdsec = (crowdsec: CrowdSecState): Check => {
+  const failing = { id: "crowdsec", status: "degraded" } as const;
+  switch (crowdsec.state) {
+    case "off":
+      return passed(
+        "crowdsec",
+        "CrowdSec",
+        "Off",
+        `The gateway lets everyone in. Turn it on under ${CROWDSEC_SETTINGS}.`,
+      );
+    case "working":
+      return passed(
+        "crowdsec",
+        "CrowdSec",
+        `${Arr.join(crowdsec.appsecUrl === null ? [crowdsec.url] : [crowdsec.url, crowdsec.appsecUrl], " and ")} accept${crowdsec.appsecUrl === null ? "s" : ""} the key`,
+        `The gateway refuses the visitors it bans on every domain${crowdsec.guardPanel ? "" : " but the panel's"}${crowdsec.appsecUrl === null ? "" : ", and AppSec inspects requests to every domain but the panel's"}.`,
+      );
+    case "appsec_failing":
+      return {
+        ...failing,
+        title: "CrowdSec AppSec does not work",
+        found: `Alloco could not use ${crowdsec.url}: ${crowdsec.reason}.`,
+        effect: "Bans still apply, but requests get in without being inspected.",
+        fix: say(
+          `Check that CrowdSec has an appsec source that listens on the address under ${CROWDSEC_SETTINGS}, then restart CrowdSec.`,
+        ),
+      };
+    case "unreachable":
+      return {
+        ...failing,
+        title: "CrowdSec does not answer",
+        found: `Alloco could not use ${crowdsec.url}: ${crowdsec.reason}.`,
+        effect: "Domains stay up, but the gateway does not hear of new bans.",
+        fix: [
+          {
+            text: `Check that CrowdSec runs and that its address under ${CROWDSEC_SETTINGS} is right. On its host:`,
+          },
+          { command: "cscli lapi status" },
+        ],
+      };
+    case "key_refused":
+      return {
+        ...failing,
+        title: "CrowdSec refuses the key",
+        found: `${crowdsec.url} does not accept the bouncer key.`,
+        effect: "Domains stay up, but the gateway does not hear of new bans.",
+        fix: [
+          {
+            text: `Make a new key where CrowdSec runs, then save it under ${CROWDSEC_SETTINGS}. If the name is taken, choose another:`,
+          },
+          { command: "cscli bouncers add alloco" },
+        ],
+      };
+    case "key_unreadable":
+      return {
+        ...failing,
+        title: "CrowdSec's key cannot be read",
+        found: "Alloco could not decrypt the stored bouncer key.",
+        effect: "Domains stay up, but banned visitors get in.",
+        fix: say(`Enter the key again under ${CROWDSEC_SETTINGS}.`),
+      };
+    case "networks_unknown":
+      return {
+        ...failing,
+        title: "CrowdSec waits for Cloudflare's networks",
+        found: "Alloco has never been able to fetch the list of Cloudflare's networks.",
+        effect:
+          "Banned visitors get in. Without the list, a ban could refuse everybody behind Cloudflare.",
+        fix: say(
+          "Check that this node can open https://www.cloudflare.com/ips-v4. Alloco tries again every 10 minutes.",
+        ),
+      };
+    case "waiting":
+      return {
+        id: "crowdsec",
+        status: "report",
+        title: "CrowdSec is not in use yet",
+        found: crowdsec.reason,
+        effect: "Domains stay up, but banned visitors get in until then.",
+        fix: say("Wait up to 2 minutes. If this stays, check that the gateway runs."),
+      };
+    case "gateway_refused":
+      return {
+        ...failing,
+        title: "The gateway cannot use CrowdSec",
+        effect: "Domains stay up, but banned visitors get in.",
+        ...(lacksModule(crowdsec.reason)
+          ? {
+              found: "The gateway's image does not have the CrowdSec module.",
+              fix: say(
+                "Use Alloco's own gateway image, or add the http and appsec modules of github.com/hslatman/caddy-crowdsec-bouncer to yours. Alloco tries again every 10 minutes.",
+              ),
+            }
+          : {
+              found: `Caddy refused CrowdSec's configuration: ${crowdsec.reason}`,
+              fix: say(
+                "Wait a minute: Alloco tries again every 30 seconds. If this stays, read the gateway's log on the host.",
+              ),
+            }),
+      };
+  }
+};
 
 export type StorageUses = Omit<
   Catalog.HealthStorage,

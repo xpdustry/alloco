@@ -147,6 +147,8 @@ describe("gateway readiness", () => {
     lastAppliedAt: null,
     lastError: null,
     failures: 0,
+    crowdsec: null,
+    crowdsecRefused: null,
     fenced: { addresses: 0, hostnames: 0 },
   };
   const container = (state: "unmanaged" | "missing" | "running" | "restarting") => ({

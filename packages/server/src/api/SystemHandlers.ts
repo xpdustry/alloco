@@ -111,7 +111,11 @@ export const layer = HttpApiBuilder.group(
               events: saved.changed.includes("nodeName")
                 ? [appended, nodeIdentityChanged(now)]
                 : [appended],
-              hotUpdates: [...saved.hotUpdates, ...(reachesOffsite ? [backups.offsite.wake] : [])],
+              hotUpdates: [
+                ...saved.hotUpdates,
+                ...(reachesOffsite ? [backups.offsite.wake] : []),
+                ...(saved.changed.includes("crowdsec") ? [caddySync.wake] : []),
+              ],
             };
           }),
         )

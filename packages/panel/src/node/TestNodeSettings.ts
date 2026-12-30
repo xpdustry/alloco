@@ -6,6 +6,7 @@ export const testNodeSettings = (
   logLevel: "info",
   keepSystemBackups: 7,
   systemBackupS3: null,
+  crowdsec: null,
   nodeName: null,
   hostName: "host-1",
   otlpEndpoint: null,
