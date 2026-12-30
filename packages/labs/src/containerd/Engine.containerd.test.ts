@@ -131,6 +131,18 @@ layer(Live, { excludeTestServices: true, timeout: "3 minutes" })("containerd eng
       const usage = yield* engine.stats(id);
       assert.isAbove(usage.memoryBytes, 0);
       assert.isAbove(usage.pids, 0);
+      const unrunnable = [
+        { cmd: ["no-such-program"] },
+        { cmd: ["/no/such/program"] },
+        { cmd: ["/etc/passwd"] },
+        { cmd: ["/etc"] },
+        { cmd: ["true"], workingDir: "/etc/passwd" },
+      ];
+      yield* Effect.forEach(
+        unrunnable,
+        (command) => refuses(Effect.scoped(engine.exec(id, command)), "EngineBadRequest"),
+        { concurrency: 1, discard: true },
+      );
       yield* engine.pauseContainer(id);
       yield* refuses(Effect.scoped(engine.exec(id, { cmd: ["true"] })), "EngineConflict");
       yield* engine.removeContainer(id, { force: true });

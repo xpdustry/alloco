@@ -110,6 +110,8 @@ export interface FakeExec {
   readonly startsIdle?: boolean;
   /** How long each inspect of it takes. */
   readonly inspectTakes?: Duration.Input;
+  /** The engine cannot start it, as when the image lacks the program. */
+  readonly refused?: string;
 }
 
 type Fault = "offline" | "server" | "registry-timeout";
@@ -812,6 +814,9 @@ const make = Effect.fn("FakeEngine.make")(function* ({
     exec: Effect.fn("FakeEngine.exec")(function* (id, spec) {
       const found = yield* inState("exec", id, "running");
       const { output, exitCode, kills, inspectTakes = 0, ...run } = execScript(spec);
+      if (run.refused !== undefined) {
+        return yield* EngineBadRequest.make({ operation: "exec", detail: run.refused });
+      }
       for (const other of execs) {
         const isKilled = kills !== undefined && other.spec.env?.includes(kills) === true;
         if (isKilled && other.id === id && other.state.pid !== null) {

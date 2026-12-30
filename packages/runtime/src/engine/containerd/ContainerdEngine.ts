@@ -27,6 +27,7 @@ import { NetworkRuntime } from "../../net/NetworkRuntime.ts";
 import * as Cgroups from "../Cgroups.ts";
 import * as Policy from "../ContainerPolicy.ts";
 import {
+  EngineBadRequest,
   EngineConflict,
   EngineError,
   type EngineFailure,
@@ -153,6 +154,9 @@ const isMadeByEngine = ({ extensions }: Api.Container) => extensions[Records.CRE
 /** The node, or a command an operator runs in its image: both mount every volume's directory. */
 const isNode = ({ extensions, labels }: Api.Container) =>
   extensions[Records.SELF] !== undefined || labels[Label.tool] !== undefined;
+
+/** What runc says when the image lacks the program or the directory, or its user may not use it. */
+const UNRUNNABLE = /exec: ".*": |chdir to cwd /u;
 
 const whileOffline = {
   while: (error: { readonly _tag: string }) => error._tag === "EngineOffline",
@@ -881,7 +885,14 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       return yield* EngineConflict.make({ operation, detail: `Container ${id} is paused.` });
     }
     const process = yield* commandOf(operation, found, command);
-    const { pid, output, exited } = yield* execs.run(operation, id, process);
+    const { pid, output, exited } = yield* execs.run(operation, id, process).pipe(
+      Effect.catchTags({
+        EngineError: (error) =>
+          UNRUNNABLE.test(error.detail)
+            ? EngineBadRequest.make({ operation, detail: error.detail })
+            : Effect.fail(error),
+      }),
+    );
     return {
       output,
       inspect: Effect.map(exited, (exitCode) => ({ running: exitCode === null, pid, exitCode })),
