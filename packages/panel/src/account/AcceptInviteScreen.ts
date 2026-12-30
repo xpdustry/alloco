@@ -19,11 +19,12 @@ import { OpenPath } from "../navigation/Navigation.ts";
 import { PageQuery, queryStream } from "../navigation/pageAddress.ts";
 import { paths } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
-import { Button, PlainButton } from "../ui/Button.ts";
+import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { Card } from "../ui/Card.ts";
 import { FormField } from "../ui/FormField.ts";
 import { Icon } from "../ui/Icons.ts";
+import { Link } from "../ui/Link.ts";
 import { notice, Notices } from "../ui/notices.ts";
 import { Page } from "../ui/Page.ts";
 import { PasswordField } from "../ui/PasswordField.ts";
@@ -389,7 +390,18 @@ export const AcceptInviteScreenNoDeps = Html.component({
           width: "form",
           children: [Card(h).children(h.div.class("p-4 desk:p-6").children(body))],
         })
-      : SignedOutFrame(h, { title: "You are invited", children: [body] });
+      : SignedOutFrame(h, {
+          title: "You are invited",
+          children: [
+            body,
+            h.queries.invite._tag === "Failure" || (code !== null && Str.isEmpty(code))
+              ? Link(h, paths.fleet, "up")
+                  .key("home")
+                  .class(buttonLook({ variant: "secondary", className: "mt-4" }))
+                  .children(Icon(h, "arrowLeft"), "Go home")
+              : null,
+          ],
+        });
   },
 });
 

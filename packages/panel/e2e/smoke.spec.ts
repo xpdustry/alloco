@@ -3163,6 +3163,34 @@ test("says so when a short link's server is gone, with a way home @mobile", asyn
   await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
 });
 
+for (const status of [403, 404, 500, 503])
+  test(`offers a way home when the panel itself fails with ${status} @mobile`, async ({
+    page,
+    node,
+    refusals,
+  }) => {
+    refusals.push({ method: "GET", path: "/api/me", status });
+    await page.route("**/api/me", (route) => route.fulfill({ status, body: "" }));
+    await page.goto(node.paperPath);
+    await expect(page.getByRole("heading", { name: "The panel did not load" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    await page.unrouteAll({ behavior: "wait" });
+    await page.getByRole("link", { name: "Go home" }).click();
+    await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+  });
+
+test("offers a way home from an invite that no longer works @mobile", async ({
+  page,
+  refusals,
+}) => {
+  refusals.push({ method: "GET", path: "/api/invites/preview", status: 404 });
+  await page.context().clearCookies();
+  await page.goto("/invite?code=gone");
+  await expect(page.getByText("This invite link no longer works")).toBeVisible();
+  await page.getByRole("link", { name: "Go home" }).click();
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+});
+
 test("goes Up from a deep link in place, so Back then leaves the panel @phone", async ({
   page,
   node,

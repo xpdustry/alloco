@@ -15,9 +15,9 @@ import { isBetweenEyes, showAs } from "./api/viewAs.ts";
 import { Navigation, Place } from "./navigation/Navigation.ts";
 import { parseRoute } from "./navigation/routes.ts";
 import { scrollToTop } from "./shell/screenMotion.ts";
-import { ProblemBanner } from "./ui/Callout.ts";
 import { Spinner } from "./ui/Icons.ts";
 import { LazyPending } from "./ui/LazyPending.ts";
+import { PanelFailed } from "./ui/NotFound.ts";
 import { problemOf } from "./ui/problem.ts";
 import { ShellKind, Viewport } from "./ui/Viewport.ts";
 
@@ -86,16 +86,7 @@ const contentOf = (
     .key("splash")
     .class("visible-frame grid w-full place-items-center")
     .children(Spinner(h, "text-muted-foreground"));
-  const banner = (error: unknown) =>
-    h.main
-      .key("unreachable")
-      .class("visible-frame grid w-full grid-cols-[minmax(0,32rem)] place-content-center p-4")
-      .children(
-        ProblemBanner(h, {
-          error,
-          retry: { pending: me.waiting },
-        }),
-      );
+  const failed = (error: unknown) => PanelFailed(h, { error, pending: me.waiting });
   const fallback = (result: Component.Lazy.Result) =>
     result._tag === "Failure"
       ? h.main
@@ -110,7 +101,7 @@ const contentOf = (
       ? SignedOutInvite(h, { key: "invite", fallback })
       : SignInScreen(h, { key: "sign-in", fallback });
   }
-  if (AsyncResult.isFailure(me) && isBetweenEyes()) return banner(me.cause);
+  if (AsyncResult.isFailure(me) && isBetweenEyes()) return failed(me.cause);
   const known = AsyncResult.value(me);
   if (Option.isSome(known))
     return Shell(h, {
@@ -118,7 +109,7 @@ const contentOf = (
       props: { place, me: known.value, mac },
       fallback,
     });
-  return AsyncResult.isFailure(me) ? banner(me.cause) : splash;
+  return AsyncResult.isFailure(me) ? failed(me.cause) : splash;
 };
 
 const AppNoDeps = Html.component({
