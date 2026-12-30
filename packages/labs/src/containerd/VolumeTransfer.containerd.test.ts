@@ -311,13 +311,18 @@ layer(Lab.platform, { excludeTestServices: true })(
                 assert.strictEqual(listedRefused, listedAfter);
 
                 // 5. Its directory left the quota project: the restore does not end as done.
-                // Mounting the volume made its limit due again. A pass puts the directory back with it.
-                yield* (yield* EngineWatcher).reconcile;
-                yield* Lab.host("chattr", ["-P", "-p", "0", allocation.directory]);
-                const escaping = yield* backups.restore(signed.admin, backingUp.backupId, {
-                  keepStopped: false,
-                });
-                const escaped = yield* operationRunner.awaitOperation(escaping);
+                // Mounting the volume made its limit due again, and a pass puts the directory back with
+                // it. The node's own pass can come during the restore, so that one is made again.
+                const { escaping, escaped } = yield* Effect.gen(function* () {
+                  yield* (yield* EngineWatcher).reconcile;
+                  yield* Lab.host("chattr", ["-P", "-p", "0", allocation.directory]);
+                  const escaping = yield* backups.restore(signed.admin, backingUp.backupId, {
+                    keepStopped: false,
+                  });
+                  return { escaping, escaped: yield* operationRunner.awaitOperation(escaping) };
+                }).pipe(
+                  Effect.repeat({ until: ({ escaped }) => escaped.state !== "done", times: 2 }),
+                );
                 assert.strictEqual(escaped.state, "needs_attention", escaped.error ?? "");
                 assert.include(escaped.error, "not held to its cap: it is in quota project 0");
                 yield* Lab.host("chattr", ["+P", "-p", String(quotaProject), allocation.directory]);
