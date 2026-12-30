@@ -1,10 +1,17 @@
-import { Api, Bytes, type NodeStatus, NotReady, VERSION } from "@alloco/contract";
+import {
+  Api,
+  Bytes,
+  type NodeStatus,
+  NotReady,
+  Readiness as Ready,
+  VERSION,
+} from "@alloco/contract";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { HttpEffect, HttpServerResponse } from "effect/http";
+import { HttpEffect, HttpRouter, HttpServerRespondable, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import * as Option from "effect/Option";
 
@@ -36,25 +43,32 @@ export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
     const diskRoom = yield* DiskRoom;
     const readiness = Readiness.check.pipe(Effect.provideContext(context));
     const capacity = Readiness.capacity.pipe(Effect.provideContext(context));
+    const ready = Effect.gen(function* () {
+      if (Option.isSome(readyId)) {
+        yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+          Effect.succeed(HttpServerResponse.setHeader(response, "x-alloco-ready", readyId.value)),
+        );
+      }
+      const checks = yield* readiness;
+      const now = yield* Clock.currentTimeMillis;
+      const observedAt = DateTime.makeUnsafe(now);
+      const report = { version: VERSION, buildId, checks, observedAt };
+      if (Readiness.isReady(checks)) return { status: "ready" as const, ...report };
+      return yield* NotReady.make(report);
+    });
+    // v2026.12.16 and older run the update to this release, and only look for it here.
+    const router = yield* HttpRouter.HttpRouter;
+    yield* router.add(
+      "GET",
+      "/v1/ready",
+      ready.pipe(
+        Effect.flatMap((report) => Effect.orDie(HttpServerResponse.schemaJson(Ready)(report))),
+        Effect.catch(HttpServerRespondable.toResponse),
+      ),
+    );
     return handlers
       .handle("live", () => Effect.succeed({ status: "ok" as const, version: VERSION, buildId }))
-      .handle("ready", () =>
-        Effect.gen(function* () {
-          if (Option.isSome(readyId)) {
-            yield* HttpEffect.appendPreResponseHandler((_request, response) =>
-              Effect.succeed(
-                HttpServerResponse.setHeader(response, "x-alloco-ready", readyId.value),
-              ),
-            );
-          }
-          const checks = yield* readiness;
-          const now = yield* Clock.currentTimeMillis;
-          const observedAt = DateTime.makeUnsafe(now);
-          const report = { version: VERSION, buildId, checks, observedAt };
-          if (Readiness.isReady(checks)) return { status: "ready" as const, ...report };
-          return yield* NotReady.make(report);
-        }),
-      )
+      .handle("ready", () => ready)
       .handleAll({
         nodeStatus: by((who) =>
           Effect.gen(function* () {

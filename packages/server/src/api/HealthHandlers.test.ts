@@ -67,6 +67,22 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
   );
 
   it.effect(
+    "tells the updater of an older release at /v1/ready, and serves nothing else there",
+    withApi(function* ({ send }) {
+      const ready = yield* send("/v1/ready");
+      assert.strictEqual(ready.status, 200);
+      assert.deepInclude(ready.json, { status: "ready", version: "0.0.0", buildId: "0.0.0" });
+      yield* TestLifecycle.engineDown;
+      const down = yield* send("/v1/ready");
+      assert.strictEqual(down.status, 503);
+      const { checks } = yield* decodeChecks(down.json);
+      assert.isTrue(checks.some(({ name, ready }) => name === "engine" && !ready));
+      const live = yield* send("/v1/live");
+      assert.strictEqual(live.status, 404);
+    }),
+  );
+
+  it.effect(
     "tells a member, and a token granted a role, whether the node is up and about how much room it has",
     withSeed(function* ({ send, cookie, second }) {
       const membership = yield* inviteBob(send, cookie, Access.unitScope(second.id));

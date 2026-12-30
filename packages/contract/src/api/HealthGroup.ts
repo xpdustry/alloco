@@ -31,7 +31,6 @@ export const Readiness = Schema.Struct({
 }).annotate({
   identifier: "Readiness",
 });
-export type Readiness = typeof Readiness.Type;
 
 export class NotReady extends HttpApiError.Problem<NotReady>()(
   "NotReady",

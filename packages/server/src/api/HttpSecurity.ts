@@ -321,11 +321,12 @@ const answerDefects =
       );
     });
 
-const PROBES = new Set(["/api/ready", "/api/live"]);
+const READY = new Set(["/api/ready", "/v1/ready"]);
+const PROBES = new Set([...READY, "/api/live"]);
 
 /** Readiness can return 503 during startup and shutdown. */
 export const requestLogLevel = (method: string, path: string, status: number): LogLevel => {
-  if (status === 503 && path === "/api/ready") return "debug";
+  if (status === 503 && READY.has(path)) return "debug";
   if (status >= 500) return "error";
   if (status >= 400) return "info";
   if (PROBES.has(path) || path.startsWith("/assets/") || path.startsWith("/favicon")) {
