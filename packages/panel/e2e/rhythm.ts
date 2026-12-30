@@ -121,6 +121,11 @@ export function probeRhythm(): ReadonlyArray<string> {
       for (const { 0: name, index } of (node.nodeValue ?? "").matchAll(
         /[a-z0-9]+(?:-[a-z0-9]+){2,}/gu,
       )) {
+        let block = el;
+        while (getComputedStyle(block).display.startsWith("inline") && block.parentElement !== null)
+          block = block.parentElement;
+        // In a sentence, a name breaks like any other word.
+        if (block.textContent?.trim() !== name) continue;
         const range = document.createRange();
         range.setStart(node, index);
         range.setEnd(node, index + name.length);
