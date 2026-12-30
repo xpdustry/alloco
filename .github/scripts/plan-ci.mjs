@@ -189,8 +189,8 @@ export function checkpoint(cwd) {
 const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
 const unitShards = shards(3);
 export const labShards = shards(6);
-// The touch project (a WebKit iPhone) runs apart so only it installs WebKit.
-const browserShards = [...shards(4), "touch"];
+// The iphone and firefox projects run apart, so each job installs only its own browser.
+const browserShards = [...shards(4), "iphone", "firefox"];
 
 export function matrices(jobs) {
   return {
