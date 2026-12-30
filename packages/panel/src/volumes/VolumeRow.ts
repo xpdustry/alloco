@@ -8,10 +8,10 @@ import { GetVolumeUsage } from "../api/sharedQueries.ts";
 import { VolumeMenu } from "../backups/VolumeMenu.ts";
 import { VolumePolicyPicker } from "../backups/VolumePolicyPicker.ts";
 import { PlainButton } from "../ui/Button.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { Folding } from "../ui/Fold.ts";
 import { Icon } from "../ui/Icons.ts";
 import { MenuEntry } from "../ui/Menu.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { VolumeMount } from "./VolumeMount.ts";
 import { VolumeUsage } from "./VolumeUsage.ts";
 
@@ -116,9 +116,9 @@ export const VolumeRow = Html.component({
       );
     if (!compact)
       return row(h.div).children(
-        CopyValue(h, {
+        PlainValue(h, {
           key: "name",
-          props: { what: "Volume name", text: volume.name, long: "unfold" },
+          props: { what: "Volume name", text: volume.name },
         }),
         usage,
         h.div.class("min-w-0").children(mounts),

@@ -17,7 +17,6 @@ import { buttonLook, PlainButton } from "../ui/Button.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { Dialog } from "../ui/Dialog.ts";
 import { FoldGlyph } from "../ui/Disclosure.ts";
@@ -26,6 +25,7 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { plainOutput } from "./buildLogBuffer.ts";
@@ -103,7 +103,7 @@ const Details = (h: H, build: Builds.Build, open: boolean) => {
     h.dd
       .key(what)
       .class("min-w-0")
-      .children(CopyValue(h, { key: what, props: { text, what, long: "unfold" } })),
+      .children(PlainValue(h, { key: what, props: { text, what } })),
   ];
   return Fold(h, {
     key: "details",
@@ -132,6 +132,7 @@ const Details = (h: H, build: Builds.Build, open: boolean) => {
         .children(
           copied("Repository", "Repository", build.repository),
           copied("Git ref", "Git ref", build.ref),
+          build.commit === null ? null : copied("Commit", "Commit", build.commit),
           copied("Dockerfile", "Dockerfile path", path),
           build.imageBytes === null
             ? null
@@ -326,10 +327,7 @@ export const BuildLogSheet = Html.component({
                   ),
                 of.commit === null
                   ? null
-                  : CopyValue(h, {
-                      key: "commit",
-                      props: { text: of.commit, what: "Commit", shown: shortCommit(of.commit) },
-                    }),
+                  : h.span.class("font-mono").children(shortCommit(of.commit)),
                 h.span
                   .class("inline-flex items-center gap-3")
                   .children(

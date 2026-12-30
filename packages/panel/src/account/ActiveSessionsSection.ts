@@ -10,9 +10,9 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { SignOut } from "../api/session.ts";
 import { StatusDot } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { Icon } from "../ui/Icons.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
@@ -83,7 +83,7 @@ const SessionRow = (h: Html.H<Message>, session: Access.Session, leaving: boolea
                   "max-w-full min-w-0 text-xs text-muted-foreground @2xl/group:col-start-2 @2xl/group:row-span-2 @2xl/group:row-start-1",
                 )
                 .children(
-                  CopyValue(h, {
+                  PlainValue(h, {
                     key: `ip:${session.id}`,
                     props: { text: session.ip, what: "IP address" },
                   }),

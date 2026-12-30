@@ -128,7 +128,7 @@ layer(PanelTest, { buildPerTest: true })("UnitVariablesPanel", (it) => {
       yield* play.click(button("Filter variables, All"));
       yield* play.click(HtmlLocator.role("menuitemradio", { name: /^Project/u }));
       yield* pass(20);
-      yield* play.expect(button("Copy MOTD name")).toBeAbsent();
+      yield* play.expect(words("MOTD")).toBeAbsent();
       yield* play.click(button("Actions for REGION"));
       yield* play.click(menuitem("Override…"));
       yield* pass(100);

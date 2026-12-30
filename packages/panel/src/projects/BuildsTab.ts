@@ -8,7 +8,6 @@ import { gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { cn } from "../ui/cn.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
@@ -123,25 +122,7 @@ const BuildRow = (h: Html.H<BuildsTabMessage>, build: Builds.Build) => {
             ),
           build.commit === null
             ? null
-            : h.span
-                .key("commit")
-                .class("shrink-0 desk:@sm:hidden")
-                .children(shortCommit(build.commit)),
-          build.commit === null
-            ? null
-            : h.span
-                .key("copy-commit")
-                .class("relative hidden shrink-0 desk:@sm:inline-flex")
-                .children(
-                  CopyValue(h, {
-                    key: `commit-${build.id}`,
-                    props: {
-                      text: build.commit,
-                      what: "Commit",
-                      shown: shortCommit(build.commit),
-                    },
-                  }),
-                ),
+            : h.span.key("commit").class("shrink-0").children(shortCommit(build.commit)),
         ),
       h.div
         .class(

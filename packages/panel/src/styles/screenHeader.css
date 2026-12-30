@@ -125,10 +125,6 @@ main:has([data-screen-header]) > [data-slot="scroll-area"] > [data-slot="scroll-
   :is([data-screen-header]:not([data-file-bar]), [data-screen-notice]) {
   display: none;
 }
-/* The name is cut by its line, which would clip the hit area of what copies: it takes the whole block. */
-[data-screen-title] [data-slot="copy-value"] {
-  position: static;
-}
 
 /* A phone on its side: no print, and the sections share the bar's row. */
 @media (height < 31.25rem) {

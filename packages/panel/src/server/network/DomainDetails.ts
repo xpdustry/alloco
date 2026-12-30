@@ -6,9 +6,9 @@ import type { Gate } from "../../api/accessGates.ts";
 import { Badge } from "../../ui/Badge.ts";
 import { Button } from "../../ui/Button.ts";
 import { InlineCallout } from "../../ui/Callout.ts";
-import { CopyValue } from "../../ui/CopyValue.ts";
 import { GatedButton } from "../../ui/GatedButton.ts";
 import { Icon } from "../../ui/Icons.ts";
+import { PlainValue } from "../../ui/PlainValue.ts";
 import { RelativeTime } from "../../ui/RelativeTime.ts";
 import { UnitDnsRecords } from "./DnsRecords.ts";
 import {
@@ -57,9 +57,9 @@ const CheckedRecords = <M>(
             h.td.class("py-1.5 font-mono text-muted-foreground").children(type),
             h.td.class(CHECK_CELL).children(
               narrow("Name"),
-              CopyValue(h, {
+              PlainValue(h, {
                 key: `${domain.id}-check-${key}`,
-                props: { text: name, what: "DNS name", long: "unfold" },
+                props: { text: name, what: "DNS name" },
               }),
             ),
             h.td
@@ -191,9 +191,9 @@ const Redirect = <M>(h: Html.H<M>, { id, redirect }: Gateway.HttpDomain) =>
     ? null
     : h.div.class("flex flex-wrap items-center gap-x-2 gap-y-1").children(
         `Redirect ${redirect.status}`,
-        CopyValue(h, {
+        PlainValue(h, {
           key: `${id}-details-redirect`,
-          props: { text: redirect.to, what: "Redirect URL", long: "unfold" },
+          props: { text: redirect.to, what: "Redirect URL" },
         }),
         h.span
           .class("text-muted-foreground")
@@ -240,9 +240,9 @@ const Paths = <M>(
           .key(path)
           .class("flex flex-wrap items-center gap-x-2")
           .children(
-            CopyValue(h, {
+            PlainValue(h, {
               key: `${domain.id}-path-${path}`,
-              props: { text: path, what: "Path", long: "unfold" },
+              props: { text: path, what: "Path" },
             }),
             Icon(h, "arrowRight", "size-3.5 text-muted-foreground"),
             h.span.class("font-mono").children(portNames.get(portId) ?? portId),

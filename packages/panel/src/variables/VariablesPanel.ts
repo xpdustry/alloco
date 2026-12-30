@@ -17,7 +17,6 @@ import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { Group } from "../ui/Group.ts";
@@ -26,9 +25,11 @@ import { Icon } from "../ui/Icons.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { Menu } from "../ui/Menu.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { problemOf } from "../ui/problem.ts";
 import { groupRead, sectionColumn } from "../ui/ReadState.ts";
 import { COLUMN_ROW, nextSort, Sort, SortedTable, sortedRows } from "../ui/SortedTable.ts";
+import { Viewport } from "../ui/Viewport.ts";
 import { VariableDialog } from "./unitVariableDialogs.ts";
 import { VariableAction } from "./unitVariableDraft.ts";
 import {
@@ -85,7 +86,7 @@ const UNMASKED = {
   long: "Too long to hide in every form in logs",
 };
 
-const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean) => {
+const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean, phone: boolean) => {
   if (variable.kind === "secret")
     return h.div.class("grid min-w-0 gap-1").children(
       UnitSecretValue(h, {
@@ -99,19 +100,28 @@ const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean) =>
   return variable.value === null || variable.value === ""
     ? h.span
         .class(
-          "text-xs text-muted-foreground italic phone:inline-flex phone:min-h-9 phone:items-center",
+          "text-xs text-muted-foreground italic phone:inline-flex phone:min-h-6 phone:items-center",
         )
         .children("Empty")
-    : CopyValue(h, {
+    : PlainValue(h, {
         key: `${variable.id}-value`,
         props: {
           text: variable.value,
           what: `${variable.key} value`,
-          long: "unfold",
-          look: "phone:text-muted-foreground",
+          look: VALUE_LOOK,
+          pressed: phone,
         },
       });
 };
+
+/** Narrow, a row is two lines of 24px: the name with its menu, then the value. */
+const ROW = cn(
+  COLUMN_ROW,
+  "@max-xl/group:grid @max-xl/group:items-center @max-xl/group:gap-x-3 @max-xl/group:gap-y-0.5 @max-xl/group:px-4 @max-xl/group:py-2.5 @max-xl/group:[&>td]:h-auto @max-xl/group:[&>td]:min-w-0 @max-xl/group:[&>td]:px-0",
+);
+const NAME_LOOK =
+  "min-w-0 py-1 font-mono text-xs tracking-tight wrap-anywhere select-text phone:font-semibold";
+const VALUE_LOOK = "phone:text-muted-foreground";
 
 const NAME_COLUMN = "w-52 @2xl/group:w-3/10";
 const VARIABLE_TABLE =
@@ -119,6 +129,7 @@ const VARIABLE_TABLE =
 
 interface TableOptions {
   readonly showSource: boolean;
+  readonly phone: boolean;
   readonly writes: { readonly value: boolean; readonly secret: boolean };
   readonly mayReveal: (owner: VariableOwner) => boolean;
 }
@@ -147,12 +158,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
       ];
   return h.tr
     .key(`${row.owner.id}:${variable.key}`)
-    .class(
-      cn(
-        COLUMN_ROW,
-        "copy-room @max-xl/group:grid @max-xl/group:grid-cols-label-value @max-xl/group:items-center @max-xl/group:gap-x-3 @max-xl/group:gap-y-1 @max-xl/group:px-4 @max-xl/group:py-2 phone:@max-xl/group:gap-y-0 phone:@max-xl/group:py-1 @max-xl/group:[&>td]:h-auto @max-xl/group:[&>td]:px-0",
-      ),
-    )
+    .class(cn(ROW, "@max-xl/group:grid-cols-label-value"))
     .children(
       h.td
         .class(cn(CELL, "@max-xl/group:min-w-0", !showSource && "@max-xl/group:col-span-2"))
@@ -165,15 +171,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
               ),
             )
             .children(
-              CopyValue(h, {
-                key: `${variable.id}-name`,
-                props: {
-                  text: variable.key,
-                  what: `${variable.key} name`,
-                  long: "unfold",
-                  look: "phone:font-semibold",
-                },
-              }),
+              h.span.class(NAME_LOOK).children(variable.key),
               isFixed
                 ? Hint(h, {
                     key: `${variable.id}-fixed`,
@@ -193,9 +191,10 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
           cn(
             CELL,
             "@max-xl/group:col-span-2 @max-xl/group:row-start-2 @max-xl/group:min-w-0 @xl/group:py-2",
+            mayWriteAny && "@max-xl/group:me-8 phone:@max-xl/group:me-10",
           ),
         )
-        .children(RowValue(h, row, options.mayReveal(row.owner))),
+        .children(RowValue(h, row, options.mayReveal(row.owner), options.phone)),
       showSource
         ? h.td
             .class(
@@ -224,7 +223,7 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
             .class(
               cn(
                 CELL,
-                "text-right @max-xl/group:absolute @max-xl/group:top-1.5 @max-xl/group:right-4 phone:@max-xl/group:top-2.5",
+                "text-right @max-xl/group:absolute @max-xl/group:top-2 @max-xl/group:right-4 phone:@max-xl/group:top-1.5",
               ),
             )
             .children(
@@ -339,7 +338,7 @@ const builtinWords = ({ overridden, unavailable, value }: Catalog.BuiltinVariabl
     ? "Overridden by a variable"
     : (unavailable ?? (value === null ? "Unavailable" : null));
 
-const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>) =>
+const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>, phone: boolean) =>
   Group(h, {
     id: h.id("builtins"),
     title: "Built-in variables",
@@ -367,29 +366,20 @@ const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>) =>
           const quiet = builtinWords(builtin);
           return h.tr
             .key(builtin.key)
-            .class(
-              cn(
-                COLUMN_ROW,
-                "copy-room @max-xl/group:grid @max-xl/group:gap-y-0.5 @max-xl/group:px-4 @max-xl/group:py-1 @max-xl/group:[&>td]:h-auto @max-xl/group:[&>td]:min-w-0 @max-xl/group:[&>td]:px-0",
-              ),
-            )
+            .class(ROW)
             .children(
-              h.td.class(CELL).children(
-                CopyValue(h, {
-                  key: `${builtin.key}-builtin-name`,
-                  props: { text: builtin.key, what: `${builtin.key} name`, long: "unfold" },
-                }),
-              ),
-              h.td.class(cn(CELL, "py-1 @max-xl/group:pt-0")).children(
-                h.div.class("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1").children(
+              h.td.class(CELL).children(h.span.class(NAME_LOOK).children(builtin.key)),
+              h.td.class(cn(CELL, "@xl/group:py-1")).children(
+                h.div.class("flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1").children(
                   quiet !== null || builtin.value === null
                     ? h.span.class("text-muted-foreground").children(quiet)
-                    : CopyValue(h, {
+                    : PlainValue(h, {
                         key: `${builtin.key}-builtin-value`,
                         props: {
                           text: builtin.value,
                           what: `${builtin.key} value`,
-                          long: "unfold",
+                          look: VALUE_LOOK,
+                          pressed: phone,
                         },
                       }),
                   builtin.fixed
@@ -482,6 +472,7 @@ const UnitVariablesPanelNoDeps = Html.component({
   props: Schema.Struct({ owner: VariableOwner }),
   model: VariablesModel,
   message: UnitVariablesMessage,
+  reads: { viewport: Viewport },
   queries: {
     unit: {
       query: GetUnit,
@@ -568,6 +559,7 @@ const UnitVariablesPanelNoDeps = Html.component({
   view: (h, model) => {
     const { queries } = h;
     const { owner } = h.props;
+    const phone = h.reads.viewport.shell === "phone";
     const right = rightsOf(queries.rights, UNIT_ACTIONS);
     const projectRight = rightsOf(queries.projectRights, PROJECT_ACTIONS);
     const writes = {
@@ -613,6 +605,7 @@ const UnitVariablesPanelNoDeps = Html.component({
             : VariableTable(h, shown, {
                 sort: model.sort,
                 showSource: inherited.length > 0,
+                phone,
                 writes,
                 mayReveal: (from) =>
                   from.kind === owner.kind
@@ -642,7 +635,7 @@ const UnitVariablesPanelNoDeps = Html.component({
         ],
         children: [...table.children, RightNote(h, mayWrite)],
       }),
-      builtins.length === 0 ? null : BuiltinGroup(h, builtins),
+      builtins.length === 0 ? null : BuiltinGroup(h, builtins, phone),
       VariableDialog(h, {
         key: "variable",
         props: {

@@ -16,6 +16,7 @@ import { Group } from "../../ui/Group.ts";
 import { GroupLink } from "../../ui/GroupLink.ts";
 import { Icon } from "../../ui/Icons.ts";
 import { Link } from "../../ui/Link.ts";
+import { PlainValue } from "../../ui/PlainValue.ts";
 import { groupRead } from "../../ui/ReadState.ts";
 import { RelativeTime } from "../../ui/RelativeTime.ts";
 import { hasContainer } from "../unitView.ts";
@@ -91,7 +92,7 @@ const Fact = <M, const C extends View.Children<M>>(h: Html.H<M>, label: string, 
     );
 
 const Copied = <M>(h: Html.H<M>, what: string, text: string) =>
-  CopyValue(h, { key: what, props: { text, what, long: "unfold" } });
+  PlainValue(h, { key: what, props: { text, what } });
 
 const Version = <M>(
   h: Html.H<M>,

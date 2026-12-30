@@ -28,6 +28,7 @@ import { GatedButton } from "../../ui/GatedButton.ts";
 import { Group } from "../../ui/Group.ts";
 import { Icon, type IconName } from "../../ui/Icons.ts";
 import { Link } from "../../ui/Link.ts";
+import { PlainValue } from "../../ui/PlainValue.ts";
 import { ReadState, sectionColumn } from "../../ui/ReadState.ts";
 import { RelativeTime } from "../../ui/RelativeTime.ts";
 import { RestartNotes } from "../RestartNotes.ts";
@@ -92,9 +93,9 @@ const Readiness = (h: H, check: Catalog.UnitReadiness) => {
     case "console":
       return h.span.class(PARTS).children(
         h.span("Console"),
-        CopyValue(h, {
+        PlainValue(h, {
           key: "ready-line",
-          props: { text: check.doneLine, what: "Console line", long: "unfold" },
+          props: { text: check.doneLine, what: "Console line" },
         }),
       );
     case "tcp":
@@ -102,9 +103,9 @@ const Readiness = (h: H, check: Catalog.UnitReadiness) => {
     case "http":
       return h.span.class(PARTS).children(
         h.span(`HTTP port ${check.port}`),
-        CopyValue(h, {
+        PlainValue(h, {
           key: "ready-path",
-          props: { text: check.path, what: "Readiness path", long: "unfold" },
+          props: { text: check.path, what: "Readiness path" },
         }),
         h.span
           .class("text-muted-foreground")
@@ -114,20 +115,17 @@ const Readiness = (h: H, check: Catalog.UnitReadiness) => {
 };
 
 const ProcessRows = (h: H, process: Catalog.UnitProcess) => {
-  const copy = (text: string, what: string) =>
-    CopyValue(h, { key: what, props: { text, what, long: "unfold" } });
+  const copy = (text: string, what: string) => PlainValue(h, { key: what, props: { text, what } });
   const args = (what: string, values: ReadonlyArray<string> | null) =>
     values === null
       ? QuietValue(h, "Image default")
       : values.length === 0
         ? QuietValue(h, "None")
-        : CopyValue(h, {
+        : PlainValue(h, {
             key: what,
             props: {
-              text: values.join("\n"),
-              shown: values.map(shownArg).join(" "),
+              text: values.map(shownArg).join(" "),
               what,
-              long: "unfold",
             },
           });
   return [
@@ -139,7 +137,7 @@ const ProcessRows = (h: H, process: Catalog.UnitProcess) => {
         : copy(process.workingDir, "Working directory"),
     ]),
     Row(h, "User (UID:GID)", [
-      CopyValue(h, {
+      PlainValue(h, {
         key: "user",
         props: { text: `${process.runsAs.uid}:${process.runsAs.gid}`, what: "User" },
       }),
@@ -174,9 +172,9 @@ const ProcessRows = (h: H, process: Catalog.UnitProcess) => {
                     "flex min-h-8 min-w-0 items-center justify-between gap-3 text-sm pointer-coarse:min-h-11",
                   )
                   .children(
-                    CopyValue(h, {
+                    PlainValue(h, {
                       key: `path:${path}`,
-                      props: { text: path, what: "Scratch path", long: "unfold" },
+                      props: { text: path, what: "Scratch path" },
                     }),
                     DataSize(h, { key: `size:${path}`, bytes: sizeMiB * Bytes.MiB }),
                   ),
@@ -203,15 +201,15 @@ const RuntimeGroup = (h: H, unit: Catalog.Unit) =>
       Row(h, "Server ID", [
         CopyValue(h, {
           key: "server-id",
-          props: { text: unit.id, what: "Server ID", long: "unfold" },
+          props: { text: unit.id, what: "Server ID" },
         }),
       ]),
       Row(h, "Run ID", [
         unit.runtime.runId === null
           ? QuietValue(h, "None")
-          : CopyValue(h, {
+          : PlainValue(h, {
               key: "run-id",
-              props: { text: unit.runtime.runId, what: "Run ID", long: "unfold" },
+              props: { text: unit.runtime.runId, what: "Run ID" },
             }),
       ]),
     ],
@@ -237,9 +235,9 @@ const MountsGroup = (h: H, volumes: string | null, mounts: Catalog.UnitConfig["m
               label: mount.volumeName,
               badge: mount.readOnly ? "Read-only" : undefined,
               children: [
-                CopyValue(h, {
+                PlainValue(h, {
                   key: `target:${mount.volumeId}`,
-                  props: { text: mount.target, what: "Mount path", long: "unfold" },
+                  props: { text: mount.target, what: "Mount path" },
                 }),
               ],
             }),

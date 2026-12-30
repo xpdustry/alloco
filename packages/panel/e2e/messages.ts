@@ -15,7 +15,7 @@ export function probeMessages(): ReadonlyArray<string> {
     /\b(?:alloco (?:backup|install|node|operation|recover|system|unit|update|volume) [a-z]|docker (?:exec|logs|ps|run|start|stop) |ctr -n |chattr [-+])/u;
   /** What someone else wrote, or a value that is not a sentence. */
   const QUOTED =
-    '[data-slot="copy-value"], svg, pre, textarea, input, [role=log], [aria-label^="Log lines"], [role=textbox], .cm-editor, [aria-hidden=true], .sr-only';
+    '[data-slot="copy-value"], [data-slot="plain-value"], svg, pre, textarea, input, [role=log], [aria-label^="Log lines"], [role=textbox], .cm-editor, [aria-hidden=true], .sr-only';
   const MESSAGE = '[data-slot="alert"], [role=alert], [role=status], .toast-root';
   const problems = new Set<string>();
   const report = (text: string, what: string) => problems.add(`“${text.slice(0, 48)}” ${what}`);

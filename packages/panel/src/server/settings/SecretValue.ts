@@ -74,45 +74,47 @@ export const UnitSecretValue = Html.component({
     const { name, mayReveal } = h.props;
     const badge = Badge(h, { variant: "outline" }).children(Icon(h, "key", "size-3"), "Secret");
     if (!mayReveal) return h.span.class("flex min-w-0 items-center gap-2.5").children(badge);
-    return h.span.class("flex min-w-0 items-center gap-2.5 pointer-coarse:gap-3").children(
-      shown === null
-        ? PlainButton(h)
-            .key("hidden")
-            // oxlint-disable-next-line alloco/panel-copy-value -- the value is not in the page, so CopyValue cannot copy it: the press reads it first.
-            .class("group/copy copy-value items-center py-0")
-            .attrs({
+    return h.span
+      .class("flex min-w-0 items-center gap-2.5 pointer-coarse:-my-1 pointer-coarse:gap-3")
+      .children(
+        shown === null
+          ? PlainButton(h)
+              .key("hidden")
               // oxlint-disable-next-line alloco/panel-copy-value -- the value is not in the page, so CopyValue cannot copy it: the press reads it first.
-              "data-slot": "copy-value",
-              "aria-label": `Copy ${name}`,
-              disabled: waiting === null ? undefined : "",
-            })
-            .on("click", UnitSecretValueMessage.ClickedReveal({ purpose: "copy" }))
-            .children(
-              badge,
-              waiting === "copy"
-                ? Spinner(h, "size-3")
-                : Icon(
-                    h,
-                    "copy",
-                    "mt-0.5 size-3 text-muted-foreground/75 group-hover/copy:text-foreground group-focus-visible/copy:text-foreground",
-                  ),
-            )
-        : CopyValue(h, {
-            key: "shown",
-            props: { text: Redacted.value(shown), what: name, long: "wrap" },
-          }),
-      Button(h, {
-        variant: "ghost",
-        size: "icon-xs",
-        label: shown === null ? `Reveal ${name}` : `Hide ${name}`,
-        loading: waiting === "show",
-        disabled: waiting !== null,
-        onPress:
-          shown === null
-            ? UnitSecretValueMessage.ClickedReveal({ purpose: "show" })
-            : UnitSecretValueMessage.ClickedHide(),
-        children: [Icon(h, shown === null ? "eye" : "eyeOff")],
-      }),
-    );
+              .class("group/copy copy-value items-center py-0")
+              .attrs({
+                // oxlint-disable-next-line alloco/panel-copy-value -- the value is not in the page, so CopyValue cannot copy it: the press reads it first.
+                "data-slot": "copy-value",
+                "aria-label": `Copy ${name}`,
+                disabled: waiting === null ? undefined : "",
+              })
+              .on("click", UnitSecretValueMessage.ClickedReveal({ purpose: "copy" }))
+              .children(
+                badge,
+                waiting === "copy"
+                  ? Spinner(h, "size-3")
+                  : Icon(
+                      h,
+                      "copy",
+                      "mt-0.5 size-3 text-muted-foreground/75 group-hover/copy:text-foreground group-focus-visible/copy:text-foreground",
+                    ),
+              )
+          : CopyValue(h, {
+              key: "shown",
+              props: { text: Redacted.value(shown), what: name, long: "wrap" },
+            }),
+        Button(h, {
+          variant: "ghost",
+          size: "icon-xs",
+          label: shown === null ? `Reveal ${name}` : `Hide ${name}`,
+          loading: waiting === "show",
+          disabled: waiting !== null,
+          onPress:
+            shown === null
+              ? UnitSecretValueMessage.ClickedReveal({ purpose: "show" })
+              : UnitSecretValueMessage.ClickedHide(),
+          children: [Icon(h, shown === null ? "eye" : "eyeOff")],
+        }),
+      );
   },
 });

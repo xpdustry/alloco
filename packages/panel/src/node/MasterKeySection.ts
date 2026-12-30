@@ -6,10 +6,10 @@ import { GetMasterKey } from "../access/accountOrgNodeApi.ts";
 import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Asked, ask, ShellDialogs } from "../shell/ShellDialogs.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
@@ -84,7 +84,7 @@ export const MasterKeySection = Html.component({
               description: FINGERPRINT_HINT,
               children: [
                 h.span.class("inline-flex w-44 min-w-0 text-xs").children(
-                  CopyValue(h, {
+                  PlainValue(h, {
                     key: "value",
                     props: { text: fingerprint, what: "Fingerprint" },
                   }),
@@ -96,9 +96,9 @@ export const MasterKeySection = Html.component({
               label: "Installation ID",
               children: [
                 h.span.class("inline-flex min-w-0 text-xs").children(
-                  CopyValue(h, {
+                  PlainValue(h, {
                     key: "installation",
-                    props: { text: installationId, what: "Installation ID", long: "wrap" },
+                    props: { text: installationId, what: "Installation ID" },
                   }),
                 ),
               ],

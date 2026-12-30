@@ -5,11 +5,11 @@ import type { Html } from "effect/ui/html";
 import { Badge } from "../../ui/Badge.ts";
 import { PlainButton } from "../../ui/Button.ts";
 import { cn } from "../../ui/cn.ts";
-import { CopyValue } from "../../ui/CopyValue.ts";
 import { UnfoldArrivals } from "../../ui/Disclosure.ts";
 import { Folding } from "../../ui/Fold.ts";
 import { Hint } from "../../ui/Hint.ts";
 import { Icon } from "../../ui/Icons.ts";
+import { PlainValue } from "../../ui/PlainValue.ts";
 import { RowMenu } from "../../ui/RowMenu.ts";
 import type { Right } from "../settings/serverRights.ts";
 import { AddressLine, NETWORK_CELL, NETWORK_ROW } from "./AddressLine.ts";
@@ -55,9 +55,9 @@ const Destination = <M>(
     return h.div.class("flex items-center gap-2").children(
       Icon(h, "redirect", "size-3.5 shrink-0 text-muted-foreground"),
       Badge(h, { variant: "outline" }).children(`${domain.redirect.status}`),
-      CopyValue(h, {
+      PlainValue(h, {
         key: `${domain.id}-redirect`,
-        props: { text: domain.redirect.to, what: "Redirect URL", long: "unfold" },
+        props: { text: domain.redirect.to, what: "Redirect URL" },
       }),
     );
   const targets = portsOfDomain(domain, ports);

@@ -318,7 +318,7 @@ export function probeRhythm(): ReadonlyArray<string> {
 
   /** A value that unfolds grows down: what stands beside its first line stays there. */
   const checkUnfolded = (value: Element) => {
-    const copy = value.closest('[data-slot="copy-value"]');
+    const copy = value.closest('[data-slot="plain-value"]');
     const whole = copy?.parentElement;
     if (!copy || !whole || !shown(value)) return;
     const line = value.getBoundingClientRect().top + 8;
@@ -590,6 +590,9 @@ export function probeLook(): ReadonlyArray<string> {
     if (all("h1").some((heading) => heading.textContent?.trim() === text)) return;
     const presses = "a[href], button:not(:disabled), [data-slot$=trigger], label";
     if (el.closest(presses) !== null || el.querySelector(presses) !== null) return;
+    // The chevron beside a value unfolds it.
+    const value = el.closest('[data-slot="plain-value"]');
+    if (value?.nextElementSibling?.matches("button[aria-expanded]")) return;
     // A row's link may lie over its words. Only what is on the screen can be hit.
     const scroller = el.closest('[data-slot="scroll-area-viewport"]');
     const before = scroller?.scrollTop ?? 0;

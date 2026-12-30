@@ -18,3 +18,19 @@ export const FileName = <M>(h: Html.H<M>, name: string, folder = false) => {
       extension === "" ? null : h.span.class("max-w-1/2 shrink-0 truncate").children(extension),
     );
 };
+
+/** Mutes the folders of a path, which alone give way to its name. `stacked` puts them above it. */
+export const PathName = <M>(h: Html.H<M>, path: string, layout: "line" | "stacked") => {
+  const name = path.slice(path.lastIndexOf("/") + 1) || path;
+  return h.span
+    .class("flex min-w-0", layout === "stacked" && "flex-col")
+    .children(
+      h.span
+        .class("min-w-0 truncate text-muted-foreground", layout === "stacked" && "text-2xs")
+        .children(path.slice(0, -name.length)),
+      h.span
+        .class("max-w-full min-w-0 shrink-0")
+        .attr("data-slot", "file-name")
+        .children(FileName(h, name)),
+    );
+};
