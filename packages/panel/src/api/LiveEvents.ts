@@ -16,9 +16,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Query } from "effect/ui";
 
+import { attempt } from "../browser/keptDraft.ts";
 import { PageBuild, reloadFor } from "../browser/pageBuild.ts";
 import { notice, Notices } from "../ui/notices.ts";
-import { problemOf } from "../ui/problem.ts";
+import { isUnreachable, problemOf } from "../ui/problem.ts";
 import { EVERYTHING, keysOf } from "./eventTopics.ts";
 import { jittered } from "./jittered.ts";
 import { ReadsInFlight } from "./ReadsInFlight.ts";
@@ -51,6 +52,13 @@ const STEADY = Duration.seconds(15);
 /** The updater's own budget. After it, the node is down rather than updating. */
 const UPDATE_BUDGET = Duration.minutes(3);
 const UPDATE_WAIT = Duration.seconds(1);
+/** The page reloads in the middle of an update, when the new release has another panel. */
+const ANNOUNCED = "alloco:updating";
+
+const readAnnounced = attempt(() => {
+  const at = Number(sessionStorage.getItem(ANNOUNCED) ?? Number.NaN);
+  return Number.isFinite(at) ? at : null;
+}, null);
 
 const STALE = notice(
   "info",
@@ -105,10 +113,11 @@ export class LiveEvents extends Context.Service<
   static readonly layer = Layer.effect(
     LiveEvents,
     Effect.gen(function* () {
-      const http = yield* Effect.map(HttpClient.HttpClient, HttpClient.filterStatusOk);
+      const anyStatus = yield* HttpClient.HttpClient;
+      const http = HttpClient.filterStatusOk(anyStatus);
       const cache = yield* Query.Cache;
       const { invalidate } = yield* Reactivity.Reactivity;
-      const { landed } = yield* ReadsInFlight;
+      const { landed, lost } = yield* ReadsInFlight;
       const changed = yield* Ref.make<ReadonlySet<string>>(new Set());
       const waiting = yield* Latch.make();
       yield* Effect.gen(function* () {
@@ -123,7 +132,7 @@ export class LiveEvents extends Context.Service<
       const notices = yield* Notices;
       const build = yield* Effect.flatMap(PageBuild, Ref.make);
       const cursor = yield* Ref.make<string | null>(null);
-      const announced = yield* Ref.make<number | null>(null);
+      const announced = yield* Effect.flatMap(readAnnounced, Ref.make);
       const cutAt = yield* Ref.make<number | null>(null);
 
       const viewer = yield* Effect.context<GetMe | Query.Cache>();
@@ -151,6 +160,7 @@ export class LiveEvents extends Context.Service<
       const receive = Effect.fn("LiveEvents.receive")(function* (event: Events.Event) {
         if (event.type === "node.updating") {
           const now = yield* Clock.currentTimeMillis;
+          yield* attempt(() => sessionStorage.setItem(ANNOUNCED, `${now}`), undefined);
           return yield* Ref.set(announced, now);
         }
         if (event.type === "reset") return yield* startOver(event.data.buildId);
@@ -165,6 +175,21 @@ export class LiveEvents extends Context.Service<
         }
         return yield* Ref.set(cursor, event.id);
       });
+
+      /** Ends when the node is gone, though a proxy may still hold its stream open. */
+      const gone = lost.pipe(
+        Stream.mapEffect(() =>
+          anyStatus.get("/v1/live").pipe(
+            Effect.timeout(CONNECT),
+            Effect.map(({ status }) => isUnreachable(status)),
+            Effect.orElseSucceed(() => true),
+          ),
+        ),
+        Stream.filter((unreachable) => unreachable),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.andThen(StreamEnded.make()),
+      );
 
       type Opening = "initial" | "resume" | "reset";
       const connection = Effect.fn("LiveEvents.connection")(function* (
@@ -187,7 +212,6 @@ export class LiveEvents extends Context.Service<
         const response = yield* http
           .get("/v1/events", { urlParams: { scope: "all", ...(after === null ? {} : { after }) } })
           .pipe(Effect.timeout(CONNECT));
-        yield* Ref.set(announced, null);
         yield* Ref.set(cutAt, null);
         // The first cursor is that of /me, which every other read waits for, so the node replays what they missed.
         // It does not replay the loss of access while the stream was cut.
@@ -203,6 +227,7 @@ export class LiveEvents extends Context.Service<
           Stream.map(({ data }) => Option.toArray(decodeEvent(data))),
           Stream.flattenIterable,
           Stream.runForEach((event) => receive(event)),
+          Effect.raceFirst(gone),
         );
         return yield* StreamEnded.make();
       });

@@ -178,9 +178,10 @@ export const ProblemBanner = <M>(
 ) => {
   const problem = problemOf(options.error);
   const shown = options.title === undefined ? problem : problemUnder(options.title, problem);
-  return Callout(h, {
+  const raised = options.raised ?? true;
+  const callout = Callout(h, {
     tone: "danger",
-    raised: options.raised ?? true,
+    raised,
     title: shown.title,
     children: explain(h, shown),
     actions:
@@ -202,4 +203,16 @@ export const ProblemBanner = <M>(
               }),
             ],
   });
+  if (options.retry === undefined || problem.unreachable !== true) return callout;
+  // The shell says once that the connection is cut. `lostReads.css` keeps every read quiet meanwhile.
+  return raised
+    ? h.div
+        .attr("data-lost-read", "first")
+        .children(
+          h.div
+            .class("lost-read-wait place-items-center py-10")
+            .children(Spinner(h, "text-muted-foreground")),
+          callout,
+        )
+    : callout.attr("data-lost-read", "refresh");
 };

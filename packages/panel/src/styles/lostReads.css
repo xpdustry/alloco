@@ -1,0 +1,28 @@
+/*
+ * While the shell says that the connection is cut, no read repeats it: what was loaded stays as it
+ * is, and a first read keeps loading. The reads go again by themselves once the node answers.
+ */
+@layer utilities {
+  .lost-read-wait {
+    display: none;
+  }
+  /* The stream finds out a moment after a read does, so a problem waits for it before it shows. */
+  [data-connection="live"] [data-lost-read] {
+    animation: lost-read 1.5s step-end;
+  }
+  [data-connection="cut"] {
+    & [data-lost-read="refresh"],
+    & :has(> [data-lost-read="refresh"]:only-child),
+    & [data-lost-read="first"] > [data-slot="alert"] {
+      display: none;
+    }
+    & .lost-read-wait {
+      display: grid;
+    }
+  }
+}
+@keyframes lost-read {
+  from {
+    display: none;
+  }
+}
