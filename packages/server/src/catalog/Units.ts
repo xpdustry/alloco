@@ -446,11 +446,12 @@ export const Units = Effect.gen(function* () {
         yield* viewer.reached(Access.projectScope(project));
         yield* fetchProject(project);
         const units = yield* selectUnits(sql.and([sql`u.project_id = ${project}`]));
-        const readable = yield* Effect.filter(units, ({ unit }) =>
-          viewer.allows("power.read", { unit: unit.id }),
-        );
-        return yield* Effect.forEach(readable, ({ unit }) => readableBy(viewer, unit), {
-          concurrency: 1,
+        const ids = Arr.map(units, ({ unit }) => unit.id);
+        const readable = yield* viewer.allowedUnits("power.read", ids);
+        const configured = yield* viewer.allowedUnits("config.read", ids);
+        return units.flatMap(({ unit }) => {
+          if (!readable.has(unit.id)) return [];
+          return [configured.has(unit.id) ? unit : withoutConfig(unit)];
         });
       }),
     );

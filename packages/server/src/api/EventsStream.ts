@@ -210,6 +210,7 @@ export const layer = HttpRouter.use(
     const framesOf = Effect.fnUntraced(function* (
       viewer: Viewer,
       held: Organisations,
+      measured: ReadonlySet<Ids.UnitId>,
       signal: Signal,
     ) {
       switch (signal._tag) {
@@ -222,11 +223,8 @@ export const layer = HttpRouter.use(
         }
         case "updating":
           return [yield* frame(signal.event)];
-        case "metrics": {
-          const { resourceId: unit } = signal.event;
-          const read = yield* allows(viewer, reading(Access.unitScope(unit)));
-          return read ? [yield* frame(signal.event)] : [];
-        }
+        case "metrics":
+          return measured.has(signal.event.resourceId) ? [yield* frame(signal.event)] : [];
         case "event": {
           const { event } = signal;
           if (event.type === "rights.changed") {
@@ -242,11 +240,22 @@ export const layer = HttpRouter.use(
     // A stream outlives any trace a collector accepts, so each batch starts its own.
     const batch = (principal: Principal, held: Organisations, pending: ReadonlyArray<Signal>) =>
       authorizer
-        .read(principal, (viewer) =>
-          Effect.map(
-            Effect.forEach(pending, (signal) => framesOf(viewer, held, signal), { concurrency: 1 }),
-            (frames) => ({ frames: Arr.flatten(frames), held: heldBy(viewer) }),
-          ),
+        .read(
+          principal,
+          Effect.fnUntraced(function* (viewer) {
+            const measured = yield* viewer.allowedUnits(
+              "power.read",
+              pending.flatMap((signal) =>
+                signal._tag === "metrics" ? [signal.event.resourceId] : [],
+              ),
+            );
+            const frames = yield* Effect.forEach(
+              pending,
+              (signal) => framesOf(viewer, held, measured, signal),
+              { concurrency: 1 },
+            );
+            return { frames: Arr.flatten(frames), held: heldBy(viewer) };
+          }),
         )
         .pipe(Spans.ownTrace("EventsStream.batch"));
 

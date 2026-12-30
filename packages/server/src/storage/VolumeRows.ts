@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { type Statement } from "effect/sql";
+import * as Struct from "effect/Struct";
 
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -73,6 +74,8 @@ const Allocation = Schema.Struct({
   createdAt: Schema.DateTimeUtcFromMillis,
 });
 
+const AllocationRow = Schema.Struct({ ...Allocation.fields, volumeId: Ids.VolumeId });
+
 const Mounter = Schema.Struct({
   unitId: Ids.UnitId,
   unitName: Schema.String,
@@ -82,6 +85,7 @@ const Mounter = Schema.Struct({
   readOnly: Schema.BooleanFromBit,
 });
 export type Mounter = typeof Mounter.Type;
+const MounterRow = Schema.Struct({ ...Mounter.fields, volumeId: Ids.VolumeId });
 
 const VolumeOwner = Schema.Struct({ uid: Runtime.ContainerUid, gid: Runtime.ContainerGid });
 export type VolumeOwner = typeof VolumeOwner.Type;
@@ -141,21 +145,19 @@ export const volumeChanged = (
     now,
   });
 
-const mountersOf = (volume: Ids.VolumeId, writableOnly: boolean) =>
+const selectMounters = (volumes: ReadonlyArray<Ids.VolumeId>, writableOnly: boolean) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT m.unit_id AS "unitId", u.name AS "unitName", u.project_id AS "projectId", m.target,
+      SELECT m.volume_id AS "volumeId", m.unit_id AS "unitId", u.name AS "unitName", u.project_id AS "projectId", m.target,
         m.read_only AS "readOnly",
         u.wanted_state = 'running' AND u.observed_state IS NOT 'halted' AS "wantsRun"
       FROM mount m JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
-      WHERE m.volume_id = ${volume} ${writableOnly ? sql`AND m.read_only = 0` : sql``}
+      WHERE ${sql.in("m.volume_id", volumes)} ${writableOnly ? sql`AND m.read_only = 0` : sql``}
       ORDER BY u.name, m.target
-    `.pipe(Rows.all(Mounter)),
+    `.pipe(Rows.all(MounterRow)),
   );
 
-export const writersOf = (volume: Ids.VolumeId) => mountersOf(volume, true);
-
-const affectedMountersOf = (volume: Ids.VolumeId) => mountersOf(volume, false);
+export const writersOf = (volume: Ids.VolumeId) => selectMounters([volume], true);
 
 /** Until when a server that writes to `volume` may still be starting; null if none is. */
 export const startingUntil = (sql: Query, volume: Statement.Fragment) => sql`(
@@ -182,14 +184,17 @@ export const workScopeOf = (volume: Ids.VolumeId, project: Ids.ProjectId) =>
     ),
   );
 
-export const activeAllocation = (volume: Ids.VolumeId) =>
+const selectAllocations = (volumes: ReadonlyArray<Ids.VolumeId>) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT id, directory, quota_project_id AS "quotaProjectId", preparation_json AS preparation,
+      SELECT volume_id AS "volumeId", id, directory, quota_project_id AS "quotaProjectId", preparation_json AS preparation,
         created_at AS "createdAt"
-      FROM volume_allocation WHERE volume_id = ${volume} AND released_at IS NULL
-    `.pipe(Rows.oneOption(Allocation), Effect.map(Option.getOrNull)),
+      FROM volume_allocation WHERE ${sql.in("volume_id", volumes)} AND released_at IS NULL
+    `.pipe(Rows.all(AllocationRow)),
   );
+
+export const activeAllocation = (volume: Ids.VolumeId) =>
+  Effect.map(selectAllocations([volume]), ([allocation]) => allocation ?? null);
 
 export const recordPreparation = Effect.fn("Volumes.recordPreparation")(function* (
   allocation: Ids.AllocationId,
@@ -229,10 +234,16 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
     FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
     WHERE v.deleted_at IS NULL AND ${where} ORDER BY v.name
   `.pipe(Rows.all(VolumeRow));
-  const volumes: Array<VolumeRecord> = [];
-  for (const { interrupted, ...volume } of rows) {
-    const allocation = yield* activeAllocation(volume.id);
-    const mounters = yield* affectedMountersOf(volume.id);
+  const ids = Arr.map(rows, ({ id }) => id);
+  const allocated = yield* selectAllocations(ids);
+  const allocations = new Map(
+    Arr.map(allocated, (row) => [row.volumeId, Struct.omit(row, ["volumeId"])]),
+  );
+  const mounted = yield* selectMounters(ids, false);
+  const mountersAt = Arr.groupBy(mounted, ({ volumeId }) => volumeId);
+  return Arr.map(rows, ({ interrupted, ...volume }): VolumeRecord => {
+    const allocation = allocations.get(volume.id) ?? null;
+    const mounters = Arr.map(mountersAt[volume.id] ?? [], Struct.omit(["volumeId"]));
     const incomplete =
       interrupted === null
         ? undefined
@@ -246,9 +257,8 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
               starts: Arr.dedupe(mounters.filter((m) => m.wantsRun).map((m) => m.unitName)),
             }),
           };
-    volumes.push({ ...volume, incomplete, allocation, mounters });
-  }
-  return volumes;
+    return { ...volume, incomplete, allocation, mounters };
+  });
 });
 
 export const requireComplete = Effect.fn("Volumes.requireComplete")(function* (

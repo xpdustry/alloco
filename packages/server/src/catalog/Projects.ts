@@ -181,9 +181,11 @@ export const Projects = Effect.gen(function* () {
       Effect.fn("Projects.fleet")(function* (viewer) {
         const visible = yield* visibleProjects(viewer, org);
         const all = yield* fleetUnits(org);
-        const units = yield* Effect.filter(all, ({ id }) =>
-          viewer.allows("power.read", { unit: id }),
+        const readable = yield* viewer.allowedUnits(
+          "power.read",
+          Arr.map(all, ({ id }) => id),
         );
+        const units = all.filter(({ id }) => readable.has(id));
         const recipes = units.flatMap(({ recipeId }) => (recipeId === null ? [] : [recipeId]));
         const icons = yield* iconsOf(viewer, Arr.dedupe(recipes));
         const projects = yield* Effect.forEach(

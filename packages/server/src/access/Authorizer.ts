@@ -160,6 +160,9 @@ const seeReference = Effect.fn("Authorizer.seeReference")(function* (
     : Invalid.make({ ...field, detail: `${id} was not found.` });
 });
 
+/** Reads that only the place of a server decides. */
+type UnitRead = "config.read" | "network.read" | "power.read";
+
 /** The caller in one snapshot of the database. */
 const viewerOn = (sql: ReadSql["Service"], loaded: PrincipalLoader.Loaded, now: number) => {
   const { actor, subject, viewing } = loaded;
@@ -228,6 +231,22 @@ const viewerOn = (sql: ReadSql["Service"], loaded: PrincipalLoader.Loaded, now: 
   const allows = <A extends Access.Action>(action: A, targets: ActionTargets[A]) =>
     Effect.map(decisionOf({ action, targets }), ({ status }) => status === "allow");
 
+  /** The servers of `units` that `action` is allowed on, found with one query. */
+  const allowedUnits = (action: UnitRead, units: ReadonlyArray<Ids.UnitId>) =>
+    Effect.map(
+      onSnapshot(PrincipalLoader.resolvePlaces(units.map(Access.unitScope))),
+      (places): ReadonlySet<Ids.UnitId> =>
+        new Set(
+          units.filter((unit) => {
+            const place = places.get(Access.unitScope(unit));
+            return (
+              place !== undefined &&
+              PermissionRules.decide(subject, action, { place }).status === "allow"
+            );
+          }),
+        ),
+    );
+
   return {
     actor,
     subject,
@@ -242,6 +261,7 @@ const viewerOn = (sql: ReadSql["Service"], loaded: PrincipalLoader.Loaded, now: 
     decide: (check: Access.Check) =>
       Effect.map(decisionOf(check), (decision) => capability(actor, decision)),
     allows,
+    allowedUnits,
     /** How far the caller's grants reach `scope`: `"none"` too when it is missing. */
     reach,
     reached: (scope: Access.Scope) =>
