@@ -20,7 +20,7 @@ import { cn } from "../ui/cn.ts";
 import { cores } from "../ui/format.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
-import { type ChartLine, formatFigure, Sparkline, type Stamp } from "../ui/Sparkline.ts";
+import { type ChartLine, formatFigure, Sparkline } from "../ui/Sparkline.ts";
 import { TONE } from "../ui/sparklineDrawing.ts";
 import { usageTone } from "../ui/Usage.ts";
 import { MeasureDisk } from "./diskUsage.ts";
@@ -60,13 +60,6 @@ class ReadMetricsAgain extends Command.Service<ReadMetricsAgain>()("panel/ReadMe
 /** How long after the newest sample arrives the cards keep calling it current. */
 const STALE = Duration.seconds(15);
 const LAG_MS = 2500;
-
-const STAMPS: Readonly<Record<Range, Stamp>> = {
-  "1m": "seconds",
-  "1h": "minutes",
-  "24h": "minutes",
-  "7d": "days",
-};
 
 /** On a phone, tall enough for a finger. */
 const CHART = "h-11 desk:h-8 desk:@xl:h-10";
@@ -116,7 +109,7 @@ const Chart = (
     live: plot.live,
     lagMs: LAG_MS,
     stepMs: plot.stepMs,
-    stamp: STAMPS[plot.range],
+    stamp: plot.range === "1m" ? "seconds" : "minutes",
     label: `${options.label} over ${words}`,
     className: CHART,
   });
