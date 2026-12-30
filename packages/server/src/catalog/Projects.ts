@@ -136,17 +136,51 @@ const isTaken = (name: string) =>
     "name_taken",
   );
 
-/** Projects of `org` the caller reaches, if only through one of their servers. */
+/** Projects of `orgs` the caller reaches, if only through one of their servers. */
 const visibleProjects = Effect.fn("Projects.visibleProjects")(function* (
   viewer: Viewer,
-  org: Ids.OrgId,
+  orgs: ReadonlyArray<Ids.OrgId>,
 ) {
   const sql = yield* ReadSql;
-  yield* viewer.require("org.read", { org });
-  const projects = yield* selectProjects(sql.and([sql`organisation_id = ${org}`]));
-  return yield* Effect.filter(projects, ({ id }) =>
-    Effect.map(viewer.reach(Access.projectScope(id)), (reach) => reach !== "none"),
+  const projects = yield* selectProjects(sql.and([sql.in("organisation_id", orgs)]));
+  const reached = yield* viewer.reachable(Arr.map(projects, ({ id }) => Access.projectScope(id)));
+  return projects.filter(({ id }) => reached.has(Access.projectScope(id)));
+});
+
+/** Every project and server of `orgs` the caller sees, with what they may do there. */
+const fleetsOf = Effect.fn("Projects.fleetsOf")(function* (
+  viewer: Viewer,
+  orgs: ReadonlyArray<Ids.OrgId>,
+) {
+  const visible = yield* visibleProjects(viewer, orgs);
+  const all = yield* fleetUnits(orgs);
+  const readable = yield* viewer.allowedUnits(
+    "power.read",
+    Arr.map(all, ({ id }) => id),
   );
+  const units = all.filter(({ id }) => readable.has(id));
+  const recipes = units.flatMap(({ recipeId }) => (recipeId === null ? [] : [recipeId]));
+  const icons = yield* iconsOf(viewer, Arr.dedupe(recipes));
+  const unitsAt = Arr.groupBy(units, ({ projectId }) => projectId);
+  const scopes = Arr.map(visible, ({ id }) => Access.projectScope(id));
+  const creatable = yield* viewer.allowedOn("unit.create", scopes);
+  const customizable = yield* viewer.allowedOn("project.update", scopes);
+  const extensible = yield* viewer.allowedOn("project.create", orgs.map(Access.orgScope));
+  return orgs.map((organisationId) => ({
+    organisationId,
+    canCreateProject: extensible.has(Access.orgScope(organisationId)),
+    projects: visible
+      .filter((project) => project.organisationId === organisationId)
+      .map((project) => ({
+        project,
+        canCreate: creatable.has(Access.projectScope(project.id)),
+        canCustomize: customizable.has(Access.projectScope(project.id)),
+        units: (unitsAt[project.id] ?? []).map((unit) => ({
+          ...unit,
+          icon: unit.recipeId === null ? null : (icons.get(unit.recipeId) ?? null),
+        })),
+      })),
+  }));
 });
 
 export const Projects = Effect.gen(function* () {
@@ -172,45 +206,29 @@ export const Projects = Effect.gen(function* () {
   });
 
   const list = (principal: Principal, org: Ids.OrgId) =>
-    authorizer.read(principal, (viewer) => visibleProjects(viewer, org));
+    authorizer.read(principal, (viewer) =>
+      Effect.andThen(viewer.require("org.read", { org }), visibleProjects(viewer, [org])),
+    );
 
-  /** Every project and server of `org` the caller sees, with what they may do there. */
   const fleet = (principal: Principal, org: Ids.OrgId) =>
-    authorizer.read(
-      principal,
-      Effect.fn("Projects.fleet")(function* (viewer) {
-        const visible = yield* visibleProjects(viewer, org);
-        const all = yield* fleetUnits(org);
-        const readable = yield* viewer.allowedUnits(
-          "power.read",
-          Arr.map(all, ({ id }) => id),
-        );
-        const units = all.filter(({ id }) => readable.has(id));
-        const recipes = units.flatMap(({ recipeId }) => (recipeId === null ? [] : [recipeId]));
-        const icons = yield* iconsOf(viewer, Arr.dedupe(recipes));
-        const projects = yield* Effect.forEach(
-          visible,
-          (project) =>
-            Effect.all(
-              {
-                project: Effect.succeed(project),
-                canCreate: viewer.allows("unit.create", { project: project.id }),
-                canCustomize: viewer.allows("project.update", { project: project.id }),
-                units: Effect.succeed(
-                  units
-                    .filter(({ projectId }) => projectId === project.id)
-                    .map((unit) => ({
-                      ...unit,
-                      icon: unit.recipeId === null ? null : (icons.get(unit.recipeId) ?? null),
-                    })),
-                ),
-              },
-              { concurrency: 1 },
-            ),
-          { concurrency: 1 },
-        );
-        return { canCreateProject: yield* viewer.allows("project.create", { org }), projects };
-      }),
+    authorizer.read(principal, (viewer) =>
+      Effect.andThen(
+        viewer.require("org.read", { org }),
+        Effect.flatMap(
+          fleetsOf(viewer, [org]),
+          Rows.firstOr(() => NotFound.make({ resource: org })),
+        ),
+      ),
+    );
+
+  const fleets = (principal: Principal, orgs: ReadonlyArray<Ids.OrgId>) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.flatMap(viewer.allowedOn("org.read", orgs.map(Access.orgScope)), (seen) =>
+        fleetsOf(
+          viewer,
+          Arr.dedupe(orgs).filter((org) => seen.has(Access.orgScope(org))),
+        ),
+      ),
     );
 
   const get = (principal: Principal, project: Ids.ProjectId) =>
@@ -335,5 +353,5 @@ export const Projects = Effect.gen(function* () {
       }),
     );
 
-  return { fleet, list, get, create, update, delete: remove };
+  return { fleet, fleets, list, get, create, update, delete: remove };
 });

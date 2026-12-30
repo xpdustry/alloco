@@ -7,14 +7,14 @@ import * as Str from "effect/String";
 import type { Component, Query } from "effect/ui";
 
 import { bothOf, type Gate, gateOf } from "../api/accessGates.ts";
-import type { ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
+import type { GetFleet, ListRecipes } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import type {
   CheckAccess,
   GetOrganisation,
   GetOrganisationUsage,
   GetProject,
-  ListPorts,
+  ListProjectPorts,
   ListShares,
   ListVolumes,
 } from "../api/sharedQueries.ts";
@@ -50,9 +50,11 @@ export interface WizardReads {
   readonly volumes: Query.Result<typeof ListVolumes>;
   readonly usage: Query.Result<typeof GetOrganisationUsage>;
   readonly shares: Query.Result<typeof ListShares>;
-  readonly projects: Query.Result<typeof ListProjects>;
-  readonly units: Many<{ readonly projectId: Ids.ProjectId }, Query.Result<typeof ListUnits>>;
-  readonly ports: Many<{ readonly unitId: Ids.UnitId }, Query.Result<typeof ListPorts>>;
+  readonly fleet: Query.Result<typeof GetFleet>;
+  readonly ports: Many<
+    { readonly projectId: Ids.ProjectId },
+    Query.Result<typeof ListProjectPorts>
+  >;
   readonly newest: BuildPages;
   readonly usable: AsyncResult.AsyncResult<Component.InfiniteData<typeof ListBuilds>, Problem>;
   readonly build: Query.Result<typeof GetBuild>;
@@ -157,11 +159,8 @@ const roomOf = ({ org, ports }: WizardReads) => ({
   ),
 });
 
-export const portsSettled = ({ org, projects, units, ports }: WizardReads) =>
-  !isUnread(org) &&
-  !isUnread(projects) &&
-  !units.some(({ result }) => isUnread(result)) &&
-  !ports.some(({ result }) => isUnread(result));
+export const portsSettled = ({ org, fleet, ports }: WizardReads) =>
+  !isUnread(org) && !isUnread(fleet) && !ports.some(({ result }) => isUnread(result));
 
 const sourceIssue = (denied: Gate | undefined, missed: boolean) =>
   denied?.reason ?? (missed ? "Retry or choose another source." : null);
@@ -314,18 +313,10 @@ export const sourceLine = (draft: ServerDraft, wizard: Wizard) => {
 
 export const serverGroups = (draft: ServerDraft, reads: WizardReads) =>
   pickGroups({
-    projects: (retainedQueryValue(reads.projects)?.projects ?? []).map((project) => ({
-      project,
-      units: unitsIn(reads, project.id),
-    })),
+    projects: retainedQueryValue(reads.fleet)?.projects ?? [],
     shared: sharedServers(retainedQueryValue(reads.shares)?.incoming ?? []),
     keep: draft.startsAfter,
   });
-
-const unitsIn = ({ units }: WizardReads, projectId: Ids.ProjectId): ReadonlyArray<Catalog.Unit> => {
-  const read = units.find(({ args }) => args.params.projectId === projectId);
-  return read === undefined ? [] : (retainedQueryValue(read.result)?.units ?? []);
-};
 
 export const reviewNames = (
   draft: ServerDraft,

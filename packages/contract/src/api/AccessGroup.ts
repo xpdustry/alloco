@@ -3,7 +3,7 @@ import { HttpApiGroup } from "effect/http-api";
 import * as Access from "../Access.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
-import { OrgParams, created, removed, del, get, patch, post, put } from "./Endpoints.ts";
+import { OrgParams, created, removed, del, get, idList, patch, post, put } from "./Endpoints.ts";
 import * as Shared from "./SharedEndpoints.ts";
 
 export class AccessGroup extends HttpApiGroup.make("access")
@@ -66,6 +66,10 @@ export class AccessGroup extends HttpApiGroup.make("access")
     del("deleteRole", "/orgs/:orgId/roles/:roleId", {
       params: { ...OrgParams, roleId: Ids.RoleId },
       success: removed,
+    }),
+    get("getRoles", "/roles", {
+      query: { homes: idList(Access.RoleHome) },
+      success: Access.HomeRoleList,
     }),
     get("listNodeRoles", "/node/roles", { success: Access.RoleList }),
     post("createNodeRole", "/node/roles", {

@@ -60,8 +60,12 @@ const wizard = Effect.map(
       .loaded("volumes", { cursor, volumes: [] })
       .loaded("access", answersFor(projectChecks(projectId)))
       .loaded("orgAccess", answersFor(orgChecks(orgId)))
-      .loaded("projects", { cursor, projects: [project] })
-      .loaded("units", { params: { projectId } }, { cursor, units: [] })
+      .loaded("fleet", {
+        cursor,
+        canCreateProject: true,
+        projects: [{ project, canCreate: true, canCustomize: true, units: [] }],
+      })
+      .loaded("ports", { params: { projectId } }, { cursor, ports: [] })
       .keepPending("usage")
       .keepPending("shares")
       .keepPending("newest")

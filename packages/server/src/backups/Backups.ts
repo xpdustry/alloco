@@ -10,7 +10,7 @@ import type { Statement } from "effect/sql";
 import * as Stream from "effect/Stream";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { actorKey, type Principal } from "#access/PrincipalLoader.ts";
+import { actorKey, type Principal, selectMounters } from "#access/PrincipalLoader.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as DiskRoom from "#storage/DiskRoom.ts";
@@ -291,16 +291,18 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         const scope = Access.projectScope(project);
         yield* viewer.reached(scope);
         const rows = yield* selectBackups((sql) => sql`b.project_id = ${project}`);
-        const reached = yield* Effect.filter(
-          rows,
-          ({ id }) =>
-            Effect.map(
-              viewer.decide({ action: "backup.list", targets: { scope, resource: id } }),
-              ({ status }) => status === "allow",
-            ),
-          { concurrency: 1 },
+        const mountersAt = yield* selectMounters(
+          rows.flatMap(({ volumeId }) => (volumeId === null ? [] : [volumeId])),
         );
-        return Arr.map(reached, recordOf);
+        const reached = yield* viewer.allowedVolumes(
+          "backup.list",
+          Arr.map(rows, (row) => ({
+            row,
+            projectId: row.projectId,
+            mounters: row.volumeId === null ? [] : mountersAt(row.volumeId),
+          })),
+        );
+        return reached.map(({ row }) => recordOf(row));
       }),
     );
 

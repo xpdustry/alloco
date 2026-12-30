@@ -1,4 +1,5 @@
-import { type Access, Catalog, type Gateway, Ids } from "@alloco/contract";
+import { type Access, Catalog, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as MutableRef from "effect/MutableRef";
@@ -12,7 +13,12 @@ import { LatestReadings } from "../api/LiveReadings.ts";
 import { ListRecipes, ListUnits } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { CheckAccess, decisionsOf, GetNodeIdentity, ListPorts } from "../api/sharedQueries.ts";
+import {
+  CheckAccess,
+  decisionsOf,
+  GetNodeIdentity,
+  ListProjectPorts,
+} from "../api/sharedQueries.ts";
 import { listen } from "../browser/listen.ts";
 import { KeepChoice, ReadChoice } from "../browser/localChoices.ts";
 import { watchDisplayed } from "../browser/watchDisplayed.ts";
@@ -21,7 +27,7 @@ import { StateMenu } from "../fleet/StateMenu.ts";
 import { GoTo } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { addressesOf, primaryAddress } from "../server/network/unitAddresses.ts";
-import { ListDomains, UnitNetworkClient } from "../server/network/unitNetworkApi.ts";
+import { ListProjectDomains, UnitNetworkClient } from "../server/network/unitNetworkApi.ts";
 import { type AddressRead, ServerCard, type ServerEntry } from "../server/ServerCard.ts";
 import { ServerTable } from "../server/ServerTable.ts";
 import { sortedBy, SortKey } from "../server/telemetry.ts";
@@ -116,18 +122,8 @@ const checksOf = (units: ReadonlyArray<Catalog.Unit>): ReadonlyArray<Access.Chec
 const layoutOf = (chosen: Layout | null, count: number): Layout =>
   chosen ?? (count >= TABLE_FROM ? "table" : "cards");
 
-const readable = (queries: {
-  readonly units: Query.Result<typeof ListUnits>;
-  readonly access: Query.Result<typeof CheckAccess>;
-}): ReadonlyArray<Ids.UnitId> => {
-  const decisions = decisionsOf(queries.access);
-  return (retainedQueryValue(queries.units)?.units ?? []).flatMap(({ id }, index) =>
-    decisions?.[index * CHECKS_PER_SERVER + NETWORK]?.status === "allow" ? [id] : [],
-  );
-};
-
-const stateOf = (read: AsyncResult.AsyncResult<unknown, unknown> | undefined) => {
-  if (read === undefined || AsyncResult.isInitial(read)) return "loading";
+const stateOf = (read: AsyncResult.AsyncResult<unknown, unknown>) => {
+  if (AsyncResult.isInitial(read)) return "loading";
   return AsyncResult.isFailure(read) && retainedQueryValue(read) === null ? "failed" : "read";
 };
 
@@ -189,38 +185,31 @@ const NoServers = (
       known || problem !== null ? null : PendingBlock(h, "Loading servers"),
     );
 
-type PerUnit<A> = ReadonlyArray<{
-  readonly args: { readonly params: { readonly unitId: Ids.UnitId } };
-  readonly result: AsyncResult.AsyncResult<A, unknown>;
-}>;
-
 const networksOf = ({
   ports,
   domains,
   node,
 }: {
-  readonly ports: PerUnit<{ readonly ports: ReadonlyArray<Catalog.UnitPort> }>;
-  readonly domains: PerUnit<{ readonly domains: ReadonlyArray<Gateway.Domain> }>;
+  readonly ports: Query.Result<typeof ListProjectPorts>;
+  readonly domains: Query.Result<typeof ListProjectDomains>;
   readonly node: AsyncResult.AsyncResult<
     { readonly node: { readonly addresses: ReadonlyArray<string> } },
     unknown
   >;
 }) => {
-  const portsAt = new Map(ports.map(({ args, result }) => [args.params.unitId, result]));
-  const domainsAt = new Map(domains.map(({ args, result }) => [args.params.unitId, result]));
+  const reads = [stateOf(ports), stateOf(domains), stateOf(node)];
+  const portsAt = Arr.groupBy(retainedQueryValue(ports)?.ports ?? [], ({ unitId }) => unitId);
+  const domainsAt = Arr.groupBy(retainedQueryValue(domains)?.domains ?? [], ({ unitId }) => unitId);
   return (unit: Catalog.Unit, listed: boolean): AddressRead => {
-    const ownPorts = listed ? portsAt.get(unit.id) : undefined;
-    const ownDomains = listed ? domainsAt.get(unit.id) : undefined;
-    const reads = listed ? [stateOf(ownPorts), stateOf(ownDomains), stateOf(node)] : [];
-    if (reads.includes("failed")) return { state: "failed" };
-    if (reads.includes("loading")) return { state: "loading" };
+    if (listed && reads.includes("failed")) return { state: "failed" };
+    if (listed && reads.includes("loading")) return { state: "loading" };
     return {
       state: "read",
       listed,
       addresses: addressesOf({
         unit,
-        ports: ownPorts === undefined ? [] : (retainedQueryValue(ownPorts)?.ports ?? []),
-        domains: ownDomains === undefined ? [] : (retainedQueryValue(ownDomains)?.domains ?? []),
+        ports: listed ? (portsAt[unit.id] ?? []) : [],
+        domains: listed ? (domainsAt[unit.id] ?? []) : [],
         nodeAddresses: retainedQueryValue(node)?.node.addresses ?? [],
       }),
     };
@@ -262,12 +251,12 @@ const ProjectServersTabNoDeps = Html.component({
       },
     },
     ports: {
-      queryMany: ListPorts,
-      args: ({ queries }) => readable(queries).map((unitId) => ({ params: { unitId } })),
+      query: ListProjectPorts,
+      args: ({ props }) => ({ params: { projectId: props.projectId } }),
     },
     domains: {
-      queryMany: ListDomains,
-      args: ({ queries }) => readable(queries).map((unitId) => ({ params: { unitId } })),
+      query: ListProjectDomains,
+      args: ({ props }) => ({ params: { projectId: props.projectId } }),
     },
   },
 }).make({
@@ -478,7 +467,7 @@ export const ProjectServersTab = ProjectServersTabNoDeps.pipe(
   Component.provide([
     GoTo.layer,
     RankServers.layer,
-    ListPorts.layerLive,
-    ListDomains.layer.pipe(Layer.provide(UnitNetworkClient.layer)),
+    ListProjectPorts.layerLive,
+    ListProjectDomains.layer.pipe(Layer.provide(UnitNetworkClient.layer)),
   ]),
 );

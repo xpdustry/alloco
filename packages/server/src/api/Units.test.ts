@@ -1,4 +1,4 @@
-import { Access, Catalog, Runtime } from "@alloco/contract";
+import { Access, Catalog, Gateway, Runtime } from "@alloco/contract";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -247,6 +247,64 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         );
         yield* answersProblem(send.get(`/api/projects/${project.id}/variables`, bob), 403);
         yield* answersProblem(send.get(`/api/projects/${other.id}`, bob), 404);
+      }),
+    );
+  });
+
+  describe("GET /api/projects/:projectId/ports and /domains", () => {
+    it.effect(
+      "lists the network of every server the caller may read it of, and no other",
+      withSeed(function* ({ send, cookie, project, first, second }, { org }) {
+        const elsewhere = yield* send
+          .post(`/api/orgs/${org}/projects`, cookie, { name: "elsewhere" })
+          .pipe(bodyAs(Catalog.Project));
+        for (const [index, unit] of [first, second].entries()) {
+          const port = yield* send
+            .post(`/api/units/${unit.id}/ports`, cookie, {
+              containerPort: 9090,
+              protocol: "tcp",
+              http: true,
+            })
+            .pipe(bodyAs(Catalog.UnitPort));
+          const claimed = yield* send.post(`/api/units/${unit.id}/domains`, cookie, {
+            portId: port.id,
+            hostname: `map${index}.example.com`,
+          });
+          assert.strictEqual(claimed.status, 201, Formatter.format(claimed.json));
+        }
+        const role = yield* send
+          .post(`/api/orgs/${org}/roles`, cookie, WATCHER)
+          .pipe(bodyAs(Access.Role));
+        yield* inviteBob(send, cookie, Access.unitScope(first.id), role.id);
+        const bob = yield* signIn(send, "bob");
+
+        const portsOf = (path: string, who: string) =>
+          send.get(`/api/${path}/ports`, who).pipe(
+            bodyAs(Catalog.PortList),
+            Effect.map(({ ports }) => ports),
+          );
+        const domainsOf = (path: string, who: string) =>
+          send.get(`/api/${path}/domains`, who).pipe(
+            bodyAs(Gateway.ProjectDomainList),
+            Effect.map(({ domains }) => domains),
+          );
+        const within = `projects/${project.id}`;
+        const byId = (rows: ReadonlyArray<{ readonly id: string }>) =>
+          rows.toSorted((a, b) => a.id.localeCompare(b.id));
+        for (const read of [portsOf, domainsOf]) {
+          const own = yield* read(`units/${first.id}`, cookie);
+          const other = yield* read(`units/${second.id}`, cookie);
+          assert.isNotEmpty(own);
+          assert.isNotEmpty(other);
+          assert.deepStrictEqual<unknown>(
+            byId(yield* read(within, cookie)),
+            byId([...own, ...other]),
+          );
+          assert.deepStrictEqual<unknown>(yield* read(within, bob), own);
+          assert.deepStrictEqual<unknown>(yield* read(`projects/${elsewhere.id}`, cookie), []);
+        }
+        yield* answersProblem(send.get(`/api/projects/${elsewhere.id}/ports`, bob), 404);
+        yield* answersProblem(send.get(`/api/projects/${elsewhere.id}/domains`, bob), 404);
       }),
     );
   });

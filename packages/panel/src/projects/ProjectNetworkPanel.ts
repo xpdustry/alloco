@@ -1,4 +1,5 @@
 import { type Catalog, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
 import * as Layer from "effect/Layer";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -7,11 +8,11 @@ import { Html } from "effect/ui/html";
 
 import { ListRecipes, ListUnits } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { CheckAccess, decisionsOf, GetNodeIdentity, ListPorts } from "../api/sharedQueries.ts";
+import { GetNodeIdentity, ListProjectPorts } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { AddressLine, Reach } from "../server/network/AddressLine.ts";
 import { type Address, addressesOf } from "../server/network/unitAddresses.ts";
-import { ListDomains, UnitNetworkLive } from "../server/network/unitNetworkApi.ts";
+import { ListProjectDomains, UnitNetworkLive } from "../server/network/unitNetworkApi.ts";
 import { UnitContextLive, UnitSectionsClient } from "../server/settings/unitSectionsApi.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
@@ -32,32 +33,23 @@ interface UnitAddresses {
   readonly unit: Catalog.Unit;
   readonly icon: ReturnType<typeof iconOf> | null;
   readonly addresses: ReadonlyArray<Address>;
-  readonly failure: AsyncResult.Failure<unknown, unknown> | null;
 }
 
-const Unread = (h: H, { unit, failure }: UnitAddresses) =>
-  failure === null
-    ? null
-    : ProblemBanner(h, {
-        title: `Some addresses for ${unit.name} could not be loaded`,
+const Unread = (h: H, failure: AsyncResult.Failure<unknown, unknown>) =>
+  h.div
+    .key("unread")
+    .class("cell-inset py-2")
+    .children(
+      ProblemBanner(h, {
+        title: "Some addresses could not be loaded",
         raised: false,
         error: failure.cause,
         retry: { pending: failure.waiting },
-      });
+      }),
+    );
 
-const AddressRows = (h: H, orgId: Ids.OrgId, row: UnitAddresses) => [
-  row.failure === null
-    ? null
-    : h.tr
-        .key(`${row.unit.id}-unread`)
-        .class("border-b border-border/60")
-        .children(
-          h.td
-            .attr("colspan", "5")
-            .class("cell-inset py-2 whitespace-normal")
-            .children(Unread(h, row)),
-        ),
-  ...row.addresses.map((address) =>
+const AddressRows = (h: H, orgId: Ids.OrgId, row: UnitAddresses) =>
+  row.addresses.map((address) =>
     h.tr
       .key(`${row.unit.id}-${address.kind}-${address.text}`)
       .class(COLUMN_ROW)
@@ -83,8 +75,7 @@ const AddressRows = (h: H, orgId: Ids.OrgId, row: UnitAddresses) => [
           .class(CELL, "whitespace-nowrap text-muted-foreground uppercase")
           .children(address.protocol ?? ""),
       ),
-  ),
-];
+  );
 
 const Endpoint = (h: H, address: Address) => {
   const mapped = address.port !== null && !address.text.endsWith(`:${address.port}`);
@@ -125,7 +116,6 @@ const PhoneRow = (h: H, orgId: Ids.OrgId, row: UnitAddresses) =>
           h.span.class("min-w-0 flex-1 truncate").children(row.unit.name),
           Icon(h, "chevronRight", "text-muted-foreground"),
         ),
-      Unread(h, row),
       h.div
         .class("divide-y divide-border/50")
         .children(row.addresses.map((address) => Endpoint(h, address))),
@@ -147,37 +137,13 @@ const ProjectNetworkPanelNoDeps = Html.component({
       args: ({ props }) => ({ query: { organisationId: props.orgId } }),
     },
     node: { query: GetNodeIdentity, args: () => ({}) },
-    rights: {
-      query: CheckAccess,
-      args: ({ queries }) => {
-        const units = retainedQueryValue(queries.units)?.units ?? [];
-        return units.length === 0
-          ? undefined
-          : {
-              checks: units.map(({ id }) => ({
-                action: "network.read" as const,
-                targets: { scope: `unit:${id}` as const },
-              })),
-            };
-      },
-    },
     ports: {
-      queryMany: ListPorts,
-      args: ({ queries }) => {
-        const decisions = decisionsOf(queries.rights);
-        return (retainedQueryValue(queries.units)?.units ?? [])
-          .filter((_, index) => decisions?.[index]?.status === "allow")
-          .map(({ id }) => ({ params: { unitId: id } }));
-      },
+      query: ListProjectPorts,
+      args: ({ props }) => ({ params: { projectId: props.projectId } }),
     },
     domains: {
-      queryMany: ListDomains,
-      args: ({ queries }) => {
-        const decisions = decisionsOf(queries.rights);
-        return (retainedQueryValue(queries.units)?.units ?? [])
-          .filter((_, index) => decisions?.[index]?.status === "allow")
-          .map(({ id }) => ({ params: { unitId: id } }));
-      },
+      query: ListProjectDomains,
+      args: ({ props }) => ({ params: { projectId: props.projectId } }),
     },
   },
 }).make({
@@ -190,20 +156,24 @@ const ProjectNetworkPanelNoDeps = Html.component({
       retainedQueryValue(queries.recipes)?.recipes.map((recipe) => [recipe.id, recipe]),
     );
     const nodeAddresses = retainedQueryValue(queries.node)?.node.addresses ?? [];
+    const { ports, domains } = queries;
+    const portsAt = Arr.groupBy(retainedQueryValue(ports)?.ports ?? [], ({ unitId }) => unitId);
+    const domainsAt = Arr.groupBy(
+      retainedQueryValue(domains)?.domains ?? [],
+      ({ unitId }) => unitId,
+    );
+    const failure = ports._tag === "Failure" ? ports : domains._tag === "Failure" ? domains : null;
     const rowOf = (unit: Catalog.Unit): UnitAddresses => {
-      const ports = queries.ports.find(({ args }) => args.params.unitId === unit.id)?.result;
-      const domains = queries.domains.find(({ args }) => args.params.unitId === unit.id)?.result;
       const recipe = unit.recipeId === null ? undefined : recipes.get(unit.recipeId);
       return {
         unit,
         icon: recipe === undefined ? null : iconOf(recipe),
         addresses: addressesOf({
           unit,
-          ports: ports === undefined ? [] : (retainedQueryValue(ports)?.ports ?? []),
-          domains: domains === undefined ? [] : (retainedQueryValue(domains)?.domains ?? []),
+          ports: portsAt[unit.id] ?? [],
+          domains: domainsAt[unit.id] ?? [],
           nodeAddresses,
         }),
-        failure: ports?._tag === "Failure" ? ports : domains?._tag === "Failure" ? domains : null,
       };
     };
     return Group(h, {
@@ -214,6 +184,7 @@ const ProjectNetworkPanelNoDeps = Html.component({
         result: queries.units,
         what: "the servers",
         children: ({ units }) => [
+          failure === null ? null : Unread(h, failure),
           units.length === 0
             ? EmptyState(h, { icon: "globe", title: "No addresses" })
             : h.reads.viewport.shell === "phone"

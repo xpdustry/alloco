@@ -1,6 +1,7 @@
 /** Reads who calls and what their call is about, fresh from the caller's own snapshot. */
 import { Access, Actions, Ids, Permissions } from "@alloco/contract";
 import * as Arr from "effect/Array";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -87,12 +88,31 @@ export const locate = Effect.fn("PrincipalLoader.locate")(function* (
   return found;
 });
 
-export const resolvePlaces = (scopes: ReadonlyArray<string>) =>
-  Effect.map(
-    locate(scopes),
-    (found): ReadonlyMap<string, Place> =>
-      new Map(Arr.map([...found], ([scope, { place }]) => [scope, place])),
-  );
+interface VolumePlace {
+  readonly project: Ids.ProjectId;
+  readonly mounters: ReadonlyArray<Access.Scope>;
+}
+
+/** What `readKnown` found for many checks in one snapshot. What is gone is there as `undefined`. */
+interface Known {
+  readonly places: ReadonlyMap<string, Place | undefined>;
+  readonly volumes: ReadonlyMap<string, VolumePlace | undefined>;
+}
+
+const KnownFacts = Context.Reference<Known>("alloco/access/KnownFacts", {
+  defaultValue: () => ({ places: new Map(), volumes: new Map() }),
+});
+
+export const resolvePlaces = Effect.fnUntraced(function* (scopes: ReadonlyArray<string>) {
+  const { places } = yield* KnownFacts;
+  const found = yield* locate(scopes.filter((scope) => !places.has(scope)));
+  const resolved = new Map<string, Place>();
+  for (const scope of scopes) {
+    const place = places.get(scope) ?? found.get(scope)?.place;
+    if (place !== undefined) resolved.set(scope, place);
+  }
+  return resolved;
+});
 
 export const StoredPermissions = Schema.fromJsonString(Schema.Array(Access.Permission));
 
@@ -303,7 +323,15 @@ const NAMED_ROWS: Partial<
   "backup.download": backup,
 };
 
-const VolumeRow = Schema.Struct({ project: Ids.ProjectId });
+const VolumeRow = Schema.Struct({ id: Ids.VolumeId, project: Ids.ProjectId });
+
+const selectVolumeProjects = (volumes: ReadonlyArray<Ids.VolumeId>) =>
+  ReadSql.use(
+    (sql) => sql`
+      SELECT id, project_id AS project FROM volume
+      WHERE ${sql.in("id", volumes)} AND deleted_at IS NULL
+    `,
+  ).pipe(Rows.all(VolumeRow));
 
 /** The one place the targets name; `null` when they name none that exists, or several. */
 const targetScope = Effect.fn("PrincipalLoader.targetScope")(function* (targets: Access.Targets) {
@@ -314,10 +342,10 @@ const targetScope = Effect.fn("PrincipalLoader.targetScope")(function* (targets:
   if (project !== undefined) scopes.push(Access.projectScope(project));
   if (unit !== undefined) scopes.push(Access.unitScope(unit));
   if (volume !== undefined) {
-    const sql = yield* ReadSql;
-    const [found] = yield* sql`
-      SELECT project_id AS project FROM volume WHERE id = ${volume} AND deleted_at IS NULL
-    `.pipe(Rows.all(VolumeRow));
+    const { volumes } = yield* KnownFacts;
+    const [found] = volumes.has(volume)
+      ? [volumes.get(volume)]
+      : yield* selectVolumeProjects([volume]);
     if (found === undefined) return null;
     scopes.push(Access.projectScope(found.project));
   }
@@ -424,13 +452,73 @@ const held = (
       : [{ place, permissions: grant.permissions }];
   });
 
-const UnitRow = Schema.Struct({ unit: Ids.UnitId });
+const MounterRow = Schema.Struct({ volumeId: Ids.VolumeId, unitId: Ids.UnitId });
 
-const mountersOf = (volume: Ids.VolumeId) =>
-  ReadSql.use((sql) => sql`SELECT unit_id AS unit FROM mount WHERE volume_id = ${volume}`).pipe(
-    Rows.all(UnitRow),
-    Effect.map(Arr.map((row) => Access.unitScope(row.unit))),
+/** The servers that mount each of `volumes`, but for a volume that is gone. */
+export const selectMounters = (volumes: ReadonlyArray<Ids.VolumeId>) =>
+  ReadSql.use(
+    (sql) => sql`
+      SELECT m.volume_id AS volumeId, m.unit_id AS unitId
+      FROM mount m JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
+      WHERE ${sql.in("m.volume_id", volumes)}
+    `,
+  ).pipe(
+    Rows.all(MounterRow),
+    Effect.map((rows) => {
+      const mounters = Arr.groupBy(rows, ({ volumeId }) => volumeId);
+      return (volume: Ids.VolumeId): ReadonlyArray<typeof MounterRow.Type> =>
+        mounters[volume] ?? [];
+    }),
   );
+
+const scopesOf = (mounters: ReadonlyArray<typeof MounterRow.Type>) =>
+  mounters.map(({ unitId }) => Access.unitScope(unitId));
+
+const mountersOf = Effect.fnUntraced(function* (volume: Ids.VolumeId) {
+  const { volumes } = yield* KnownFacts;
+  const known = volumes.get(volume);
+  if (known !== undefined) return known.mounters;
+  const mountersAt = yield* selectMounters([volume]);
+  return scopesOf(mountersAt(volume));
+});
+
+const scopesNamed = ({ org, project, scope, unit }: Access.Targets): ReadonlyArray<string> => [
+  ...(scope === undefined ? [] : [scope]),
+  ...(org === undefined ? [] : [Access.orgScope(org)]),
+  ...(project === undefined ? [] : [Access.projectScope(project)]),
+  ...(unit === undefined ? [] : [Access.unitScope(unit)]),
+];
+
+/** Reads together where the targets of `checks` are, for deciding them in this same snapshot. */
+export const readKnown = Effect.fn("PrincipalLoader.readKnown")(function* (
+  checks: ReadonlyArray<Access.Check>,
+) {
+  const ids = Arr.dedupe(checks.flatMap(({ targets: { volume } }) => volume ?? []));
+  const live = ids.length === 0 ? [] : yield* selectVolumeProjects(ids);
+  const projects = new Map(Arr.map(live, ({ id, project }) => [id, project]));
+  const mountersAt = ids.length === 0 ? () => [] : yield* selectMounters(ids);
+  const volumes = new Map(
+    ids.map((id) => {
+      const project = projects.get(id);
+      return [
+        id,
+        project === undefined ? undefined : { project, mounters: scopesOf(mountersAt(id)) },
+      ];
+    }),
+  );
+  const scopes = Arr.dedupe([
+    ...checks.flatMap(({ targets }) => scopesNamed(targets)),
+    ...[...volumes.values()].flatMap((volume) =>
+      volume === undefined ? [] : [Access.projectScope(volume.project), ...volume.mounters],
+    ),
+  ]);
+  const found = yield* locate(scopes);
+  const known: Known = {
+    volumes,
+    places: new Map(scopes.map((scope) => [scope, found.get(scope)?.place])),
+  };
+  return Effect.provideService(KnownFacts, known);
+});
 
 const runsRecipesOnly = (place: Place | undefined) =>
   ReadSql.use(

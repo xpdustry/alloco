@@ -5,6 +5,7 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import type { Viewer } from "#access/Authorizer.ts";
 import { checkedByRecipe, recipesAt } from "#recipes/RecipeRevisions.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -60,6 +61,7 @@ const FleetRow = Schema.Struct({
   cause: Schema.NullOr(Schema.String),
   runId: Schema.NullOr(Ids.RunId),
   setup: Schema.NullOr(Schema.fromJsonString(Schema.Struct({ state: Events.OperationState }))),
+  startsAfter: Schema.fromJsonString(Schema.Array(Ids.UnitId)),
 });
 
 const Millis = Schema.DateTimeUtcFromMillis;
@@ -90,7 +92,6 @@ const UnitRow = Schema.Struct({
   mounts: Schema.fromJsonString(
     Schema.Array(Schema.Struct({ ...Catalog.UnitMount.fields, readOnly: Schema.BooleanFromBit })),
   ),
-  startsAfter: Schema.fromJsonString(Schema.Array(Ids.UnitId)),
   createdAt: Millis,
 });
 
@@ -234,13 +235,18 @@ const fleetColumns = (sql: Query) => sql`
         SELECT 1 FROM operation l
         WHERE l.scope = c.scope AND l.created_at >= c.created_at AND l.state = 'done'
           AND l.kind IN ('unit.install', 'unit.reinstall')
-      )) AS setup`;
+      )) AS setup,
+  (SELECT json_group_array(a.id) FROM unit_dependency d
+    JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
+    WHERE d.unit_id = u.id) AS startsAfter`;
 
-export const fleetUnits = Effect.fn("UnitRows.fleetUnits")(function* (org: Ids.OrgId) {
+export const fleetUnits = Effect.fn("UnitRows.fleetUnits")(function* (
+  orgs: ReadonlyArray<Ids.OrgId>,
+) {
   const sql = yield* ReadSql;
   const rows = yield* sql`
     SELECT ${fleetColumns(sql)} FROM unit u JOIN project p ON p.id = u.project_id
-    WHERE p.organisation_id = ${org} AND p.deleted_at IS NULL AND u.deleted_at IS NULL
+    WHERE ${sql.in("p.organisation_id", orgs)} AND p.deleted_at IS NULL AND u.deleted_at IS NULL
     ORDER BY u.name
   `.pipe(Rows.all(FleetRow));
   return rows.map(({ cause, runId, ...unit }) => ({ ...unit, runtime: { cause, runId } }));
@@ -319,10 +325,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
       (SELECT json_group_array(json_object('volumeId', v.id, 'volumeName', v.name,
           'target', m.target, 'readOnly', m.read_only) ORDER BY m.target)
         FROM mount m JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
-        WHERE m.unit_id = u.id) AS mounts,
-      (SELECT json_group_array(a.id) FROM unit_dependency d
-        JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
-        WHERE d.unit_id = u.id) AS startsAfter
+        WHERE m.unit_id = u.id) AS mounts
     FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
     LEFT JOIN effective_spec s ON s.id = coalesce(u.desired_spec_id, u.applied_spec_id)
     LEFT JOIN effective_spec applied ON applied.id = u.applied_spec_id
@@ -346,15 +349,32 @@ const PortRow = Schema.Struct({
   createdAt: Millis,
 });
 
-export const selectPorts = (unit: Ids.UnitId) =>
+export const selectPorts = (units: ReadonlyArray<Ids.UnitId>) =>
   ReadSql.use((sql) =>
     sql`
       SELECT p.id, p.unit_id AS unitId, p.container_port AS containerPort, p.protocol, p.http,
         c.host_port AS hostPort, p.created_at AS createdAt
       FROM unit_port p LEFT JOIN port_claim c ON c.port_id = p.id
-      WHERE p.unit_id = ${unit} ORDER BY p.container_port, p.protocol
+      WHERE ${sql.in("p.unit_id", units)} ORDER BY p.unit_id, p.container_port, p.protocol
     `.pipe(Rows.all(PortRow)),
   );
+
+/** The servers of `projects` whose network the caller may read. */
+export const networksIn = Effect.fn("UnitRows.networksIn")(function* (
+  viewer: Viewer,
+  projects: ReadonlyArray<Ids.ProjectId>,
+) {
+  const sql = yield* ReadSql;
+  const units = yield* sql`
+    SELECT id FROM unit WHERE ${sql.in("project_id", projects)} AND deleted_at IS NULL
+  `.pipe(Rows.all(Schema.Struct({ id: Ids.UnitId })));
+  return [
+    ...(yield* viewer.allowedUnits(
+      "network.read",
+      Arr.map(units, ({ id }) => id),
+    )),
+  ];
+});
 
 export const unitIn = (scope: Access.TenantScope) => {
   const place = Access.parseScope(scope);

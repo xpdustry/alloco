@@ -8,7 +8,7 @@ import { Html, HtmlCommand } from "effect/ui/html";
 
 import { AccountOrgNodeClient } from "../access/accountOrgNodeApi.ts";
 import { gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
+import { GetFleet, ListRecipes } from "../api/queries.ts";
 import { expecting, withReceipts } from "../api/Receipts.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import {
@@ -16,7 +16,7 @@ import {
   GetOrganisation,
   GetOrganisationUsage,
   GetProject,
-  ListPorts,
+  ListProjectPorts,
   ListShares,
   ListVolumes,
 } from "../api/sharedQueries.ts";
@@ -355,8 +355,8 @@ const StageBody = (h: H, stage: Stage) => {
         waitFor: {
           open: model.waitFor,
           groups: serverGroups(draft, reads),
-          loading: reads.projects._tag === "Initial",
-          failed: reads.units.some(({ result }) => AsyncResult.isFailure(result)),
+          loading: reads.fleet._tag === "Initial",
+          failed: AsyncResult.isFailure(reads.fleet),
           onToggle: (open) => Message.Toggled({ flag: "waitFor", open }),
         },
         onEdit,
@@ -596,27 +596,19 @@ export const CreateServerScreenNoDeps = Html.component({
       query: ListVolumes,
       args: ({ props }) => ({ params: { projectId: props.projectId } }),
     },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ queries }) => {
         const orgId = retainedQueryValue(queries.project)?.project.organisationId;
         return orgId === undefined ? undefined : { params: { orgId } };
       },
     },
-    units: {
-      queryMany: ListUnits,
-      args: ({ queries }) =>
-        retainedQueryValue(queries.projects)?.projects.map(({ id }) => ({
-          params: { projectId: id },
-        })) ?? [],
-    },
     ports: {
-      queryMany: ListPorts,
+      queryMany: ListProjectPorts,
       args: ({ queries }) =>
-        queries.units.flatMap(
-          ({ result }) =>
-            retainedQueryValue(result)?.units.map(({ id }) => ({ params: { unitId: id } })) ?? [],
-        ),
+        retainedQueryValue(queries.fleet)?.projects.map(({ project }) => ({
+          params: { projectId: project.id },
+        })) ?? [],
     },
     access: {
       query: CheckAccess,

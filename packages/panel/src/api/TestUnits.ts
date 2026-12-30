@@ -32,3 +32,5 @@ export const unitWith = (rest: Partial<Catalog.Unit> = {}): Catalog.Unit => ({
   createdAt: AT,
   ...rest,
 });
+
+export const fleetUnitOf = (unit: Catalog.Unit): Catalog.FleetUnit => ({ ...unit, icon: null });

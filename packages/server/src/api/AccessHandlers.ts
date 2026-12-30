@@ -52,6 +52,7 @@ export const layer = HttpApiBuilder.group(
         organisations.releasePortRange(who, params.orgId, params.rangeId),
       ),
       listRoles: by((who, { params }) => roles.list(who, params.orgId).pipe(as("roles"))),
+      getRoles: by((who, { query }) => roles.listOf(who, query.homes).pipe(as("homes"))),
       createRole: by((who, { params, payload }) => roles.create(who, params.orgId, payload)),
       duplicateRole: by((who, { params, payload }) =>
         roles.duplicate(who, params.orgId, params.roleId, payload.name),

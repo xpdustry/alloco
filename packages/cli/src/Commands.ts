@@ -438,9 +438,12 @@ const variable = group("variable", "Manage the variables of a project or a serve
 ]);
 
 const port = group("port", "Manage a server's ports", [
-  call("list", "List a server's ports", "catalog.listPorts", {
-    columns: "port=id containerPort protocol http hostPort",
-  }),
+  call(
+    "list",
+    "List the ports of a project or a server",
+    { project: "catalog.listProjectPorts", unit: "catalog.listPorts" },
+    { columns: "port=id unit=unitId containerPort protocol http hostPort" },
+  ),
   call("add", "Add a port", "catalog.addPort", {
     args: "container-port",
     defaults: { protocol: "tcp" },
@@ -459,9 +462,15 @@ const REDIRECT = {
 };
 
 const domain = group("domain", "Manage a server's domains", [
-  call("list", "List a server's domains", "gateway.listDomains", {
-    columns: "domain=id hostname kind primary acmeState verified=verification.verifiedAt",
-  }),
+  call(
+    "list",
+    "List the domains of a project or a server",
+    { project: "gateway.listProjectDomains", unit: "gateway.listDomains" },
+    {
+      columns:
+        "domain=id unit=unitId hostname kind primary acmeState verified=verification.verifiedAt",
+    },
+  ),
   call("show", "Show a domain and the DNS records it needs", "gateway.listDomains", {
     pick: "domain",
   }),

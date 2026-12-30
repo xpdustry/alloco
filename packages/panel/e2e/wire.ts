@@ -24,6 +24,7 @@ export interface Schemas {
   Notifications: Wire<typeof Alerts.Notifications>;
   Build: Wire<typeof Builds.Build>;
   DomainList: Wire<typeof Gateway.DomainList>;
+  Fleet: Wire<typeof Catalog.Fleet>;
   HistoryEntry: Wire<typeof History.HistoryEntry>;
   InviteCreated: Wire<typeof Access.InviteCreated>;
   InviteList: Wire<typeof Access.InviteList>;

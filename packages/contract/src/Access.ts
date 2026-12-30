@@ -558,6 +558,16 @@ export const RoleList = Schema.Struct({ cursor: Cursor, roles: Schema.Array(Role
   identifier: "RoleList",
 });
 
+/** Where roles are kept: an organisation, or the node. */
+export const RoleHome = Schema.Union([Ids.OrgId, Schema.Literal(NODE_SCOPE)]).annotate({
+  identifier: "RoleHome",
+});
+
+export const HomeRoleList = Schema.Struct({
+  cursor: Cursor,
+  homes: Schema.Array(Schema.Struct({ home: RoleHome, roles: RoleList.fields.roles })),
+}).annotate({ identifier: "HomeRoleList" });
+
 export const MembershipGrant = Schema.Struct({
   personId: Ids.PersonId,
   scope: Scope,

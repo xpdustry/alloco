@@ -21,7 +21,7 @@ import { quoted } from "../access/permissionCatalogTree.ts";
 import { PermissionOutline } from "../access/PermissionOutline.ts";
 import { roleOutlineProps } from "../access/RolePreview.ts";
 import { type AccessAnswers, deniedBecause, type Gate, gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListUnits } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { expecting, withReceipts } from "../api/Receipts.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
@@ -38,7 +38,7 @@ import { notice } from "../ui/notices.ts";
 import { CodedProblem, codedProblemOf } from "../ui/problem.ts";
 import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
 import { changeText, RoleEdit, roleEditOf } from "./roleDraft.ts";
-import { scopeChoicesOf, unitArgsIn } from "./scopeChoices.ts";
+import { scopeChoicesOf } from "./scopeChoices.ts";
 
 type Permission = Permissions.PermissionId;
 
@@ -231,14 +231,13 @@ const RoleDialogNoDeps = Html.component({
           ? undefined
           : { checks: givableIn(props.home).map((id) => addCheck(props.home, seen.id, id)) },
     },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ props: { home, roleId }, model: { seen } }) =>
         home === NODE_HOME || roleId === null || seen === null || seen.builtIn
           ? undefined
           : { params: { orgId: home } },
     },
-    units: { queryMany: ListUnits, args: ({ queries }) => unitArgsIn(queries.projects) },
   },
 }).make({
   init: ($) => openedWith(liveIn($.props)),
@@ -317,7 +316,7 @@ const RoleDialogNoDeps = Html.component({
     const status = statusOf(props, model, queries.gates, queries.offers);
     const problem = openProblem(model.problem, status?.merged === true);
     const open = props.roleId !== null && status?.role.id === props.roleId;
-    const choices = scopeChoicesOf(queries.projects, queries.units);
+    const choices = scopeChoicesOf(queries.fleet);
     const placeName = (scope: string) => {
       if (scope === NODE_HOME) return "on the node";
       if (scope === homeScope(home)) return "in this organisation";

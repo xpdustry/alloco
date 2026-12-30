@@ -406,18 +406,24 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
         }),
       );
       yield* node.answer(
-        `GET /api/orgs/${ORG}/projects`,
-        json(Catalog.ProjectList, {
+        `GET /api/orgs/${ORG}/fleet`,
+        json(Catalog.Fleet, {
           cursor: "boot:1",
+          canCreateProject: true,
           projects: [
             {
-              id: PROJECT,
-              organisationId: ORG,
-              name: "mindustry",
-              look: null,
-              subnet: "10.0.0.0/24",
-              revision: 1,
-              createdAt: AT,
+              canCreate: true,
+              canCustomize: true,
+              units: [],
+              project: {
+                id: PROJECT,
+                organisationId: ORG,
+                name: "mindustry",
+                look: null,
+                subnet: "10.0.0.0/24",
+                revision: 1,
+                createdAt: AT,
+              },
             },
           ],
         }),

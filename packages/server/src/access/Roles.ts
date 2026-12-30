@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 
-import { type Query, ReadSql } from "#store/ReadSql.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Conflict, Invalid, NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -50,32 +50,41 @@ const refuseBuiltIn = (role: Ids.RoleId) =>
       })
     : Effect.void;
 
-/** The roles `home` owns and may edit. */
-const ownedBy = (sql: Query, home: Home) => sql`organisation_id IS ${homeColumn(home)}`;
-
-const fetch = Effect.fn("Roles.fetch")(function* (home: Home) {
+const fetchAll = Effect.fn("Roles.fetchAll")(function* (homes: ReadonlyArray<Home>) {
   const sql = yield* ReadSql;
-  const builtIn = home === Access.NODE_SCOPE ? [] : TENANT_BUILT_INS.map((role) => role.id);
+  const tenantBuiltIns = new Set(TENANT_BUILT_INS.map((role) => role.id));
   const rows = yield* sql`
     SELECT id, organisation_id AS organisationId, name, permissions_json AS permissions, revision
     FROM role
-    WHERE deleted_at IS NULL AND (${ownedBy(sql, home)} OR ${sql.in("id", builtIn)})
+    WHERE deleted_at IS NULL
+      AND (organisation_id IS NULL OR ${sql.in("organisation_id", homes)})
     ORDER BY created_at, id
   `.pipe(Rows.all(RoleRow));
   const held = yield* Effect.flatMap(Clock.currentTimeMillis, PrincipalLoader.roleHolders);
   const places = yield* PrincipalLoader.resolvePlaces(held.map((holder) => holder.scope));
-  const here = held.filter(({ counts, scope }) => {
+  const homeAt = (scope: string) => {
     const place = places.get(scope);
-    if (place === undefined || !counts) return false;
-    return (place.kind === "node" ? Access.NODE_SCOPE : place.org) === home;
+    return place?.kind === "node" ? Access.NODE_SCOPE : place?.org;
+  };
+  return homes.map((home) => {
+    const here = held.filter(({ counts, scope }) => counts && homeAt(scope) === home);
+    const own = rows.filter(
+      ({ id, organisationId }) =>
+        organisationId === homeColumn(home) ||
+        (home !== Access.NODE_SCOPE && tenantBuiltIns.has(id)),
+    );
+    const roles = Arr.sort(own, builtInFirst).map((row): Access.Role => ({
+      ...row,
+      permissions: Permissions.sorted(Permissions.closed(row.permissions)),
+      builtIn: PrincipalLoader.isBuiltIn(row.id),
+      holders: here.filter((holder) => holder.roleId === row.id).length,
+    }));
+    return { home, roles };
   });
-  return Arr.sort(rows, builtInFirst).map((row): Access.Role => ({
-    ...row,
-    permissions: Permissions.sorted(Permissions.closed(row.permissions)),
-    builtIn: PrincipalLoader.isBuiltIn(row.id),
-    holders: here.filter((holder) => holder.roleId === row.id).length,
-  }));
 });
+
+const fetch = (home: Home) =>
+  Effect.map(fetchAll([home]), (homes) => homes.flatMap(({ roles }) => roles));
 
 const fetchOne = Effect.fn("Roles.fetchOne")(function* (home: Home, id: Ids.RoleId) {
   const role = (yield* fetch(home)).find((each) => each.id === id);
@@ -143,6 +152,18 @@ export const Roles = Effect.gen(function* () {
   const list = (principal: Principal, home: Home) =>
     authorizer.read(principal, (viewer) =>
       Effect.andThen(viewer.require("role.list", Writes.targetOf(home)), fetch(home)),
+    );
+
+  /** The roles of each of `homes` whose roles the caller may list. */
+  const listOf = (principal: Principal, homes: ReadonlyArray<Home>) =>
+    authorizer.read(
+      principal,
+      Effect.fn("Roles.listOf")(function* (viewer) {
+        const scopeOf = (home: Home) =>
+          home === Access.NODE_SCOPE ? Access.NODE_SCOPE : Access.orgScope(home);
+        const listed = yield* viewer.allowedOn("role.list", homes.map(scopeOf));
+        return yield* fetchAll(Arr.dedupe(homes).filter((home) => listed.has(scopeOf(home))));
+      }),
     );
 
   const create = (principal: Principal, home: Home, input: RoleInput) =>
@@ -241,5 +262,5 @@ export const Roles = Effect.gen(function* () {
     );
   });
 
-  return { list, create, duplicate, update, delete: remove };
+  return { list, listOf, create, duplicate, update, delete: remove };
 });

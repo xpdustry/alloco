@@ -14,7 +14,7 @@ import {
   toggleOpenedPerson,
 } from "../access/peopleList.ts";
 import { ALLOWED, type Gate, gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListUnits } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
@@ -53,7 +53,7 @@ import {
 import { InviteDialog } from "./InviteDialog.ts";
 import { MembershipDialog, MembershipRequest } from "./MembershipDialog.ts";
 import { PersonAccess } from "./PersonAccess.ts";
-import { scopeChoicesOf, unitArgsIn } from "./scopeChoices.ts";
+import { scopeChoicesOf } from "./scopeChoices.ts";
 
 const BATCH = 20;
 const ANYTHING = "any";
@@ -371,19 +371,18 @@ export const PeopleWithAccess = Html.component({
         return { checks: [grantCheck(scope), inviteCheck(scope), memberListCheck(target.org)] };
       },
     },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ props: { target }, queries }) =>
         target.kind === "org" &&
         gateOf(queries.gates, inviteCheck(scopeOfPlace(target))).state === "denied"
           ? { params: { orgId: target.org } }
           : undefined,
     },
-    units: { queryMany: ListUnits, args: ({ queries }) => unitArgsIn(queries.projects) },
     parts: {
       query: CheckAccess,
       args: ({ queries }) => {
-        const { choices } = scopeChoicesOf(queries.projects, queries.units);
+        const { choices } = scopeChoicesOf(queries.fleet);
         return choices.length === 0
           ? undefined
           : { checks: choices.map(({ scope }) => inviteCheck(scope)) };

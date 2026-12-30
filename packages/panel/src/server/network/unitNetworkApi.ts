@@ -17,6 +17,7 @@ import {
   GetOrganisation,
   ListIntegrations,
   ListPorts,
+  ListProjectPorts,
 } from "../../api/sharedQueries.ts";
 import { CodedProblem, codedProblemOf, Problem, problemOf } from "../../ui/problem.ts";
 import { UnitSectionsClient, unitSectionsContract } from "../settings/unitSectionsApi.ts";
@@ -38,6 +39,12 @@ export class ListDomains extends UiHttpApi.QueryService<ListDomains>()("panel/Li
   ...follows("domain", "port"),
 }) {}
 
+/** The domains of every server in a project whose network the person may read. */
+export class ListProjectDomains extends UiHttpApi.QueryService<ListProjectDomains>()(
+  "panel/ListProjectDomains",
+  { ...contract, endpoint: "listProjectDomains", ...follows("domain", "port") },
+) {}
+
 export class RereadDomains extends Command.Service<RereadDomains>()("panel/RereadDomains", {
   args: { unitId: Ids.UnitId },
   success: Schema.Void,
@@ -53,6 +60,8 @@ const UnitParam = { unitId: Ids.UnitId };
 const networkEntries = ({ unitId }: { readonly unitId: Ids.UnitId }) => [
   ListPorts.entry({ params: { unitId } }),
   ListDomains.entry({ params: { unitId } }),
+  ListProjectPorts,
+  ListProjectDomains,
 ];
 
 export class AddPorts extends Command.Service<AddPorts>()("panel/AddPorts", {
@@ -240,7 +249,9 @@ export class ListAccessLog extends Query.InfiniteService<ListAccessLog>()("panel
 
 export const UnitNetworkLive = Layer.mergeAll(
   ListPorts.layerLive,
+  ListProjectPorts.layerLive,
   ListDomains.layer,
+  ListProjectDomains.layer,
   GetOrganisation.layerLive,
   GetNodeIdentity.layerLive,
   ListIntegrations.layerLive,

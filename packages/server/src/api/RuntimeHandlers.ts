@@ -138,6 +138,9 @@ export const layer = HttpApiBuilder.group(
       getOrganisationUsage: by((who, { params }) =>
         BudgetUsage.read(who, params.orgId).pipe(as("usage")),
       ),
+      getOrganisationUsages: by((who, { query }) =>
+        BudgetUsage.readAll(who, query.orgIds).pipe(as("usages")),
+      ),
       // Not gated: this is how an operator sees that the engine is back.
       recheckNodeHealth: by((who) =>
         Effect.map(probe.recheck(who), ({ checks }) => ({ checks: checks.map(printable) })),

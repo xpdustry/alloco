@@ -12,7 +12,7 @@ import * as Str from "effect/String";
 import { Authorizer } from "#access/Authorizer.ts";
 import type { Actor, Principal } from "#access/PrincipalLoader.ts";
 import { primaryDomain } from "#catalog/BuiltinVariables.ts";
-import { fetchUnit, selectPorts, unitIn } from "#catalog/UnitRows.ts";
+import { fetchUnit, networksIn, selectPorts, unitIn } from "#catalog/UnitRows.ts";
 import { callerReaches } from "#catalog/Units.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
@@ -112,7 +112,7 @@ const makePrimary = Effect.fn("Domains.makePrimary")(function* (claim: Claim, no
   }
   const sql = yield* WriteSql;
   if (claim.primary && claim.chosen) return [];
-  const before = yield* selectClaims({ unit: claim.unitId });
+  const before = yield* selectClaims({ units: [claim.unitId] });
   yield* sql`
     UPDATE domain_claim SET primary_at = NULL
     WHERE port_id IN (SELECT id FROM unit_port WHERE unit_id = ${claim.unitId})
@@ -138,7 +138,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   });
 
   const domainAt = (unit: Ids.UnitId, id: Ids.DomainClaimId) =>
-    readDb.read(Effect.provideContext(fetchDomain({ unit, id }), reading));
+    readDb.read(Effect.provideContext(fetchDomain({ units: [unit], id }), reading));
 
   const claim = Effect.fn("Domains.claim")(function* (
     principal: Principal,
@@ -154,7 +154,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         const sql = yield* WriteSql;
         const target = yield* unitIn(targets.scope);
         const { organisationId: orgId, unit: owner } = yield* fetchUnit(target);
-        const port = (yield* selectPorts(target)).find((each) => each.id === input.portId);
+        const port = (yield* selectPorts([target])).find((each) => each.id === input.portId);
         if (port === undefined) return yield* NotFound.make({ resource: input.portId });
         const { hostname, flags, routing } = yield* checkClaim(
           { orgId, projectId: owner.projectId },
@@ -228,7 +228,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     yield* authorizer.authorize(principal, "network.write", { scope: Access.unitScope(unit) });
     const zone = yield* readDb.read(
       Effect.gen(function* () {
-        const claim = yield* fetchClaim({ unit, id });
+        const claim = yield* fetchClaim({ units: [unit], id });
         const { orgId, hostname } = claim;
         if (claim.kind !== "direct" || !claim.held || claim.dnsIntegrationId === integration) {
           return null;
@@ -259,7 +259,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       Effect.fn("Domains.updateCommit")(function* ({ actor, targets }) {
         const sql = yield* WriteSql;
         const target = yield* unitIn(targets.scope);
-        const claim = yield* fetchClaim({ unit: target, id });
+        const claim = yield* fetchClaim({ units: [target], id });
         const { orgId, hostname } = claim;
         const now = yield* Clock.currentTimeMillis;
         const events = [];
@@ -330,7 +330,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           Effect.fnUntraced(function* (viewer) {
             yield* viewer.require("network.read", { scope: Access.unitScope(unit) });
             yield* fetchUnit(unit);
-            const claims = yield* selectClaims({ unit });
+            const claims = yield* selectClaims({ units: [unit] });
             const value = yield* Effect.forEach(claims, toDomain, { concurrency: 1 }).pipe(
               Effect.provideContext(reading),
             );
@@ -338,6 +338,17 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           }),
         ),
         ({ cursor, value }) => ({ cursor, ...value }),
+      ),
+    listIn: (principal: Principal, project: Ids.ProjectId) =>
+      authorizer.read(
+        principal,
+        Effect.fnUntraced(function* (viewer) {
+          yield* viewer.reached(Access.projectScope(project));
+          const claims = yield* selectClaims({ units: yield* networksIn(viewer, [project]) });
+          return yield* Effect.forEach(claims, toDomain, { concurrency: 1 }).pipe(
+            Effect.provideContext(reading),
+          );
+        }),
       ),
     /** Claims a hostname. An approved one is served at once, any other once a check proves it. */
     claim,

@@ -17,6 +17,7 @@ import {
   GetProject,
   ListIntegrations,
   ListPorts,
+  ListProjectPorts,
 } from "../../api/sharedQueries.ts";
 import { GatedButton } from "../../ui/GatedButton.ts";
 import { Group } from "../../ui/Group.ts";
@@ -170,14 +171,15 @@ const UnitDomainsPanelNoDeps = Html.component({
       },
     },
     projectPorts: {
-      queryMany: ListPorts,
+      query: ListProjectPorts,
       args: ({ model, queries }) => {
-        const routed = (retainedQueryValue(queries.domains)?.domains ?? []).flatMap((domain) =>
-          domain.kind === "http" ? domain.routes.map(({ unitId }) => unitId) : [],
+        const unit = retainedQueryValue(queries.unit)?.unit;
+        const isRouted = (retainedQueryValue(queries.domains)?.domains ?? []).some(
+          (domain) => domain.kind === "http" && domain.routes.length > 0,
         );
-        return (retainedQueryValue(queries.servers)?.units ?? [])
-          .filter(({ id }) => model.step === "edit" || routed.includes(id))
-          .map(({ id }) => ({ params: { unitId: id } }));
+        return unit !== undefined && (model.step === "edit" || isRouted)
+          ? { params: { projectId: unit.projectId } }
+          : undefined;
       },
     },
   },
@@ -231,19 +233,17 @@ const UnitDomainsPanelNoDeps = Html.component({
     const ports = portRead?.ports ?? [];
     const claimTargets = domainTargets(ports);
     const servers = retainedQueryValue(h.queries.servers)?.units ?? [];
-    const httpPorts = h.queries.projectPorts.flatMap(({ args, result }) => {
-      const server = servers.find(({ id }) => id === args.params.unitId);
-      return (retainedQueryValue(result)?.ports ?? [])
-        .filter(({ http }) => http)
-        .map(({ id, containerPort }) => ({
-          value: id,
-          label: `${server?.name ?? args.params.unitId}:${containerPort}`,
-        }));
-    });
+    const { projectPorts } = h.queries;
+    const httpPorts = (retainedQueryValue(projectPorts)?.ports ?? [])
+      .filter(({ http }) => http)
+      .map(({ id, unitId, containerPort }) => ({
+        value: id,
+        label: `${servers.find((server) => server.id === unitId)?.name ?? unitId}:${containerPort}`,
+      }));
     const portNames = new Map(httpPorts.map(({ value, label }) => [value, label]));
-    const targetsNote = h.queries.projectPorts.some(({ result }) => AsyncResult.isFailure(result))
+    const targetsNote = AsyncResult.isFailure(projectPorts)
       ? "Some ports could not be loaded."
-      : h.queries.projectPorts.some(({ result }) => retainedQueryValue(result) === null)
+      : projectPorts.waiting && retainedQueryValue(projectPorts) === null
         ? "Loading ports…"
         : null;
     return sectionColumn(h).children(

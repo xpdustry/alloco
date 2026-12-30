@@ -7,10 +7,10 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { ALLOWED, deniedBecause, gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListUnits } from "../api/queries.ts";
+import { ListProjects } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
-import { CheckAccess, ListPorts } from "../api/sharedQueries.ts";
+import { CheckAccess, ListProjectPorts } from "../api/sharedQueries.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
@@ -77,12 +77,6 @@ const checksOf = (org: Ids.OrgId) =>
     release: { action: "org.releasePortRange", targets: { org } },
   }) as const satisfies Record<string, Access.Check>;
 
-const portsCheck = (unitId: Ids.UnitId) =>
-  ({
-    action: "network.read",
-    targets: { scope: Access.unitScope(unitId) },
-  }) as const satisfies Access.Check;
-
 const NAME = "Public ports";
 const settled = SettleUnsaved.make({ name: NAME }).pipe(Command.asNoop);
 
@@ -101,7 +95,7 @@ const neighboursOf = (
     .filter(({ id }) => id !== organisation.id)
     .flatMap(({ name, portRanges }) => portRanges.map((span) => ({ name, span })));
 
-const publishedOf = (ports: Component.KeyedResults<typeof ListPorts>) =>
+const publishedOf = (ports: Component.KeyedResults<typeof ListProjectPorts>) =>
   ports.flatMap(({ result }) =>
     (retainedQueryValue(result)?.ports ?? []).flatMap(({ hostPort }) =>
       hostPort === null ? [] : [hostPort],
@@ -113,7 +107,7 @@ const editOf = (
   organisation: Access.Organisation,
   queries: {
     readonly organisations: Query.Result<typeof GetMe>;
-    readonly ports: Component.KeyedResults<typeof ListPorts>;
+    readonly ports: Component.KeyedResults<typeof ListProjectPorts>;
   },
 ) => {
   if (editing === null) return { dirty: false, moved: false, next: null };
@@ -152,30 +146,12 @@ export const PortRangesCard = Html.component({
       query: ListProjects,
       args: ({ props }) => ({ params: { orgId: props.organisation.id } }),
     },
-    units: {
-      queryMany: ListUnits,
+    ports: {
+      queryMany: ListProjectPorts,
       args: ({ queries }) =>
         (retainedQueryValue(queries.projects)?.projects ?? []).map(({ id }) => ({
           params: { projectId: id },
         })),
-    },
-    unitGates: {
-      query: CheckAccess,
-      args: ({ queries }) => {
-        const checks = queries.units.flatMap(({ result }) =>
-          (retainedQueryValue(result)?.units ?? []).map(({ id }) => portsCheck(id)),
-        );
-        return checks.length === 0 ? undefined : { checks };
-      },
-    },
-    ports: {
-      queryMany: ListPorts,
-      args: ({ queries }) =>
-        queries.units.flatMap(({ result }) =>
-          (retainedQueryValue(result)?.units ?? [])
-            .filter(({ id }) => gateOf(queries.unitGates, portsCheck(id)).allowed)
-            .map(({ id }) => ({ params: { unitId: id } })),
-        ),
     },
   },
 }).make({
@@ -263,17 +239,15 @@ export const PortRangesCard = Html.component({
   },
   view: (h, { adding, releasing, editing, saving, problem }) => {
     const { organisation } = h.props;
-    const { gates, organisations, projects, units, unitGates, ports } = h.queries;
+    const { gates, organisations, projects, ports } = h.queries;
     const checks = checksOf(organisation.id);
     const edit = gateOf(gates, checks.edit);
     const release = gateOf(gates, checks.release);
 
-    const servers = units.flatMap(({ result }) => retainedQueryValue(result)?.units ?? []);
     const used = publishedOf(ports);
     const reads: ReadonlyArray<AsyncResult.AsyncResult<unknown, unknown>> = [
       projects,
-      ...[...units, ...ports].map(({ result }) => result),
-      ...(servers.length === 0 ? [] : [unitGates]),
+      ...ports.map(({ result }) => result),
     ];
     const complete = reads.every((read) => retainedQueryValue(read) !== null);
     const failed = reads.find(

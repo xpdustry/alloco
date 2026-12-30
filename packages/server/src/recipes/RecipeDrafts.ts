@@ -133,7 +133,7 @@ export const draftOf = Effect.fn("RecipeDrafts.draftOf")(function* (
   }
   const { before, from } = yield* recordedProcess(unitId);
   const environment = yield* Environment.read(unitId);
-  const ports = yield* selectPorts(unitId);
+  const ports = yield* selectPorts([unitId]);
   const domains = yield* domainsOf(unitId);
   const files = yield* filesOf(unitId);
   const { entrypoint, readiness, workingDir, stopGraceSeconds, tmpfs, capAdd } = process;

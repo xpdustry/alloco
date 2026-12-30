@@ -2,6 +2,7 @@ import { Access, Backups, Bytes, Catalog, Ids, Runtime } from "@alloco/contract"
 import { assert, layer } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
@@ -66,9 +67,13 @@ const check = (changes: Partial<Catalog.NodeHealthCheck>): Catalog.NodeHealthChe
 const allow = { status: "allow", reason: null, missing: [], extendUrl: null } as const;
 const deny = { status: "deny", reason: "No", missing: [], extendUrl: null } as const;
 
+const decodeChecks = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ checks: Schema.Array(Access.Check) })),
+);
+
 const answerHealth = Effect.fn("answerHealth")(function* (
   checks: ReadonlyArray<Catalog.NodeHealthCheck>,
-  decisionOf: (index: number) => Access.CapabilityDecision = () => allow,
+  decisionOf: (check: Access.Check) => Access.CapabilityDecision = () => allow,
   search = "?check=unprotected-volumes",
 ) {
   const node = yield* answerReads;
@@ -89,10 +94,11 @@ const answerHealth = Effect.fn("answerHealth")(function* (
   );
   yield* node.answer(
     "POST /api/checks",
-    bodyOf(Access.CheckResult, {
-      cursor,
-      decisions: Array.from({ length: 100 }, (_, index) => decisionOf(index)),
-    }),
+    Effect.gen(function* () {
+      const bodies = yield* node.bodiesOf("POST /api/checks");
+      const { checks: asked } = yield* decodeChecks(bodies.at(-1));
+      return yield* bodyOf(Access.CheckResult, { cursor, decisions: asked.map(decisionOf) });
+    }).pipe(Effect.orDie),
   );
   for (const volume of volumes) {
     yield* node.answer(
@@ -145,9 +151,8 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
 
   it.effect("offers no choice, one by one or together, without both rights", () =>
     Effect.gen(function* () {
-      // Every volume is asked about twice: whether it may be read, then whether it may be changed.
-      const { node, play } = yield* answerHealth([check({ volumes: many(2) })], (index) =>
-        index % 2 === 0 ? deny : allow,
+      const { node, play } = yield* answerHealth([check({ volumes: many(2) })], ({ action }) =>
+        action === "volume.read" ? deny : allow,
       );
       yield* play.expect(link(nameOf(2))).toHaveCount(1);
       yield* play.expect(HtmlLocator.role("combobox")).toHaveCount(0);
@@ -159,8 +164,9 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
   it.effect("keeps each right with its volume while a new list is checked", () =>
     Effect.gen(function* () {
       const [first, second] = [subject(2), subject(3)];
-      const { node, play } = yield* answerHealth([check({ volumes: [first, second] })], (index) =>
-        index < 2 ? deny : allow,
+      const { node, play } = yield* answerHealth(
+        [check({ volumes: [first, second] })],
+        ({ targets }) => ("volume" in targets && targets.volume === first.id ? deny : allow),
       );
       yield* play.expect(picker(3)).toHaveCount(1);
       yield* play.expect(picker(2)).toHaveCount(0);

@@ -5,7 +5,7 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { ALLOWED, bothOf, gateOf } from "../api/accessGates.ts";
-import { ListProjects, ListUnits } from "../api/queries.ts";
+import { GetFleet } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
@@ -16,7 +16,7 @@ import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { CreateShare } from "./orgCommands.ts";
-import { scopeChoicesOf, unitArgsIn } from "./scopeChoices.ts";
+import { scopeChoicesOf } from "./scopeChoices.ts";
 import { BY_ID, receiverOf, SharedScope, sharesOf, typedOrgProblem } from "./shareChoices.ts";
 
 const Props = Schema.Struct({
@@ -96,12 +96,11 @@ export const ShareServerDialog = Html.component({
       query: GetMe,
       args: ({ model }) => (model.asked ? {} : undefined),
     },
-    projects: {
-      query: ListProjects,
+    fleet: {
+      query: GetFleet,
       args: ({ props: { orgId, scope }, model }) =>
         model.asked && scope === null ? { params: { orgId } } : undefined,
     },
-    units: { queryMany: ListUnits, args: ({ queries }) => unitArgsIn(queries.projects) },
     gates: {
       query: CheckAccess,
       args: ({ props, model, queries }) => {
@@ -153,13 +152,13 @@ export const ShareServerDialog = Html.component({
   view: (h, model) => {
     const { open, scope: fixed } = h.props;
     const { picked, typed, saving, problem } = model;
-    const { projects, units, organisations, gates } = h.queries;
+    const { fleet, organisations, gates } = h.queries;
     const { scope, choices, byId, receiver, taken } = draftOf(
       h.props,
       model,
       retainedQueryValue(organisations)?.organisations ?? [],
     );
-    const places = scopeChoicesOf(projects, units);
+    const places = scopeChoicesOf(fleet);
     const servers = places.choices.filter(({ kind }) => kind === "unit");
     const ready = scope !== null && receiver !== null && !taken;
     const gate = checksOf(scope, receiver)

@@ -76,6 +76,9 @@ export const layer = HttpApiBuilder.group(
       listIntegrations: by((who, { params }) =>
         integrations.list(who, params.orgId).pipe(as("integrations")),
       ),
+      getIntegrations: by((who, { query }) =>
+        integrations.listOf(who, query.orgIds).pipe(as("organisations")),
+      ),
       createIntegration: by((who, { params, payload: { credential, ...rest } }) =>
         integrations.create(who, params.orgId, { ...rest, credential: Redacted.make(credential) }),
       ),
@@ -112,6 +115,12 @@ export const layer = HttpApiBuilder.group(
           cursor,
           domains: value,
           routedPortIds,
+        })),
+      ),
+      listProjectDomains: by((who, { params }) =>
+        Effect.map(domains.listIn(who, params.projectId), ({ cursor, value }) => ({
+          cursor,
+          domains: value,
         })),
       ),
       claimDomain: by((who, { params, payload }) =>
