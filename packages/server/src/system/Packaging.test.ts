@@ -19,7 +19,8 @@ let runs = 0;
 /**
  * `ctr`, `curl` and `id` stand-ins: each says what it was asked in `calls`, and `curl` serves the
  * manifest or the requested CLI asset. `ctr run` copies out an `alloco` that keeps its arguments one
- * a line in `run` and the manifest it was given in `manifest`. `ln` stays off the host's own `/usr/local/bin`.
+ * a line in `run` and the manifest it was given in `manifest`.
+ * `ln` and `mkdir` stay off the host's own `/usr/local/bin`.
  */
 const STUBS = {
   ctr: `#!/usr/bin/env bash
@@ -42,6 +43,10 @@ ALLOCO
 esac`,
   ln: `#!/usr/bin/env bash
 printf 'ln %s\\n' "$*" >>"$STUB/calls"`,
+  mkdir: `#!/usr/bin/env bash
+[[ "\${!#}" != /usr/local/bin ]] || exit 0
+PATH=\${PATH#*:}
+exec mkdir "$@"`,
   systemctl: `#!/usr/bin/env bash
 exit 0`,
   curl: `#!/usr/bin/env bash
