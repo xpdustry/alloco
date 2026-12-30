@@ -40,6 +40,20 @@ import { UnitReconciler } from "./UnitReconciler.ts";
 const letGo = write(WriteSql.use((sql) => sql`DELETE FROM operation_lock`));
 
 layer(TestStore.platform, { buildPerTest: true })("unit reconciler", (it) => {
+  it.effect("cannot tell the health of a server that alloco paused", () =>
+    onNode(function* (scene) {
+      const reconciler = yield* UnitReconciler;
+      const paper = yield* runningServer(scene, "paper");
+      const hold = yield* holdUnit(yield* ReadDb, yield* holdByOperation(paper.id))(paper.id);
+      const freezer = yield* (yield* Engine).freezerOf(yield* containerOf(paper.id));
+      const health = reconciler.healthOf(paper.id);
+      assert.strictEqual((yield* health)._tag, "healthy");
+      const paused = yield* reconciler.whilePaused([{ hold, freezer }], "20 seconds", health);
+      assert.strictEqual(Option.getOrNull(paused)?._tag, "unknown");
+      assert.strictEqual((yield* health)._tag, "healthy");
+    }),
+  );
+
   it.effect("does nothing more for an operation that let go of the server", () =>
     onNode(function* (scene) {
       const reconciler = yield* UnitReconciler;

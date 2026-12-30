@@ -6,7 +6,6 @@ import { Access, Catalog, Events, Ids, OperationSteps } from "@alloco/contract";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
 import type * as Machine from "@alloco/core/machines/Machine.ts";
-import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -14,7 +13,6 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { fetchUnit } from "#catalog/UnitRows.ts";
 import * as Alerts from "#ops/Alerts.ts";
 import * as Journal from "#ops/Journal.ts";
@@ -29,6 +27,7 @@ import * as Rows from "#store/Rows.ts";
 import { restoredData, undoingData, Watch } from "./DeployLifecycle.ts";
 import type * as DeployStep from "./DeployStep.ts";
 import { POLICY } from "./reconciler/Restart.ts";
+import type { UnitReconciler } from "./UnitReconciler.ts";
 import { LASTING_MS } from "./UnitSources.ts";
 
 const HoldInput = Schema.Struct({ unitId: Ids.UnitId, volumes: Schema.Array(Ids.VolumeId) });
@@ -59,6 +58,7 @@ const SeenRow = Schema.Struct({
   hasPrevious: Schema.BooleanFromBit,
   /** Whether the deploy brought another image, not another name for the one that ran. */
   isNew: Schema.BooleanFromBit,
+  runId: Schema.NullOr(Ids.RunId),
   readyAt: Schema.NullOr(Schema.Int),
   late: Schema.BooleanFromBit,
   probe: Schema.NullOr(
@@ -83,6 +83,8 @@ const seenOf = Effect.fn("DeployWatch.seenOf")(function* (
   unitId: Ids.UnitId,
   operationId: Ids.OperationId,
   watchMs: number,
+  /** The run whose last check failed: having run long enough proves nothing for it. */
+  failing: Ids.RunId | null,
 ) {
   const sql = yield* ReadSql;
   const since = sql`max(src.deployed_at, o.created_at)`;
@@ -104,9 +106,10 @@ const seenOf = Effect.fn("DeployWatch.seenOf")(function* (
       EXISTS (SELECT 1 FROM unit_source p WHERE p.unit_id = u.id AND p.place = 'previous')
         AS "hasPrevious",
       coalesce(src.deployed_at >= o.created_at OR ${unproven}, 0) AS "isNew",
-      r.ready_at AS "readyAt", r.ready_late_at IS NOT NULL AS late, r.ready_probe_json AS probe,
+      r.id AS "runId", r.ready_at AS "readyAt", r.ready_late_at IS NOT NULL AS late, r.ready_probe_json AS probe,
       (SELECT count(*) FROM run c WHERE ${crashed}) AS crashes,
-      EXISTS (SELECT 1 FROM run c WHERE ${crashed} AND c.exited_at - c.ready_at >=
+      EXISTS (SELECT 1 FROM run c WHERE ${crashed} AND c.id IS NOT ${failing}
+        AND c.exited_at - c.ready_at >=
         CASE WHEN c.ready_probe_json IS NULL THEN ${unprobedMs(watchMs)} ELSE ${watchMs} END)
         AS outlasted,
       (SELECT count(*) FROM history_entry h WHERE ${failedStart}) AS "failedStarts",
@@ -142,6 +145,20 @@ const lastsMs = ({ probe }: Seen, watchMs: number) =>
 
 type State = Machine.State<typeof Watch>;
 
+const CHECK_EVERY_MS = 5000;
+/** One can fail under load. */
+const FAILED_CHECKS = 3;
+
+/** What the engine and the readiness check say of the run. The store keeps what it saw last. */
+interface Health {
+  readonly good: boolean;
+  readonly trouble: string | null;
+  /** The run whose last check failed. */
+  readonly failing: Ids.RunId | null;
+}
+const UNSEEN: Health = { good: false, trouble: null, failing: null };
+const GOOD: Health = { good: true, trouble: null, failing: null };
+
 export const make = Effect.fnUntraced(function* (options: {
   readonly putBack: Effect.Success<typeof DeployStep.make>["putBack"];
   /** Restarts a server on its saved spec, unless it runs it already. */
@@ -149,11 +166,11 @@ export const make = Effect.fnUntraced(function* (options: {
     context: StepDefinitions.StepContext,
     unitId: Ids.UnitId,
   ) => Effect.Effect<void, StepDefinitions.StepError>;
+  readonly healthOf: UnitReconciler["Service"]["healthOf"];
 }) {
-  const { putBack } = options;
+  const { putBack, healthOf } = options;
   const readDb = yield* ReadDb;
   const startLocks = yield* VolumeStartLocks;
-  const engine = yield* Engine;
 
   /** Leaves a start that failed to the watch: the reconciler tries it again. */
   const resume = Effect.fn("DeployWatch.resume")(function* (
@@ -164,7 +181,7 @@ export const make = Effect.fnUntraced(function* (options: {
       .resume(context, unitId)
       .pipe(
         Effect.catch((error) =>
-          Effect.flatMap(readDb.read(seenOf(unitId, context.operationId, 0)), (seen) =>
+          Effect.flatMap(readDb.read(seenOf(unitId, context.operationId, 0, null)), (seen) =>
             Option.exists(seen, ({ failedStarts }) => failedStarts > 0)
               ? Effect.void
               : Effect.fail(error),
@@ -197,30 +214,27 @@ export const make = Effect.fnUntraced(function* (options: {
     }),
   });
 
-  /** The store keeps the last state it saw while the engine is offline. */
-  const isUp = (unitId: Ids.UnitId) =>
-    AppliedContainers.inspect(engine, readDb, unitId).pipe(
-      Effect.timeout("10 seconds"),
-      Effect.map((found) => found?.state.running === true),
-      Effect.orElseSucceed(() => false),
-    );
-
   const look = Effect.fn("DeployWatch.look")(function* (
     state: State,
     operationId: Ids.OperationId,
     { unitId, watchMs, undo }: typeof WatchInput.Type,
-    isUp: boolean,
+    health: Health,
   ) {
     const wantedMs = state._tag === "restored" ? 0 : watchMs;
-    const found = yield* seenOf(unitId, operationId, wantedMs);
+    const found = yield* seenOf(unitId, operationId, wantedMs, health.failing);
     const now = yield* Clock.currentTimeMillis;
     if (Option.isNone(found)) return Watch.transition(state, GONE);
     const seen = found.value;
     const ran = seen.ran || seen.failedStarts > 0;
     const lasts = lastsMs(seen, wantedMs);
     const lasting =
-      isUp && seen.state === "running" && seen.readyAt !== null && now - seen.readyAt >= lasts;
+      health.good &&
+      seen.state === "running" &&
+      seen.readyAt !== null &&
+      now - seen.readyAt >= lasts;
     const proven = lasting || seen.outlasted;
+    // Another run may have replaced it while it was asked.
+    const sick = health.failing === seen.runId ? health.trouble : null;
     return Watch.transition(state, {
       _tag: "Look",
       ours: seen.deployId === operationId,
@@ -228,7 +242,7 @@ export const make = Effect.fnUntraced(function* (options: {
       wanted: seen.wanted === "running" && (ran || seen.state !== "waiting"),
       ran,
       proven,
-      trouble: proven ? null : troubleOf(seen),
+      trouble: proven ? null : (troubleOf(seen) ?? sick),
       canUndo: undo && seen.hasPrevious && seen.isNew,
     });
   });
@@ -251,19 +265,42 @@ export const make = Effect.fnUntraced(function* (options: {
           releasesLocks: true,
         }),
       );
-      const step = Effect.fnUntraced(function* (from: State) {
-        const next = yield* readDb.read(look(from, operationId, input, true));
-        if (next._tag === from._tag || (yield* isUp(unitId))) return next;
-        return yield* readDb.read(look(from, operationId, input, false));
-      });
-      const settledFrom = (from: State) =>
-        step(from).pipe(
+      const settledFrom = Effect.fnUntraced(function* (from: State) {
+        let failures = 0;
+        let askedAt = 0;
+        let askedRun: Ids.RunId | null = null;
+        const unseen = (): Health => ({ ...UNSEEN, failing: failures > 0 ? askedRun : null });
+        const check = Effect.fnUntraced(function* () {
+          askedAt = yield* Clock.currentTimeMillis;
+          const health = yield* healthOf(unitId).pipe(
+            Effect.orElseSucceed(() => ({ _tag: "unknown" }) as const),
+          );
+          if (health._tag === "unknown") return unseen();
+          if (health.runId !== askedRun) failures = 0;
+          askedRun = health.runId;
+          failures = health._tag === "healthy" ? 0 : failures + 1;
+          if (health._tag === "healthy") return GOOD;
+          return failures < FAILED_CHECKS
+            ? unseen()
+            : { ...unseen(), trouble: `stopped passing its readiness check (${health.detail})` };
+        });
+        const step = Effect.gen(function* () {
+          const next = yield* readDb.read(look(from, operationId, input, GOOD));
+          const now = yield* Clock.currentTimeMillis;
+          const settles = next._tag !== from._tag;
+          const isDue = now - askedAt >= CHECK_EVERY_MS || (settles && failures === 0);
+          if (!isDue && !settles) return next;
+          const health = isDue ? yield* check() : unseen();
+          return yield* readDb.read(look(from, operationId, input, health));
+        });
+        return yield* step.pipe(
           Effect.withTracerEnabled(false),
           Loops.repeat({
             until: (next: State) => next._tag !== from._tag,
             schedule: Schedule.spaced("1 second"),
           }),
         );
+      });
 
       const saved = yield* checkpoint.read;
       let state: State = Option.isSome(saved) ? saved.value : yield* begin;
@@ -274,7 +311,7 @@ export const make = Effect.fnUntraced(function* (options: {
       if (state._tag === "undoing") {
         const undoing = state;
         const wanted = Effect.gen(function* () {
-          const next = yield* look(undoing, operationId, input, false);
+          const next = yield* look(undoing, operationId, input, UNSEEN);
           if (next._tag === "failed") return yield* failed(next.why);
           if (next._tag !== "undoing") return yield* replaced();
         });

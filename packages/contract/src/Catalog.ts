@@ -231,7 +231,7 @@ export type RestartNote = typeof RestartNote.Type;
 export const UnitRollback = Schema.Struct({
   watchSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })).annotate({
     description:
-      "How long the new image must run without crashing, once it is ready, before the deploy succeeds. Its readiness check is not asked again.",
+      "How long the new image must run once it is ready before the deploy succeeds. It must not crash, and must keep passing its readiness check unless that is a console line.",
   }),
   backups: Schema.Boolean.annotate({
     description:
@@ -240,7 +240,7 @@ export const UnitRollback = Schema.Struct({
 }).annotate({
   identifier: "UnitRollback",
   description:
-    "A deploy goes back to the previous image once if the new one cannot start, crashes or is not ready in time. Volumes keep what the new image wrote.",
+    "A deploy goes back to the previous image once if the new one cannot start, crashes, is not ready in time or stops passing its readiness check. Volumes keep what the new image wrote.",
 });
 export type UnitRollback = typeof UnitRollback.Type;
 

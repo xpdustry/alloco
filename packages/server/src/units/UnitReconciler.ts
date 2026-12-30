@@ -84,6 +84,9 @@ interface Stop extends By {
 }
 
 /** An inspection waits for the container's lock while a start holds it. */
+/** It is not ready, paused, not running, or not asked yet. */
+const UNKNOWN = { _tag: "unknown" } as const;
+
 const INSPECT_TIMEOUT = Duration.seconds(5);
 /** A pass that failed is tried again after 1 s, doubling up to 30 s. */
 const RETRY_MS = { base: 1000, max: 30_000 } as const;
@@ -425,6 +428,33 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     slots.taken.delete(unitId);
     yield* wakeWaiting;
     yield* wake(unitId);
+  });
+
+  /** Asks a ready run its readiness check again. The run keeps the answer that made it ready. */
+  const healthOf = Effect.fn("UnitReconciler.healthOf")(function* (unitId: Ids.UnitId) {
+    const container = yield* inspect(unitId);
+    const clock = yield* now;
+    const found = yield* readDb.read(ReconcileRows.read(unitId, () => null, clock));
+    const run = Option.getOrNull(found)?.rows.openRun ?? null;
+    if (container?.running !== true || Option.isNone(found) || run === null) return UNKNOWN;
+    // A paused one cannot answer.
+    if (container.paused || run.readyAt === null) return UNKNOWN;
+    const { runId } = run;
+    const healthy = { _tag: "healthy", runId } as const;
+    const { type } = found.value.readiness;
+    if (type === "running" || type === "console") return healthy;
+    // The engine starts its count again when alloco does.
+    if (type === "docker" && container.health === "starting") return UNKNOWN;
+    const answer =
+      type === "docker"
+        ? Decisions.healthAnswer(container.health)
+        : (yield* readinessOf(unitId, found.value, run, null)).answer;
+    if (answer.ok) return healthy;
+    // It may have been paused while it was asked.
+    const after = yield* inspect(unitId);
+    return after?.running === true && !after.paused
+      ? ({ _tag: "failing", runId, detail: answer.detail } as const)
+      : UNKNOWN;
   });
 
   const act = Effect.fnUntraced(function* <S>(
@@ -973,6 +1003,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     startAllFor,
     stopFor,
     restartFor,
+    healthOf,
     whilePaused,
     pauseFor,
     unpauseFor,

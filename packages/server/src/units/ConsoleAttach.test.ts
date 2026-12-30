@@ -76,6 +76,7 @@ const viewsOf = (ref: Views) => {
       startAllFor: () => unused,
       stopFor: () => unused,
       restartFor: () => unused,
+      healthOf: () => unused,
       whilePaused: () => unused,
       pauseFor: () => unused,
       unpauseFor: () => unused,

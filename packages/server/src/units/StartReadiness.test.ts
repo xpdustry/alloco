@@ -76,6 +76,29 @@ const alertsOn = (unitId: Ids.UnitId) =>
 const { limitStarts } = TestLifecycle;
 
 layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue and alerts", (it) => {
+  it.effect("asks a ready server's port again, and leaves it ready", () => {
+    const { open, probe } = doors();
+    return onNode(
+      function* (scene) {
+        const { healthOf } = yield* UnitReconciler;
+        const db = yield* server(scene, "db");
+        yield* desire(db.id, LISTENS);
+        yield* startNow(db.id);
+        assert.strictEqual((yield* healthOf(db.id))._tag, "unknown", "it is not ready yet");
+        open.add(db.bridgeIp);
+        yield* TestClock.adjust(PROBE_EVERY_MS);
+        yield* unitIs(db.id, (unit) => unit.readyAt !== null);
+        assert.strictEqual((yield* healthOf(db.id))._tag, "healthy");
+        open.delete(db.bridgeIp);
+        const detail = `Port ${PORT} refused the connection.`;
+        const failing = yield* healthOf(db.id);
+        assert.deepInclude(failing, { _tag: "failing", detail });
+        assert.isNotNull((yield* runtimeOf(db.id)).readyAt);
+      },
+      { readiness: probe },
+    );
+  });
+
   it.effect(
     "holds a dependent until its dependency answers its check, and leaves it alone when the dependency restarts",
     () => {

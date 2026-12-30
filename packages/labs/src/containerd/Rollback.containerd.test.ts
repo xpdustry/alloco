@@ -86,6 +86,12 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: automatic rollback", (i
         const { runtime } = yield* unitOf(scene, id);
         assert.isTrue(runtime.ready);
 
+        yield* edited(scene, id, { rollback: { watchSeconds: 30, backups: false } });
+        const sick = yield* attempt("sleep 3; touch /tmp/sick; sleep 3600", "test ! -f /tmp/sick");
+        assert.match(sick.error ?? "", /^The new image stopped passing its readiness check/u);
+        yield* isOn(id, good);
+        yield* edited(scene, id, { rollback: { watchSeconds: 3, backups: true } });
+
         // A volume cannot be mounted over a file.
         const blocked = yield* image("sleep 3600", "true", "RUN touch /data");
         const unstarted = yield* deploy(scene, id, blocked).pipe(Effect.flatMap(ended));

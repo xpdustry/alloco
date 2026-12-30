@@ -49,7 +49,7 @@ export const DeployState = Schema.Literals([
 ]).annotate({
   identifier: "DeployState",
   description:
-    "`waiting`: build slot busy. `deploying`: switching server to built image. `watching`: the new image must become ready, then not crash.",
+    "`waiting`: build slot busy. `deploying`: switching server to built image. `watching`: the new image must become ready and stay so.",
 });
 
 export const UnitDeploy = Schema.Struct({
