@@ -307,7 +307,8 @@ jobs:
           build-args: ALLOCO_VERSION=${{ steps.version.outputs.version }}
           push: false
           cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          # A pull request can read master's layers, but no other one can read what it saves.
+          cache-to: ${{ github.ref == 'refs/heads/master' && format('type=gha,mode=max,scope={0}', matrix.image) || '' }}
 
   # The full set or a list of lab files selected by plan-ci.mjs.
   labs:
