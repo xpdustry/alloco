@@ -394,7 +394,9 @@ export const AcceptInviteScreenNoDeps = Html.component({
           title: "You are invited",
           children: [
             body,
-            h.queries.invite._tag === "Failure" || (code !== null && Str.isEmpty(code))
+            h.queries.invite._tag === "Failure" ||
+            problem?.status === 404 ||
+            (code !== null && Str.isEmpty(code))
               ? Link(h, paths.fleet, "up")
                   .key("home")
                   .class(buttonLook({ variant: "secondary", className: "mt-4" }))

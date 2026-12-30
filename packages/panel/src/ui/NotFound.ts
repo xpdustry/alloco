@@ -13,7 +13,13 @@ const StatusFigure = <M>(h: Html.H<M>, status: number) =>
     .attr("aria-hidden", "true")
     .children(
       Array.from(String(status), (digit, index) =>
-        h.span.key(`${index}`).children(digit === "0" ? ImprimeZero(h) : digit),
+        h.span
+          .key(`${index}`)
+          .children(
+            digit === "0"
+              ? [ImprimeZero(h), h.span.class("hidden forced-colors:inline").children("0")]
+              : digit,
+          ),
       ),
     );
 

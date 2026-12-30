@@ -23,6 +23,8 @@ layer(Layer.provideMerge(layerFetch, answering), { buildPerTest: true })("viewAs
       const read = yield* Effect.forkChild(http.get("http://node.test/api/units/unt_1"));
       yield* TestClock.adjust("2 seconds");
       assert.isUndefined(read.pollUnsafe());
+      // The page says whether an update replaced it, also while nobody knows who it shows.
+      yield* http.get("http://node.test/");
       yield* TestClock.adjust("2 seconds");
       yield* Fiber.join(ending);
       showAs(false);
