@@ -224,6 +224,7 @@ export const PortRangesCard = Html.component({
           problem: null,
         });
       if (order === "freeze") return $.evolve({ saving: true });
+      if (order === "release") return $.evolve({ saving: false });
       const { moved, next } = editOf(editing, organisation, $.queries);
       if (next === null || moved) return $.evolve({ saving: false }).run(settled);
       return $.evolve({ saving: true, problem: null }).run(

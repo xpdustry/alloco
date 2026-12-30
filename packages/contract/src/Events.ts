@@ -148,6 +148,7 @@ const BackupChangedEvent = committed("backup.changed", {
 export const AlertKind = Schema.Literals([
   "dependency_ready_timeout",
   "ready_timeout",
+  "deploy_rolled_back",
   "crash_loop_halted",
   "backup_failed",
   "certificate_failed",

@@ -6,19 +6,19 @@ import * as Ref from "effect/Ref";
 import * as Scheduler from "effect/Scheduler";
 import * as Stream from "effect/Stream";
 
-import { type FormOrder, UnsavedForms } from "./UnsavedForms.ts";
+import { type FormOrder, SOURCE_FORM, UnsavedForms } from "./UnsavedForms.ts";
 
 const settleAll = Effect.repeat(Effect.yieldNow, { times: 200 });
 
 /** Holds a form that saves as soon as it is told to, and says what it was told. */
-const open = Effect.fn("open")(function* (name: string) {
+const open = Effect.fn("open")(function* (name: string, saves = true) {
   const { hold, settle } = yield* UnsavedForms;
   const orders = yield* Ref.make<ReadonlyArray<FormOrder>>([]);
   yield* hold(name).pipe(
     Stream.runForEach((order) =>
       Effect.andThen(
         Ref.update(orders, (before) => [...before, order]),
-        order === "save" ? settle(name) : Effect.void,
+        order === "save" ? settle(name, saves) : Effect.void,
       ),
     ),
     Effect.forkScoped,
@@ -103,5 +103,28 @@ layer(UnsavedForms.layer, { buildPerTest: true })("UnsavedForms", (it) => {
       }, Effect.scoped),
       { concurrency: 1, discard: true },
     ),
+  );
+
+  it.effect.each([
+    { settings: "saved", source: ["freeze", "save"] },
+    { settings: "refused", source: ["freeze", "release"] },
+  ] as const)("deploys last, and only over settings that are $settings", ({ settings, source }) =>
+    Effect.gen(function* () {
+      const { save, changes } = yield* UnsavedForms;
+      const deployed = yield* open(SOURCE_FORM);
+      const rollback = yield* open("Automatic rollback", settings === "saved");
+      yield* settleAll;
+      yield* save(null);
+      yield* settleAll;
+      const told = [yield* Ref.get(rollback), yield* Ref.get(deployed)];
+      assert.deepStrictEqual(told, [["freeze", "save"], source]);
+      const state = yield* Stream.runHead(changes);
+      assert.isFalse(Option.getOrThrow(state).saving);
+      yield* Ref.set(deployed, []);
+      yield* save([SOURCE_FORM]);
+      yield* settleAll;
+      const again = yield* Ref.get(deployed);
+      assert.deepStrictEqual(again, ["freeze", "save"], "it can be asked again");
+    }),
   );
 });

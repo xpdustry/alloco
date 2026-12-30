@@ -76,7 +76,7 @@ export const confirm = Effect.fn("UnitSources.confirm")(function* (
 });
 
 /** A run without a readiness check is ready as it starts, so one that crashes sooner was not. */
-const LASTING_MS = 10_000;
+export const LASTING_MS = 10_000;
 
 /** Whether a run was ready since the server is on `held`. A start always takes the saved image. */
 const wasReady = (unitId: Ids.UnitId, held: Row) =>
@@ -180,6 +180,7 @@ const latestDeploy = (unit: Ids.UnitId) =>
       SELECT o.id AS "operationId", b.id AS "buildId", b.commit_sha AS "commit",
         CASE WHEN o.state <> 'running' THEN o.state
           WHEN ${step(OperationSteps.BUILD.turn, "s.state <> 'done'")} THEN 'waiting'
+          WHEN ${step(OperationSteps.UNIT.watch, "s.state = 'running'")} THEN 'watching'
           WHEN b.id IS NOT NULL AND b.outcome IS NULL THEN 'building'
           ELSE 'deploying' END AS state,
         coalesce(json_extract(o.input_json, '$.input.undo'), 0) AS undo,

@@ -22,8 +22,7 @@ export const shortDigest = (digest: string) => {
 };
 
 const isDeploying = (deploy: Sources.UnitDeploy | null) =>
-  deploy !== null &&
-  (deploy.state === "waiting" || deploy.state === "building" || deploy.state === "deploying");
+  deploy !== null && ["waiting", "building", "deploying", "watching"].includes(deploy.state);
 
 export const releaseName = ({ image, imageDigest, ref, commit }: Sources.UnitRelease) => {
   if (ref === null) return isPinned(image) ? shortDigest(imageDigest) : image;
@@ -47,8 +46,13 @@ export const deployActionOf = (
   if (process === null || unit.recipeId !== null) return null;
   if (isDeploying(deploy)) {
     return {
-      label: deploy?.buildId === null ? "Deploying…" : "Building…",
-      icon: "hammer",
+      label:
+        deploy?.state === "watching"
+          ? "Watching…"
+          : deploy?.buildId === null
+            ? "Deploying…"
+            : "Building…",
+      icon: deploy?.state === "watching" ? "pulse" : "hammer",
       runs: true,
     };
   }
@@ -86,10 +90,12 @@ export const troubleOf = (
     current !== null && at !== null && DateTime.isGreaterThanOrEqualTo(current.deployedAt, at);
   const landed = reaches(deploy.startedAt);
   if (landed && reaches(deploy.finishedAt)) return null;
+  // What became of the server follows why the image failed, but for the backups' IDs.
+  const said = (deploy.error ?? "").split("\n").slice(1);
+  const became = said.filter((line) => line !== "" && !line.startsWith("Safety backups:"));
+  const stayed = `The new image is on ${name}, but the restart did not finish.`;
   return {
     text: deploy.error === null ? "The deploy failed." : failureReason(deploy.error),
-    after: landed
-      ? `The new image is on ${name}, but the restart did not finish.`
-      : `Nothing changed on ${name}.`,
+    after: landed ? (became.length > 0 ? became.join(" ") : stayed) : `Nothing changed on ${name}.`,
   };
 };

@@ -9,10 +9,13 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Command, Subscription } from "effect/ui";
 
-/** The form for a server's source, whose unsaved changes a deploy would leave out. */
+/**
+ * The form for a server's source, whose unsaved changes a deploy would leave out. Its save is a
+ * deploy, which goes by the server's other settings: it comes last, and only once those are saved.
+ */
 export const SOURCE_FORM = "Source";
 
-export const FormOrder = Schema.Literals(["freeze", "save", "discard"]);
+export const FormOrder = Schema.Literals(["freeze", "release", "save", "discard"]);
 export type FormOrder = typeof FormOrder.Type;
 
 export const UnsavedState = Schema.Struct({
@@ -55,7 +58,7 @@ export class UnsavedForms extends Context.Service<
     /** While subscribed, the form cannot be saved. */
     readonly block: (name: string) => Stream.Stream<never>;
     readonly save: (names: ReadonlyArray<string> | null) => Effect.Effect<void>;
-    readonly settle: (name: string) => Effect.Effect<void>;
+    readonly settle: (name: string, saved?: boolean) => Effect.Effect<void>;
     readonly discard: Effect.Effect<void>;
   }
 >()("panel/UnsavedForms") {
@@ -65,7 +68,8 @@ export class UnsavedForms extends Context.Service<
       const scope = yield* Effect.scope;
       const state = yield* SubscriptionRef.make<State>({ dirty: [], blocked: [], turns: [] });
       const orders = new Map<string, Queue.Queue<FormOrder, Cause.Done>>();
-      const settling = new Map<string, Deferred.Deferred<void>>();
+      const settling = new Map<string, Deferred.Deferred<boolean>>();
+      let refused = false;
 
       const patch = (change: (current: State) => Partial<State>) =>
         SubscriptionRef.update(state, (current) => ({ ...current, ...change(current) }));
@@ -76,27 +80,30 @@ export class UnsavedForms extends Context.Service<
           if (queue !== undefined) Queue.offerUnsafe(queue, order);
         });
 
-      const settle = (name: string) =>
+      const settle = (name: string, saved = true) =>
         Effect.suspend(() => {
           const waiting = settling.get(name);
           return waiting === undefined
             ? Effect.void
-            : Effect.asVoid(Deferred.succeed(waiting, undefined));
+            : Effect.asVoid(Deferred.succeed(waiting, saved));
         });
 
       const saveInTurn = Effect.fnUntraced(function* (name: string): Effect.fn.Return<void> {
-        if (orders.has(name)) {
-          const settled = yield* Deferred.make<void>();
+        if (refused && name === SOURCE_FORM) {
+          yield* give(name, "release");
+        } else if (orders.has(name)) {
+          const settled = yield* Deferred.make<boolean>();
           settling.set(name, settled);
           yield* give(name, "save");
-          yield* Deferred.await(settled);
+          if (!(yield* Deferred.await(settled))) refused = true;
           settling.delete(name);
         }
         const next = yield* SubscriptionRef.modify(state, (current) => {
           const turns = current.turns.slice(1);
           return [turns[0], { ...current, turns }];
         });
-        if (next !== undefined) yield* saveInTurn(next);
+        if (next !== undefined) return yield* saveInTurn(next);
+        refused = false;
       });
 
       return UnsavedForms.of({
@@ -130,9 +137,13 @@ export class UnsavedForms extends Context.Service<
         save: Effect.fn("UnsavedForms.save")(function* (names) {
           const first = yield* SubscriptionRef.modifyEffect(state, (current) => {
             const { dirty, turns } = current;
-            const added = (names ?? dirty.map(({ name }) => name)).filter(
+            const asked = (names ?? dirty.map(({ name }) => name)).filter(
               (name) => !turns.includes(name),
             );
+            const added = [
+              ...without(asked, SOURCE_FORM),
+              ...asked.filter((name) => name === SOURCE_FORM),
+            ];
             return Effect.forEach(added, (name) => give(name, "freeze"), {
               concurrency: 1,
               discard: true,
@@ -210,7 +221,7 @@ export class SaveUnsaved extends Command.Service<SaveUnsaved>()("panel/SaveUnsav
 
 /** Lets the next form save, as this one is done. */
 export class SettleUnsaved extends Command.Service<SettleUnsaved>()("panel/SettleUnsaved", {
-  args: { name: Schema.String },
+  args: { name: Schema.String, saved: Schema.optionalKey(Schema.Boolean) },
   success: Schema.Void,
   error: Schema.Never,
 }) {
@@ -218,8 +229,8 @@ export class SettleUnsaved extends Command.Service<SettleUnsaved>()("panel/Settl
     Effect.map(
       UnsavedForms,
       ({ settle }) =>
-        ({ name }) =>
-          settle(name),
+        ({ name, saved }) =>
+          settle(name, saved),
     ),
   );
 }

@@ -32,6 +32,7 @@ import { PlainValue } from "../../ui/PlainValue.ts";
 import { ReadState, sectionColumn } from "../../ui/ReadState.ts";
 import { RelativeTime } from "../../ui/RelativeTime.ts";
 import { RestartNotes } from "../RestartNotes.ts";
+import { RollbackForm, watchWords } from "./RollbackForm.ts";
 import { sharedServers } from "./serverPicks.ts";
 import { SourceSection } from "./SourceSection.ts";
 import { type KnownServer, StartOrderNames } from "./StartOrderNames.ts";
@@ -184,6 +185,34 @@ const ProcessRows = (h: H, process: Catalog.UnitProcess) => {
         }),
   ];
 };
+
+const DeploysGroup = (
+  h: H,
+  { id: unitId, projectId, name, revision }: Catalog.Unit,
+  rollback: Catalog.UnitRollback | null,
+  edit: Gate,
+) =>
+  Group(h, {
+    id: h.id("deploys"),
+    title: "Deploys",
+    icon: "refresh",
+    children: edit.allowed
+      ? [
+          RollbackForm(h, {
+            key: "rollback",
+            props: { saved: { unitId, projectId, name, revision, rollback }, locked: false },
+          }),
+        ]
+      : [
+          Row(h, "Automatic rollback", [rollback === null ? QuietValue(h, "Off") : "On"]),
+          ...(rollback === null
+            ? []
+            : [
+                Row(h, "Watch time", [watchWords(rollback)]),
+                Row(h, "Volume backups", [rollback.backups ? "On" : QuietValue(h, "Off")]),
+              ]),
+        ],
+  });
 
 const RuntimeGroup = (h: H, unit: Catalog.Unit) =>
   Group(h, {
@@ -498,6 +527,9 @@ const UnitSettingsPanelNoDeps = Html.component({
               ),
               h.div.class("flex min-w-0 flex-col gap-7").children(
                 RuntimeGroup(h, unit),
+                unit.config === null || unit.config.process === null || unit.recipeId !== null
+                  ? null
+                  : DeploysGroup(h, unit, unit.config.rollback, gate("update")),
                 unit.config === null
                   ? null
                   : MountsGroup(

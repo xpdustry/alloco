@@ -228,6 +228,22 @@ export const RestartNote = Schema.Struct({
 });
 export type RestartNote = typeof RestartNote.Type;
 
+export const UnitRollback = Schema.Struct({
+  watchSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })).annotate({
+    description:
+      "How long the new image must run without crashing, once it is ready, before the deploy succeeds. Its readiness check is not asked again.",
+  }),
+  backups: Schema.Boolean.annotate({
+    description:
+      "Whether each deploy first backs up the writable volumes, which pauses the servers that write to them. The last 3 are kept.",
+  }),
+}).annotate({
+  identifier: "UnitRollback",
+  description:
+    "A deploy goes back to the previous image once if the new one cannot start, crashes or is not ready in time. Volumes keep what the new image wrote.",
+});
+export type UnitRollback = typeof UnitRollback.Type;
+
 export const UnitConfig = Schema.Struct({
   process: Schema.NullOr(UnitProcess),
   pinnedRecipeRevisionId: Schema.NullOr(Ids.RecipeRevisionId),
@@ -235,6 +251,7 @@ export const UnitConfig = Schema.Struct({
   pendingRestart: Schema.Boolean,
   pendingRestartReasons: Schema.Array(PendingRestartReason),
   restartNotes: Schema.Array(RestartNote),
+  rollback: Schema.NullOr(UnitRollback),
 }).annotate({
   identifier: "UnitConfig",
   description:
@@ -824,6 +841,7 @@ export const UnitUpdate = Schema.Struct({
   ),
   startsAfter: Ids.UnitId.pipe(Schema.Array, Schema.optionalKey),
   mounts: MountInput.pipe(Schema.Array, Schema.check(Schema.isMaxLength(64)), Schema.optionalKey),
+  rollback: Schema.optionalKey(Schema.NullOr(UnitRollback)),
 }).annotate({
   identifier: "UnitUpdate",
   description:

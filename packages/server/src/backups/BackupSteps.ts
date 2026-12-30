@@ -185,8 +185,8 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
             : unmeasured(error),
         ),
       );
-    // Nothing runs beside a safety copy, so a snapshot would spare no one, and nothing grows.
-    if (kind === "safety") return { tarBytes, heldBytes: null };
+    // Beside a safety copy that pauses nobody, a snapshot would spare no one, and nothing grows.
+    if (kind === "safety" && !pauses) return { tarBytes, heldBytes: null };
     const free = yield* room;
     const clones = yield* host.canClone(directory, out);
     // Small files fill whole blocks of a snapshot.

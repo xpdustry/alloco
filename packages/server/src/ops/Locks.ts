@@ -87,13 +87,13 @@ export const acquire = Effect.fn("Locks.acquire")(function* (
   );
 });
 
-const isFree = (operationId: Ids.OperationId, key: ResourceLockKey) =>
-  Effect.map(ownerOf(key), (owner) => canTake(operationId, owner));
+const areFree = (operationId: Ids.OperationId, keys: ReadonlyArray<ResourceLockKey>) =>
+  Effect.map(heldFor(keys), (held) => held.every((row) => canTake(operationId, row.operation_id)));
 
-/** Takes `key` for the step's operation once it is free. `wanted` can fail to end the wait. */
+/** Takes `keys` together, so that two waits never hold what the other needs, for the step's operation once all are free. `wanted` can fail to end the wait. */
 export const waitFor = Effect.fn("Locks.waitFor")(function* <E>(
   context: Pick<StepContext, "operationId" | "commitStepData">,
-  key: ResourceLockKey,
+  keys: ReadonlyArray<ResourceLockKey>,
   wanted: Effect.Effect<unknown, E, ReadSql>,
   every: Duration.Input,
 ) {
@@ -101,12 +101,12 @@ export const waitFor = Effect.fn("Locks.waitFor")(function* <E>(
   const take = context
     .commitStepData(
       Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        Effect.as(acquire(context.operationId, [key], now), { result: true }),
+        Effect.as(acquire(context.operationId, keys, now), { result: true }),
       ),
     )
     .pipe(Effect.catchTags({ OperationBusy: () => Effect.succeed(false) }));
-  // Reads until it is free, so a long wait does not queue writes.
-  yield* readDb.read(Effect.andThen(wanted, isFree(context.operationId, key))).pipe(
+  // Reads until they are free, so a long wait does not queue writes.
+  yield* readDb.read(Effect.andThen(wanted, areFree(context.operationId, keys))).pipe(
     Effect.flatMap((free) => (free ? take : Effect.succeed(false))),
     Effect.withTracerEnabled(false),
     Loops.repeat({ until: (taken: boolean) => taken, schedule: Schedule.spaced(every) }),

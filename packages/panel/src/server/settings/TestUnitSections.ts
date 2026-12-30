@@ -41,6 +41,7 @@ export const testConfig: Catalog.UnitConfig = {
   pendingRestart: false,
   pendingRestartReasons: [],
   restartNotes: [],
+  rollback: null,
 };
 
 export const configuredUnit = (rest: Partial<Catalog.Unit> = {}) =>

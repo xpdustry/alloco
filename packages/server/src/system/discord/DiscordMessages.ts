@@ -53,6 +53,7 @@ const KINDS: Readonly<Record<Alerts.AlertKind, string>> = {
   certificate_failed: "Certificate failed",
   volume_near_full: "Volume nearly full",
   ready_timeout: "Not ready in time",
+  deploy_rolled_back: "Deploy rolled back",
   dependency_ready_timeout: "Started without its dependencies",
   // Node and personal alerts never go to an organisation's webhook.
   master_key_not_backed_up: "Master key not backed up",

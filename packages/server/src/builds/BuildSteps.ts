@@ -235,7 +235,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     run: (context, { buildId }) =>
       Locks.waitFor(
         context,
-        Locks.nodeBuildsLock,
+        [Locks.nodeBuildsLock],
         Effect.flatMap(BuildRows.rowOf(buildId), wanted),
         CANCEL_POLL,
       ).pipe(Effect.provideService(ReadDb, readDb)),

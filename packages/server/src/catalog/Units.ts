@@ -291,6 +291,7 @@ export interface RecordUpdate {
   readonly revision: number;
   readonly limits?: Catalog.UnitLimits | undefined;
   readonly startsAfter?: ReadonlyArray<Ids.UnitId> | undefined;
+  readonly rollback?: Catalog.UnitRollback | null | undefined;
 }
 
 export const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.UnitId>) =>
@@ -309,8 +310,13 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
   const sql = yield* WriteSql;
   if (revision !== unit.revision) return yield* staleUnit(revision);
   const { limits = unit.limits, name = unit.name, startsAfter = unit.startsAfter } = input;
+  const { rollback = unit.config.rollback } = input;
   const isReordered = !sameUnits(startsAfter, unit.startsAfter);
-  const isSame = name === unit.name && Equal.equals(limits, unit.limits) && !isReordered;
+  const isSame =
+    name === unit.name &&
+    Equal.equals(limits, unit.limits) &&
+    Equal.equals(rollback, unit.config.rollback) &&
+    !isReordered;
   if (isSame && !touched) return false;
   if (input.startsAfter !== undefined) {
     const owner = { unit: unit.id, org: organisationId };
@@ -319,7 +325,9 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
   const now = yield* Clock.currentTimeMillis;
   const encoded = yield* limitsJson(limits);
   yield* sql`
-    UPDATE unit SET name = ${name}, limits_json = ${encoded}, revision = revision + 1,
+    UPDATE unit SET name = ${name}, limits_json = ${encoded},
+      rollback_watch_seconds = ${rollback?.watchSeconds ?? null},
+      rollback_backups = ${rollback?.backups === false ? 0 : 1}, revision = revision + 1,
       updated_at = ${now}
     WHERE id = ${unit.id}
   `.pipe(nameTaken(name));

@@ -13,6 +13,7 @@ import * as ImageCollector from "@alloco/server/units/ImageCollector.ts";
 import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
@@ -28,6 +29,7 @@ import {
   unitOf,
   onNode,
   status,
+  volumeIn,
 } from "#TestNode.ts";
 
 const SOURCE = { repository: "https://github.com/acme/app", ref: "main" };
@@ -479,6 +481,258 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
       assert.strictEqual(seen.status, 200);
       const sent = yield* node.send.get(`/api/units/${unit.id}/source`, cookie);
       assert.strictEqual(sent.status, 403);
+    }),
+  );
+
+  /** A server on OTHER that goes back once an image fails, and the volume it writes to. */
+  const watched = Effect.fn("watched")(function* (node: Node, backups = true) {
+    const control = yield* FakeEngine.FakeEngineControl;
+    for (const image of [OTHER, NEXT]) yield* control.addImage(image);
+    const volume = yield* volumeIn(node, node.project.id, "data");
+    const { id } = yield* created(node, {
+      name: "web",
+      kind: "app",
+      process: { image: OTHER, user: { uid: 1000, gid: 1000 }, cmd: ["serve"] },
+      mounts: [{ volumeId: volume.id, target: "/data" }],
+      start: true,
+    });
+    const rollback = { watchSeconds: 60, backups };
+    const { config } = yield* edited(node, id, { rollback });
+    assert.deepStrictEqual(config?.rollback, rollback);
+    return id;
+  });
+
+  const NEW = { source: { kind: "image", image: NEXT } };
+
+  const watching = Effect.fn("watching")(function* (node: Node, unit: Ids.UnitId, json: object) {
+    const asked = yield* deploy(node, unit, json);
+    yield* TestClock.adjust("10 millis").pipe(
+      Effect.andThen(sourceOf(node, unit)),
+      Effect.repeat({ until: ({ deploy: last }) => last?.state === "watching", times: 200 }),
+    );
+    return asked;
+  });
+
+  /** Crashes the server `after` that long, while the engine cannot tell. */
+  const offline = Effect.fn("offline")(function* (unit: Ids.UnitId, after: Duration.Input) {
+    const container = yield* TestLifecycle.containerOf(unit);
+    yield* TestLifecycle.engineDown;
+    yield* TestClock.adjust(after);
+    yield* TestLifecycle.exits(container, { exitCode: 1 });
+    yield* TestClock.adjust("40 seconds");
+    yield* TestLifecycle.engineUp;
+    yield* TestClock.adjust("5 seconds");
+  });
+
+  const alerts = TestAccess.select`SELECT kind, resolved_at IS NULL FROM alert
+    WHERE kind = 'deploy_rolled_back'`;
+
+  it.effect("goes back once when the new image crashes, and keeps a backup from before it", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const asked = yield* watching(node, unit, NEW);
+      yield* TestClock.adjust("30 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("30 seconds");
+      const { state, error } = yield* ended(asked.operationId);
+      assert.strictEqual(state, "failed");
+      const [backup] = yield* TestAccess.select`SELECT id, kind, state FROM backup`;
+      assert.deepStrictEqual(backup?.slice(1), ["safety", "done"]);
+      assert.strictEqual(
+        error,
+        [
+          "The new image crashed after it was ready",
+          `The server went back to ${OTHER}.`,
+          "Its volumes keep what the new image wrote.",
+          `Safety backups: ${String(backup?.[0])}.`,
+        ].join("\n"),
+      );
+      const { current, previous } = yield* sourceOf(node, unit);
+      assert.strictEqual(current?.image, OTHER);
+      assert.isNull(previous);
+      assert.isTrue((yield* unitOf(node, unit)).runtime.ready);
+      assert.deepStrictEqual(yield* alerts, [["deploy_rolled_back", 1]]);
+
+      const again = yield* watching(node, unit, NEW);
+      assert.deepStrictEqual(yield* alerts, [["deploy_rolled_back", 0]]);
+      yield* TestClock.adjust("62 seconds");
+      yield* landed(again);
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, NEXT);
+    }),
+  );
+
+  it.effect("says when the previous image is not ready either, and stops there", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      // These images have no HEALTHCHECK, so no run is ready from here on.
+      yield* edited(node, unit, { process: { readiness: { type: "docker", timeoutSeconds: 10 } } });
+      const asked = yield* watching(node, unit, NEW);
+      yield* TestClock.adjust("12 seconds");
+      yield* TestLifecycle.started(unit);
+      yield* TestClock.adjust("12 seconds");
+      const { state, error } = yield* ended(asked.operationId);
+      assert.strictEqual(state, "failed");
+      assert.match(error ?? "", /^The new image was not ready in time/u);
+      assert.match(error ?? "", /went back to \S+, but that one was not ready in time.* too\./u);
+      const tried = yield* TestAccess.select`SELECT count(*) FROM history_entry
+        WHERE verb = 'unit.deploy'`;
+      assert.deepStrictEqual(tried, [[2]], "the deploy, then one undo");
+    }),
+  );
+
+  it.effect("leaves a server alone that someone stops or deploys while it is watched", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const first = yield* watching(node, unit, NEW);
+      const second = yield* watching(node, unit, { source: { kind: "image", image: OTHER } });
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual((yield* ended(first.operationId)).state, "cancelled");
+      yield* powered(node, unit, "stop");
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual((yield* ended(second.operationId)).state, "cancelled");
+      yield* land(node, unit, NEW);
+      yield* land(node, unit, { source: { kind: "image", image: OTHER } });
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
+      assert.deepStrictEqual(yield* alerts, []);
+    }),
+  );
+
+  it.effect("asked again while it watches, starts anew and can still go back", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const first = yield* watching(node, unit, NEW);
+      const again = yield* watching(node, unit, NEW);
+      assert.notStrictEqual(again.operationId, first.operationId);
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual((yield* ended(first.operationId)).state, "cancelled");
+      yield* TestClock.adjust("12 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual((yield* ended(again.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
+    }),
+  );
+
+  it.effect("keeps an image that crashes only after its watch", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const asked = yield* watching(node, unit, NEW);
+      yield* offline(unit, "70 seconds");
+      yield* landed(asked);
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, NEXT);
+    }),
+  );
+
+  it.effect("goes back from a crash during the watch that the engine was offline for", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const asked = yield* watching(node, unit, NEW);
+      yield* offline(unit, "30 seconds");
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual((yield* ended(asked.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
+    }),
+  );
+
+  it.effect("does not go back past another name for the image that ran", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      yield* TestClock.adjust("10 millis");
+      const next = yield* watching(node, unit, NEW);
+      yield* TestClock.adjust("62 seconds");
+      yield* landed(next);
+      const alias = "registry.example/web:latest";
+      const { id, repoDigests } = yield* (yield* Engine).inspectImage(NEXT);
+      yield* (yield* FakeEngine.FakeEngineControl).addImage(alias, { id, repoDigests });
+      const asked = yield* watching(node, unit, { source: { kind: "image", image: alias } });
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("30 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      assert.strictEqual((yield* ended(asked.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, alias);
+    }),
+  );
+
+  it.effect("does not wait for a server that waits for another", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const { id: needed } = yield* created(node, {
+        name: "db",
+        kind: "app",
+        process: { image: OTHER, user: USER, cmd: ["serve"] },
+      });
+      yield* powered(node, unit, "stop");
+      yield* edited(node, unit, { startsAfter: [needed] });
+      yield* node.send.post(`/api/units/${unit}/actions/start`, node.cookie);
+      yield* TestClock.adjust("10 millis").pipe(
+        Effect.andThen(unitOf(node, unit)),
+        Effect.repeat({ until: ({ observedState }) => observedState === "waiting", times: 200 }),
+      );
+      const asked = yield* deploy(node, unit, NEW);
+      yield* TestClock.adjust("2 seconds");
+      yield* landed(asked);
+      assert.strictEqual((yield* unitOf(node, unit)).observedState, "waiting");
+    }),
+  );
+
+  it.effect("goes back without a backup where they are off", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node, false);
+      const asked = yield* watching(node, unit, NEW);
+      yield* TestClock.adjust("30 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual((yield* ended(asked.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
+      assert.deepStrictEqual(yield* TestAccess.select`SELECT id FROM backup`, []);
+    }),
+  );
+
+  it.effect("only who may back up a volume can have its server's deploys do so", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const extra = yield* volumeIn(node, node.project.id, "extra");
+      const role = yield* node.send.post(
+        `/api/orgs/${node.project.organisationId}/roles`,
+        node.cookie,
+        { name: "Editor", permissions: ["settings.read", "settings.write", "volumes.manage"] },
+      );
+      const { id } = yield* as(Access.Role)(role.json);
+      yield* inviteBob(node.send, node.cookie, `project:${node.project.id}`, id);
+      const cookie = yield* signIn(node.send, "bob");
+      const mount = { volumeId: extra.id, target: "/extra" };
+      const attach = Effect.fn("attach")(function* (readOnly: boolean) {
+        const { revision, config } = yield* unitOf(node, unit);
+        const mounts = [...(config?.mounts ?? []), { ...mount, readOnly }];
+        return yield* node.send.patch(`/api/units/${unit}`, cookie, { revision, mounts });
+      });
+      assert.strictEqual((yield* attach(false)).status, 403);
+      const change = Effect.fn("change")(function* (backups: boolean) {
+        const { revision } = yield* unitOf(node, unit);
+        const rollback = { watchSeconds: 60, backups };
+        return yield* node.send.patch(`/api/units/${unit}`, cookie, { revision, rollback });
+      });
+      assert.strictEqual((yield* change(false)).status, 200);
+      assert.strictEqual((yield* change(true)).status, 403);
+      const allowed = yield* attach(true);
+      assert.isBelow(allowed.status, 300, yield* jsonText(allowed.json));
+    }),
+  );
+
+  it.effect("leaves a failed image in place where the deploy asks for it", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const asked = yield* watching(node, unit, { ...NEW, rollback: false });
+      yield* TestClock.adjust("30 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      assert.strictEqual((yield* ended(asked.operationId)).state, "failed");
+      const { current, previous } = yield* sourceOf(node, unit);
+      assert.deepStrictEqual([current?.image, previous?.image], [NEXT, OTHER]);
     }),
   );
 });

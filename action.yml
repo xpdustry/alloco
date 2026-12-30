@@ -39,6 +39,12 @@ inputs:
     description: Branch, tag or commit to build when `build` is true.
     required: false
     default: ${{ github.sha }}
+  rollback:
+    description: >-
+      Set to false to leave a failed image in place on a server set to go back to the previous one, such as
+      when the previous image cannot read what the new one writes. `build` never goes back by itself.
+    required: false
+    default: "true"
   timeout:
     description: Longest each step (build, switch, restart) may take before the job fails. The work itself goes on. A server that misses its own readiness timeout fails the job sooner.
     required: false
@@ -80,5 +86,6 @@ runs:
         INPUT_IMAGE: ${{ inputs.image }}
         INPUT_BUILD: ${{ inputs.build }}
         INPUT_REF: ${{ inputs.ref }}
+        INPUT_ROLLBACK: ${{ inputs.rollback }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
       run: bash "$GITHUB_ACTION_PATH/action/deploy.sh"

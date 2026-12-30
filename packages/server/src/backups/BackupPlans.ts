@@ -36,7 +36,7 @@ import { STEPS } from "./BackupStepStates.ts";
 
 const refused = (detail: string) => Conflict.make({ code: "restore_refused", detail });
 
-const isFresh = ({ allocation }: VolumeRecord) =>
+export const isFresh = ({ allocation }: VolumeRecord) =>
   allocation === null || !isPrepared(allocation.preparation);
 
 export const mountersOf = ({ mounters }: VolumeRecord, which: "writers" | "all") =>

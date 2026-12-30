@@ -32,6 +32,7 @@ import { Secrets } from "#store/Secrets.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as DeployStep from "./DeployStep.ts";
+import * as DeployWatch from "./DeployWatch.ts";
 import { readUnit, waiting } from "./reconciler/ReconcileRows.ts";
 import { digestIn, UnitContainers, writeDesired } from "./UnitContainers.ts";
 import * as UnitEdits from "./UnitEdits.ts";
@@ -86,6 +87,8 @@ const RestartInput = Schema.Struct({
    * unless it runs its saved spec already. One that waits for its dependencies goes on waiting.
    */
   mode: Schema.Literals(["start", "restart", "resume"]),
+  /** A `watch` step comes after it, and tells whether the server started. */
+  watched: Schema.optionalKey(Schema.Boolean),
 });
 
 export const specs = {
@@ -106,6 +109,7 @@ export const specs = {
     Schema.Struct({ running: Schema.Boolean }),
   ),
   deploy: DeployStep.spec,
+  ...DeployWatch.specs,
 };
 
 const isRefused = Schema.is(StepRefused);
@@ -145,7 +149,7 @@ export const UnitSteps = Effect.gen(function* () {
   const managedFiles = yield* ManagedFiles;
   const volumes = yield* Volumes;
   const { runtimeOf } = yield* VolumeMounters.make;
-  const deploy = yield* DeployStep.make;
+  const { step: deploy, putBack } = yield* DeployStep.make;
 
   /** Pins `image` on the step's first attempt; later ones go on with the same digest. */
   const pinOnce = Effect.fn("UnitSteps.pinOnce")(function* (
@@ -396,6 +400,22 @@ export const UnitSteps = Effect.gen(function* () {
     return saved?.appliedSpecId === saved?.desiredSpecId && (yield* isRunning(unitId));
   });
 
+  /** Puts it on its saved spec, unless it runs that already. */
+  const resume = Effect.fn("UnitSteps.resume")(function* (
+    context: StepDefinitions.StepContext,
+    unitId: Ids.UnitId,
+  ) {
+    if (yield* isCurrent(unitId)) return;
+    if (yield* isRunning(unitId)) {
+      const held = yield* context.holdUnit(unitId);
+      yield* reconciler.restartFor(held);
+    } else {
+      yield* reconciler.startFor(unitId, context);
+    }
+  });
+
+  const { hold, watch, resume: tryResume } = yield* DeployWatch.make({ putBack, resume });
+
   /** Whether the step must leave the unit running: decided on its first attempt, before it acts. */
   const owesRunning = Effect.fn("UnitSteps.owesRunning")(function* (
     { unitId, mode }: typeof RestartInput.Type,
@@ -416,13 +436,13 @@ export const UnitSteps = Effect.gen(function* () {
     run: Effect.fn("UnitSteps.restart")(function* (context, input, checkpoint) {
       const { unitId, mode } = input;
       if (!(yield* owesRunning(input, checkpoint))) return;
-      if (mode !== "resume" || !(yield* isCurrent(unitId))) {
-        if (mode !== "start" && (yield* isRunning(unitId))) {
-          const hold = yield* context.holdUnit(unitId);
-          yield* reconciler.restartFor(hold);
-        } else {
-          yield* reconciler.startFor(unitId, context);
-        }
+      if (mode === "resume") {
+        yield* (input.watched === true ? tryResume : resume)(context, unitId);
+      } else if (mode === "restart" && (yield* isRunning(unitId))) {
+        const held = yield* context.holdUnit(unitId);
+        yield* reconciler.restartFor(held);
+      } else {
+        yield* reconciler.startFor(unitId, context);
       }
       // Not whether it runs: one that exits at once was still started, and is started again.
       if (yield* isWanted(unitId)) return;
@@ -440,6 +460,8 @@ export const UnitSteps = Effect.gen(function* () {
     [UNIT_STEPS.delete]: remove,
     [UNIT_STEPS.restart]: restart,
     [UNIT_STEPS.deploy]: deploy,
+    [UNIT_STEPS.hold]: hold,
+    [UNIT_STEPS.watch]: watch,
   };
   return { steps };
 });

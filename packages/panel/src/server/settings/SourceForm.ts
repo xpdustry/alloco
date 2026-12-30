@@ -140,6 +140,7 @@ export const SourceForm = Html.component({
       Ordered: ({ order }) => {
         if (order === "discard") return $.set(restarted);
         if (order === "freeze") return $.evolve({ frozen: true });
+        if (order === "release") return $.evolve({ frozen: false });
         const { moved } = stateOf($.model, $.props);
         const next = edit?.next ?? null;
         if (next === null || moved) return $.evolve({ frozen: false }).run(settled);

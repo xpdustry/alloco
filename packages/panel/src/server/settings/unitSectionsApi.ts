@@ -53,6 +53,7 @@ const UnitPatch = Schema.Struct({
   process: Catalog.UnitUpdate.fields.process,
   startsAfter: Catalog.UnitUpdate.fields.startsAfter,
   mounts: Catalog.UnitUpdate.fields.mounts,
+  rollback: Catalog.UnitUpdate.fields.rollback,
   recipeRevisionId: Catalog.UnitUpdate.fields.recipeRevisionId,
   values: Schema.Record(Schema.String, Schema.Redacted(Schema.String)).pipe(Schema.optionalKey),
 });
