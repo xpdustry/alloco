@@ -29,7 +29,7 @@ const fleetOf = (orgId: Ids.OrgId | null) =>
     },
   );
 
-const loading = Locator.text("Loading servers…");
+const loading = HtmlLocator.role("status", { name: "Loading servers" });
 
 describe("Fleet", () => {
   it.effect("is named after the organisation, and says it is loading until its projects come", () =>

@@ -266,6 +266,7 @@ const Unread = (h: H, listing: AsyncResult.AsyncResult<unknown, unknown>) =>
     : h.div
         .key("loading")
         .class("grid flex-1 place-items-center py-16")
+        .attr("data-awaited", "")
         .children(Spinner(h, "animate-grace-in text-muted-foreground opacity-0"));
 
 const EmptyFolder = (h: H, dotted: boolean, dotCount: number) =>

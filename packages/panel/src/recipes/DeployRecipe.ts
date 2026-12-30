@@ -105,7 +105,7 @@ export const DeployRecipe = Html.component({
     const listed = retainedQueryValue(projects)?.projects ?? null;
     const decisions = decisionsOf(access);
     if (recipes === null || listed === null || (decisions?.length ?? -1) < listed.length)
-      return box.children(
+      return box.attr("data-awaited", "").children(
         Button(h, {
           size: primary ? "default" : "sm",
           loading: true,

@@ -32,7 +32,6 @@ import { EmptyState } from "../ui/EmptyState.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { ScopedPage } from "../ui/ScopedPage.ts";
-import { Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { BuildAndStartSettings } from "./BuildAndStartSettings.ts";
 import { DnsResolversSection } from "./DnsResolversSection.ts";
@@ -92,11 +91,10 @@ const NodeScreenNoDeps = Html.component({
           title: "You don't have access to this section",
           description: "Ask a node admin for access.",
         });
-      return Together(h, {
-        key: tab,
-        stacked: tab === "health" || tab === "system",
-        ...(tab === "system" ? { className: "group-titles-stick" } : {}),
-        children: [
+      return h.div
+        .key(tab)
+        .class("contents", tab === "system" && "group-titles-stick")
+        .children(
           ...(tab === "health"
             ? [
                 NodeHealthSection(h, { key: "health" }),
@@ -145,8 +143,7 @@ const NodeScreenNoDeps = Html.component({
                 }),
               )
             : null,
-        ],
-      });
+        );
     };
     return ScopedPage(h, {
       scope: "node",

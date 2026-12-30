@@ -48,6 +48,7 @@ import { PanelPalette } from "./PanelPalette.ts";
 import { FollowPlaces } from "./screenMotion.ts";
 import { screenOf } from "./screens.ts";
 import { ServerJump } from "./ServerJump.ts";
+import { settingsGroups, type SettingsGroup } from "./settingsPages.ts";
 import { ShellDialogs } from "./ShellDialogs.ts";
 import type { ShellStatus } from "./shellStatus.ts";
 import { Sidebar } from "./Sidebar.ts";
@@ -95,12 +96,12 @@ const follow = Subscription.make(
   ),
 );
 
-const arrive = (shown: Place, place: Place) => {
+const arrive = (shown: Place, place: Place, rail: ReadonlyArray<SettingsGroup>) => {
   const within = screenIn(place) === screenIn(shown);
   return Subscription.make("arrival", [place.path, place.search, place.entry], () =>
     samePlace(shown, place)
       ? Stream.never
-      : arrivalAt(routeOf(place), { within }).pipe(
+      : arrivalAt(routeOf(place), { within, rail }).pipe(
           Stream.map(() => ShellMessage.Arrived({ place })),
         ),
   );
@@ -144,6 +145,16 @@ const homeOf = (
   last === undefined && organisations.length > 1
     ? null
     : ((organisations.find(({ id }) => id === last) ?? organisations[0])?.id ?? null);
+
+const orgOfPlace = (
+  route: Route,
+  me: typeof SessionEndpoints.MeSnapshot.Type,
+  project: { readonly organisationId: Ids.OrgId } | null,
+  last: Ids.OrgId | null | undefined,
+) =>
+  orgOf(route) ??
+  (route._tag === "Server" || projectIdOf(route) !== null ? project?.organisationId : null) ??
+  homeOf(me.organisations, last);
 
 const SkipLink = (h: Html.H<typeof ShellMessage.Type>) =>
   h.a
@@ -284,7 +295,19 @@ const ShellNoDeps = Html.component({
     JumpedToPalette: ($) => $.evolve({ jump: false, palette: true }),
     PressedSkip: ($) => $.run(FocusMain.make().pipe(Command.asNoop)),
   },
-  subscriptions: ({ model, props }) => [follow, arrive(model.shown, props.place)],
+  subscriptions: ({ model, props: { place, me }, queries }) => {
+    const route = routeOf(place);
+    const project = retainedQueryValue(queries.project)?.project ?? null;
+    const enters = inSettings(route) && !inSettings(routeOf(model.shown));
+    return [
+      follow,
+      arrive(
+        model.shown,
+        place,
+        enters ? settingsGroups(me, orgOfPlace(route, me, project, model.lastOrg)) : [],
+      ),
+    ];
+  },
   view: (h, model) => {
     const { place, me, mac } = h.props;
     const { live, noticed, away } = model;
@@ -296,13 +319,13 @@ const ShellNoDeps = Html.component({
     const { shown } = model;
     const shownRoute = routeOf(shown);
     const leaving = shown.path !== place.path;
+    /** The sidebar changes together with the screen beside it. */
+    const settings = inSettings(shownRoute);
 
     const { organisations } = me;
     const waiting = model.lastOrg === undefined;
     const project = retainedQueryValue(queries.project)?.project ?? null;
-    const home = homeOf(organisations, model.lastOrg);
-    const inProject = route._tag === "Server" || projectIdOf(route) !== null;
-    const orgId = orgOf(route) ?? (inProject ? project?.organisationId : null) ?? home;
+    const orgId = orgOfPlace(route, me, project, model.lastOrg);
     const shownOrgId =
       orgOf(shownRoute) ?? project?.organisationId ?? homeOf(organisations, model.shownOrg);
 
@@ -378,7 +401,7 @@ const ShellNoDeps = Html.component({
                 ? null
                 : Sidebar(h, {
                     key: "sidebar",
-                    props: { me, orgId, route, open: inSettings(route) ? !away : rail, status },
+                    props: { me, orgId, route, settings, open: settings ? !away : rail, status },
                   }),
               h.div
                 .key("inset")
@@ -406,7 +429,7 @@ const ShellNoDeps = Html.component({
                         crumbs,
                         within,
                         orgId,
-                        open: inSettings(route) ? !away : rail,
+                        open: settings ? !away : rail,
                         mac,
                         live,
                         onToggleSidebar: ShellMessage.ToggledSidebar(),
@@ -421,6 +444,11 @@ const ShellNoDeps = Html.component({
                       leaving
                         ? h.div.key("going").attrs({ "data-going": "", "aria-hidden": "true" })
                         : null,
+                      h.span
+                        .key("arriving")
+                        .class("sr-only")
+                        .attrs({ role: "status", "data-slot": "arriving" })
+                        .children("Loading…"),
                       ScrollArea(h, {
                         key: "screen",
                         view: ({ root, viewport, content, scrollbar }) =>

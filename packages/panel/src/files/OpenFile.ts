@@ -203,6 +203,7 @@ const Loading = (h: H) =>
   h.div
     .key("loading")
     .class("grid flex-1 place-items-center p-6")
+    .attr("data-awaited", "")
     .children(Spinner(h, "text-muted-foreground"));
 
 const Hidden = (h: H, managed: boolean) =>

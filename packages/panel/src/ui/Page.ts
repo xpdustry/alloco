@@ -18,10 +18,9 @@ const Heading = <M>(h: Html.H<M>, className: string) =>
     .class(cn("font-heading tracking-heading outline-none", className))
     .attrs({ tabindex: "-1", "data-page-heading": "" });
 
-const Skeleton = <M>(h: Html.H<M>, className: string) =>
-  h.div
-    .class(cn("animate-pulse rounded-md bg-muted motion-reduce:animate-none", className))
-    .attr("data-slot", "skeleton");
+/** The room of a title that is not known yet. */
+const Untitled = <M>(h: Html.H<M>, className: string) =>
+  h.div.class(className).attr("data-slot", "untitled");
 
 export const ScreenHeader = <
   M,
@@ -62,7 +61,7 @@ export const ScreenHeader = <
               .attr("data-screen-title", "")
               .children(
                 options.title === undefined
-                  ? Skeleton(h, "my-1 h-5 w-32 max-w-full bg-foreground/15")
+                  ? Untitled(h, "my-1 h-5 w-32 max-w-full")
                   : h.div
                       .class(
                         options.beside === undefined
@@ -160,7 +159,7 @@ export const Page = <
                     )
                     .children(options.eyebrow),
               options.title === undefined
-                ? Skeleton(h, "h-7 w-48")
+                ? Untitled(h, "h-7 w-48")
                 : Heading(
                     h,
                     cn("wrap-anywhere", printed ? "text-3xl leading-tight" : "text-xl leading-7"),

@@ -166,7 +166,7 @@ const Loading = (h: H, read: BackupsRead) =>
   AsyncResult.isInitial(read)
     ? h.div
         .class("grid place-items-center py-12")
-        .attrs({ role: "status", "aria-label": "Loading backups" })
+        .attrs({ role: "status", "aria-label": "Loading backups", "data-awaited": "" })
         .children(Spinner(h, "text-muted-foreground"))
     : null;
 

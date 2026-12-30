@@ -123,7 +123,10 @@ export const RecentActivity = Html.component({
         entries === null
           ? AsyncResult.isFailure(history)
             ? null
-            : h.div.class("m-4").children(Spinner(h, "mx-auto text-muted-foreground"))
+            : h.div
+                .class("m-4")
+                .attr("data-awaited", "")
+                .children(Spinner(h, "mx-auto text-muted-foreground"))
           : entries.length === 0
             ? h.p.class("px-4 py-3 text-sm text-muted-foreground").children("No activity yet")
             : h.ol.class("divide-y divide-border/60").children(

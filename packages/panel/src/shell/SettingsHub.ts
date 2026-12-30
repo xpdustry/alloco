@@ -43,8 +43,6 @@ const CARD = "rounded-xl bg-card ring-1 ring-foreground/10";
 const ROW =
   "flex min-h-13 w-full items-center gap-3 px-4 py-2 text-left text-sm font-medium focus-ring-inset active:bg-accent";
 
-const SKELETON = "animate-pulse rounded-md bg-muted motion-reduce:animate-none";
-
 const isTheme = Schema.is(PanelTheme);
 
 const Tile = <M, const C extends View.Children<M>>(h: Html.H<M>, children: C) =>
@@ -229,25 +227,16 @@ const SettingsHubNoDeps = Html.component({
           pending
             ? h.div
                 .key("pending")
-                .attrs({ role: "status", "data-slot": "skeleton" })
+                .attrs({ role: "status", "data-awaited": "" })
                 .children(
                   h.span.class("sr-only").children("Loading the organisation's settings…"),
-                  h.div.class("flex h-6 px-4").children(h.div.class(SKELETON, "h-4 w-28")),
+                  h.div.class("h-6"),
                   Card(h).children(
                     h.div
                       .class("divide-y divide-border/60")
                       .children(
                         OrgTab.literals.map((tab) =>
-                          h.div
-                            .key(tab)
-                            .children(
-                              h.div
-                                .class("flex min-h-13 items-center gap-3 px-4 py-2")
-                                .children(
-                                  h.div.class(SKELETON, "size-8 rounded-lg"),
-                                  h.div.class(SKELETON, "h-4 w-24"),
-                                ),
-                            ),
+                          h.div.key(tab).children(h.div.class("min-h-13")),
                         ),
                       ),
                   ),

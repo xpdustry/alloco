@@ -26,9 +26,6 @@ import {
 } from "./ProjectEntry.ts";
 import { ProjectCount, ProjectReadings } from "./ProjectReadings.ts";
 
-const skeleton = (className: string) =>
-  cn("block animate-pulse rounded-md bg-muted motion-reduce:animate-none", className);
-
 const Count = <M>(h: Html.H<M>, tone: Tone, text: string) =>
   h.span
     .key(text)
@@ -37,7 +34,7 @@ const Count = <M>(h: Html.H<M>, tone: Tone, text: string) =>
 
 /** The line under the organisation's name, or its place while the servers load. */
 export const PhoneCounts = <M>(h: Html.H<M>, summaries: ReadonlyArray<Summary> | null) => {
-  if (summaries === null) return [h.span.class(skeleton("h-3 w-28 bg-foreground/15"))];
+  if (summaries === null) return ["\u00a0"];
   const units = summaries.flatMap((summary) => summary.units);
   if (units.length === 0) return ["No servers yet"];
   const running = units.filter(isRunning).length;
@@ -281,52 +278,3 @@ export const PhoneProjects = <M>(h: Html.H<M>, projects: ReadonlyArray<ProjectOp
       }),
     ),
   );
-
-const ROWS = 3;
-
-/**
- * Nothing to read or press shows before incidents are known, because they push the rest down.
- * Its lines stand where `Projects` puts them.
- */
-export const FleetPlaceholder = <M>(h: Html.H<M>) =>
-  h.div
-    .key("placeholder")
-    .class("flex flex-col gap-3")
-    .attr("role", "status")
-    .children(
-      h.span.class("sr-only").children("Loading servers…"),
-      h.div
-        .class("flex h-8 items-center gap-3")
-        .attr("data-slot", "skeleton")
-        .children(h.div.class(skeleton("size-8 rounded-lg")), h.div.class(skeleton("h-4 w-20"))),
-      Card(h).children(
-        h.div
-          .class("divide-y divide-border/64")
-          .children(
-            Array.from({ length: ROWS }, (_, row) =>
-              h.div
-                .key(`${row}`)
-                .children(
-                  h.div
-                    .class("flex min-h-15.5 items-center gap-2.5 py-1 pr-12.5 pl-4")
-                    .children(
-                      h.div.class(skeleton("size-9 rounded-xl")),
-                      h.div
-                        .class("grid flex-1 gap-1")
-                        .children(
-                          h.div
-                            .class("flex h-4.5 items-center")
-                            .children(
-                              h.div.class(skeleton(cn("h-3.5", row % 3 === 1 ? "w-28" : "w-20"))),
-                            ),
-                          h.div
-                            .class("flex h-4 items-center")
-                            .children(h.div.class(skeleton("h-1.5 w-22 rounded-full"))),
-                        ),
-                      h.div.class(skeleton("h-8 w-25 shrink-0")),
-                    ),
-                ),
-            ),
-          ),
-      ),
-    );

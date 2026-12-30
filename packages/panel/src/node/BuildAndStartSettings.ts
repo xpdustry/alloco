@@ -7,12 +7,12 @@ import { Html } from "effect/ui/html";
 import { GetBuildSettings, GetStartSettings } from "../access/accountOrgNodeApi.ts";
 import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
+import { Awaited } from "../ui/Awaited.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
 import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
-import { Awaited } from "../ui/Together.ts";
 import { UpdateBuildSettings, UpdateStartSettings } from "./nodeCommands.ts";
 import {
   BUILD_FIELDS,

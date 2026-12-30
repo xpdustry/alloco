@@ -6,11 +6,11 @@ import { Html } from "effect/ui/html";
 import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
+import { Awaited } from "../ui/Awaited.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Group } from "../ui/Group.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
-import { Awaited } from "../ui/Together.ts";
 import { DeleteOrganisation } from "./orgCommands.ts";
 
 const { definition: DeleteOrganisationDialog } = makeConfirmAction({

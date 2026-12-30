@@ -83,8 +83,16 @@ main > [data-slot="scroll-area"] {
   animation: none;
 }
 
-/* One bar from the press until the next screen shows, with any sections that load together. It slows
-   down but never fills, for the screen to take over from it. */
+/* What a screen loads shows all at once. Hidden, not removed: the page keeps the height that a
+   restored scroll position needs. */
+[data-screen][data-arriving] [data-page-content] {
+  visibility: hidden;
+}
+main:not(:has([data-arriving])) > [data-slot="arriving"] {
+  display: none;
+}
+/* One bar from the press until the next screen shows whole. It slows down but never fills, for the
+   screen to take over from it. */
 main:has(> [data-going], [data-arriving])::before {
   content: "";
   position: absolute;

@@ -40,7 +40,7 @@ export const PagedList = <M, Item, E, const C extends View.Children<M>>(
     AsyncResult.isInitial(read)
       ? h.div
           .class("grid place-items-center py-12")
-          .attrs({ role: "status", "aria-label": `Loading ${what}` })
+          .attrs({ role: "status", "aria-label": `Loading ${what}`, "data-awaited": "" })
           .children(Spinner(h, "text-muted-foreground"))
       : null,
     list === null ? null : options.children(list.items),

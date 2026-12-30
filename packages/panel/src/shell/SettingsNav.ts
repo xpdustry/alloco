@@ -130,10 +130,7 @@ export const SettingsNav = Html.component({
             .attr("aria-label", "Settings")
             .children(
               groups === null && inSettings(h.props.route)
-                ? h.div
-                    .class("mx-2 my-1 text-sm text-muted-foreground")
-                    .attr("role", "status")
-                    .children("Loading settings…")
+                ? h.div.key("pending").attrs({ hidden: "", "data-awaited": "" })
                 : null,
               (groups ?? []).map(({ scope, pages }) =>
                 h.section

@@ -807,7 +807,7 @@ export const PreviewPlaceholder = <M>(h: Html.H<M>, unit: Catalog.Unit) =>
           .class("flex h-8 items-center gap-2")
           .children(Icon(h, "console", "text-muted-foreground"), consoleOf(unit).label),
       ),
-      h.div.class("h-44 bg-background/50 sm:h-96").attr("data-slot", "skeleton"),
+      h.div.class("h-44 bg-background/50 sm:h-96"),
       consoleOf(unit).canType ? h.div.class("h-13.25 border-t pointer-coarse:h-16.25") : null,
     );
 

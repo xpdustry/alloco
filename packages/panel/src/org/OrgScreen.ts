@@ -22,6 +22,7 @@ import {
 import { OpenPath } from "../navigation/Navigation.ts";
 import { ORG_TAB_LABELS, OrgTab, paths } from "../navigation/routes.ts";
 import { PendingBlock } from "../projects/formFields.ts";
+import { Awaited } from "../ui/Awaited.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Spinner } from "../ui/Icons.ts";
@@ -29,7 +30,6 @@ import { LazyPending } from "../ui/LazyPending.ts";
 import { Link } from "../ui/Link.ts";
 import { problemOf } from "../ui/problem.ts";
 import { LINK_BUTTON, ScopedPage } from "../ui/ScopedPage.ts";
-import { Awaited, Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { BudgetCard } from "./BudgetCard.ts";
 import { OrgCommandsLive } from "./orgCommands.ts";
@@ -119,6 +119,7 @@ const OrgScreenNoDeps = Html.component({
             })
           : h.div
               .class("grid place-items-center py-10")
+              .attr("data-awaited", "")
               .children(Spinner(h, "text-muted-foreground"));
       if (gate.state === "denied")
         return EmptyState(h, {
@@ -126,10 +127,10 @@ const OrgScreenNoDeps = Html.component({
           title: "You don't have access to this section",
           description: gate.reason ?? "Ask an owner of this organisation for access.",
         });
-      return Together(h, {
-        key: tab,
-        stacked: tab === "settings" || tab === "budget",
-        children: [
+      return h.div
+        .key(tab)
+        .class("contents")
+        .children(
           Awaited(h, gate.state === "checking"),
           AsyncResult.isFailure(read)
             ? ProblemBanner(h, {
@@ -188,8 +189,7 @@ const OrgScreenNoDeps = Html.component({
             ? OrgIntegrationsTab(h, { key: `integrations:${orgId}`, props: { orgId } })
             : null,
           tab === "shared" ? OrgSharesTab(h, { key: `shared:${orgId}`, props: { orgId } }) : null,
-        ],
-      });
+        );
     };
     return ScopedPage(h, {
       scope: "org",

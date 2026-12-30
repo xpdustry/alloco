@@ -821,7 +821,7 @@ const watchScreens = async (page: Page) => {
       seen.looks.push({
         held: screen?.getAttribute("aria-busy") === "true",
         heading: screen?.querySelector("h1")?.textContent ?? null,
-        placeholder: (title?.querySelector("[data-slot=skeleton]") ?? null) !== null,
+        placeholder: (title?.querySelector("[data-slot=untitled]") ?? null) !== null,
         tab: document.title,
         crumb: document.querySelector("[data-slot=breadcrumb-list]")?.textContent ?? null,
       });
@@ -856,8 +856,8 @@ const later = (page: Page, url: string | RegExp, wait: number) =>
 
 const READS = /\/api\/(?!events)/u;
 
-/** Reads that no heading waits for. */
-const UNNAMED = /\/api\/(?!events|(?:projects|units|recipes)\/[^/]+$)/u;
+/** Reads that no heading waits for, nor the list of settings in the sidebar. */
+const UNNAMED = /\/api\/(?!events|checks$|(?:projects|units|recipes)\/[^/]+$)/u;
 
 const settledOn = (page: Page) =>
   expect(page.locator("[data-screen]:not([aria-busy])")).toHaveCount(1);
@@ -978,7 +978,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     await waitUntilSettled(page);
     const letGo = await holdRoute(page, READS);
     await step(node.paperPath);
-    await expect(page.locator("[data-screen] [data-slot=skeleton]").first()).toBeVisible();
+    await expect(page.locator("[data-screen] [data-slot=untitled]").first()).toBeVisible();
     await expect(page.locator("[data-going]")).toHaveCount(0);
     const held = (await looks()).filter((look) => look.held);
     expect(new Set(held.map((look) => look.heading))).toEqual(new Set([node.orgName]));
@@ -1109,7 +1109,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       if (request.method() === "POST" && request.url().endsWith("/stop")) sent.push(request.url());
     });
     await step(node.paperPath);
-    await expect(page.locator("[data-screen] [data-slot=skeleton]").first()).toBeVisible();
+    await expect(page.locator("[data-screen] [data-slot=untitled]").first()).toBeVisible();
     await settledOn(page);
     await page.evaluate(holdLonger);
     await step("/recipes");
