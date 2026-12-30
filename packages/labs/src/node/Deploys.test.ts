@@ -13,6 +13,7 @@ import * as ImageCollector from "@alloco/server/units/ImageCollector.ts";
 import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
@@ -511,6 +512,17 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     return asked;
   });
 
+  /** Crashes the server `after` that long, while the engine cannot tell. */
+  const offline = Effect.fn("offline")(function* (unit: Ids.UnitId, after: Duration.Input) {
+    const container = yield* TestLifecycle.containerOf(unit);
+    yield* TestLifecycle.engineDown;
+    yield* TestClock.adjust(after);
+    yield* TestLifecycle.exits(container, { exitCode: 1 });
+    yield* TestClock.adjust("40 seconds");
+    yield* TestLifecycle.engineUp;
+    yield* TestClock.adjust("5 seconds");
+  });
+
   const alerts = TestAccess.select`SELECT kind, resolved_at IS NULL FROM alert
     WHERE kind = 'deploy_rolled_back'`;
 
@@ -602,19 +614,24 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     }),
   );
 
-  it.effect("keeps an image that crashed only after its watch, while nothing looked", () =>
+  it.effect("keeps an image that crashes only after its watch", () =>
     onNode(function* (node) {
       const unit = yield* watched(node);
       const asked = yield* watching(node, unit, NEW);
-      const container = yield* TestLifecycle.containerOf(unit);
-      yield* TestLifecycle.engineDown;
-      yield* TestClock.adjust("70 seconds");
-      yield* TestLifecycle.exits(container, { exitCode: 1 });
-      yield* TestClock.adjust("5 seconds");
-      yield* TestLifecycle.engineUp;
-      yield* TestClock.adjust("5 seconds");
+      yield* offline(unit, "70 seconds");
       yield* landed(asked);
       assert.strictEqual((yield* sourceOf(node, unit)).current?.image, NEXT);
+    }),
+  );
+
+  it.effect("goes back from a crash during the watch that the engine was offline for", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const asked = yield* watching(node, unit, NEW);
+      yield* offline(unit, "30 seconds");
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual((yield* ended(asked.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
     }),
   );
 
