@@ -3163,6 +3163,66 @@ test("says so when a short link's server is gone, with a way home @mobile", asyn
   await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
 });
 
+for (const status of [403, 404, 500, 503])
+  test(`offers a way home when the panel itself fails with ${status} @mobile`, async ({
+    page,
+    node,
+    refusals,
+  }) => {
+    refusals.push({ method: "GET", path: "/api/me", status });
+    await page.route("**/api/me", (route) => route.fulfill({ status, body: "" }));
+    await page.goto(node.paperPath);
+    await expect(page.getByRole("heading", { name: "The panel did not load" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    await page.unrouteAll({ behavior: "wait" });
+    await page.getByRole("link", { name: "Go home" }).click();
+    await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+  });
+
+test("reloads a page from before an update that moved the API, and only then", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  refusals.push({ method: "GET", path: "/api/me", status: 404 });
+  let loads = 0;
+  // The first page is of an older build, which asks where the API no longer is.
+  await page.route("**/*", async (route) => {
+    if (route.request().resourceType() !== "document") return route.fallback();
+    loads += 1;
+    if (loads > 1) return route.continue();
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/(name="alloco-build" content=")[^"]+/u, "$1old");
+    return route.fulfill({ response, body });
+  });
+  await page.route("**/api/me", (route) =>
+    loads > 1 ? route.continue() : route.fulfill({ status: 404, body: "" }),
+  );
+  await page.goto(node.paperPath);
+  await expect(page.getByRole("heading", { name: "paper" })).toBeVisible();
+  expect(loads).toBe(2);
+  // The same failure on a page of the current build does not reload it.
+  await page.unroute("**/api/me");
+  await page.route("**/api/me", (route) => route.fulfill({ status: 404, body: "" }));
+  const asked = page.waitForResponse((response) => new URL(response.url()).pathname === "/");
+  await page.reload();
+  await asked;
+  await expect(page.getByRole("heading", { name: "The panel did not load" })).toBeVisible();
+  expect(loads).toBe(3);
+});
+
+test("offers a way home from an invite that no longer works @mobile", async ({
+  page,
+  refusals,
+}) => {
+  refusals.push({ method: "GET", path: "/api/invites/preview", status: 404 });
+  await page.context().clearCookies();
+  await page.goto("/invite?code=gone");
+  await expect(page.getByText("This invite link no longer works")).toBeVisible();
+  await page.getByRole("link", { name: "Go home" }).click();
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+});
+
 test("goes Up from a deep link in place, so Back then leaves the panel @phone", async ({
   page,
   node,

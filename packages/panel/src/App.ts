@@ -12,12 +12,13 @@ import { RetryReads } from "./api/refetch.ts";
 import { eyesOf, GetMe } from "./api/session.ts";
 import { SessionLive } from "./api/SessionLive.ts";
 import { isBetweenEyes, showAs } from "./api/viewAs.ts";
+import { ReloadIfReplaced } from "./browser/pageBuild.ts";
 import { Navigation, Place } from "./navigation/Navigation.ts";
 import { parseRoute } from "./navigation/routes.ts";
 import { scrollToTop } from "./shell/screenMotion.ts";
-import { ProblemBanner } from "./ui/Callout.ts";
 import { Spinner } from "./ui/Icons.ts";
 import { LazyPending } from "./ui/LazyPending.ts";
+import { PanelFailed } from "./ui/NotFound.ts";
 import { problemOf } from "./ui/problem.ts";
 import { ShellKind, Viewport } from "./ui/Viewport.ts";
 
@@ -37,6 +38,7 @@ const SignedOutInvite = Component.lazy("SignedOutInvite", () =>
 const AppMessage = UiSchema.TaggedEnum({
   Moved: { place: Place },
   LearnedViewer: { viewer: Schema.NullOr(Schema.String), until: Schema.NullOr(Schema.Finite) },
+  FailedSession: {},
   EndedView: {},
   ReselectedRoot: {},
 });
@@ -76,6 +78,13 @@ const viewerOf = (me: Me) => {
   return AsyncResult.isFailure(me) && problemOf(me.cause).status === 401 ? null : undefined;
 };
 
+/** The node answered, but not as this panel expects, as when it is of another build. */
+const isMisread = (me: Me) => {
+  if (me.waiting || !AsyncResult.isFailure(me)) return false;
+  const { status, unreachable } = problemOf(me.cause);
+  return status !== 401 && unreachable !== true;
+};
+
 const contentOf = (
   h: Html.H<typeof AppMessage.Type>,
   me: Me,
@@ -86,16 +95,7 @@ const contentOf = (
     .key("splash")
     .class("visible-frame grid w-full place-items-center")
     .children(Spinner(h, "text-muted-foreground"));
-  const banner = (error: unknown) =>
-    h.main
-      .key("unreachable")
-      .class("visible-frame grid w-full grid-cols-[minmax(0,32rem)] place-content-center p-4")
-      .children(
-        ProblemBanner(h, {
-          error,
-          retry: { pending: me.waiting },
-        }),
-      );
+  const failed = (error: unknown) => PanelFailed(h, { error, pending: me.waiting });
   const fallback = (result: Component.Lazy.Result) =>
     result._tag === "Failure"
       ? h.main
@@ -110,7 +110,7 @@ const contentOf = (
       ? SignedOutInvite(h, { key: "invite", fallback })
       : SignInScreen(h, { key: "sign-in", fallback });
   }
-  if (AsyncResult.isFailure(me) && isBetweenEyes()) return banner(me.cause);
+  if (AsyncResult.isFailure(me) && isBetweenEyes()) return failed(me.cause);
   const known = AsyncResult.value(me);
   if (Option.isSome(known))
     return Shell(h, {
@@ -118,7 +118,7 @@ const contentOf = (
       props: { place, me: known.value, mac },
       fallback,
     });
-  return AsyncResult.isFailure(me) ? banner(me.cause) : splash;
+  return AsyncResult.isFailure(me) ? failed(me.cause) : splash;
 };
 
 const AppNoDeps = Html.component({
@@ -131,6 +131,7 @@ const AppNoDeps = Html.component({
       query: GetMe,
       args: () => ({}),
       onChange: (me) => {
+        if (isMisread(me)) return AppMessage.FailedSession();
         const viewer = viewerOf(me);
         const until = AsyncResult.isSuccess(me) ? me.value.viewing?.until : undefined;
         return viewer === undefined
@@ -155,6 +156,7 @@ const AppNoDeps = Html.component({
       }).run(ShowAs.make({ viewing: until !== null }).pipe(Command.asNoop));
       return until === null ? next : next.run(WaitViewEnd.make({ until }));
     },
+    FailedSession: ($) => $.run(ReloadIfReplaced.make().pipe(Command.asNoop)),
     EndedView: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
     ReselectedRoot: ($) => $.run(ScrollToTop.make().pipe(Command.asNoop)),
   },

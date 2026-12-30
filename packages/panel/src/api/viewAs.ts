@@ -73,7 +73,8 @@ const isHeldBack = (method: string, path: string) => {
   return !(method === "POST" && PREVIEW.test(path));
 };
 
-const isAboutSession = (path: string) => /^\/api\/(?:events|me)(?:\/|$)/u.test(path);
+/** What a person may read, unlike the page itself and what tells who they are. */
+const isPersonal = (path: string) => /^\/api\/(?!(?:events|me)(?:\/|$))/u.test(path);
 
 const pathOf = (url: string) => new URL(url, globalThis.location.href).pathname;
 
@@ -96,7 +97,7 @@ export const layerFetch = Layer.effect(
               }),
             ),
           );
-        return changing !== null && method === "GET" && !isAboutSession(path)
+        return changing !== null && method === "GET" && isPersonal(path)
           ? Effect.andThen(Deferred.await(changing.held), response)
           : response;
       }),
