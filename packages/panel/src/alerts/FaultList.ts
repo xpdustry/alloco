@@ -67,7 +67,7 @@ export const FaultList = <M>(
                     .class("flex min-w-0 flex-1 flex-col gap-px font-normal")
                     .children(
                       h.span
-                        .class("truncate")
+                        .class("wrap-anywhere")
                         .children(
                           h.span.class("font-medium").children(fault.subject),
                           ` ${fault.what}`,

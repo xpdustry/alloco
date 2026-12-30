@@ -83,7 +83,7 @@ const subjectOf = (alert: Alert, places: Places): string => {
       return text(alert.detail["volume"]) ?? "A volume";
     case "token_expiring":
     case "token_expired":
-      return text(alert.detail["token"]) ?? "An agent token";
+      return text(alert.detail["token"]) ?? "An agent";
     case "crash_loop_halted":
     case "ready_timeout":
     case "deploy_rolled_back":
@@ -114,9 +114,9 @@ const whatOf = (alert: Alert): string => {
     case "dependency_ready_timeout":
       return `started without ${startedWithout(alert)}`;
     case "token_expiring":
-      return "expires soon";
+      return "token expires soon";
     case "token_expired":
-      return "expired";
+      return "token expired";
   }
 };
 

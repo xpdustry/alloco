@@ -116,20 +116,20 @@ layer(PanelTest, { buildPerTest: true })("AlertsCenter", (it) => {
       yield* node.answer(LIST, listed([alertWith(), token]));
       const play = yield* HtmlPlay.make(Stage, {});
       yield* pass(100);
-      yield* play.expect(button(/ci expires soon/u)).toHaveText(/Your account/u);
+      yield* play.expect(button(/ci token expires soon/u)).toHaveText(/Your account/u);
       yield* play.click(HtmlLocator.role("combobox", { name: "Severity" }));
       yield* pass(20);
       yield* play.click(HtmlLocator.role("option", { name: /warning/iu }));
       yield* pass(20);
       yield* play.expect(button(/keeps crashing/u)).toBeAbsent();
-      yield* play.expect(button(/ci expires soon/u)).toHaveCount(1);
+      yield* play.expect(button(/ci token expires soon/u)).toHaveCount(1);
       yield* node.answer(LIST, listed([]));
       yield* play.click(HtmlLocator.role("combobox", { name: "Notification status" }));
       yield* pass(20);
       yield* play.click(HtmlLocator.role("option", { name: "Resolved" }));
       yield* pass(20);
       yield* pass(60);
-      yield* play.expect(button(/ci expires soon/u)).toBeAbsent();
+      yield* play.expect(button(/ci token expires soon/u)).toBeAbsent();
       const asked = yield* node.asked;
       assert.isAbove(asked.filter((each) => each === LIST).length, 1);
     }),
