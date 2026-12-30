@@ -763,6 +763,42 @@ test("discloses project actions for pointer, keyboard and touch @mobile", async 
   if (!mobile) await expect(edit).toBeFocused();
 });
 
+test("deletes an empty project and leaves its screen, but not one with servers @mobile", async ({
+  page,
+  node,
+  refusals,
+}, { project: { name: device } }) => {
+  const deleting = async (path: string, name: string) => {
+    await page.goto(path);
+    await page
+      .getByRole("main")
+      .getByRole("button", { name: `Actions for ${name}` })
+      .click();
+    await page.getByRole("menuitem", { name: "Delete…" }).click();
+    const dialog = page.getByRole("alertdialog", { name: `Delete ${name}?` });
+    await dialog.getByRole("button", { name: `Delete ${name}` }).click();
+    return dialog;
+  };
+  refusals.push({ method: "DELETE", path: `/api/projects/${node.project}`, status: 409 });
+  const refused = await deleting(node.projectPath, "survival");
+  await expect(refused.getByText(/This project still has \d+ servers/u)).toBeVisible();
+  await refused.getByRole("button", { name: "Cancel" }).click();
+  await expect(page).toHaveURL(/\/projects\//u);
+
+  const name = `leftover-${device}`;
+  const { id } = await node.call<{ id: string }>("POST", `/api/orgs/${node.org}/projects`, {
+    name,
+  });
+  // The event can come before the panel has left the screen, which then reads the project again.
+  const read = new RegExp(`^/api/projects/${id}(?:/|$)`, "u");
+  refusals.push({ method: "GET", path: read, status: 404 });
+  await deleting(`${node.orgPath}/projects/${id}/variables`, name);
+  await expect(page.getByText(`${name} deleted`)).toBeVisible();
+  await expect(page).not.toHaveURL(/\/projects\//u);
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+  await expect(page.getByRole("link", { name })).toHaveCount(0);
+});
+
 test(
   "explains file modes, keeps sort across discarded edits, and saves edits across reload",
   { tag: "@mobile" },

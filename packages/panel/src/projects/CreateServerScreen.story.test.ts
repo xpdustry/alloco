@@ -63,7 +63,7 @@ const wizard = Effect.map(
       .loaded("fleet", {
         cursor,
         canCreateProject: true,
-        projects: [{ project, canCreate: true, canCustomize: true, units: [] }],
+        projects: [{ project, canCreate: true, canCustomize: true, canDelete: true, units: [] }],
       })
       .loaded("ports", { params: { projectId } }, { cursor, ports: [] })
       .keepPending("usage")

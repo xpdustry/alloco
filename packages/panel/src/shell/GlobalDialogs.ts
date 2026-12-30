@@ -1,4 +1,4 @@
-import { Ids } from "@alloco/contract";
+import { Catalog, Ids } from "@alloco/contract";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema, type View } from "effect/ui";
@@ -14,6 +14,7 @@ import { NewOrganisationDialog } from "../org/NewOrganisationDialog.ts";
 import { CreateOrganisation } from "../org/orgCommands.ts";
 import { CreateProjectDialog } from "../projects/CreateProjectDialog.ts";
 import { CustomizeProjectDialog } from "../projects/CustomizeProjectDialog.ts";
+import { DeleteProjectDialog, LeaveProject } from "../projects/DeleteProjectDialog.ts";
 import { Dialog } from "../ui/Dialog.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
 import { ShellDialogs, ShellDialogsMessage } from "./ShellDialogs.ts";
@@ -68,6 +69,7 @@ const InstallHelp = <M>(h: Html.H<M>, options: { readonly open: boolean; readonl
 const AskedDialogsMessage = UiSchema.TaggedEnum({
   Closed: {},
   Created: { orgId: Ids.OrgId },
+  ClosedDelete: { project: Schema.toType(Catalog.Project), confirmed: Schema.Boolean },
 });
 
 const close = ShellDialogsMessage.Closed();
@@ -86,6 +88,17 @@ const AskedDialogsNoDeps = Html.component({
       $.send(ShellDialogs, close).run(
         OpenPath.make({ to: paths.home(orgId) }).pipe(Command.asNoop),
       ),
+    ClosedDelete: ($, { project, confirmed }) => {
+      const closed = $.send(ShellDialogs, close);
+      return confirmed
+        ? closed.run(
+            LeaveProject.make({
+              projectId: project.id,
+              home: paths.home(project.organisationId),
+            }).pipe(Command.asNoop),
+          )
+        : closed;
+    },
   },
   view: (h) => {
     const { asked } = h.reads;
@@ -103,6 +116,16 @@ const AskedDialogsNoDeps = Html.component({
             key: `customize:${asked.project.id}`,
             props: { open: true, project: asked.project },
             onEmit: closed,
+          })
+        : null,
+      asked?._tag === "DeleteProject"
+        ? DeleteProjectDialog(h, {
+            key: `delete:${asked.project.id}`,
+            props: { target: asked.project },
+            onEmit: {
+              Closed: ({ confirmed }) =>
+                AskedDialogsMessage.ClosedDelete({ project: asked.project, confirmed }),
+            },
           })
         : null,
       NewOrganisationDialog(h, {
@@ -131,5 +154,6 @@ export const AskedDialogs = AskedDialogsNoDeps.pipe(
       CheckAccess.layerLive,
     ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
     OpenPath.layer,
+    LeaveProject.layer,
   ]),
 );

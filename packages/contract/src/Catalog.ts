@@ -355,6 +355,7 @@ export const Fleet = Schema.Struct({
       project: Project,
       canCreate: Schema.Boolean,
       canCustomize: Schema.Boolean,
+      canDelete: Schema.Boolean,
       units: Schema.Array(FleetUnit),
     }),
   ),

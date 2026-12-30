@@ -115,6 +115,7 @@ export const answerReads = Effect.gen(function* () {
           project: testProject,
           canCreate: true,
           canCustomize: true,
+          canDelete: true,
           units: [fleetUnitOf(unitWith())],
         },
       ],

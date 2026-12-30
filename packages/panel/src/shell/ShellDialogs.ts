@@ -7,6 +7,7 @@ export const Asked = UiSchema.TaggedEnum({
   /** `forServer` continues to a first server in the new project. */
   NewProject: { orgId: Ids.OrgId, forServer: Schema.Boolean },
   CustomizeProject: { project: Schema.toType(Catalog.Project) },
+  DeleteProject: { project: Schema.toType(Catalog.Project) },
   NewOrganisation: {},
   InstallHelp: {},
   SwitchServer: {},

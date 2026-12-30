@@ -79,6 +79,7 @@ const UPDATE = 1;
 const CONFIG = 2;
 const MEMBERS = 3;
 const BUILDS = 4;
+const DELETE = 5;
 
 const NEEDS: Readonly<Partial<Record<ProjectTab, number>>> = {
   builds: BUILDS,
@@ -95,6 +96,7 @@ const projectChecks = (project: Ids.ProjectId): ReadonlyArray<Access.Check> => {
     { action: "config.read", targets: { scope } },
     { action: "member.list", targets: { scope } },
     { action: "build.list", targets: { project } },
+    { action: "project.delete", targets: { project } },
   ];
 };
 
@@ -207,7 +209,14 @@ export const ProjectOverviewScreen = Html.component({
           };
     const menu = ProjectMenu(h, {
       key: "actions",
-      props: { project, pinned, canCreate: false, canCustomize: mayCustomize, look: "header" },
+      props: {
+        project,
+        pinned,
+        canCreate: false,
+        canCustomize: mayCustomize,
+        canDelete: gate(DELETE).allowed,
+        look: "header",
+      },
     });
     const facts =
       units === null

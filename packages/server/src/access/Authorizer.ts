@@ -167,6 +167,7 @@ type PlacedAction =
   | "org.read"
   | "power.read"
   | "project.create"
+  | "project.delete"
   | "project.update"
   | "role.list"
   | "unit.create";

@@ -414,6 +414,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
             {
               canCreate: true,
               canCustomize: true,
+              canDelete: true,
               units: [],
               project: {
                 id: PROJECT,

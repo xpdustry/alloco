@@ -78,7 +78,7 @@ export const ProjectActions = <M>(
   h: Html.H<M>,
   {
     shown: {
-      summary: { project, canCreate, canCustomize },
+      summary: { project, canCreate, canCustomize, canDelete },
     },
     pinned,
   }: ProjectOptions,
@@ -86,7 +86,7 @@ export const ProjectActions = <M>(
 ) =>
   ProjectMenu(h, {
     key: `actions-${project.id}`,
-    props: { project, pinned, canCreate, canCustomize, look },
+    props: { project, pinned, canCreate, canCustomize, canDelete, look },
   });
 
 const TILE_ICON = "size-8 rounded-lg ring-1 ring-current/15 ring-inset";
