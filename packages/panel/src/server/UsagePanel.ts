@@ -269,6 +269,7 @@ const NoticeText = (h: H, notice: UsageNotice, words: string) => {
         .class(
           "inline-flex animate-grace-in items-center gap-1.5 opacity-0 motion-reduce:opacity-100",
         )
+        .attr("data-awaited", "")
         .children(Spinner(h), "Loading metrics");
     case "waiting":
       return h.span("Waiting for live readings");

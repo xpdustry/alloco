@@ -57,8 +57,10 @@ const SCREEN = "[data-screen]";
 /** Without tabs to go on with, the whole screen. */
 const SECTION = `${SCREEN}:not(:has([data-section-nav])), [data-page-content]`;
 
-const sameView = (from: Place, to: Place) =>
-  screenIn(from) === screenIn(to) && tabIn(from) === tabIn(to);
+const sameView = (from: Place, to: Place) => !isHeld(from, to, readShell());
+
+/** The next screen is drawn ahead without its open file, which only starts to load once it shows. */
+const opensFile = ({ search }: Place) => new URLSearchParams(search).has("file");
 
 const sectionOf = ({ search }: Place) => new URLSearchParams(search).get("section");
 
@@ -150,10 +152,10 @@ export const FollowPlaces = Mount.makeStream(
           sameView,
         );
         return Stream.drain(
-          Stream.switchMap(Stream.zipWithIndex(arriving), ([, index]) =>
+          Stream.switchMap(Stream.zipWithIndex(arriving), ([to, index]) =>
             Stream.fromEffectDrain(
               Effect.andThen(
-                Effect.sleep(index === 0 ? FIRST_WAITS : NEXT_WAITS),
+                Effect.sleep(index === 0 || opensFile(to) ? FIRST_WAITS : NEXT_WAITS),
                 Effect.sync(stopWaiting),
               ),
             ),

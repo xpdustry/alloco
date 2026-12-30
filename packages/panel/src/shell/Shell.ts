@@ -468,7 +468,8 @@ const ShellNoDeps = Html.component({
               phone
                 ? null
                 : Sidebar(h, {
-                    key: "sidebar",
+                    // What one organisation's sidebar read is not for the next one's links.
+                    key: `sidebar:${beside.orgId ?? ""}`,
                     props: { me, ...beside, settings, open, status },
                   }),
               h.div

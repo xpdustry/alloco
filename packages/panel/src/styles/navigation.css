@@ -92,7 +92,7 @@ main > [data-slot="scroll-area"] {
 [data-slot="sidebar-wrapper"]:has([data-arriving], [data-going]) [data-under-bar] {
   visibility: hidden;
 }
-main:not(:has([data-arriving])) > [data-slot="arriving"] {
+main:not(:has(> [data-going], [data-arriving])) > [data-slot="arriving"] {
   display: none;
 }
 /* One bar from the press until the next screen shows whole. It slows down but never fills, for the

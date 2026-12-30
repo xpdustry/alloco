@@ -1006,6 +1006,28 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     await expect(page.getByText("No projects")).toHaveCount(0);
   });
 
+  test("leaves a kept draft to the screen on show", async ({ page, node }) => {
+    await holdForever(page);
+    const { step } = await watchScreens(page);
+    const name = page.getByRole("dialog").getByRole("textbox", { name: "Name" });
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.goto(`${node.orgPath}/backups`);
+    await page.getByRole("button", { name: "New policy" }).click();
+    await name.fill("kept-policy");
+    await page.goto("/recipes");
+    await waitUntilSettled(page);
+    const letGo = await holdRoute(page, /\/backup-policies/u);
+    await step(`${node.orgPath}/backups`);
+    await expect(page.locator("[data-going]")).toBeAttached();
+    await expect(page.locator("[data-rehearsal]")).toContainText("Backup policies");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/recipes$/u);
+    letGo();
+    await step(`${node.orgPath}/backups`);
+    await expect(name).toHaveValue("kept-policy");
+  });
+
   test("shows a screen again at once", async ({ page, node }) => {
     await holdForever(page);
     const { step, looks } = await watchScreens(page);
@@ -1322,7 +1344,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       refusals.push({ method: "GET", path: pathOf(route.request().url()), status: 503 });
       return route.fulfill({ status: 503, contentType: "text/javascript", body: "" });
     });
-    const notice = page.getByText("This part of the panel did not load");
+    const notice = page.locator("main").getByText("This part of the panel did not load");
     let expected = 0;
     for (const to of ["/recipes", `${node.orgPath}/members`]) {
       expected += 1;
