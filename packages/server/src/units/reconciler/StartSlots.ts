@@ -69,5 +69,10 @@ export const make = () => {
     return { takes, freed, left };
   };
 
-  return { taken, waiting, gather, look, settle };
+  /** Keeps the unit's slot, if it has one, for as long as alloco holds it paused. */
+  const pause = (unitId: Ids.UnitId) => {
+    if (taken.has(unitId)) taken.set(unitId, Number.POSITIVE_INFINITY);
+  };
+
+  return { taken, waiting, gather, look, settle, pause };
 };
