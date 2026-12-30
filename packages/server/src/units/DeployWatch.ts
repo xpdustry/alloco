@@ -251,10 +251,13 @@ export const make = Effect.fnUntraced(function* (options: {
           releasesLocks: true,
         }),
       );
+      const step = Effect.fnUntraced(function* (from: State) {
+        const next = yield* readDb.read(look(from, operationId, input, true));
+        if (next._tag === from._tag || (yield* isUp(unitId))) return next;
+        return yield* readDb.read(look(from, operationId, input, false));
+      });
       const settledFrom = (from: State) =>
-        readDb.read(look(from, operationId, input, true)).pipe(
-          Effect.flatMap((next) => (next._tag === from._tag ? Effect.succeed(true) : isUp(unitId))),
-          Effect.flatMap((up) => readDb.read(look(from, operationId, input, up))),
+        step(from).pipe(
           Effect.withTracerEnabled(false),
           Loops.repeat({
             until: (next: State) => next._tag !== from._tag,
