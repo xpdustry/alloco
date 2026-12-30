@@ -237,7 +237,7 @@ export const PhoneProjects = <M>(h: Html.H<M>, projects: ReadonlyArray<ProjectOp
           .key(project.id)
           .class("min-w-0")
           .children(
-            h.div.class("flex items-center pr-1.5").children(
+            h.div.class("flex items-center pr-2").children(
               Link(h, paths.project(project.id, "servers", orgId))
                 .class(
                   "flex min-h-15.5 min-w-0 flex-1 items-center [--line-gap:0.25rem] gap-2.5 py-1 pr-1 pl-4 focus-ring-inset transition-colors active:bg-accent/40 max-[23rem]:gap-1.5",
@@ -296,7 +296,7 @@ export const FleetPlaceholder = <M>(h: Html.H<M>) =>
     .children(
       h.span.class("sr-only").children("Loading servers…"),
       h.div
-        .class("flex h-8 items-center gap-3 pointer-coarse:h-9")
+        .class("flex h-8 items-center gap-3")
         .attr("data-slot", "skeleton")
         .children(h.div.class(skeleton("size-8 rounded-lg")), h.div.class(skeleton("h-4 w-20"))),
       Card(h).children(

@@ -314,7 +314,7 @@ const SortHead = (
         ? h.span(label)
         : PlainButton(h)
             .class(
-              "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground motion-safe:transition-colors pointer-coarse:h-11",
+              "touch-target relative -mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground motion-safe:transition-colors",
               direction !== "unsorted" && "text-foreground",
             )
             .on("click", FolderMessage.ClickedSort({ by }))

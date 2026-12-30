@@ -253,14 +253,14 @@ const SwitchControl = <M>(
       parts
         .root(
           h.button.class(
-            "group/switch touch-target relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-transparent bg-foreground/20 p-0.5 focus-ring transition-colors pointer-coarse:h-7 pointer-coarse:w-12 data-checked:bg-brand data-disabled:opacity-50",
+            "group/switch touch-target relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-transparent bg-foreground/20 p-0.5 focus-ring transition-colors data-checked:bg-brand data-disabled:opacity-50",
           ),
         )
         .attrs({ "aria-label": options.label, "aria-describedby": options.describedBy })
         .children(
           parts.thumb(
             h.span.class(
-              "block aspect-square h-full rounded-full bg-foreground shadow-sm transition-transform group-data-checked/switch:translate-x-4 group-data-checked/switch:bg-brand-foreground motion-reduce:transition-none pointer-coarse:group-data-checked/switch:translate-x-5",
+              "block aspect-square h-full rounded-full bg-foreground shadow-sm transition-transform group-data-checked/switch:translate-x-4 group-data-checked/switch:bg-brand-foreground motion-reduce:transition-none",
             ),
           ),
         ),
@@ -372,7 +372,7 @@ export const Pills = <M>(
                   .key(value)
                   .attr("data-reveals", options.reveals === true ? "" : undefined)
                   .class(
-                    "touch-target relative inline-flex h-6.5 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground disabled:opacity-50 data-[pressed]:bg-background data-[pressed]:text-foreground data-[pressed]:shadow-sm pointer-coarse:h-11 pointer-coarse:min-w-11",
+                    "touch-target relative inline-flex h-6.5 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground disabled:opacity-50 data-[pressed]:bg-background data-[pressed]:text-foreground data-[pressed]:shadow-sm pointer-coarse:min-w-11",
                   ),
                 value,
               })

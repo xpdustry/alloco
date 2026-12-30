@@ -75,7 +75,7 @@ const Shortcuts = (
 ) => {
   const recall = (step: -1 | 1, label: string, disabled: boolean) =>
     PlainButton(h)
-      .class(buttonLook({ variant: "ghost", size: "icon", className: "size-9 text-foreground" }))
+      .class(buttonLook({ variant: "ghost", size: "icon", className: "text-foreground" }))
       .key(label)
       .attr("aria-label", label)
       .disabled(disabled)

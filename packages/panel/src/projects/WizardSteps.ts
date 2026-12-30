@@ -71,7 +71,7 @@ const DeskSteps = <M>(h: Html.H<M>, { steps, current, reachable, onPick }: Steps
                 key: `step-${id}`,
                 props: {
                   text: active ? null : title,
-                  look: "flex h-9 items-center justify-center gap-1.5 rounded-lg px-1 text-sm font-medium focus-ring enabled:hover:bg-accent disabled:cursor-default @sm/wizard:px-2 pointer-coarse:h-11 pointer-coarse:min-w-9",
+                  look: "touch-target relative flex h-9 items-center justify-center gap-1.5 rounded-lg px-1 text-sm font-medium focus-ring enabled:hover:bg-accent disabled:cursor-default @sm/wizard:px-2 pointer-coarse:h-8 pointer-coarse:min-w-9",
                   attrs: {
                     ...(active ? { "aria-current": "step" } : {}),
                     ...(active || index > reachable ? { disabled: "" } : {}),

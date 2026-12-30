@@ -27,16 +27,16 @@ const ProjectMenuMessage = UiSchema.TaggedEnum({
 });
 
 const SHORTCUT =
-  "group/button touch-target relative inline-flex size-6 shrink-0 items-center justify-center rounded-[min(var(--radius-md),10px)] outline-none focus-visible:ring-3 focus-visible:ring-ring/35 hover:bg-muted hover:text-foreground pointer-coarse:size-9 [&_svg]:size-3";
+  "group/button touch-target relative inline-flex size-6 shrink-0 items-center justify-center rounded-[min(var(--radius-md),10px)] outline-none focus-visible:ring-3 focus-visible:ring-ring/35 hover:bg-muted hover:text-foreground pointer-coarse:size-8 [&_svg]:size-3";
 
 const LOOKS = {
   header:
-    "touch-target relative inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-white/20 bg-sidebar/85 p-0 text-foreground shadow-sm backdrop-blur-xl focus-ring hover:bg-sidebar active:bg-accent dark:border-white/20 dark:bg-sidebar/85 dark:hover:bg-sidebar",
-  tile: "touch-target relative z-10 ends-row inline-flex size-7 shrink-0 items-center justify-center rounded-[min(var(--radius-md),12px)] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/35 aria-expanded:bg-muted aria-expanded:text-foreground pointer-coarse:size-9",
+    "touch-target relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-white/20 bg-sidebar/85 p-0 text-foreground shadow-sm backdrop-blur-xl focus-ring hover:bg-sidebar active:bg-accent dark:border-white/20 dark:bg-sidebar/85 dark:hover:bg-sidebar",
+  tile: "touch-target relative z-10 ends-row inline-flex size-7 shrink-0 items-center justify-center rounded-[min(var(--radius-md),12px)] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/35 aria-expanded:bg-muted aria-expanded:text-foreground pointer-coarse:size-8",
   phone:
-    "touch-target relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent",
+    "touch-target relative inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent",
   sidebar:
-    "absolute top-1 right-1 flex aspect-square w-6 items-center justify-center rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground after:absolute after:-inset-2.5 after:hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground motion-safe:transition-transform pointer-coarse:top-1! pointer-coarse:right-1 pointer-coarse:size-9 pointer-coarse:after:-inset-1 pointer-coarse:after:block [&>svg]:size-4 [&>svg]:shrink-0",
+    "absolute top-1 right-1 flex aspect-square w-6 items-center justify-center rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground after:absolute after:-inset-2.5 after:hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground motion-safe:transition-transform pointer-coarse:top-1! pointer-coarse:right-1 pointer-coarse:size-8 pointer-coarse:after:-inset-1.5 pointer-coarse:after:block [&>svg]:size-4 [&>svg]:shrink-0",
 } as const;
 
 const pinLabel = (pinned: boolean, phone: boolean) => {

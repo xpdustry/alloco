@@ -64,7 +64,7 @@ const Heads = <M>(h: Html.H<M>, { sort, onSort }: TableOptions<M>) =>
         PlainButton(h)
           .class(
             cn(
-              "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground motion-safe:transition-colors pointer-coarse:h-11",
+              "touch-target relative -mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground motion-safe:transition-colors",
               active && "text-foreground",
               folds && "@max-4xl:hidden",
             ),

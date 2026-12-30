@@ -92,7 +92,7 @@ export const SortedTable = <M, const C extends View.Children<M>>(
                   .key(id)
                   .class(
                     cn(
-                      "column-head h-9 cell-inset text-left whitespace-nowrap",
+                      "column-head cell-inset text-left whitespace-nowrap",
                       layout === "columns" &&
                         "sticky top-screen z-10 bg-card after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border phone:in-[[data-panel-page]]:bg-background",
                       end && "text-right",
@@ -105,7 +105,9 @@ export const SortedTable = <M, const C extends View.Children<M>>(
                     sortable
                       ? h.button
                           .class(
-                            "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground pointer-coarse:h-11",
+                            "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground",
+                            // In a compact head the whole cell is the target.
+                            !compact && "touch-target relative",
                             end && "flex-row-reverse",
                             direction !== "none" && "text-foreground",
                           )

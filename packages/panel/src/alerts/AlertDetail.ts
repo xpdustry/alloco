@@ -202,4 +202,4 @@ export const AlertDetail = Html.component({
 const decodeOperationId = Schema.decodeUnknownOption(Ids.OperationId);
 
 const OPEN_LINK =
-  "touch-target relative inline-flex h-7 items-center rounded-md border px-2.5 text-[0.8rem] font-medium focus-ring hover:bg-muted pointer-coarse:h-11";
+  "touch-target relative inline-flex h-7 items-center rounded-md border px-2.5 text-[0.8rem] font-medium focus-ring hover:bg-muted pointer-coarse:h-8";

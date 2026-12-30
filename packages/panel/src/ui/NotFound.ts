@@ -1,5 +1,6 @@
 import type { Html } from "effect/ui/html";
 
+import { buttonLook } from "./Button.ts";
 import { Icon } from "./Icons.ts";
 import { ImprimeZero } from "./Imprime.ts";
 import { Link } from "./Link.ts";
@@ -40,9 +41,7 @@ export const Gone = <M>(
               : "It was deleted, or your access changed.",
           ),
         Link(h, options.back.to, "up")
-          .class(
-            "mt-6 inline-flex min-h-10 items-center pointer-coarse:min-h-11 gap-2 rounded-lg bg-secondary px-4 text-sm font-medium focus-ring hover:bg-accent",
-          )
+          .class(buttonLook({ variant: "secondary", className: "mt-6" }))
           .children(Icon(h, "arrowLeft"), options.back.label),
       ),
     );

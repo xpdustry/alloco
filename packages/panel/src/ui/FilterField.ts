@@ -152,7 +152,7 @@ export const FilterField = <M>(
             : h.button
                 .key("clear")
                 .class(
-                  "touch-target relative inline-flex size-7 items-center justify-center rounded-md text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:size-9",
+                  "touch-target relative inline-flex size-7 items-center justify-center rounded-md text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:size-8",
                 )
                 .attrs({ type: "button", "data-slot": "button", "aria-label": "Clear filter" })
                 .on("click", onUpdate(""))
