@@ -10,7 +10,7 @@ export const UnitDnsRecords = <M>(h: Html.H<M>, key: string, records: ReadonlyAr
       h.span.class("sr-only").children(name === "name" ? "Name: " : "Value: "),
       CopyValue(h, {
         key: `${key}-${type}-${name}`,
-        props: { text, what: `${type} record ${name}`, long: "unfold" },
+        props: { text, what: `${type} record ${name}`, long: "wrap" },
       }),
     );
   return h.div.class("flex flex-col gap-1.5").children(

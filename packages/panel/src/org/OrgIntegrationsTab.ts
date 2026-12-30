@@ -7,11 +7,11 @@ import { bothOf, type Gate, gateOf } from "../api/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, ListIntegrations } from "../api/sharedQueries.ts";
 import { PlainButton } from "../ui/Button.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { RowMenu } from "../ui/RowMenu.ts";
@@ -110,7 +110,7 @@ const IntegrationRow = (
     h.span
       .key(what)
       .class("inline-flex max-w-full min-w-0 items-start gap-1 text-xs")
-      .children(label, CopyValue(h, { key: `${id}:${what}`, props: { text, what, long: "wrap" } }));
+      .children(label, PlainValue(h, { key: `${id}:${what}`, props: { text, what } }));
   return h.li
     .key(id)
     .class(

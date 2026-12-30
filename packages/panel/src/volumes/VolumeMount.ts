@@ -6,10 +6,10 @@ import { paths } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { Link } from "../ui/Link.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 
 type Mounter = Runtime.Volume["mounters"][number];
 
@@ -26,9 +26,9 @@ const ServerLink = <M>(h: Html.H<M>, orgId: Ids.OrgId, mount: Mounter, detail: b
     .children(mount.unitName);
 
 const MountPath = <M>(h: Html.H<M>, mount: Mounter) =>
-  CopyValue(h, {
+  PlainValue(h, {
     key: `${mount.unitId}-path`,
-    props: { what: "Mount path", text: mount.target, long: "unfold" },
+    props: { what: "Mount path", text: mount.target },
   });
 
 const OtherMounts = Html.component({
@@ -113,9 +113,9 @@ const MountValue = <M>(
       h.span.class("flex min-w-0 items-center gap-2").children(
         isPath
           ? MountPath(h, options.mount)
-          : CopyValue(h, {
+          : PlainValue(h, {
               key: `${options.mount.unitId}-server`,
-              props: { what: "Server name", text: options.mount.unitName, long: "unfold" },
+              props: { what: "Server name", text: options.mount.unitName },
             }),
         options.readOnly ? Icon(h, "lock", "size-3.5 text-muted-foreground") : null,
         options.readOnly ? h.span.class("sr-only").children("Read-only") : null,

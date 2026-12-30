@@ -4,6 +4,7 @@ import type { Html } from "effect/ui/html";
 import { cn } from "./cn.ts";
 import { CopyValue } from "./CopyValue.ts";
 import { Page } from "./Page.ts";
+import { PlainValue } from "./PlainValue.ts";
 import type { ShellKind } from "./Viewport.ts";
 
 export const LINK_BUTTON =
@@ -39,7 +40,7 @@ export const IdRow = <M>(
         .class("flex min-h-11 items-center justify-between gap-4 px-4 text-sm")
         .children(
           h.span.class("text-muted-foreground").children(options.id.what),
-          CopyValue(h, { key: "id", props: { ...options.id, long: "unfold" } }),
+          PlainValue(h, { key: "id", props: { ...options.id } }),
         )
     : null;
 
@@ -77,8 +78,7 @@ export const ScopedPage = <
     h.span.class(cn("shrink-0 font-semibold", tint)).children(label),
     owner === null ? null : h.span.class("truncate").children(owner),
   ];
-  const meta =
-    id === undefined ? facts : [CopyValue(h, { key: "page-id", props: { ...id, long: "unfold" } })];
+  const meta = id === undefined ? facts : [PlainValue(h, { key: "page-id", props: { ...id } })];
   return h.div
     .class("contents")
     .attr("data-scope", scope)

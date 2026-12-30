@@ -1,6 +1,6 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-const LOOK = /(?:^|[\s:[_.])!?(?:copy-value|copy-unfold|cursor-copy)(?=$|[\s\]:>_])/u;
+const LOOK = /(?:^|[\s:[_.])!?(?:copy-value|cursor-copy)(?=$|[\s\]:>_])/u;
 
 const nameOf = (node: ESTree.MemberExpression) => {
   if (node.property.type === "Identifier" && !node.computed) return node.property.name;

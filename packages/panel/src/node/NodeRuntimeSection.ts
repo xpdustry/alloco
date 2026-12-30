@@ -4,9 +4,9 @@ import { Html } from "effect/ui/html";
 
 import { GetSystem } from "../access/accountOrgNodeApi.ts";
 import { StatusDot } from "../ui/Badge.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { ValueRow } from "../ui/FormRows.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
@@ -42,11 +42,6 @@ const uptimeText = (seconds: number) => {
 };
 
 /** The name and the start of the digest tell an image from another. Copying gives all of it. */
-const shortImage = (image: string) => {
-  const [name = image, digest] = image.slice(image.lastIndexOf("/") + 1).split("@sha256:");
-  return digest === undefined ? name : `${name}@${digest.slice(0, 12)}`;
-};
-
 export const NodeRuntimeSection = Html.component({
   name: "NodeRuntimeSection",
   model: Schema.Struct({}),
@@ -97,11 +92,10 @@ export const NodeRuntimeSection = Html.component({
               children: [
                 container.image === null
                   ? h.span.class("text-sm text-muted-foreground").children("None")
-                  : CopyValue(h, {
+                  : PlainValue(h, {
                       key: "image",
                       props: {
                         text: container.image,
-                        shown: shortImage(container.image),
                         what: "Gateway image",
                       },
                     }),

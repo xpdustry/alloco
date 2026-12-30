@@ -960,9 +960,9 @@ test("inserts built-in and custom variables at the managed file selection @mobil
 }) => {
   await page.goto(node.paperPath + "/variables");
   await expect(page.getByRole("heading", { name: /Built-in variables/u })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Copy ALLOCO_ORG value" })).toHaveText(
-    node.orgName,
-  );
+  await expect(
+    page.getByRole("row", { name: /ALLOCO_ORG/u }).getByText(node.orgName, { exact: true }),
+  ).toBeVisible();
   await page.goto(node.paperPath + "/files");
   await page.getByRole("button", { name: "New", exact: true }).click();
   await page.getByRole("menuitem", { name: /New managed file/u }).click();
@@ -1149,7 +1149,7 @@ test("sorts files by size and copies a complete path from a long row @phone", as
     await mockClipboard(page);
     await page.goto(`${node.paperPath}/files`);
     const table = page.getByRole("table");
-    await expect(page.getByRole("button", { name: "Copy folder path" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Folder path" })).toBeVisible();
     // A phone's rows have no columns: one control says how they are sorted.
     await expect(table.getByRole("columnheader")).toHaveCount(0);
     await page.getByRole("button", { name: "Sort: Name, A to Z" }).click();
@@ -1165,10 +1165,7 @@ test("sorts files by size and copies a complete path from a long row @phone", as
     await action.click();
     await page.getByRole("menuitem", { name: "Copy path" }).click();
     await expect(page.locator("body")).toHaveAttribute("data-copied", path);
-    await page.locator("body").evaluate((body) => body.removeAttribute("data-copied"));
     await table.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "Copy file path" }).click();
-    await expect(page.locator("body")).toHaveAttribute("data-copied", path);
     // Back finds the folder sorted as it was left.
     await page.getByRole("link", { name: "Back to /data", exact: true }).click();
     await expect(sorted).toBeVisible();
@@ -2225,9 +2222,9 @@ test("makes a direct game domain primary alongside an HTTP domain @mobile", asyn
         page.getByRole("row").filter({ hasText: hostname }).getByText("Primary", { exact: true }),
       ).toBeVisible();
       await page.goto(`${base}/variables`);
-      await expect(page.getByRole("button", { name: "Copy ALLOCO_DOMAIN value" })).toHaveText(
-        hostname,
-      );
+      await expect(
+        page.getByRole("row", { name: /ALLOCO_DOMAIN/u }).getByText(hostname, { exact: true }),
+      ).toBeVisible();
       await expect(page.getByText(/The primary domain connects directly/u)).toBeVisible();
     } finally {
       await page.goto("about:blank");

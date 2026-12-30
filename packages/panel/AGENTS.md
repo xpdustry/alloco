@@ -34,7 +34,8 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 | Fields                                 | `TextField`, `SelectField`, `FilterField`, `ViewPicker`, `HiddenFileInput`                                                        |
 | Dialogs, sheets & disclosures          | `Dialog`, `FormDialog`, `makeFormDialog`, `ConfirmDialog`, `makeConfirmAction`, `DialogCancel`, `Disclosure`, `Fold`, `FoldGlyph` |
 | Fields, modes and rows that change     | `Glide` (`src/ui/Glide.ts`)                                                                                                       |
-| Copyable values                        | `CopyValue` (`src/ui/CopyValue.ts`)                                                                                               |
+| Values a person takes out of the panel | `CopyValue` (`src/ui/CopyValue.ts`): addresses, DNS records, commands, secrets, links and IDs for the API                         |
+| Every other value                      | `PlainValue` (`src/ui/PlainValue.ts`), or plain text                                                                              |
 | Notices, empty & error states          | `Callout`, `InlineCallout`, `EmptyState`, `NotFound`, `ProblemBanner`, `ReadState`, `ListGroup`, `Notices`                        |
 | The ends of a list                     | `MoreRow` (brings more of it), `NoMatch` (a filter hid every row, with the way back)                                              |
 | Code & log views                       | `FileCodeEditor` (`src/files/CodeEditor.ts`), `src/console/LogLines.ts`                                                           |

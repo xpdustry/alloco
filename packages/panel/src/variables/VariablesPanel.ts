@@ -17,7 +17,6 @@ import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { Group } from "../ui/Group.ts";
@@ -26,6 +25,7 @@ import { Icon } from "../ui/Icons.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { Menu } from "../ui/Menu.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { problemOf } from "../ui/problem.ts";
 import { groupRead, sectionColumn } from "../ui/ReadState.ts";
 import { COLUMN_ROW, nextSort, Sort, SortedTable, sortedRows } from "../ui/SortedTable.ts";
@@ -102,12 +102,11 @@ const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean) =>
           "text-xs text-muted-foreground italic phone:inline-flex phone:min-h-9 phone:items-center",
         )
         .children("Empty")
-    : CopyValue(h, {
+    : PlainValue(h, {
         key: `${variable.id}-value`,
         props: {
           text: variable.value,
           what: `${variable.key} value`,
-          long: "unfold",
           look: "phone:text-muted-foreground",
         },
       });
@@ -165,12 +164,11 @@ const VariableRowView = (h: H, row: VariableRow, options: TableOptions) => {
               ),
             )
             .children(
-              CopyValue(h, {
+              PlainValue(h, {
                 key: `${variable.id}-name`,
                 props: {
                   text: variable.key,
                   what: `${variable.key} name`,
-                  long: "unfold",
                   look: "phone:font-semibold",
                 },
               }),
@@ -375,21 +373,20 @@ const BuiltinGroup = (h: H, builtins: ReadonlyArray<Catalog.BuiltinVariable>) =>
             )
             .children(
               h.td.class(CELL).children(
-                CopyValue(h, {
+                PlainValue(h, {
                   key: `${builtin.key}-builtin-name`,
-                  props: { text: builtin.key, what: `${builtin.key} name`, long: "unfold" },
+                  props: { text: builtin.key, what: `${builtin.key} name` },
                 }),
               ),
               h.td.class(cn(CELL, "py-1 @max-xl/group:pt-0")).children(
                 h.div.class("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1").children(
                   quiet !== null || builtin.value === null
                     ? h.span.class("text-muted-foreground").children(quiet)
-                    : CopyValue(h, {
+                    : PlainValue(h, {
                         key: `${builtin.key}-builtin-value`,
                         props: {
                           text: builtin.value,
                           what: `${builtin.key} value`,
-                          long: "unfold",
                         },
                       }),
                   builtin.fixed

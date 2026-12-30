@@ -16,10 +16,10 @@ test.beforeAll(async ({ node }) => {
 
 /** How the file's name and folder fit the pane's header, whole or cut. */
 const measurePath = (page: Page) =>
-  page.getByRole("button", { name: "Copy file path" }).evaluate((button) => {
+  page.locator('[data-slot="file-path"]').evaluate((path) => {
     const cut = (element: Element | null | undefined) =>
       element === null || element === undefined || element.scrollWidth > element.clientWidth;
-    const name = button.querySelector('[data-slot="file-name"]');
+    const name = path.querySelector('[data-slot="file-name"]');
     return {
       directory: cut(name?.previousElementSibling),
       name: [...(name?.querySelectorAll(".truncate") ?? [])].some(cut),

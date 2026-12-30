@@ -11,8 +11,9 @@ import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { PaneBar } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";
-import { copiedNotice, CopyText, CopyValue } from "../ui/CopyValue.ts";
+import { copiedNotice, CopyText } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
+import { PathName } from "../ui/FileName.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { fileInputRef, HiddenFileInput, openFileInput } from "../ui/HiddenFileInput.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
@@ -90,16 +91,15 @@ const FolderPath = (h: Element, props: FolderProps, phone: boolean) => {
   const current = steps.at(-1);
   const top = { name: root, path: root };
   const parents = [top, ...steps.slice(0, -1)];
-  const copy = CopyValue(h, {
-    key: "folder-path",
-    props: {
-      text: folder,
-      what: "Folder path",
-      ...(phone && current !== undefined
-        ? { path: "stacked" as const, look: "items-center" }
-        : { shown: current?.name ?? root }),
-    },
-  });
+  const here = h.span
+    .key("folder-path")
+    .class("flex min-w-0 px-1 font-mono text-xs tracking-tight select-text")
+    .attr("aria-current", "page")
+    .children(
+      phone && current !== undefined
+        ? PathName(h, folder, "stacked")
+        : h.span.class("truncate").children(current?.name ?? root),
+    );
   return h.nav
     .class(
       "flex min-w-0 flex-1 items-center gap-1 pr-1 phone:gap-0",
@@ -127,7 +127,7 @@ const FolderPath = (h: Element, props: FolderProps, phone: boolean) => {
                 Icon(h, "chevronRight", "size-3 shrink-0 text-muted-foreground"),
               ),
           ),
-      copy,
+      here,
     );
 };
 

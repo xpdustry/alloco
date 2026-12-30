@@ -3,8 +3,7 @@ import type { Html } from "effect/ui/html";
 
 import { Button } from "../ui/Button.ts";
 import { PaneBar } from "../ui/Card.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
-import { FileName } from "../ui/FileName.ts";
+import { FileName, PathName } from "../ui/FileName.ts";
 import { Icon } from "../ui/Icons.ts";
 import type { Artwork } from "../ui/Imprime.ts";
 import { ScreenHeader, type Up } from "../ui/Page.ts";
@@ -37,12 +36,10 @@ export const FileHeader = <M, const A extends View.Children<M>, const P extends 
     return PaneBar(h, "@container gap-1")
       .key("file-bar")
       .children(
-        h.div.class("min-w-0 flex-1 pr-1").children(
-          CopyValue(h, {
-            key: "path",
-            props: { text: path, what: "File path", path: "line", look: "items-center" },
-          }),
-        ),
+        h.div
+          .class("flex min-w-0 flex-1 px-1 font-mono text-xs tracking-tight select-text")
+          .attr("data-slot", "file-path")
+          .children(PathName(h, path, "line")),
         h.div.class("flex shrink-0 toolbar-icons").children(
           options.actions,
           Button(h, {
@@ -82,10 +79,11 @@ export const FileHeader = <M, const A extends View.Children<M>, const P extends 
             .class("contents")
             .children(Icon(h, "lock", "size-3"), h.span.class("sr-only").children("Read-only"))
         : null,
-      CopyValue(h, {
-        key: "path",
-        props: { text: path, what: "File path", shown: parentOf(path), long: "cut-start" },
-      }),
+      h.span
+        .key("path")
+        .class("block min-w-0 truncate-start font-mono text-xs tracking-tight select-text")
+        .attr("data-slot", "file-path")
+        .children(h.bdi(parentOf(path))),
     ],
     actions: options.phoneActions,
   })

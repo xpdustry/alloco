@@ -15,11 +15,11 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { Disclosure } from "../ui/Disclosure.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
+import { PlainValue } from "../ui/PlainValue.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { groupRead } from "../ui/ReadState.ts";
 import { isPast, nowStream, RelativeTime } from "../ui/RelativeTime.ts";
@@ -135,7 +135,7 @@ const InviteRow = (h: Html.H<Message>, options: RowOptions) => {
             h.span.class("flex max-w-full min-w-0 flex-wrap items-center gap-x-1").children(
               "Created by ",
               author === null
-                ? CopyValue(h, {
+                ? PlainValue(h, {
                     key: `author:${invite.id}`,
                     props: { text: invite.createdBy, what: "Creator ID" },
                   })
