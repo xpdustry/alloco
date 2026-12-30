@@ -50,6 +50,12 @@ const Edit = Schema.Struct({
   image: Schema.NullOr(Schema.String),
   /** Null while something in the form stops it. */
   next: Schema.NullOr(Schema.Redacted(Schema.toType(Sources.DeploySource))),
+  /** False for a kind that was only looked at. */
+  touched: Schema.Boolean,
+  /** The deploy that carries the edit, and the one shown when it was asked for. */
+  sent: Schema.NullOr(
+    Schema.Struct({ operationId: Ids.OperationId, after: Schema.NullOr(Ids.OperationId) }),
+  ),
 });
 type Edit = typeof Edit.Type;
 
@@ -84,10 +90,6 @@ const Model = Schema.Struct({
   edit: Schema.NullOr(Edit),
   /** The edits of the kinds that are out of sight, for when they are picked again. */
   kept: Kept,
-  /** The deploy that carries the edit, and the one shown when it was asked for. */
-  sent: Schema.NullOr(
-    Schema.Struct({ operationId: Ids.OperationId, after: Schema.NullOr(Ids.OperationId) }),
-  ),
   frozen: Schema.Boolean,
   problem: Schema.NullOr(Problem),
   /** Each round starts the fields of a kind again from the saved source. */
@@ -104,8 +106,9 @@ const Props = Schema.Struct({
 });
 type Props = typeof Props.Type;
 
-const stateOf = ({ edit, sent }: typeof Model.Type, { source, args, deploy }: Props) => {
+const stateOf = ({ edit }: typeof Model.Type, { source, args, deploy }: Props) => {
   const shown = deploy?.operationId ?? null;
+  const sent = edit?.sent ?? null;
   const carried =
     sent !== null &&
     (shown === sent.after ||
@@ -135,7 +138,6 @@ export const SourceForm = Html.component({
   init: () => ({
     edit: null,
     kept: NONE_KEPT,
-    sent: null,
     frozen: false,
     problem: null,
     rounds: { image: 0, git: 0, dockerfile: 0 },
@@ -150,36 +152,39 @@ export const SourceForm = Html.component({
   },
   update: ($, message) => {
     const { unit, source, args, deploy } = $.props;
-    const { edit, kept, sent, frozen, rounds } = $.model;
+    const { edit, kept, frozen, rounds } = $.model;
     const kind = kindOf($.model, $.props);
     const saved = kindOf({ edit: null }, $.props);
     /** Shows the saved source again, or the edit of its kind that was out of sight. */
-    const refreshed = {
-      edit: kept[saved],
-      kept: { ...kept, [saved]: null },
-      sent: null,
+    const refreshedOf = (held: typeof kept) => ({
+      edit: held[saved],
+      kept: { ...held, [saved]: null },
       frozen: false,
       problem: null,
-      rounds: kept[saved] === null ? { ...rounds, [saved]: rounds[saved] + 1 } : rounds,
-    };
+      rounds: held[saved] === null ? { ...rounds, [saved]: rounds[saved] + 1 } : rounds,
+    });
+    const refreshed = refreshedOf(kept);
     const current = { source, args };
-    const change = (fields: Omit<Edit, "base"> | null) =>
+    const change = (fields: Pick<Edit, "kind" | "image" | "next"> | null) =>
       fields === null && edit !== null && !Equal.equals(edit.base, current)
         ? $.set(refreshed)
         : $.evolve({
-            edit: fields === null ? null : { base: edit?.base ?? current, ...fields },
-            sent: null,
+            edit:
+              fields === null
+                ? null
+                : { base: edit?.base ?? current, ...fields, touched: true, sent: null },
             problem: null,
           });
     return Message.match(message, {
       PickedKind: ({ kind: picked }) => {
         if (picked === kind) return $.model;
         const fresh =
-          picked === source.kind ? null : { base: current, kind: picked, image: null, next: null };
+          picked === source.kind
+            ? null
+            : { base: current, kind: picked, image: null, next: null, touched: false, sent: null };
         return $.evolve({
           edit: kept[picked] ?? fresh,
-          kept: { ...kept, [kind]: edit, [picked]: null },
-          sent: null,
+          kept: { ...kept, [kind]: edit?.touched === true ? edit : null, [picked]: null },
           problem: null,
         });
       },
@@ -250,17 +255,33 @@ export const SourceForm = Html.component({
           ? $.set(refreshed)
           : $.evolve({
               frozen: false,
-              sent: {
-                operationId,
-                after: deploy?.operationId === operationId ? null : (deploy?.operationId ?? null),
-              },
+              edit:
+                edit === null
+                  ? null
+                  : {
+                      ...edit,
+                      sent: {
+                        operationId,
+                        after:
+                          deploy?.operationId === operationId
+                            ? null
+                            : (deploy?.operationId ?? null),
+                      },
+                    },
             })
         ).run(settled),
       FailedDeploy: ({ problem }) => $.evolve({ frozen: false, problem }).run(settled),
-      SawChange: ({ landed }) =>
-        frozen || (edit !== null && (landed === null || landed !== sent?.operationId))
-          ? $.model
-          : $.set(refreshed),
+      SawChange: ({ landed }) => {
+        if (frozen) return $.model;
+        const isOpen = (one: Edit | null) =>
+          one !== null && (landed === null || landed !== one.sent?.operationId);
+        const held = {
+          image: isOpen(kept.image) ? kept.image : null,
+          git: isOpen(kept.git) ? kept.git : null,
+          dockerfile: isOpen(kept.dockerfile) ? kept.dockerfile : null,
+        };
+        return isOpen(edit) ? $.evolve({ kept: held }) : $.set(refreshedOf(held));
+      },
     });
   },
   subscriptions: ({ model, props }) => {

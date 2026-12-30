@@ -300,6 +300,43 @@ layer(PanelTest, { buildPerTest: true })("SourceSection", (it) => {
       }),
   );
 
+  it.effect("lands a deploy that was left for another tab, and forgets a tab only looked at", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* serveUnit(unit);
+      yield* node.answer(DEPLOY, accepted);
+      const play = yield* HtmlPlay.make(Settings, { unitId: unit.id });
+      const pick = (name: string) => play.click(HtmlLocator.role("button", { name }));
+      yield* pass(200);
+      yield* pick("Git repository");
+      yield* pick("Image");
+      yield* play.type(textbox("Image"), "acme/web:2");
+      yield* save;
+      yield* pass(400);
+      yield* pick("Dockerfile");
+      yield* pick("Image");
+      const building = yield* pill;
+      assert.isEmpty(building);
+      yield* pick("Dockerfile");
+      yield* pick("Git repository");
+      const image = { source: { kind: "image", image: "acme/web:2" } } as const;
+      yield* serveSource(testSource({ ...image, deploy: deployOf({ state: "done" }) }));
+      yield* node.rename("survival");
+      yield* pass(400);
+      yield* pick("Image");
+      yield* play.expect(textbox("Image")).toHaveValue("acme/web:2");
+      const landed = yield* pill;
+      assert.isEmpty(landed);
+
+      yield* serveGit(buildOf(first, {}), 200, "theirs");
+      yield* node.rename("creative");
+      yield* pass(400);
+      yield* play.expect(textbox("Branch, tag, or commit")).toHaveValue("theirs");
+      const arrived = yield* pill;
+      assert.isEmpty(arrived);
+    }),
+  );
+
   it.effect("waits for the arguments of a new build, and never shows the last ones for it", () =>
     Effect.gen(function* () {
       const node = yield* TestNode;
