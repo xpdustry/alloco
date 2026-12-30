@@ -73,20 +73,22 @@ export const SourceSection = Html.component({
       const isRecipe = pinnedRevisionArgs(unit) !== undefined;
       const maySwitch = isRecipe && bothOf(mayDeploy, gate("config")).allowed;
       const mayEdit = !isRecipe && bothOf(mayDeploy, gate("custom")).allowed;
-      const build = retainedQueryValue(queries.build)?.build ?? null;
+      const read = retainedQueryValue(queries.build)?.build ?? null;
 
       const Body = (view: Sources.UnitSourceView) => {
         const { source, current } = view;
         const buildId = current?.buildId ?? null;
-        // The fields start from the build's arguments, so they wait for it.
+        // The last build stays at hand while the next one is read.
+        const build = read?.id === buildId ? read : null;
         const isReading =
           buildId !== null && build === null && !AsyncResult.isFailure(queries.build);
-        if (!mayEdit || orgId === null || source === null || isReading)
-          return Facts(h, view, recipe, unit);
+        const facts = Facts(h, view, recipe, unit);
+        if (!mayEdit || orgId === null || source === null) return facts;
         const args = buildId === null ? {} : (build?.args ?? null);
         return SourceForm(h, {
           key: "form",
-          props: { unit, orgId, source, args, deploy: view.deploy },
+          props: { unit, orgId, source, args, isReading, deploy: view.deploy },
+          slots: { facts },
         });
       };
 

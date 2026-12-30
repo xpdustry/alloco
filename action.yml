@@ -28,7 +28,7 @@ inputs:
     required: false
     default: ""
   image:
-    description: Deploy this registry image. The server must run a registry image already. Without image or build, the server deploys the latest version of its source.
+    description: Deploy this registry image, also on a server that was built from Git or a Dockerfile. Without image or build, the server deploys the latest version of its source.
     required: false
     default: ""
   build:

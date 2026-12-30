@@ -34,10 +34,11 @@ import {
   BUILD_STATES,
   buildLabel,
   dockerfileLabel,
+  isGitBuild,
   failureReason,
   rebuildOf,
   shortCommit,
-  sourceName,
+  buildName,
 } from "./buildSourceView.ts";
 import { isActiveBuild, isDeployableBuild } from "./buildStates.ts";
 import { BuildDuration, BuildWord } from "./BuildStatus.ts";
@@ -130,10 +131,23 @@ const Details = (h: H, build: Builds.Build, open: boolean) => {
         .key("facts")
         .class("mt-1 grid grid-cols-build-details items-baseline gap-x-3 gap-y-1")
         .children(
-          copied("Repository", "Repository", build.repository),
-          copied("Git ref", "Git ref", build.ref),
+          build.repository === null ? null : copied("Repository", "Repository", build.repository),
+          build.ref === null ? null : copied("Git ref", "Git ref", build.ref),
           build.commit === null ? null : copied("Commit", "Commit", build.commit),
-          copied("Dockerfile", "Dockerfile path", path),
+          build.dockerfileContent === null
+            ? copied("Dockerfile", "Dockerfile path", path)
+            : [
+                h.dt.key("content-term").class("text-muted-foreground").children("Dockerfile"),
+                h.dd
+                  .key("content")
+                  .class("min-w-0")
+                  .children(
+                    h.pre
+                      .class("max-h-60 overflow-auto rounded font-mono focus-ring")
+                      .attrs({ tabindex: "0", "aria-label": "Dockerfile" })
+                      .children(build.dockerfileContent),
+                  ),
+              ],
           build.imageBytes === null
             ? null
             : h.dt.key("image-term").class("text-muted-foreground").children("Image"),
@@ -264,7 +278,7 @@ export const BuildLogSheet = Html.component({
     SucceededCancel: ($) => $.evolve({ asking: false, cancelling: false, cancelled: true }),
     FailedCancel: ($, { problem }) => $.evolve({ cancelling: false, problem }),
     ClickedRebuild: ($, { build }) =>
-      $.model.rebuilding
+      $.model.rebuilding || !isGitBuild(build)
         ? $.model
         : $.evolve({ rebuilding: true }).run(
             StartBuild.make({
@@ -319,12 +333,15 @@ export const BuildLogSheet = Html.component({
             h.div
               .class("flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground")
               .children(
-                h.span
-                  .class("inline-flex max-w-full min-w-0 items-center gap-1.5 font-mono")
-                  .children(
-                    Icon(h, "git", "size-3.5 shrink-0"),
-                    h.span.class("truncate").children(of.ref),
-                  ),
+                of.ref === null
+                  ? null
+                  : h.span
+                      .key("ref")
+                      .class("inline-flex max-w-full min-w-0 items-center gap-1.5 font-mono")
+                      .children(
+                        Icon(h, "git", "size-3.5 shrink-0"),
+                        h.span.class("truncate").children(of.ref),
+                      ),
                 of.commit === null
                   ? null
                   : h.span.class("font-mono").children(shortCommit(of.commit)),
@@ -378,21 +395,23 @@ export const BuildLogSheet = Html.component({
         : deployOf !== undefined
           ? []
           : [
-              GatedButton(h, {
-                key: "rebuild",
-                props: {
-                  label: "Rebuild",
-                  icon: "refresh",
-                  size: "sm",
-                  tip:
-                    Object.keys(of.args).length === 0
-                      ? "Rebuilds from the same ref."
-                      : "Rebuilds from the same ref and build arguments, including secrets.",
-                  gate: gate(checks.build),
-                  loading: model.rebuilding,
-                },
-                onEmit: { Pressed: () => BuildLogMessage.ClickedRebuild({ build: of }) },
-              }),
+              !isGitBuild(of)
+                ? null
+                : GatedButton(h, {
+                    key: "rebuild",
+                    props: {
+                      label: "Rebuild",
+                      icon: "refresh",
+                      size: "sm",
+                      tip:
+                        Object.keys(of.args).length === 0
+                          ? "Rebuilds from the same ref."
+                          : "Rebuilds from the same ref and build arguments, including secrets.",
+                      gate: gate(checks.build),
+                      loading: model.rebuilding,
+                    },
+                    onEmit: { Pressed: () => BuildLogMessage.ClickedRebuild({ build: of }) },
+                  }),
               isDeployableBuild(of)
                 ? GatedButton(h, {
                     key: "new-server",
@@ -413,7 +432,7 @@ export const BuildLogSheet = Html.component({
         key: "sheet",
         side: "log",
         open,
-        title: build === null ? "Build" : sourceName(build.repository),
+        title: build === null ? "Build" : buildName(build),
         status:
           build === null
             ? []

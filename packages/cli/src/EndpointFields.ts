@@ -24,6 +24,7 @@ const RENAMED: Readonly<Record<string, string>> = {
   backupPolicyId: "policy",
   args: "arg",
   disabled: "disable",
+  dockerfileContent: "dockerfile-file",
   dnsIntegrationId: "dns",
   dnsResolvers: "resolver",
   entries: "entry",
@@ -98,7 +99,11 @@ const unionFields = (field: Field, structs: ReadonlyArray<AST.Objects>): Readonl
       implies: kindOf(struct),
     })),
   );
-  const kind = { ...field, path: [...field.path, "kind"], ast: Schema.String.ast };
+  const kinds = Arr.flatMap(structs, (struct) => {
+    const named = kindOf(struct);
+    return named === undefined ? [] : [named];
+  });
+  const kind = { ...field, path: [...field.path, "kind"], ast: Schema.Literals(kinds).ast };
   const others = Arr.filter(all, ({ path }) => path.at(-1) !== "kind");
   return [
     kind,

@@ -178,9 +178,8 @@ export const holdUnsaved = <M>(options: {
   const { name, verb, dirty, blocked, onOrder } = options;
   return [
     dirty &&
-      Subscription.make(
-        "unsaved",
-        Stream.unwrap(Effect.map(UnsavedForms, ({ hold }) => hold(name, verb))).pipe(
+      Subscription.make("unsaved", verb ?? null, (said) =>
+        Stream.unwrap(Effect.map(UnsavedForms, ({ hold }) => hold(name, said ?? undefined))).pipe(
           Stream.map(onOrder),
         ),
       ),

@@ -89,6 +89,8 @@ export interface BuildJob {
   readonly network: string;
   readonly context: string;
   readonly dockerfile: string;
+  /** The Dockerfile itself, for a build without a checkout. */
+  readonly dockerfileContent: string | null;
   readonly limits: System.BuildSettings;
   readonly args: ReadonlyArray<BuildArg>;
   /** What its pulls may sign in with, by registry host. */
@@ -143,6 +145,9 @@ export const buildRequest = (job: BuildJob, image: string): StepDefinitions.Step
       ALLOCO_TAG: imageTag(job.buildId),
       ALLOCO_CONTEXT: contextPath(job.context),
       ALLOCO_DOCKERFILE: job.dockerfile,
+      ...(job.dockerfileContent === null
+        ? {}
+        : { ALLOCO_DOCKERFILE_CONTENT: job.dockerfileContent }),
     },
     user: BUILDER_USER,
     userNamespaces: true,

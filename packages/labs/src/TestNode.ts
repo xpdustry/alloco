@@ -136,6 +136,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
     readonly gatewayImage?: string;
     readonly engine?: Layer.Layer<Engine | FakeEngine.FakeEngineControl | WorkerRunner>;
     readonly host?: typeof FakeHost.layer;
+    readonly buildKit?: typeof FakeBuildKit.layer;
     readonly directory?: string;
     readonly onEvents?: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>;
     /** The node's event log; silent unless a test reads it. */
@@ -195,7 +196,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
       }),
       httpClient: Client.layer,
       cloudflareDns: FakeCloudflareDns.layer(),
-      buildKit: FakeBuildKit.layer,
+      buildKit: options?.buildKit ?? FakeBuildKit.layer,
       selfContainers: FakeSelfContainers.layer,
       releases: TestSystem.releaseFeed(TestSystem.RELEASE),
       discord: FakeDiscord.client,

@@ -48,7 +48,7 @@ const partsOf = (asked: Sources.DeploySource | undefined) =>
     ? []
     : [
         ...Object.keys(asked),
-        ...Object.keys(asked.kind === "git" ? (asked.args ?? {}) : {}).map(
+        ...Object.keys(asked.kind === "image" ? {} : (asked.args ?? {})).map(
           (name) => `args.${name}`,
         ),
       ];
@@ -128,10 +128,20 @@ export const make = Effect.fnUntraced(function* ({
   });
 
   const buildFor = Effect.fn("UnitDeploys.buildFor")(function* (
-    buildId: Ids.BuildId,
+    argsFrom: Ids.BuildId | null,
     held: Sources.UnitSource | null,
     asked: Sources.DeploySource | undefined,
   ) {
+    const kept = argsFrom === null ? {} : { argsFrom };
+    if ((asked ?? held)?.kind === "dockerfile") {
+      const { dockerfileContent, args } = {
+        ...(held?.kind === "dockerfile" ? held : {}),
+        ...(asked?.kind === "dockerfile" ? asked : {}),
+      };
+      return dockerfileContent === undefined
+        ? yield* invalid("This server has no Dockerfile of its own yet. Send its content.")
+        : { dockerfileContent, ...(args === undefined ? {} : { args }), ...kept };
+    }
     const { repository, ref, integrationId, ...rest } = {
       ...(held?.kind === "git" ? held : {}),
       ...(asked?.kind === "git" ? asked : {}),
@@ -145,7 +155,7 @@ export const make = Effect.fnUntraced(function* ({
       ...Struct.omit(rest, ["kind"]),
       ...(Predicate.isNotNullish(integrationId) ? { integrationId } : {}),
     };
-    return { repository, ref, ...given, argsFrom: buildId } satisfies Wire.BuildCreate;
+    return { repository, ref, ...given, ...kept } satisfies Wire.BuildCreate;
   });
 
   const deploy = Effect.fn("UnitDeploys.deploy")(function* (
@@ -157,11 +167,6 @@ export const make = Effect.fnUntraced(function* ({
       followed(unitId),
     );
     const { source: asked, undo = false } = input;
-    if (asked !== undefined && (asked.kind === "image") !== (current.buildId === null)) {
-      return yield* invalid(
-        "A deploy cannot switch between a registry image and a Git repository.",
-      );
-    }
     if (undo && previous === null) {
       return yield* invalid("There is no earlier image to go back to.");
     }
@@ -174,7 +179,9 @@ export const make = Effect.fnUntraced(function* ({
           ];
     const buildId = yield* Ids.make("bld");
     const build =
-      undo || current.buildId === null ? undefined : yield* buildFor(current.buildId, held, asked);
+      undo || (asked === undefined ? current.buildId === null : asked.kind === "image")
+        ? undefined
+        : yield* buildFor(current.buildId, held, asked);
     const target = undo ? previous : null;
     const image = asked?.kind === "image" ? asked.image : current.image;
     const watched = undo ? null : rollback;
@@ -227,7 +234,8 @@ export const make = Effect.fnUntraced(function* ({
       action: "power.update",
       targets: { unit: unitId },
       // Arguments may be secret, and a repeat is told by a hash that is stored.
-      request: asked?.kind === "git" && asked.args !== undefined ? buildId : input,
+      request:
+        asked !== undefined && asked.kind !== "image" && asked.args !== undefined ? buildId : input,
       kind: OperationSteps.DEPLOY_KIND,
       unitId,
       scope: Access.unitScope(unitId),

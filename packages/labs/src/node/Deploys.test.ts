@@ -340,9 +340,67 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
 
       yield* land(node, unit.id, { undo: true });
       assert.strictEqual((yield* sourceOf(node, unit.id)).current?.image, OTHER);
-      const git = yield* ask(node, unit.id, { source: { kind: "git", ...SOURCE } });
-      assert.strictEqual(git.status, 422);
     }),
+  );
+
+  it.effect("moves a server from Git to a Dockerfile of its own, edits it and goes back", () =>
+    onNode(function* (node) {
+      const control = yield* FakeEngine.FakeEngineControl;
+      yield* control.addImage(OTHER);
+      const unit = yield* built(node);
+      const unknown = yield* ask(node, unit.id, { source: { kind: "dockerfile" } });
+      assert.strictEqual(unknown.status, 422, "there is no Dockerfile to build again yet");
+
+      const one = "FROM alpine:3.23\nRUN echo one\n";
+      const two = "FROM alpine:3.23\nRUN echo two\n";
+      const args = { MODE: { value: "fast" } };
+      const first = yield* land(node, unit.id, {
+        source: { kind: "dockerfile", dockerfileContent: one, args },
+      });
+      const moved = yield* sourceOf(node, unit.id);
+      assert.deepStrictEqual(moved.source, { kind: "dockerfile", dockerfileContent: one });
+      assert.deepInclude(moved.current, { buildId: first.buildId, ref: null, commit: null });
+      assert.deepStrictEqual(processOf(yield* unitOf(node, unit.id))?.cmd, ["serve"]);
+
+      const again = yield* land(node, unit.id);
+      assert.notStrictEqual(again.buildId, first.buildId);
+      const { value: rebuilt } = yield* (yield* Builds).get(
+        node.admin,
+        again.buildId ?? assert.fail("an empty deploy builds the Dockerfile again"),
+      );
+      assert.deepInclude(rebuilt, { repository: null, ref: null, dockerfileContent: one });
+      assert.deepStrictEqual(rebuilt.args, { MODE: { value: "fast", secret: false } });
+
+      yield* land(node, unit.id, { source: { kind: "dockerfile", dockerfileContent: two } });
+      yield* land(node, unit.id, { undo: true });
+      const back = yield* sourceOf(node, unit.id);
+      assert.deepStrictEqual(back.source, { kind: "dockerfile", dockerfileContent: one });
+
+      yield* land(node, unit.id, { source: { kind: "image", image: OTHER } });
+      assert.deepStrictEqual((yield* sourceOf(node, unit.id)).source, {
+        kind: "image",
+        image: OTHER,
+      });
+      yield* land(node, unit.id, { source: { kind: "git", ...SOURCE } });
+      assert.deepInclude((yield* sourceOf(node, unit.id)).source, { kind: "git", ...SOURCE });
+    }),
+  );
+
+  it.effect("goes back to Git from a Dockerfile that built the same image", () =>
+    onNode(
+      function* (node) {
+        const unit = yield* built(node);
+        const before = yield* sourceOf(node, unit.id);
+        const dockerfileContent = "FROM alpine:3.23\n";
+        yield* land(node, unit.id, { source: { kind: "dockerfile", dockerfileContent } });
+        const moved = yield* sourceOf(node, unit.id);
+        assert.strictEqual(moved.current?.imageDigest, before.current?.imageDigest);
+        assert.deepStrictEqual(moved.source, { kind: "dockerfile", dockerfileContent });
+        yield* land(node, unit.id, { undo: true });
+        assert.deepStrictEqual((yield* sourceOf(node, unit.id)).source, before.source);
+      },
+      { buildKit: FakeBuildKit.layerCached },
+    ),
   );
 
   it.effect("an undo skips the images that never became ready", () =>

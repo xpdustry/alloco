@@ -29,6 +29,11 @@ import * as BuildRows from "./BuildRows.ts";
 import * as BuildSettings from "./BuildSettings.ts";
 import * as BuildSteps from "./BuildSteps.ts";
 
+/** What to build: a Dockerfile in a Git repository, or one on its own. */
+type Source =
+  | Wire.BuildCreate
+  | (Pick<Wire.BuildCreate, "args" | "argsFrom"> & { readonly dockerfileContent: string });
+
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 const orgOf = (project: Ids.ProjectId) =>
   ReadSql.use((sql) =>
@@ -84,7 +89,7 @@ const make = Effect.gen(function* () {
     org: Ids.OrgId,
     project: Ids.ProjectId,
     build: Ids.BuildId,
-    { args = {}, argsFrom }: Wire.BuildCreate,
+    { args = {}, argsFrom }: Source,
   ) {
     const sql = yield* WriteSql;
     const byName = new Map<string, Omit<BuildRows.ArgRow, "name">>();
@@ -120,12 +125,16 @@ const make = Effect.gen(function* () {
 
   /** Files the build inside the commit that inserts its operation. */
   const record =
-    (project: Ids.ProjectId, source: Wire.BuildCreate, build: Ids.BuildId) =>
+    (project: Ids.ProjectId, source: Source, build: Ids.BuildId) =>
     (actor: PrincipalLoader.Actor, operation: Ids.OperationId) =>
       Effect.gen(function* () {
         const sql = yield* WriteSql;
         const org = yield* orgOf(project);
-        const repository = yield* checkSource(org, source);
+        const from =
+          "dockerfileContent" in source
+            ? { content: source.dockerfileContent }
+            : { ...source, content: null, repository: yield* checkSource(org, source) };
+        const git = from.content === null ? from : null;
         const probe = yield* buildKit.latest;
         if (!Option.exists(probe, ({ usable }) => usable)) {
           return yield* Conflict.make({
@@ -138,10 +147,11 @@ const make = Effect.gen(function* () {
         }
         yield* sql`
           INSERT INTO build
-            (id, project_id, repository, ref, context, dockerfile, integration_id, operation_id,
-              actor, created_at)
-          VALUES (${build}, ${project}, ${repository}, ${source.ref}, ${source.context ?? "."},
-            ${source.dockerfile ?? "Dockerfile"}, ${source.integrationId ?? null}, ${operation},
+            (id, project_id, repository, ref, context, dockerfile, dockerfile_content,
+              integration_id, operation_id, actor, created_at)
+          VALUES (${build}, ${project}, ${git?.repository ?? null}, ${git?.ref ?? null},
+            ${git?.context ?? "."}, ${git?.dockerfile ?? "Dockerfile"}, ${from.content},
+            ${git?.integrationId ?? null}, ${operation},
             ${PrincipalLoader.actorKey(actor)}, ${yield* Clock.currentTimeMillis})
         `;
         yield* insertArgs(org, project, build, source);

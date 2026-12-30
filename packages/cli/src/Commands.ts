@@ -58,6 +58,8 @@ const secretArg = Effect.fn("Commands.secretArg")(function* (text: string) {
   return [name, { value, secret: true }] as const;
 });
 
+const argReaders = { arg: buildArg, "secret-arg": secretArg };
+
 const scopeOf = (id: string) => {
   const kinds = { org: "org", prj: "project", unt: "unit" };
   const scope = `${String(Render.at(kinds, id.slice(0, id.indexOf("_"))))}:${id}`;
@@ -266,7 +268,11 @@ const unit = group("unit", "Manage servers", [
     "deploy",
     "Deploy the latest version of a server's source, or another one, and wait until it is ready",
     "runtime.deployUnit",
-    { args: "unit", wait: UnitWaits.deploy },
+    {
+      args: "unit",
+      wait: UnitWaits.deploy,
+      readers: { ...argReaders, "dockerfile-file": Input.text },
+    },
   ),
   call("start", "Start a server and wait until it is ready", "runtime.startUnit", {
     args: "unit",
@@ -608,7 +614,7 @@ const build = group("build", "Build images from Git repositories", [
   }),
   call("get", "Show a build", "builds.getBuild", { args: "build" }),
   call("create", "Build an image and wait until it is stored", "builds.createBuild", {
-    readers: { arg: buildArg, "secret-arg": secretArg },
+    readers: argReaders,
   }),
   buildLog,
   call("cancel", "Stop a build", "builds.cancelBuild", { args: "build", until: "stopped" }),

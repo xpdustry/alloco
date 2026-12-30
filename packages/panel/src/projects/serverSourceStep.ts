@@ -21,7 +21,7 @@ import { Link } from "../ui/Link.ts";
 import type { Problem } from "../ui/problem.ts";
 import { RecipeTile } from "../ui/recipeIcons.ts";
 import { formatRelative } from "../ui/RelativeTime.ts";
-import { BUILD_STATES, shortCommit, sourceName } from "./buildSourceView.ts";
+import { BUILD_STATES, shortCommit, buildName } from "./buildSourceView.ts";
 import { isActiveBuild, isDeployableBuild } from "./buildStates.ts";
 import type { ServerDraft } from "./createServerDraft.ts";
 
@@ -253,8 +253,8 @@ const BuildGroup = <M>(
           (whole ? builds : builds.slice(0, FIRST_BUILDS)).map((build) =>
             Choice(h, {
               key: `build-${build.id}`,
-              title: sourceName(build.repository),
-              about: `${build.ref}${build.commit === null ? "" : ` ${shortCommit(build.commit)}`}`,
+              title: buildName(build),
+              about: `${build.ref ?? "No repository"}${build.commit === null ? "" : ` ${shortCommit(build.commit)}`}`,
               tile: [
                 h.span
                   .class(
@@ -267,7 +267,7 @@ const BuildGroup = <M>(
                 h.span
                   .class("flex min-w-0 gap-2")
                   .children(
-                    h.span.class("truncate").children(build.ref),
+                    h.span.class("truncate").children(build.ref ?? "No repository"),
                     build.commit === null
                       ? null
                       : h.span.class("shrink-0").children(shortCommit(build.commit)),
@@ -364,7 +364,7 @@ export const ServerSourceStep = <M>(h: Html.H<M>, options: SourceOptions<M>) => 
   const builds = options.builds.filter(
     (build) =>
       (isDeployableBuild(build) || isActiveBuild(build.state)) &&
-      matches(search, build.repository, build.ref, build.commit ?? ""),
+      matches(search, buildName(build), build.ref ?? "", build.commit ?? ""),
   );
   const image = custom.allowed && matches(search, "Custom image", "Docker", "Container registry");
   const git =

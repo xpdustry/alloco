@@ -14,6 +14,7 @@ import * as FileSystem from "effect/FileSystem";
 import { decodeAccepted } from "#TestNode.ts";
 
 import * as BuildGit from "./BuildGit.ts";
+import { ALPINE } from "./CheckoutImages.ts";
 import * as Lab from "./Lab.ts";
 
 const SOURCE = { repository: `https://${BuildGit.HOST}:${BuildGit.PORT}/app.git`, ref: "v1" };
@@ -31,6 +32,16 @@ const DOCKERFILE = `${BuildGit.BASE}
 ARG LAB_VERSION
 RUN --mount=type=secret,id=LAB_TOKEN,required=true --mount=type=secret,id=LAB_ONE,required=true test "$(cat /run/secrets/LAB_ONE)" = "$LAB_VERSION" && cat /run/secrets/LAB_TOKEN
 COPY --chmod=755 reply /reply
+ENTRYPOINT ["/bin/busybox", "nc", "-lk", "-p"]
+`;
+
+/** Its context is empty, so its files come from the text itself. */
+const OWN_DOCKERFILE = `FROM mirror.gcr.io/library/${ALPINE}
+ARG LAB_VERSION
+COPY --chmod=755 <<REPLY /reply
+#!/bin/sh
+echo "it's \${LAB_VERSION} of its own"
+REPLY
 ENTRYPOINT ["/bin/busybox", "nc", "-lk", "-p"]
 `;
 
@@ -165,6 +176,28 @@ layer(Lab.platform, { excludeTestServices: true })(
               Lab.exec(container.id, ["nc", "-w", "2", "127.0.0.1", "8080"]),
             );
             assert.strictEqual(reply, "alloco");
+
+            const asked = yield* scene.send.post(
+              `/api/units/${unit.id}/actions/deploy`,
+              scene.cookie,
+              { source: { kind: "dockerfile", dockerfileContent: OWN_DOCKERFILE } },
+            );
+            assert.strictEqual(asked.status, 200, canonicalJson(asked.json));
+            const own = yield* decodeAccepted(asked.json);
+            const deployed = yield* (yield* OperationRunner).awaitOperation(own.operationId);
+            assert.strictEqual(deployed.state, "done", deployed.error ?? "");
+            const answered = yield* Lab.eventually(
+              Effect.gen(function* () {
+                const [now] = yield* engine.listContainers({
+                  [Label.unit]: unit.id,
+                  [Label.kind]: "server",
+                });
+                if (now === undefined) return yield* Effect.fail("no container yet");
+                return yield* Lab.exec(now.id, ["nc", "-w", "2", "127.0.0.1", "8080"]);
+              }),
+            );
+            assert.strictEqual(answered, "it's 1 of its own");
+            yield* clean;
 
             yield* Lab.noLockOrderViolations;
             return build.id;

@@ -14,12 +14,26 @@ const failedDeploy = async (node: FleetNode) => {
   return server;
 };
 
+/** A server that is built from a Dockerfile of its own. */
+const ownDockerfile = async (node: FleetNode) => {
+  const server = await node.createFromGit(`own-${Date.now().toString(36)}`);
+  const { operationId } = await node.call<{ operationId: string }>(
+    "POST",
+    `/api/units/${server.id}/actions/deploy`,
+    { source: { kind: "dockerfile", dockerfileContent: "FROM nginx:1.29\nRUN nginx -t\n" } },
+  );
+  expect(await node.ended(operationId)).toBe("done");
+  return server;
+};
+
 /** Makes a server of its own on every call. */
 export const gitScreens = async (node: FleetNode) => {
-  const built = await failedDeploy(node);
+  const [built, own] = [await failedDeploy(node), await ownDockerfile(node)];
   return [
     ["git server", built.path] as const,
     ["git server settings", `${built.path}/settings`] as const,
+    ["Dockerfile server", own.path] as const,
+    ["Dockerfile server settings", `${own.path}/settings`] as const,
   ];
 };
 

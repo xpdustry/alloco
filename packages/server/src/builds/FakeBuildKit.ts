@@ -24,8 +24,8 @@ const FAKE_BUILDER_IMAGE = "moby/buildkit:fake-rootless";
 const sha = (text: string | Uint8Array) => `sha256:${Crypto.sha256Hex(text)}`;
 const blob = (digest: string) => `blobs/sha256/${digest.slice("sha256:".length)}`;
 
-export const fakeImage = (build: Ids.BuildId) => {
-  const layer = archive(entry({ name: "srv/hello.txt", content: `built by ${build}\n` }));
+export const fakeImage = (build: Ids.BuildId, content = `built by ${build}\n`) => {
+  const layer = archive(entry({ name: "srv/hello.txt", content }));
   const config = canonicalJson({
     architecture: "amd64",
     os: "linux",
@@ -86,7 +86,11 @@ export const isBuildKit = (resolved: Resolved) =>
   Option.isSome(buildOf(resolved)) && runsBuildKit(resolved);
 
 export const dockerfileOf = (resolved: Resolved) =>
-  isBuildKit(resolved) ? envOf(resolved, "ALLOCO_DOCKERFILE") : Option.none();
+  isBuildKit(resolved)
+    ? Option.orElse(envOf(resolved, "ALLOCO_DOCKERFILE_CONTENT"), () =>
+        envOf(resolved, "ALLOCO_DOCKERFILE"),
+      )
+    : Option.none();
 
 interface Shape {
   readonly setProbe: (probe: Probe) => Effect.Effect<void>;
@@ -99,7 +103,7 @@ export class FakeBuildKitControl extends Context.Service<FakeBuildKitControl, Sh
 
 const USABLE: Probe = { usable: true, detail: "BuildKit starts (fake)" };
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("FakeBuildKit.make")(function* (content?: string) {
   const engine = yield* Engine;
   const host = yield* FakeHostControl;
   const engineControl = yield* FakeEngineControl;
@@ -119,7 +123,7 @@ const make = Effect.gen(function* () {
     run: (context, job, onLines) =>
       Effect.andThen(
         runOn(engine, FAKE_BUILDER_IMAGE)(context, job, onLines),
-        host.feedPipe(`${job.pipe}/image`, fakeImage(job.buildId)),
+        host.feedPipe(`${job.pipe}/image`, fakeImage(job.buildId, content)),
       ),
   });
   const control = FakeBuildKitControl.of({
@@ -129,4 +133,7 @@ const make = Effect.gen(function* () {
   return Context.make(BuildKit, buildKit).pipe(Context.add(FakeBuildKitControl, control));
 });
 
-export const layer = Layer.effectContext(make);
+export const layer = Layer.effectContext(make());
+
+/** Every build makes the same image, as builds from the cache do. */
+export const layerCached = Layer.effectContext(make("cached\n"));

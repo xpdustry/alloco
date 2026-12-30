@@ -37,6 +37,12 @@ if [ -n "${ALLOCO_DOCKER_AUTH:-}" ]; then
   export DOCKER_CONFIG="$auth_dir"
 fi
 unset ALLOCO_DOCKER_AUTH
+# A build without a checkout has its Dockerfile alone as context.
+if [ -n "${ALLOCO_DOCKERFILE_CONTENT:-}" ]; then
+  mkdir -p src
+  printf '%s\n' "$ALLOCO_DOCKERFILE_CONTENT" > "src/$ALLOCO_DOCKERFILE"
+fi
+unset ALLOCO_DOCKERFILE_CONTENT
 trim
 buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
   --local "context=/work/src/$ALLOCO_CONTEXT" --local "dockerfile=/work/src/$ALLOCO_CONTEXT" \

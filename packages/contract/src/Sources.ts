@@ -17,12 +17,23 @@ export type GitSource = typeof GitSource.Type;
 
 const ImageSource = Schema.Struct({ kind: Schema.Literal("image"), image: Schema.String });
 
+const DockerfileSource = Schema.Struct({
+  kind: Schema.Literal("dockerfile"),
+  dockerfileContent: Schema.String,
+});
+export type DockerfileSource = typeof DockerfileSource.Type;
+
 const RecipeSource = Schema.Struct({
   kind: Schema.Literal("recipe"),
   recipeRevisionId: Ids.RecipeRevisionId,
 });
 
-export const UnitSource = Schema.Union([ImageSource, GitSource, RecipeSource]).annotate({
+export const UnitSource = Schema.Union([
+  ImageSource,
+  GitSource,
+  DockerfileSource,
+  RecipeSource,
+]).annotate({
   identifier: "UnitSource",
 });
 export type UnitSource = typeof UnitSource.Type;
@@ -86,6 +97,12 @@ export const UnitSourceSnapshot = Schema.Struct({
 }).annotate({ identifier: "UnitSourceSnapshot" });
 export type UnitSourceSnapshot = typeof UnitSourceSnapshot.Type;
 
+const args = Schema.optionalKey(
+  Builds.BuildArgInputs.annotate({
+    description: "Build args to set; `null` removes one.",
+  }),
+);
+
 export const DeploySource = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("image"), image: Catalog.ImageName }),
   Schema.Struct({
@@ -95,15 +112,17 @@ export const DeploySource = Schema.Union([
     context: Builds.BuildCreate.fields.context,
     dockerfile: Builds.BuildCreate.fields.dockerfile,
     integrationId: Schema.optionalKey(Schema.NullOr(Ids.IntegrationId)),
-    args: Schema.optionalKey(
-      Builds.BuildArgInputs.annotate({
-        description: "Build args to set; `null` removes one.",
-      }),
-    ),
+    args,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("dockerfile"),
+    dockerfileContent: Schema.optionalKey(Builds.DockerfileContent),
+    args,
   }),
 ]).annotate({
   identifier: "DeploySource",
-  description: "Must match the server's current source kind. Omitted `git` fields and args stay.",
+  description:
+    "Another `kind` than the server has switches its source. Omitted fields and args stay, and args also stay between `git` and `dockerfile`.",
 });
 export type DeploySource = typeof DeploySource.Type;
 
@@ -130,7 +149,8 @@ export const DeployRequest = Schema.Struct({
   )
   .annotate({
     identifier: "DeployRequest",
-    description: "Empty request deploys latest Git ref or registry tag.",
+    description:
+      "Empty request deploys latest Git ref or registry tag, or builds the Dockerfile again.",
   });
 export type DeployRequest = typeof DeployRequest.Type;
 
