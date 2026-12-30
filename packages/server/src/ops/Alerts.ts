@@ -59,8 +59,11 @@ const LIST = new Intl.ListFormat("en", { type: "conjunction" });
  */
 export const waitedOutSummary = (unit: string, late: number, named: ReadonlyArray<string> = []) => {
   const hidden = late - named.length;
-  const noun = hidden === 1 ? "unit" : "units";
-  const rest = named.length === 0 ? `${hidden} ${noun} it starts after` : `${hidden} other ${noun}`;
+  const noun = hidden === 1 ? "server" : "servers";
+  const rest =
+    named.length === 0
+      ? `${hidden === 1 ? "a" : hidden} ${noun} it starts after`
+      : `${hidden} other ${noun}`;
   const without = LIST.format(hidden > 0 ? [...named, rest] : named);
   return `${unit} started without ${without}: ${late === 1 ? "it was" : "they were"} not ready in time.`;
 };

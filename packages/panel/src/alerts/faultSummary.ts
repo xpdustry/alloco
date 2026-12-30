@@ -22,9 +22,9 @@ export const GROUP_LABELS: Readonly<Record<FaultGroup, string>> = {
   recovery: "Recovery",
   halted: "Halted",
   failed: "Failed",
-  tokens: "API tokens",
+  tokens: "Agent tokens",
   full: "Nearly full",
-  timeout: "Soft timeout",
+  timeout: "Timed out",
 };
 
 interface FaultLook {
@@ -91,7 +91,7 @@ const subjectOf = (alert: Alert, places: Places): string => {
       return text(alert.detail["volume"]) ?? "A volume";
     case "token_expiring":
     case "token_expired":
-      return text(alert.detail["token"]) ?? "An API token";
+      return text(alert.detail["token"]) ?? "An agent token";
     case "crash_loop_halted":
     case "ready_timeout":
     case "dependency_ready_timeout": {
@@ -107,7 +107,7 @@ const whatOf = (alert: Alert): string => {
     case "master_key_not_backed_up":
       return "not backed up";
     case "crash_loop_halted":
-      return "crash loop";
+      return "keeps crashing";
     case "backup_failed":
       return "backup failed";
     case "certificate_failed":

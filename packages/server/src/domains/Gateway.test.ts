@@ -793,9 +793,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           SELECT kind, scope, subject, occurrences, resolved_at IS NOT NULL AS resolved FROM alert
         `;
         yield* control.failIssuance("bad.example.com", "acme: rate limited");
-        // One failed look may be a certificate on its way: it takes two in a row.
+        // Caddy retries for a while on a new domain: only a name that keeps failing is a problem.
+        yield* certificates.checkNow;
+        yield* TestClock.adjust("3 minutes");
         yield* certificates.checkNow;
         assert.deepStrictEqual(yield* alerts, []);
+        yield* TestClock.adjust("1 minute");
         yield* certificates.checkNow;
         const raised = [
           "certificate_failed",
@@ -804,12 +807,44 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           1,
         ] as const;
         assert.deepStrictEqual(yield* alerts, [[...raised, 0]]);
-        const [summary] = yield* select`SELECT summary FROM alert`;
-        assert.include(summary?.[0], "acme: rate limited");
+        const [row] = yield* select`SELECT summary, detail_json ->> '$.reason' FROM alert`;
+        assert.deepStrictEqual(row, [
+          "Could not get a certificate for bad.example.com. Alloco keeps trying, but check its DNS settings.",
+          "acme: rate limited",
+        ]);
 
         yield* control.issue("bad.example.com", (yield* Clock.currentTimeMillis) + 90 * 86_400_000);
         yield* certificates.checkNow;
         assert.deepStrictEqual(yield* alerts, [[...raised, 1]]);
+      }),
+    );
+
+    it.effect(
+      "starts over when a failing name is claimed again, on another server",
+      onGateway(function* (scene) {
+        const caddySync = yield* CaddySync;
+        const certificates = yield* GatewayCertificates;
+        const domains = yield* Domains;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const one = yield* httpUnit(scene.admin, scene.org, "one");
+        const two = yield* httpUnit(scene.admin, scene.org, "two");
+        const open = select`SELECT scope FROM alert WHERE resolved_at IS NULL`;
+        const first = yield* served(scene, one, "bad.example.com");
+        yield* caddySync.reconcileNow;
+        yield* control.failIssuance("bad.example.com", "acme: down");
+        yield* certificates.checkNow;
+        yield* TestClock.adjust("4 minutes");
+        yield* certificates.checkNow;
+        assert.deepStrictEqual(yield* open, [[`unit:${one.unit.id}`]]);
+
+        yield* domains.release(scene.admin, one.unit.id, first.id);
+        yield* served(scene, two, "bad.example.com");
+        yield* caddySync.reconcileNow;
+        yield* certificates.checkNow;
+        assert.deepStrictEqual(yield* open, []);
+        yield* TestClock.adjust("4 minutes");
+        yield* certificates.checkNow;
+        assert.deepStrictEqual(yield* open, [[`unit:${two.unit.id}`]]);
       }),
     );
 
@@ -821,6 +856,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         const control = yield* FakeCaddy.FakeCaddyControl;
         const target = yield* httpUnit(scene.admin, scene.org);
         yield* served(scene, target, "early.example.com");
+        // The DNS check that runs meanwhile must find it elsewhere too.
+        scene.records.set("early.example.com", ["198.51.100.7"]);
         yield* TestStore.write(
           WriteSql.use(
             (sql) => sql`
@@ -832,7 +869,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         yield* caddySync.reconcileNow;
         yield* control.failIssuance("early.example.com", "acme: no such host");
         yield* certificates.checkNow;
-        yield* certificates.checkNow;
+        yield* TestClock.adjust("4 minutes");
         yield* certificates.checkNow;
         assert.deepStrictEqual(yield* select`SELECT kind FROM alert`, []);
         // Proven through a DNS integration instead, it needs no address here: failing is a problem.
@@ -845,30 +882,36 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             `,
           ),
         );
+        // The time it waited for DNS does not count as failing.
+        yield* certificates.checkNow;
+        assert.deepStrictEqual(yield* select`SELECT kind FROM alert`, []);
+        yield* TestClock.adjust("4 minutes");
         yield* certificates.checkNow;
         assert.deepStrictEqual(yield* select`SELECT kind FROM alert`, [["certificate_failed"]]);
       }),
     );
 
     it.effect(
-      "keeps a certificate problem open across a restart until Caddy's routes are known",
+      "keeps a certificate problem open across a restart, until its name is claimed again",
       () =>
         Effect.gen(function* () {
           const directory = yield* TestStore.dataDir;
           const dns = emptyDns();
           const open = select`SELECT kind FROM alert WHERE resolved_at IS NULL`;
-          yield* Effect.gen(function* () {
+          const before = yield* Effect.gen(function* () {
             const scene = { ...(yield* TestAccess.bootstrapped), ...dns };
             const certificates = yield* GatewayCertificates;
             const target = yield* httpUnit(scene.admin, scene.org);
-            yield* served(scene, target, "bad.example.com");
+            const domain = yield* served(scene, target, "bad.example.com");
             yield* (yield* CaddySync).reconcileNow;
             const control = yield* FakeCaddy.FakeCaddyControl;
             yield* control.failIssuance("bad.example.com", "acme: down");
             yield* certificates.checkNow;
+            yield* TestClock.adjust("4 minutes");
             yield* certificates.checkNow;
             const raised = yield* open;
             assert.deepStrictEqual(raised, [["certificate_failed"]]);
+            return { scene, target, domain };
           }).pipe(TestStore.boot(stack(directory, dns)));
           yield* Effect.gen(function* () {
             // Booted, Caddy's routes not rendered yet: the name is not unrouted, only unknown.
@@ -877,6 +920,15 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             yield* (yield* GatewayCertificates).checkNow;
             const kept = yield* open;
             assert.deepStrictEqual(kept, [["certificate_failed"]]);
+
+            const { scene, target, domain } = before;
+            yield* (yield* Domains).release(scene.admin, target.unit.id, domain.id);
+            const next = yield* httpUnit(scene.admin, scene.org, "next");
+            yield* served(scene, next, "bad.example.com");
+            yield* (yield* CaddySync).reconcileNow;
+            yield* (yield* GatewayCertificates).checkNow;
+            const moved = yield* open;
+            assert.deepStrictEqual(moved, []);
           }).pipe(TestStore.boot(stack(directory, dns)));
         }),
     );

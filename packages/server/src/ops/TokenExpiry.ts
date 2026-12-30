@@ -42,8 +42,8 @@ const warn = Effect.fnUntraced(function* (token: typeof DueRow.Type, now: number
     scope: `person:${token.owner}`,
     subject,
     summary: isExpired
-      ? `Your API token ${name} expired on ${day}. Whatever used it can no longer sign in. Create another, and revoke this one to clear this alert.`
-      : `Your API token ${name} expires on ${day}. Extend it, or revoke it and create another.`,
+      ? `Your agent token ${name} expired on ${day}, so whatever used it can no longer sign in. Create another, then revoke this one.`
+      : `Your agent token ${name} expires on ${day}. Extend it, or create another and revoke this one.`,
     detail: { token: name, tokenId: id, expiresAt: DateTime.formatIso(expiresAt) },
     at: now,
   });

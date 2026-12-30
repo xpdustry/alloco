@@ -83,16 +83,22 @@ layer(PanelTest, { buildPerTest: true })("AlertsCenter", (it) => {
       );
       const play = yield* HtmlPlay.make(Stage, {});
       yield* pass(100);
-      yield* play.click(button(/old-name crash loop/u));
+      yield* play.click(button(/old-name keeps crashing/u));
       yield* pass(20);
-      yield* play.expect(Locator.text("Crashed 3 times. Auto-restart is paused.")).toHaveCount(1);
+      yield* play
+        .expect(
+          Locator.text(
+            "Crashed 3 times, so Alloco stopped restarting it. Check its logs before starting it again.",
+          ),
+        )
+        .toHaveCount(1);
       yield* play.expect(button("Resolve")).toBeAbsent();
       yield* play.click(button("Acknowledge"));
       yield* pass(60);
       yield* play.click(button("Resolve"));
       yield* pass(60);
       yield* play.expect(Locator.text("Nothing needs attention")).toHaveCount(1);
-      yield* play.expect(button(/crash loop/u)).toBeAbsent();
+      yield* play.expect(button(/keeps crashing/u)).toBeAbsent();
     }),
   );
 
@@ -115,7 +121,7 @@ layer(PanelTest, { buildPerTest: true })("AlertsCenter", (it) => {
       yield* pass(20);
       yield* play.click(HtmlLocator.role("option", { name: /warning/iu }));
       yield* pass(20);
-      yield* play.expect(button(/crash loop/u)).toBeAbsent();
+      yield* play.expect(button(/keeps crashing/u)).toBeAbsent();
       yield* play.expect(button(/ci expires soon/u)).toHaveCount(1);
       yield* node.answer(LIST, listed([]));
       yield* play.click(HtmlLocator.role("combobox", { name: "Notification status" }));

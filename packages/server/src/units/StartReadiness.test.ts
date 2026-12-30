@@ -158,7 +158,7 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
               "warning",
               1,
               0,
-              "web started without 1 unit it starts after: it was not ready in time.",
+              "web started without a server it starts after: it was not ready in time.",
             ],
           ]);
           yield* expectValue(alertEvents, [
@@ -166,13 +166,7 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
             ["ready_timeout", "open", `unit:${db.id}`],
           ]);
           yield* expectValue(alertsOn(db.id), [
-            [
-              "ready_timeout",
-              "warning",
-              1,
-              0,
-              "db runs, but is not ready after its readiness timeout.",
-            ],
+            ["ready_timeout", "warning", 1, 0, "db is running, but did not become ready in time."],
           ]);
           // The late dependency is still up, still asked, and is told so in its History.
           yield* expectRuntime(db.id, { state: "running", readyAt: null });
@@ -525,7 +519,7 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
             "critical",
             1,
             0,
-            "paper keeps crashing: alloco stopped restarting it.",
+            "paper keeps crashing, so Alloco stopped restarting it.",
           ],
         ]);
 

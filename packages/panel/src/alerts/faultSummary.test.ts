@@ -41,7 +41,7 @@ describe("a fault", () => {
     const { subject, what, place, group } = alertFault(alertWith(), places);
     assert.deepStrictEqual(
       [subject, what, place, group],
-      ["hub-eu-1", "crash loop", "mindustry-hub", "halted"],
+      ["hub-eu-1", "keeps crashing", "mindustry-hub", "halted"],
     );
   });
 

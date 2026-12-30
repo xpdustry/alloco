@@ -27,29 +27,29 @@ export const explanationOf = (alert: Alerts.Alert, subject: string): string => {
     case "crash_loop_halted": {
       const crashes = alert.detail["crashes"];
       const count = typeof crashes === "number" ? crashes : alert.occurrences;
-      return `Crashed ${times(count)}. Auto-restart is paused.`;
+      return `Crashed ${times(count)}, so Alloco stopped restarting it. Check its logs before starting it again.`;
     }
     case "backup_failed":
-      return `${BACKUP_KINDS[text(alert.detail["kind"]) ?? ""] ?? "Backup"} failed.`;
-    case "certificate_failed": {
-      const reason = text(alert.detail["reason"]) ?? alert.summary.replace(/\.+$/u, "");
-      return `${reason}. Check DNS records and retry.`;
-    }
+      return `${BACKUP_KINDS[text(alert.detail["kind"]) ?? ""] ?? "Backup"} failed. This clears once a backup succeeds.`;
+    case "certificate_failed":
+      return "Browsers may refuse to open it over HTTPS. Alloco keeps trying, but check its DNS settings.";
     case "volume_near_full":
-      return "Close to its disk or file limit. Once it is full, servers using it can fail to save or stop. Delete files or raise the limit, and this clears within a few minutes.";
+      return "If it hits its disk or file limit, servers using it can fail to save or stop. Delete files or raise its disk limit until it is less than 85% full.";
     case "ready_timeout": {
       const probe = text(alert.detail["probe"]);
-      return `Runs, but did not become ready in time.${probe === null ? "" : ` ${probe}`} Read its logs. If a deploy caused this, you can undo it.`;
+      return probe === null
+        ? "The server runs, but did not become ready in time. Check its logs."
+        : `${probe} The server runs, so check its logs.`;
     }
     case "dependency_ready_timeout": {
       const who = startedWithout(alert);
       const count = alert.detail["dependencies"];
       const many = typeof count === "number" && count > 1;
-      return `${who.charAt(0).toUpperCase()}${who.slice(1)} ${many ? "were" : "was"} not ready in time, so ${subject} started anyway. This clears automatically once ${many ? "they are" : "it is"} ready.`;
+      return `${subject} started anyway because ${who} ${many ? "were" : "was"} not ready in time. This clears once ${many ? "they are" : "it is"} ready.`;
     }
     case "token_expiring":
-      return `Expires${Option.getOrElse(expiry(alert), () => " soon")}. Extend it, or create another and revoke this one.`;
+      return `Expires${Option.getOrElse(expiry(alert), () => " soon")}. Extend it in your account, or create another and revoke this one.`;
     case "token_expired":
-      return `Expired${Option.getOrElse(expiry(alert), () => "")}. Whatever used it can no longer sign in. Create another and revoke this one.`;
+      return `Expired${Option.getOrElse(expiry(alert), () => "")}, so whatever used it can no longer sign in. Create another in your account, then revoke this one.`;
   }
 };

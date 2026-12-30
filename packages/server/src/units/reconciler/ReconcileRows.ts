@@ -598,7 +598,7 @@ const incidents = Effect.fn("ReconcileRows.incidents")(function* (
     yield* note("unit.ready.timedOut", { waitedMs: readiness.timeoutMs });
     yield* alert(
       { kind: "ready_timeout", severity: "warning" },
-      (name) => `${name} runs, but is not ready after its readiness timeout.`,
+      (name) => `${name} is running, but did not become ready in time.`,
       { probe: openRun?.probe?.detail ?? null },
     );
   }
@@ -607,7 +607,7 @@ const incidents = Effect.fn("ReconcileRows.incidents")(function* (
     yield* note("unit.halted", { crashes });
     yield* alert(
       { kind: "crash_loop_halted", severity: "critical" },
-      (name) => `${name} keeps crashing: alloco stopped restarting it.`,
+      (name) => `${name} keeps crashing, so Alloco stopped restarting it.`,
       { crashes },
     );
   }

@@ -237,20 +237,20 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
         yield* TestAccess.answers(summaryFor(lena), all, "she reads what is shared with hers");
         yield* TestAccess.answers(
           summaryFor(carol),
-          "web started without vault and 1 other unit: they were not ready in time.",
+          "web started without vault and 1 other server: they were not ready in time.",
         );
         yield* TestStore.write(WriteSql.use((sql) => sql`UPDATE share SET revoked_at = 1`));
         yield* TestAccess.answers(
           summaryFor(lena),
-          "web started without cache and 1 other unit: they were not ready in time.",
+          "web started without cache and 1 other server: they were not ready in time.",
         );
         yield* TestAccess.answers(
           summaryFor(carol),
-          "web started without 2 units it starts after: they were not ready in time.",
+          "web started without 2 servers it starts after: they were not ready in time.",
         );
         yield* TestAccess.answers(
           TestAccess.select`SELECT summary FROM alert`,
-          [["web started without 2 units it starts after: they were not ready in time."]],
+          [["web started without 2 servers it starts after: they were not ready in time."]],
           "what is stored, and sent to Discord, names nobody else's",
         );
       }),
