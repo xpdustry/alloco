@@ -225,17 +225,25 @@ export const Menu = Html.component({
                         : h.span
                             .class("min-w-0 flex-1")
                             .children(
-                              h.span.class("block truncate").children(entry.label),
+                              h.span
+                                .class("flex min-w-0 items-center gap-1.5")
+                                .children(
+                                  h.span.class("min-w-0 flex-1 truncate").children(entry.label),
+                                  entry.detail === undefined
+                                    ? null
+                                    : h.span
+                                        .class(
+                                          "ml-3.5 shrink-0 text-xs text-muted-foreground tabular-nums",
+                                        )
+                                        .children(entry.detail),
+                                  entry.fill === undefined ? null : FillRing(h, entry.fill),
+                                ),
                               entry.note === undefined
                                 ? null
-                                : h.span.class("block text-xs wrap-anywhere").children(entry.note),
+                                : h.span
+                                    .class("block text-xs wrap-anywhere text-muted-foreground")
+                                    .children(entry.note),
                             ),
-                      entry.detail === undefined
-                        ? null
-                        : h.span
-                            .class("ml-5 text-xs text-muted-foreground tabular-nums")
-                            .children(entry.detail),
-                      entry.fill === undefined ? null : FillRing(h, entry.fill),
                       entry.checked === true || entry.current === true || entry.ticked === true
                         ? Icon(h, "check", "ml-auto opacity-70")
                         : null,

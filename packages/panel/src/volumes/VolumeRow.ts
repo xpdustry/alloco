@@ -156,7 +156,7 @@ export const VolumeRow = Html.component({
               Icon(
                 h,
                 "chevronDown",
-                "ml-auto text-muted-foreground transition-transform duration-200 ease-panel group-data-[panel-open]:rotate-180 motion-reduce:transition-none",
+                "text-muted-foreground transition-transform duration-200 ease-panel group-data-[panel-open]:rotate-180 motion-reduce:transition-none",
               ),
             ),
           usage,

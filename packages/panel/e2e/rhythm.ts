@@ -65,11 +65,75 @@ export function probeRhythm(): ReadonlyArray<string> {
   /** What a head offers stays on its title's line, but on the narrowest phones. */
   const checkActions = (head: Element) => {
     const name = words(head);
-    const named = head.querySelector("h2")?.parentElement?.closest('[data-slot="group-head"] > *');
+    const named = head.querySelector("h2")?.parentElement;
     const last = controlsOf(head).findLast((el) => !el.closest('[data-slot="group-toolbar"]'));
     if (!named || last === undefined || innerWidth < 360) return;
     if (last.getBoundingClientRect().top >= named.getBoundingClientRect().bottom)
       problems.add(`${name}: “${words(last) || "a control"}” drops under the title`);
+  };
+
+  const rowsOf = (el: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const tops = [...range.getClientRects()].filter(({ width }) => width > 1).map(({ top }) => top);
+    return tops
+      .toSorted((a, b) => a - b)
+      .filter((top, at, all) => at === 0 || top - all[at - 1]! > 6).length;
+  };
+
+  /** What a head says about its card has the head's width, not what its buttons leave of it. */
+  const checkAbout = (head: Element) => {
+    const edge = head.getBoundingClientRect();
+    for (const about of head.querySelectorAll("div.text-pretty")) {
+      const { width } = about.getBoundingClientRect();
+      if (shown(about) && rowsOf(about) > 2 && width < edge.width * 0.75)
+        problems.add(`${words(head)}: “${words(about)}” squeezed to ${round(width)}px`);
+    }
+  };
+
+  /** A value of several facts stands beside its name: dropped under it, it reads as another row. */
+  const checkValue = (row: Element) => {
+    const line = row.firstElementChild;
+    const [name, value] = line?.children ?? [];
+    if (!name || !value || line?.childElementCount !== 2 || innerWidth < 360 || !shown(row)) return;
+    if (value.childElementCount < 2 && value.querySelector('[data-slot="badge"]') === null) return;
+    if (value.querySelector("button[data-slot], input, [role=group]") !== null) return;
+    if (value.getBoundingClientRect().top >= name.getBoundingClientRect().bottom)
+      problems.add(`${words(name)}: “${words(value)}” drops under its name`);
+  };
+
+  /** One line of facts, from the width of a common phone up. */
+  const checkOneLine = (line: Element) => {
+    if (innerWidth >= 390 && shown(line) && rowsOf(line) > 1)
+      problems.add(`“${words(line)}” takes ${rowsOf(line)} lines`);
+  };
+
+  /**
+   * A name such as `my-server-data` breaks at its hyphens only where no line could hold it. One
+   * hyphen alone is also in words.
+   */
+  const checkNames = (root: Element) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const el = node.parentElement;
+      if (el === null || !shown(el) || el.closest(".cm-editor, pre, [role=log], textarea") !== null)
+        continue;
+      for (const { 0: name, index } of (node.nodeValue ?? "").matchAll(
+        /[a-z0-9]+(?:-[a-z0-9]+){2,}/gu,
+      )) {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + name.length);
+        const parts = [...range.getClientRects()].filter(({ width }) => width > 1);
+        if (new Set(parts.map(({ top }) => Math.round(top))).size < 2) continue;
+        const wide = parts.reduce((sum, { width }) => sum + width, 0);
+        const card = el.closest(
+          '[data-slot="card"], [data-slot="dropdown-menu-content"], [role=dialog]',
+        );
+        const room = (card ?? root).getBoundingClientRect().width;
+        if (wide < room * 0.7) problems.add(`“${name}” breaks in two, and fits on a line`);
+      }
+    }
   };
 
   /** A phone's cards stand on the page's one margin; a pane runs from side to side. */
@@ -354,6 +418,12 @@ export function probeRhythm(): ReadonlyArray<string> {
   document.querySelectorAll("main [data-panel-page] > :last-child").forEach(checkColumn);
   document.querySelectorAll('main [data-slot="group-head"]').forEach(checkHead);
   document.querySelectorAll('main [data-slot="group-head"]').forEach(checkActions);
+  document.querySelectorAll('main [data-slot="group-head"]').forEach(checkAbout);
+  document.querySelectorAll('main [data-slot="field-row"]').forEach(checkValue);
+  document.querySelectorAll("main [data-one-line]").forEach(checkOneLine);
+  document
+    .querySelectorAll('main [data-slot="card"], [data-slot="dropdown-menu-content"]')
+    .forEach(checkNames);
   document.querySelectorAll('main [data-slot="pane-bar"]').forEach(checkBar);
   document.querySelectorAll('main [data-slot="card"]').forEach(checkInset);
   document.querySelectorAll('main [data-slot="card"]').forEach(checkEnds);

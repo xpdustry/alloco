@@ -134,9 +134,6 @@ export const SortedTable = <M, const C extends View.Children<M>>(
 export const COLUMN_ROW =
   "relative border-b border-border/60 last:border-b-0 hover:bg-accent/40 motion-safe:transition-colors";
 
-export const COLUMN_CELL =
-  "h-10 min-w-0 cell-inset pointer-coarse:h-11 first:pl-4 last:pr-4 @max-2xl:h-auto!";
-
 export const TABLE_ROW =
   "relative border-b border-border/60 last:border-b-0 hover:bg-accent/40 motion-safe:transition-colors @max-2xl/group:grid @max-2xl/group:grid-cols-[minmax(0,1fr)_auto] @max-2xl/group:gap-y-1 @max-2xl/group:px-4 @max-2xl/group:py-2.5";
 

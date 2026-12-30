@@ -38,7 +38,7 @@ import { isActive } from "../server/unitView.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, buttonLook } from "../ui/Button.ts";
 import { Pane, PaneBar } from "../ui/Card.ts";
-import { ticks } from "../ui/clock.ts";
+import { formatDuration, ticks } from "../ui/clock.ts";
 import { copiedNotice, CopyText } from "../ui/CopyValue.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
@@ -275,26 +275,24 @@ const RunDetail = <M>(h: Html.H<M>, past: PastRun | null) =>
     .class(
       "flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground",
     )
+    .attr("data-one-line", "")
     .children(
       Badge(h, { variant: past?.view.tone ?? "secondary" }).children(
         past?.view.label ?? "Past run",
       ),
       past?.view.detail,
+      // One piece, so that a narrow line breaks before it and never in it.
       past === null
         ? null
         : h.span
-            .key("started")
+            .key("when")
+            .class("whitespace-nowrap")
             .children(
               "Started ",
               RelativeTime(h, { key: "started", props: { at: past.run.startedAt } }),
-            ),
-      past === null || past.run.exitedAt === null
-        ? null
-        : h.span
-            .key("ended")
-            .children(
-              "Ended ",
-              RelativeTime(h, { key: "ended", props: { at: past.run.exitedAt } }),
+              past.run.exitedAt === null
+                ? null
+                : `, ran ${formatDuration(past.run.startedAt, past.run.exitedAt)}`,
             ),
     );
 

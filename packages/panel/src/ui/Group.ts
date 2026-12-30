@@ -59,6 +59,17 @@ interface Head<Tools, Actions, About, Note> {
   readonly actions?: Actions;
 }
 
+/** Beside the buttons there is room for three words a line on a phone, so it goes under them. */
+const aboutLook = ({
+  icon,
+  actions,
+}: Pick<Head<unknown, unknown, unknown, unknown>, "icon" | "actions">) =>
+  cn(
+    "text-xs text-pretty text-muted-foreground @max-lg/group:order-last @max-lg/group:basis-full",
+    actions === undefined ? "@max-lg/group:-mt-2" : "@max-lg/group:-mt-1",
+    icon !== undefined && "@max-lg/group:pl-11",
+  );
+
 export const GroupHead = <
   M,
   const Tools extends View.Children<M> = [],
@@ -86,14 +97,16 @@ export const GroupHead = <
         ? null
         : h.div
             .class(
-              "mr-auto flex min-w-0 flex-1 flex-col",
+              "mr-auto flex min-w-0 flex-1 flex-col @max-lg/group:contents",
               (head.description ?? head.about ?? head.note) === undefined
                 ? "basis-auto"
                 : "basis-28 pr-2",
             )
             .children(
               h.div
-                .class("flex min-h-8 min-w-0 items-center gap-x-3 pointer-coarse:min-h-9")
+                .class(
+                  "flex min-h-8 min-w-0 items-center gap-x-3 pointer-coarse:min-h-9 @max-lg/group:mr-auto @max-lg/group:flex-1 @max-lg/group:basis-auto",
+                )
                 .children(
                   h.h2
                     .class(
@@ -115,12 +128,8 @@ export const GroupHead = <
                 ),
               head.description === undefined
                 ? null
-                : h.div
-                    .class("text-xs text-pretty text-muted-foreground")
-                    .children(head.description),
-              head.about === undefined
-                ? null
-                : h.div.class("text-xs text-pretty text-muted-foreground").children(head.about),
+                : h.div.class(aboutLook(head)).children(head.description),
+              head.about === undefined ? null : h.div.class(aboutLook(head)).children(head.about),
             ),
       head.toolbar === undefined
         ? null

@@ -16,7 +16,7 @@ export interface RunDescription {
 const exitDetail = (exitCode: number | null, restarted: boolean): string | null => {
   const parts: Array<string> = [];
   if (exitCode !== null) parts.push(`Exit code ${exitCode}`);
-  if (restarted) parts.push("restarted by Alloco");
+  if (restarted) parts.push("restarted");
   if (parts.length === 0) return null;
   const text = parts.join(", ");
   return text.slice(0, 1).toUpperCase() + text.slice(1);

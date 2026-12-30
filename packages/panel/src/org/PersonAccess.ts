@@ -104,14 +104,13 @@ const RoleName = (h: Html.H<Message>, grant: PlacedGrant, readable: boolean) => 
   return [
     Link(h, rolePath(homeOf(grant.place), roleId))
       .class(
-        "group/role touch-pad flex min-w-0 items-center gap-1.5 rounded-sm focus-ring @max-md/person:pointer-coarse:-mt-6 @max-md/person:pointer-coarse:-mb-1 @max-md/person:pointer-coarse:pt-6 @max-md/person:pointer-coarse:pb-1",
+        "group/role touch-target relative flex min-w-0 items-center gap-1.5 rounded-sm focus-ring",
       )
       .children(
         RoleGlyph(h, roleId, "shrink-0"),
         h.span
           .class("min-w-0 wrap-anywhere underline-offset-2 group-hover/role:underline")
           .children(name),
-        Icon(h, "chevronRight", "-ml-1 size-3.5 text-muted-foreground"),
       ),
   ];
 };
@@ -157,7 +156,7 @@ const PlaceHoldings = (
     .children(
       h.div.class("flex min-h-8 items-center gap-2 text-sm text-muted-foreground").children(
         h.p
-          .class("min-w-0 flex-1 wrap-anywhere")
+          .class("min-w-0 flex-1 text-pretty wrap-anywhere")
           .children(
             h.span
               .class("font-medium text-foreground tabular-nums")
@@ -301,18 +300,21 @@ export const PersonAccess = Html.component({
               .children(
                 placeGlyph(h, place),
                 h.span
-                  .class("flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 py-1")
+                  .class("flex min-w-0 flex-1 items-center gap-x-4 py-1")
+                  .attr("data-one-line", "")
                   .children(
                     h.span
-                      .class("min-w-0 font-medium wrap-anywhere")
-                      .children(place.kind === "node" ? "This node" : names(scope)),
+                      .class("flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2")
+                      .children(
+                        h.span
+                          .class("min-w-0 font-medium wrap-anywhere")
+                          .children(place.kind === "node" ? "This node" : names(scope)),
+                        h.span
+                          .class("text-xs text-muted-foreground")
+                          .children(scope === here ? "here" : PLACE_KINDS[place.kind]),
+                      ),
                     h.span
-                      .class("text-xs text-muted-foreground")
-                      .children(scope === here ? "here" : PLACE_KINDS[place.kind]),
-                    h.span
-                      .class(
-                        "flex min-w-0 items-center gap-1.5 text-xs @max-md/person:basis-full @md/person:ml-auto",
-                      )
+                      .class("flex max-w-1/2 min-w-0 items-center gap-1.5 text-xs")
                       .children(
                         RoleName(h, grant, gateOf(gates, roleListCheck(homeOf(place))).allowed),
                       ),

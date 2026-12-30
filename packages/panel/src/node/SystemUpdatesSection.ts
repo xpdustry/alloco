@@ -57,40 +57,37 @@ const STAGES = {
 
 const kindOf = (record: Status["record"]) => (record?.kind === "restart" ? "restart" : "update");
 
-const FACTS = "flex flex-wrap items-center justify-end gap-1.5 text-sm";
+const ReleaseFacts = (
+  h: Html.H<Message>,
+  version: string,
+  { variant, label }: Pick<Parameters<typeof Badge>[1], "variant"> & { readonly label: string },
+) => [Badge(h, { variant }).children(label), h.span.class("font-mono text-xs").children(version)];
 
-const LatestRelease = (h: Html.H<Message>, { available }: Status) =>
-  available === null
-    ? h.span.class("text-sm text-muted-foreground").children("Not checked yet")
-    : h.span
-        .class(FACTS)
-        .children(
-          h.span.class("font-mono").children(available.version),
-          available.upToDate
-            ? Badge(h, { variant: "secondary" }).children("Up to date")
-            : Badge(h, { variant: "info" }).children("Update available"),
-          h.span
-            .class("text-xs text-muted-foreground")
-            .children(
-              "checked ",
-              RelativeTime(h, { key: "checked", props: { at: available.checkedAt } }),
-            ),
-        );
+const none = (h: Html.H<Message>, words: string) => [
+  h.span.class("text-sm text-muted-foreground").children(words),
+];
+
+const LatestRelease = (h: Html.H<Message>, { available }: Status) => {
+  if (available === null) return none(h, "Not checked yet");
+  return ReleaseFacts(
+    h,
+    available.version,
+    available.upToDate
+      ? { variant: "secondary", label: "Up to date" }
+      : { variant: "info", label: "Available" },
+  );
+};
 
 const LastUpdate = (h: Html.H<Message>, { record, needsRecovery }: Status) => {
-  if (record === null) return h.span.class("text-sm text-muted-foreground").children("None yet");
+  if (record === null) return none(h, "None yet");
   const { label, variant } = STAGES[record.stage];
-  return h.span
-    .class(FACTS)
-    .children(
-      Badge(h, { variant: needsRecovery ? "warning" : variant }).children(
-        needsRecovery ? "Interrupted" : label[kindOf(record)],
-      ),
-      h.span.class("font-mono").children(record.targetVersion),
-      h.span
-        .class("text-xs text-muted-foreground")
-        .children(RelativeTime(h, { key: "updated", props: { at: record.updatedAt } })),
-    );
+  return ReleaseFacts(
+    h,
+    record.targetVersion,
+    needsRecovery
+      ? { variant: "warning", label: "Interrupted" }
+      : { variant, label: label[kindOf(record)] },
+  );
 };
 
 const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) => {
@@ -294,7 +291,7 @@ export const SystemUpdatesSection = Html.component({
             : GatedButton(h, {
                 key: "update",
                 props: {
-                  label: `Update to ${offered.version}`,
+                  label: "Update",
                   icon: "download",
                   variant: "default",
                   gate,
@@ -326,12 +323,33 @@ export const SystemUpdatesSection = Html.component({
                 ValueRow(h, {
                   key: "latest",
                   label: "Latest release",
-                  children: [LatestRelease(h, read)],
+                  description:
+                    read.available === null
+                      ? undefined
+                      : [
+                          "Checked ",
+                          RelativeTime(h, {
+                            key: "checked",
+                            props: { at: read.available.checkedAt },
+                          }),
+                        ],
+                  short: true,
+                  children: LatestRelease(h, read),
                 }),
                 ValueRow(h, {
                   key: "last",
                   label: "Last update or restart",
-                  children: [LastUpdate(h, read)],
+                  description:
+                    read.record === null
+                      ? undefined
+                      : [
+                          RelativeTime(h, {
+                            key: "updated",
+                            props: { at: read.record.updatedAt },
+                          }),
+                        ],
+                  short: true,
+                  children: LastUpdate(h, read),
                 }),
                 WideRow(h, {
                   key: "state",
