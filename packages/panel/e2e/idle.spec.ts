@@ -10,9 +10,12 @@ const UPDATES = 25;
 const SCREENS = [
   { name: "the home screen", path: "home", nodes: 800 },
   { name: "a project's servers", path: "project", nodes: 1800 },
-  { name: "a server's overview", path: "server", nodes: 700 },
+  { name: "a server's overview", path: "server", nodes: 200 },
   { name: "the budget", path: "budget", nodes: 450 },
 ] as const;
+
+/** A new console line draws each of the 32 rows in view again, and two or three come in a watch. */
+const NODES_PER_LINE = 270;
 
 /** The busy node runs thirty, a few of them stopped on purpose. */
 const SERVERS = 25;
@@ -100,7 +103,9 @@ test.describe("on a node nobody changes", () => {
       expect.soft(did.batches, "DOM updates").toBeLessThanOrEqual(UPDATES);
       // A screen that never loaded, or readings that never came, would pass every budget here.
       expect.soft(did.batches, "readings shown").toBeGreaterThanOrEqual(2);
-      expect.soft(did.nodes, "changes to the DOM").toBeLessThanOrEqual(screen.nodes);
+      expect
+        .soft(did.nodes, `changes to the DOM, with ${did.lines} console lines`)
+        .toBeLessThanOrEqual(screen.nodes + did.lines * NODES_PER_LINE);
     });
   }
 });

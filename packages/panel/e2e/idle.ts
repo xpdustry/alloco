@@ -21,6 +21,13 @@ const install = () => {
 };
 
 const read = () => ({
+  /** The newest line of the console on the page. */
+  line: Math.max(
+    0,
+    ...[...document.querySelectorAll<HTMLElement>("[role=log] [data-seq]")].map(({ dataset }) =>
+      Number(dataset["seq"]),
+    ),
+  ),
   ...(globalThis as unknown as { idleCounts: Record<"frames" | "batches" | "nodes", number> })
     .idleCounts,
   endless: document
@@ -49,6 +56,7 @@ export const watchIdle = async (page: Page) => {
       frames: after.frames - before.frames,
       batches: after.batches - before.batches,
       nodes: after.nodes - before.nodes,
+      lines: after.line - before.line,
       endless: after.endless,
     };
   };
