@@ -2,7 +2,7 @@
  * The CrowdSec whose bans the gateway enforces. Caddy pulls its decisions by itself; the node only
  * asks whether the Local API answers and takes the key.
  */
-import { Ids } from "@alloco/contract";
+import { Ids, VERSION } from "@alloco/contract";
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -70,6 +70,7 @@ export const lacksModule = (detail: string) =>
 const TIMEOUT = Duration.seconds(2);
 /** Of RFC 5737's documentation network, so nobody's. */
 const NOBODY = "192.0.2.1";
+const USER_AGENT = `alloco/${VERSION}`;
 
 const make = Effect.gen(function* () {
   const caddy = yield* Caddy;
@@ -99,7 +100,7 @@ const make = Effect.gen(function* () {
     statusOf(
       HttpClientRequest.head(`${url}/v1/decisions`, {
         urlParams: { ip: NOBODY },
-        headers: { "x-api-key": Redacted.value(key), "user-agent": "alloco/1" },
+        headers: { "x-api-key": Redacted.value(key), "user-agent": USER_AGENT },
       }),
     ).pipe(
       Effect.map((answer): State | null => {
@@ -120,7 +121,7 @@ const make = Effect.gen(function* () {
           "x-crowdsec-appsec-uri": "/",
           "x-crowdsec-appsec-host": "alloco.invalid",
           "x-crowdsec-appsec-verb": "GET",
-          "x-crowdsec-appsec-user-agent": "alloco/1",
+          "x-crowdsec-appsec-user-agent": USER_AGENT,
         },
       }),
     ).pipe(
