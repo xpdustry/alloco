@@ -63,6 +63,8 @@ const AREAS: Readonly<Record<string, Area>> = {
 /** What a screen draws once its readings arrive, which is after its spinners have gone. */
 const READY: Readonly<Record<string, ReadonlyArray<string>>> = {
   "organisation budget": ['button[aria-label$=" CPU allocation"]', "[data-piece] button"],
+  // A new server has no traffic to break down until its second reading.
+  "git server": ['button:has-text("Network breakdown")'],
 };
 
 type Trigger = ElementHandle;
@@ -173,7 +175,7 @@ for (const [area, { screens, reaches }] of Object.entries(AREAS)) {
         await page.goto(path);
         await waitUntilSettled(page);
         for (const ready of READY[name] ?? []) {
-          await expect(page.locator(ready).first()).toBeVisible();
+          await expect(page.locator(ready).first()).toBeVisible({ timeout: 15_000 });
         }
         return page.url();
       };
