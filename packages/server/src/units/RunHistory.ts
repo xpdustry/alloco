@@ -15,7 +15,10 @@ const RunRow = Schema.Struct({
   startedAt: Schema.DateTimeUtcFromMillis,
   exitedAt: Schema.NullOr(Schema.DateTimeUtcFromMillis),
   hasLogs: Schema.BooleanFromBit,
+  /** The last line it may have, `null` while that is not known. */
+  logsEnd: Schema.NullOr(Schema.Int),
 });
+type RunRow = typeof RunRow.Type;
 
 const RangeRow = Schema.Struct({
   firstSeq: Schema.NullOr(Schema.Int),
@@ -42,7 +45,13 @@ export const list = (
         const rows = yield* sql`
         SELECT id, started_at AS "startedAt", exited_at AS "exitedAt", exit_code AS "exitCode",
           CASE cause WHEN 'after OOM' THEN 'oom' ELSE replace(cause, ' ', '_') END AS cause,
-          first_seq IS NOT NULL AS "hasLogs", first_seq AS "firstSeq"
+          first_seq IS NOT NULL AS "hasLogs", first_seq AS "firstSeq",
+          CASE WHEN exited_at IS NULL THEN NULL ELSE coalesce(last_seq, (
+            SELECT later.first_seq - 1 FROM run later
+            WHERE later.unit_id = run.unit_id AND later.first_seq IS NOT NULL
+              AND CAST(later.engine_started_at AS INTEGER) > CAST(run.engine_started_at AS INTEGER)
+            ORDER BY CAST(later.engine_started_at AS INTEGER) LIMIT 1
+          )) END AS "logsEnd"
         FROM run WHERE unit_id = ${unitId} AND ${older}
         ORDER BY started_at DESC, id DESC LIMIT ${limit + 1}
       `.pipe(Rows.all(RunRow));
@@ -51,6 +60,18 @@ export const list = (
       }),
     ),
   );
+
+/** Takes the logs from the runs that ended before the oldest line the console keeps. */
+export const keepingLogs = (
+  runs: ReadonlyArray<RunRow>,
+  oldest: { readonly seq: number } | null,
+): ReadonlyArray<Runtime.UnitRun> =>
+  Arr.map(runs, ({ logsEnd, ...run }) => ({
+    ...run,
+    hasLogs:
+      run.hasLogs &&
+      (run.exitedAt === null || (oldest !== null && (logsEnd === null || logsEnd >= oldest.seq))),
+  }));
 
 /**
  * The console lines of a run, `null` if it recorded none. One that ended unseen, as across a
