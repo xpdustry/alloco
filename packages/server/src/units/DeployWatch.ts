@@ -58,6 +58,7 @@ const SeenRow = Schema.Struct({
   hasPrevious: Schema.BooleanFromBit,
   /** Whether the deploy brought another image, not another name for the one that ran. */
   isNew: Schema.BooleanFromBit,
+  runId: Schema.NullOr(Ids.RunId),
   readyAt: Schema.NullOr(Schema.Int),
   late: Schema.BooleanFromBit,
   probe: Schema.NullOr(
@@ -82,6 +83,8 @@ const seenOf = Effect.fn("DeployWatch.seenOf")(function* (
   unitId: Ids.UnitId,
   operationId: Ids.OperationId,
   watchMs: number,
+  /** The run whose last check failed: having run long enough proves nothing for it. */
+  failing: Ids.RunId | null,
 ) {
   const sql = yield* ReadSql;
   const since = sql`max(src.deployed_at, o.created_at)`;
@@ -103,9 +106,10 @@ const seenOf = Effect.fn("DeployWatch.seenOf")(function* (
       EXISTS (SELECT 1 FROM unit_source p WHERE p.unit_id = u.id AND p.place = 'previous')
         AS "hasPrevious",
       coalesce(src.deployed_at >= o.created_at OR ${unproven}, 0) AS "isNew",
-      r.ready_at AS "readyAt", r.ready_late_at IS NOT NULL AS late, r.ready_probe_json AS probe,
+      r.id AS "runId", r.ready_at AS "readyAt", r.ready_late_at IS NOT NULL AS late, r.ready_probe_json AS probe,
       (SELECT count(*) FROM run c WHERE ${crashed}) AS crashes,
-      EXISTS (SELECT 1 FROM run c WHERE ${crashed} AND c.exited_at - c.ready_at >=
+      EXISTS (SELECT 1 FROM run c WHERE ${crashed} AND c.id IS NOT ${failing}
+        AND c.exited_at - c.ready_at >=
         CASE WHEN c.ready_probe_json IS NULL THEN ${unprobedMs(watchMs)} ELSE ${watchMs} END)
         AS outlasted,
       (SELECT count(*) FROM history_entry h WHERE ${failedStart}) AS "failedStarts",
@@ -149,11 +153,11 @@ const FAILED_CHECKS = 3;
 interface Health {
   readonly good: boolean;
   readonly trouble: string | null;
-  /** Its last check failed, so having run long enough proves nothing. */
-  readonly failing: boolean;
+  /** The run whose last check failed. */
+  readonly failing: Ids.RunId | null;
 }
-const UNSEEN: Health = { good: false, trouble: null, failing: false };
-const GOOD: Health = { good: true, trouble: null, failing: false };
+const UNSEEN: Health = { good: false, trouble: null, failing: null };
+const GOOD: Health = { good: true, trouble: null, failing: null };
 
 export const make = Effect.fnUntraced(function* (options: {
   readonly putBack: Effect.Success<typeof DeployStep.make>["putBack"];
@@ -177,7 +181,7 @@ export const make = Effect.fnUntraced(function* (options: {
       .resume(context, unitId)
       .pipe(
         Effect.catch((error) =>
-          Effect.flatMap(readDb.read(seenOf(unitId, context.operationId, 0)), (seen) =>
+          Effect.flatMap(readDb.read(seenOf(unitId, context.operationId, 0, null)), (seen) =>
             Option.exists(seen, ({ failedStarts }) => failedStarts > 0)
               ? Effect.void
               : Effect.fail(error),
@@ -217,7 +221,7 @@ export const make = Effect.fnUntraced(function* (options: {
     health: Health,
   ) {
     const wantedMs = state._tag === "restored" ? 0 : watchMs;
-    const found = yield* seenOf(unitId, operationId, wantedMs);
+    const found = yield* seenOf(unitId, operationId, wantedMs, health.failing);
     const now = yield* Clock.currentTimeMillis;
     if (Option.isNone(found)) return Watch.transition(state, GONE);
     const seen = found.value;
@@ -228,7 +232,9 @@ export const make = Effect.fnUntraced(function* (options: {
       seen.state === "running" &&
       seen.readyAt !== null &&
       now - seen.readyAt >= lasts;
-    const proven = lasting || (seen.outlasted && !health.failing);
+    const proven = lasting || seen.outlasted;
+    // Another run may have replaced it while it was asked.
+    const sick = health.failing === seen.runId ? health.trouble : null;
     return Watch.transition(state, {
       _tag: "Look",
       ours: seen.deployId === operationId,
@@ -236,7 +242,7 @@ export const make = Effect.fnUntraced(function* (options: {
       wanted: seen.wanted === "running" && (ran || seen.state !== "waiting"),
       ran,
       proven,
-      trouble: proven ? null : (troubleOf(seen) ?? health.trouble),
+      trouble: proven ? null : (troubleOf(seen) ?? sick),
       canUndo: undo && seen.hasPrevious && seen.isNew,
     });
   });
@@ -263,7 +269,7 @@ export const make = Effect.fnUntraced(function* (options: {
         let failures = 0;
         let askedAt = 0;
         let askedRun: Ids.RunId | null = null;
-        const unseen = (): Health => ({ ...UNSEEN, failing: failures > 0 });
+        const unseen = (): Health => ({ ...UNSEEN, failing: failures > 0 ? askedRun : null });
         const check = Effect.fnUntraced(function* () {
           askedAt = yield* Clock.currentTimeMillis;
           const health = yield* healthOf(unitId).pipe(
