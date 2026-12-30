@@ -678,6 +678,54 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     }),
   );
 
+  /** A server on NEXT, ready, whose check then answers as `health` says. */
+  const checked = Effect.fn("checked")(function* (node: Node) {
+    const control = yield* FakeEngine.FakeEngineControl;
+    const unit = yield* watched(node);
+    yield* edited(node, unit, { process: { readiness: { type: "docker", timeoutSeconds: 60 } } });
+    const asked = yield* watching(node, unit, NEW);
+    const container = yield* TestLifecycle.containerOf(unit);
+    const health = (now: string) => control.setHealth(container, now);
+    yield* health("healthy");
+    yield* TestClock.adjust("2 seconds");
+    assert.isTrue((yield* unitOf(node, unit)).runtime.ready);
+    return { unit, asked, health };
+  });
+
+  it.effect("goes back when the image stops passing its check, but not for one failure", () =>
+    onNode(function* (node) {
+      const { unit, asked, health } = yield* checked(node);
+      yield* health("unhealthy");
+      yield* TestClock.adjust("7 seconds");
+      yield* health("healthy");
+      yield* TestClock.adjust("20 seconds");
+      assert.strictEqual((yield* sourceOf(node, unit)).deploy?.state, "watching");
+      yield* health("unhealthy");
+      yield* TestClock.adjust("17 seconds");
+      yield* TestLifecycle.started(unit);
+      const back = yield* TestLifecycle.containerOf(unit);
+      yield* (yield* FakeEngine.FakeEngineControl).setHealth(back, "healthy");
+      yield* TestClock.adjust("20 seconds");
+      const { state, error } = yield* ended(asked.operationId);
+      assert.strictEqual(state, "failed");
+      assert.match(error ?? "", /^The new image stopped passing its readiness check \(/u);
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
+    }),
+  );
+
+  it.effect("does not pass an image whose check fails as the watch ends", () =>
+    onNode(function* (node) {
+      const { unit, asked, health } = yield* checked(node);
+      yield* TestClock.adjust("52 seconds");
+      yield* health("unhealthy");
+      yield* TestClock.adjust("8 seconds");
+      assert.strictEqual((yield* sourceOf(node, unit)).deploy?.state, "watching");
+      yield* health("healthy");
+      yield* TestClock.adjust("10 seconds");
+      yield* landed(asked);
+    }),
+  );
+
   it.effect("goes back without a backup where they are off", () =>
     onNode(function* (node) {
       const unit = yield* watched(node, false);

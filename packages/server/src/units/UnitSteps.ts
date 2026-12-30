@@ -414,7 +414,15 @@ export const UnitSteps = Effect.gen(function* () {
     }
   });
 
-  const { hold, watch, resume: tryResume } = yield* DeployWatch.make({ putBack, resume });
+  const {
+    hold,
+    watch,
+    resume: tryResume,
+  } = yield* DeployWatch.make({
+    putBack,
+    resume,
+    healthOf: reconciler.healthOf,
+  });
 
   /** Whether the step must leave the unit running: decided on its first attempt, before it acts. */
   const owesRunning = Effect.fn("UnitSteps.owesRunning")(function* (

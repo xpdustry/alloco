@@ -62,7 +62,7 @@ export const RollbackForm = settingsForm({
       key: "on",
       label: "Automatic rollback",
       description:
-        "Puts the previous image back if a new one cannot start, crashes or is not ready in time.",
+        "Puts the previous image back if a new one cannot start, crashes or fails its readiness check.",
       checked: draft.on,
       disabled,
       onToggle: (on) => edit({ on }),
@@ -80,7 +80,7 @@ export const RollbackForm = settingsForm({
             hint:
               secondsOf(draft.minutes) === 0
                 ? "The deploy is done as soon as the new image is ready."
-                : "How long the new image must run without a crash once it is ready.",
+                : "How long the new image must stay ready and not crash.",
             onChange: (minutes) => edit({ minutes }),
           }),
           SwitchRow(h, {

@@ -288,7 +288,7 @@ const earliest = (...times: ReadonlyArray<number | null>) => {
 const changed = (rows: Rows, state: Events.UnitState, cause: string | null) =>
   state === rows.state && cause === rows.cause ? null : { state, cause };
 
-const healthAnswer = (health: string | null): ProbeAnswer =>
+export const healthAnswer = (health: string | null): ProbeAnswer =>
   health === null
     ? { ok: false, detail: "The image has no HEALTHCHECK." }
     : { ok: health === "healthy", detail: `The image's HEALTHCHECK reports ${health}.` };
