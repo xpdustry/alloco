@@ -820,6 +820,35 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
 
     it.effect(
+      "starts over when a failing name is claimed again, on another server",
+      onGateway(function* (scene) {
+        const caddySync = yield* CaddySync;
+        const certificates = yield* GatewayCertificates;
+        const domains = yield* Domains;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const one = yield* httpUnit(scene.admin, scene.org, "one");
+        const two = yield* httpUnit(scene.admin, scene.org, "two");
+        const open = select`SELECT scope FROM alert WHERE resolved_at IS NULL`;
+        const first = yield* served(scene, one, "bad.example.com");
+        yield* caddySync.reconcileNow;
+        yield* control.failIssuance("bad.example.com", "acme: down");
+        yield* certificates.checkNow;
+        yield* TestClock.adjust("4 minutes");
+        yield* certificates.checkNow;
+        assert.deepStrictEqual(yield* open, [[`unit:${one.unit.id}`]]);
+
+        yield* domains.release(scene.admin, one.unit.id, first.id);
+        yield* served(scene, two, "bad.example.com");
+        yield* caddySync.reconcileNow;
+        yield* certificates.checkNow;
+        assert.deepStrictEqual(yield* open, []);
+        yield* TestClock.adjust("4 minutes");
+        yield* certificates.checkNow;
+        assert.deepStrictEqual(yield* open, [[`unit:${two.unit.id}`]]);
+      }),
+    );
+
+    it.effect(
       "raises nothing for a name whose DNS does not point here yet: no certificate can be issued",
       onGateway(function* (scene) {
         const caddySync = yield* CaddySync;

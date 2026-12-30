@@ -34,7 +34,7 @@ export const explanationOf = (alert: Alerts.Alert, subject: string): string => {
     case "certificate_failed":
       return "Browsers may refuse to open it over HTTPS. Alloco keeps trying, but check its DNS settings.";
     case "volume_near_full":
-      return "If it hits its disk or file limit, servers using it can fail to save or stop. Delete files or raise its disk limit, and this clears within a few minutes.";
+      return "If it hits its disk or file limit, servers using it can fail to save or stop. Delete files or raise its disk limit until it is less than 85% full.";
     case "ready_timeout": {
       const probe = text(alert.detail["probe"]);
       return probe === null
