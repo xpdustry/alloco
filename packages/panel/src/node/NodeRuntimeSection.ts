@@ -7,7 +7,7 @@ import { StatusDot } from "../ui/Badge.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { ValueRow } from "../ui/FormRows.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 
@@ -60,10 +60,9 @@ export const NodeRuntimeSection = Html.component({
       id: h.id("runtime"),
       icon: "pulse",
       title: "Runtime",
-      children: ReadState(h, {
+      ...groupRead(h, {
         result: h.queries.system,
         what: "the runtime status",
-        className: "p-4",
         children: ({ startedAt, uptimeSeconds, gateway: { container }, lastBackup }) => {
           const { label, tone } = CONTAINER[container.state];
           return [

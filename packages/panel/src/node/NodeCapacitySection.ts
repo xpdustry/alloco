@@ -5,7 +5,7 @@ import { Html } from "effect/ui/html";
 import { GetNodeStatus } from "../access/accountOrgNodeApi.ts";
 import { cores } from "../ui/format.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 
 const roomLeft = (amount: number | null, format: (amount: number) => string, first: number) => {
@@ -58,10 +58,9 @@ export const NodeCapacitySection = Html.component({
       title: "Room for more servers",
       description:
         "CPU and memory left after the limits of every server set to run, and disk left for uploads, builds and backups.",
-      children: ReadState(h, {
+      ...groupRead(h, {
         result: h.queries.status,
         what: "the room left",
-        className: "p-4",
         children: ({ status: { headroom } }) => [
           h.dl
             .class("grid @lg/group:grid-cols-3")

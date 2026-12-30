@@ -335,6 +335,16 @@ export const PortRangesCard = Html.component({
             },
           }),
         ],
+        notices: [
+          failed !== undefined && AsyncResult.isFailure(failed)
+            ? ProblemBanner(h, {
+                title: "Could not load all server ports",
+                error: failed.cause,
+                raised: false,
+                retry: { pending: failed.waiting },
+              })
+            : null,
+        ],
         children: [
           PortMap(h, {
             own: organisation.id,
@@ -346,19 +356,6 @@ export const PortRangesCard = Html.component({
             used,
             complete: edit.allowed,
           }),
-          failed !== undefined && AsyncResult.isFailure(failed)
-            ? h.div.class("flex flex-col gap-1.5 px-4 pb-3").children(
-                ProblemBanner(h, {
-                  title: "Could not load all server ports",
-                  error: failed.cause,
-                  raised: false,
-                  retry: { pending: failed.waiting },
-                }),
-                h.p
-                  .class("text-xs text-muted-foreground")
-                  .children("Usage counts shown are minimum values until all servers load."),
-              )
-            : null,
           h.div
             .class("flex flex-col")
             .attrs({

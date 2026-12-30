@@ -11,7 +11,7 @@ import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { Awaited } from "../ui/Together.ts";
 import { DOCKER_HUB_CHECK, DockerHubDialog } from "./DockerHubDialog.ts";
@@ -124,10 +124,9 @@ export const DockerHubSection = Html.component({
                 onEmit: { Pressed: () => Message.ClickedEdit() },
               }),
         ],
-        children: ReadState(h, {
+        ...groupRead(h, {
           result: credential,
           what: "the Docker Hub account",
-          className: "p-4",
           children: (read) => Rows(h, read),
         }),
       }),

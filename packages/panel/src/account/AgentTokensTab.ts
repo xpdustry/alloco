@@ -13,7 +13,7 @@ import { EmptyState } from "../ui/EmptyState.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { formatRelative, isPast, nowStream } from "../ui/RelativeTime.ts";
 import { RowMenu } from "../ui/RowMenu.ts";
 import {
@@ -200,10 +200,9 @@ export const AgentTokensTab = Html.component({
               ],
             }),
           ],
-          children: ReadState(h, {
+          ...groupRead(h, {
             result: h.queries.tokens,
             what: "your agent tokens",
-            className: "p-4",
             children: ({ tokens }) => [
               tokens.length === 0
                 ? EmptyState(h, {

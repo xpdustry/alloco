@@ -12,7 +12,7 @@ import { cores } from "../ui/format.ts";
 import { SelectRow, TextRow, ValueRow, WideRow } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
 import { FocusFirstInput } from "../ui/keepsFocus.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
 import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
 import { parseAmount } from "../ui/sliderStops.ts";
@@ -242,7 +242,6 @@ const NodeSettingsForm = settingsForm({
             ),
         ],
       }),
-      NodeRestartRow(h, { key: "restart", props: { settings: live } }),
       TextRow(h, {
         key: "endpoint",
         label: "OTLP endpoint",
@@ -324,10 +323,10 @@ export const NodeSettingsSection = Html.component({
             icon: "sliders",
             title: "Node settings",
             description: "How Alloco itself runs on this node.",
-            children: ReadState(h, {
+            ...groupRead(h, {
               result: h.queries.settings,
               what: "the node settings",
-              className: "p-4",
+              notices: (settings) => [NodeRestartRow(h, { key: "restart", props: { settings } })],
               children: (settings) => [
                 NodeSettingsForm(h, { key: "form", props: { saved: settings, locked: false } }),
               ],

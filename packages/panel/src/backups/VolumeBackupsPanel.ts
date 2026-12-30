@@ -153,22 +153,22 @@ const backupsOn = (
     ? backups
     : (backups?.filter(({ volume }) => volumes.some(({ id }) => id === volume.id)) ?? null);
 
-const ReadState = (h: H, read: BackupsRead) => {
-  if (AsyncResult.isFailure(read))
-    return h.div.class("p-4").children(
-      ProblemBanner(h, {
+const Unread = (h: H, read: BackupsRead) =>
+  AsyncResult.isFailure(read)
+    ? ProblemBanner(h, {
         title: "Could not load the backups",
         error: read.cause,
         retry: { pending: read.waiting },
-      }),
-    );
-  return AsyncResult.isInitial(read)
+      })
+    : null;
+
+const Loading = (h: H, read: BackupsRead) =>
+  AsyncResult.isInitial(read)
     ? h.div
         .class("grid place-items-center py-12")
         .attrs({ role: "status", "aria-label": "Loading backups" })
         .children(Spinner(h, "text-muted-foreground"))
     : null;
-};
 
 const countOf = (shown: number, total: number) => (shown === total ? `${total}` : { shown, total });
 
@@ -459,7 +459,8 @@ export const VolumeBackupsPanel = Html.component({
             : FilterMenu(h, { choices, filter: model.filter, filterName, filtered }),
           BackUpNow(h, volumes ?? [], model.starting, gate),
         ],
-        children: [filtered ? ClearFilter(h, filterName) : null, ReadState(h, read), content()],
+        notices: [Unread(h, read)],
+        children: [filtered ? ClearFilter(h, filterName) : null, Loading(h, read), content()],
       }),
       ...Dialogs(h, model, allVolumes),
     );

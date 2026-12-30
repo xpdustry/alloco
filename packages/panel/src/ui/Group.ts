@@ -4,6 +4,7 @@ import type { Html } from "effect/ui/html";
 import { Badge } from "./Badge.ts";
 import { Card } from "./Card.ts";
 import { cn } from "./cn.ts";
+import { holds } from "./holds.ts";
 import { Icon, type IconName } from "./Icons.ts";
 import { InfoNote } from "./InfoNote.ts";
 
@@ -166,6 +167,14 @@ export const GroupHead = <
     );
 };
 
+/** Messages about a group stand above its card, on their own. */
+export const GroupNotices = <M, const N extends View.Children<M>>(h: Html.H<M>, notices: N) =>
+  h.div
+    .key("notices")
+    .class("flex min-w-0 flex-col gap-3 not-has-[>*:not([hidden]):not(:empty)]:hidden")
+    .attr("data-slot", "group-notices")
+    .children(notices);
+
 export const Group = <
   M,
   const C extends View.Children<M>,
@@ -174,12 +183,15 @@ export const Group = <
   const About extends View.Children<M> = [],
   const Note extends View.Children<M> = [],
   const Facts extends View.Children<M> = [],
+  const N extends View.Children<M> = [],
 >(
   h: Html.H<M>,
   options: Head<Tools, Actions, About, Note, Facts> & {
     readonly label?: string;
     readonly tone?: "danger";
     readonly className?: string;
+    readonly notices?: N;
+    /** Without any, there is no card. */
     readonly children: C;
   },
 ) =>
@@ -194,13 +206,16 @@ export const Group = <
       options.title === undefined && options.toolbar === undefined && options.actions === undefined
         ? null
         : GroupHead(h, options),
-      Card(
-        h,
-        cn(
-          options.tone === "danger" && "border-destructive-border inset-shadow-none",
-          options.className,
-        ),
-      )
-        .attr("data-tone", options.tone)
-        .children(options.children),
+      holds(options.notices) ? GroupNotices(h, options.notices ?? []) : null,
+      !holds(options.children)
+        ? null
+        : Card(
+            h,
+            cn(
+              options.tone === "danger" && "border-destructive-border inset-shadow-none",
+              options.className,
+            ),
+          )
+            .attr("data-tone", options.tone)
+            .children(options.children),
     );

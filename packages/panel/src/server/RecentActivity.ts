@@ -111,16 +111,19 @@ export const RecentActivity = Html.component({
           about: "activity",
         }),
       ],
+      notices: [
+        entries === null && AsyncResult.isFailure(history)
+          ? ProblemBanner(h, {
+              error: history.cause,
+              retry: { pending: history.waiting },
+            })
+          : null,
+      ],
       children: [
         entries === null
-          ? h.div.class("m-4").children(
-              AsyncResult.isFailure(history)
-                ? ProblemBanner(h, {
-                    error: history.cause,
-                    retry: { pending: history.waiting },
-                  })
-                : Spinner(h, "mx-auto text-muted-foreground"),
-            )
+          ? AsyncResult.isFailure(history)
+            ? null
+            : h.div.class("m-4").children(Spinner(h, "mx-auto text-muted-foreground"))
           : entries.length === 0
             ? h.p.class("px-4 py-3 text-sm text-muted-foreground").children("No activity yet")
             : h.ol.class("divide-y divide-border/60").children(

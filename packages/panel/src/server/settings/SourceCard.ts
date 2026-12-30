@@ -16,7 +16,7 @@ import { Group } from "../../ui/Group.ts";
 import { GroupLink } from "../../ui/GroupLink.ts";
 import { Icon } from "../../ui/Icons.ts";
 import { Link } from "../../ui/Link.ts";
-import { ReadState } from "../../ui/ReadState.ts";
+import { groupRead } from "../../ui/ReadState.ts";
 import { RelativeTime } from "../../ui/RelativeTime.ts";
 import { hasContainer } from "../unitView.ts";
 import { pinnedRevisionArgs } from "./unitRecipeApi.ts";
@@ -211,10 +211,9 @@ export const SourceCard = Html.component({
             about: "to change the source",
           }),
         ],
-        children: ReadState(h, {
+        ...groupRead(h, {
           result: queries.source,
           what: "the source",
-          className: "p-4",
           children: ({ source: view }) => [
             Facts(h, view, recipeIn(unit, queries), unit),
             Trouble(h, view, unit.name),

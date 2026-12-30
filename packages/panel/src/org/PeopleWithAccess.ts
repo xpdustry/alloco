@@ -28,7 +28,7 @@ import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { ListGroup } from "../ui/ListGroup.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RoleGlyph } from "../ui/RoleGlyph.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import {
@@ -508,6 +508,33 @@ export const PeopleWithAccess = Html.component({
       );
     };
 
+    const table = groupRead(h, {
+      result: queries.list,
+      what: "who has access",
+      children: (listed) => {
+        const names = placeNamesOf(listed);
+        if (filtering && matched === 0)
+          return [
+            NoMatch(h, {
+              icon: "user",
+              title: "Nobody matches",
+              clear: "Clear filters",
+              onClear: Message.ClickedClearFilters(),
+            }),
+          ];
+        return groups.map(({ section, kept, open, limit }) =>
+          AccessSectionView(h, {
+            section,
+            kept,
+            open,
+            limit,
+            matched,
+            names,
+            renderPerson: (each) => person(each, names, listed),
+          }),
+        );
+      },
+    });
     return h.div.class("contents").children(
       ListGroup(h, {
         ...(title === null
@@ -546,6 +573,7 @@ export const PeopleWithAccess = Html.component({
           invite,
           title,
         }),
+        notices: table.notices,
         children: [
           recipesOnly && model.can !== null && Permissions.RECIPES_ONLY_REFUSED.has(model.can)
             ? h.p
@@ -553,36 +581,7 @@ export const PeopleWithAccess = Html.component({
                 .attr("role", "status")
                 .children("This organisation runs recipes only, so nobody can do this here yet.")
             : null,
-          h.div.class("contents").children(
-            ReadState(h, {
-              result: queries.list,
-              what: "who has access",
-              className: "p-4",
-              children: (listed) => {
-                const names = placeNamesOf(listed);
-                if (filtering && matched === 0)
-                  return [
-                    NoMatch(h, {
-                      icon: "user",
-                      title: "Nobody matches",
-                      clear: "Clear filters",
-                      onClear: Message.ClickedClearFilters(),
-                    }),
-                  ];
-                return groups.map(({ section, kept, open, limit }) =>
-                  AccessSectionView(h, {
-                    section,
-                    kept,
-                    open,
-                    limit,
-                    matched,
-                    names,
-                    renderPerson: (each) => person(each, names, listed),
-                  }),
-                );
-              },
-            }),
-          ),
+          ...table.children,
           AccessFooter(h, { me, manages, grantAllowed: grant.allowed, orgId: target.org }),
         ],
       }),

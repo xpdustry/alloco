@@ -10,10 +10,10 @@ import { CheckAccess } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
-import { ValueRow, WideRow } from "../ui/FormRows.ts";
+import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts";
@@ -267,6 +267,68 @@ export const SystemUpdatesSection = Html.component({
     const offered = status === null || busy ? null : offeredRelease(status);
     const running = status?.version ?? "";
     const target = release?.version ?? "";
+    const rows = groupRead(h, {
+      result: update,
+      what: "the update status",
+      notices: (read) => [
+        read.supported
+          ? null
+          : Callout(h, {
+              tone: "note",
+              title: "Updating from the panel is off",
+              children: [read.unsupportedReason],
+            }),
+        followed !== null && (!isEnded(progress) || read.record?.updateId === followed.updateId)
+          ? Followed(
+              h,
+              progress ??
+                UpdateProgress.Working({
+                  label: `Updating to ${followed.targetVersion}`,
+                  step: 1,
+                }),
+              read,
+            )
+          : LastOutcome(h, read, progress),
+      ],
+      children: (read) => [
+        ValueRow(h, {
+          key: "running",
+          label: "Running version",
+          children: [h.span.class("font-mono text-xs").children(read.version)],
+        }),
+        ValueRow(h, {
+          key: "latest",
+          label: "Latest release",
+          description:
+            read.available === null
+              ? undefined
+              : [
+                  "Checked ",
+                  RelativeTime(h, {
+                    key: "checked",
+                    props: { at: read.available.checkedAt },
+                  }),
+                ],
+          short: true,
+          children: LatestRelease(h, read),
+        }),
+        ValueRow(h, {
+          key: "last",
+          label: "Last update or restart",
+          description:
+            read.record === null
+              ? undefined
+              : [
+                  RelativeTime(h, {
+                    key: "updated",
+                    props: { at: read.record.updatedAt },
+                  }),
+                ],
+          short: true,
+          children: LastUpdate(h, read),
+        }),
+      ],
+    });
     return h.div.class("contents").children(
       TitledGroup(h, {
         id: h.id("updates"),
@@ -297,86 +359,17 @@ export const SystemUpdatesSection = Html.component({
                 onEmit: { Pressed: () => Message.ClickedUpdate({ release: offered }) },
               }),
         ],
-        children: [
+        notices: [
           checkProblem === null
             ? null
-            : h.div.class("px-4 pt-4").children(
-                ProblemBanner(h, {
-                  title: "Could not check for updates",
-                  error: checkProblem,
-                  retry: { onPress: Message.ClickedCheck(), pending: checking },
-                }),
-              ),
-          h.div.class("contents").children(
-            ReadState(h, {
-              result: update,
-              what: "the update status",
-              className: "p-4",
-              children: (read) => [
-                ValueRow(h, {
-                  key: "running",
-                  label: "Running version",
-                  children: [h.span.class("font-mono text-xs").children(read.version)],
-                }),
-                ValueRow(h, {
-                  key: "latest",
-                  label: "Latest release",
-                  description:
-                    read.available === null
-                      ? undefined
-                      : [
-                          "Checked ",
-                          RelativeTime(h, {
-                            key: "checked",
-                            props: { at: read.available.checkedAt },
-                          }),
-                        ],
-                  short: true,
-                  children: LatestRelease(h, read),
-                }),
-                ValueRow(h, {
-                  key: "last",
-                  label: "Last update or restart",
-                  description:
-                    read.record === null
-                      ? undefined
-                      : [
-                          RelativeTime(h, {
-                            key: "updated",
-                            props: { at: read.record.updatedAt },
-                          }),
-                        ],
-                  short: true,
-                  children: LastUpdate(h, read),
-                }),
-                WideRow(h, {
-                  key: "state",
-                  children: [
-                    read.supported
-                      ? null
-                      : Callout(h, {
-                          tone: "note",
-                          title: "Updating from the panel is off",
-                          children: [read.unsupportedReason],
-                        }),
-                    followed !== null &&
-                    (!isEnded(progress) || read.record?.updateId === followed.updateId)
-                      ? Followed(
-                          h,
-                          progress ??
-                            UpdateProgress.Working({
-                              label: `Updating to ${followed.targetVersion}`,
-                              step: 1,
-                            }),
-                          read,
-                        )
-                      : LastOutcome(h, read, progress),
-                  ],
-                }),
-              ],
-            }),
-          ),
+            : ProblemBanner(h, {
+                title: "Could not check for updates",
+                error: checkProblem,
+                retry: { onPress: Message.ClickedCheck(), pending: checking },
+              }),
+          ...rows.notices,
         ],
+        children: rows.children,
       }),
       ConfirmDialog(h, {
         key: "confirm",

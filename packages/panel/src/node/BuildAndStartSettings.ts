@@ -8,7 +8,7 @@ import { GetBuildSettings, GetStartSettings } from "../access/accountOrgNodeApi.
 import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ValueRow } from "../ui/FormRows.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
 import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
@@ -131,10 +131,9 @@ export const BuildAndStartSettings = Html.component({
         icon: "hammer",
         title: "Builds",
         description: "Resource limits per Git build.",
-        children: ReadState(h, {
+        ...groupRead(h, {
           result: builds,
           what: "the build settings",
-          className: "p-4",
           children: (settings) =>
             building.state === "denied"
               ? BUILD_FIELDS.map(({ key, label, unit, info }) =>
@@ -163,10 +162,9 @@ export const BuildAndStartSettings = Html.component({
             icon: "play",
             title: "Starts",
             description: "Automatic starts after a reboot or crash.",
-            children: ReadState(h, {
+            ...groupRead(h, {
               result: starts,
               what: "the start settings",
-              className: "p-4",
               children: (settings) => [
                 StartSettingsForm(h, {
                   key: "start-form",

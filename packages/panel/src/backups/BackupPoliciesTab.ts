@@ -131,155 +131,157 @@ export const BackupPoliciesTab = Html.component({
     const picked = policies?.find(({ id }) => id === model.policyId) ?? null;
     const others = (policies ?? []).filter(({ id }) => id !== model.policyId);
     const replacement = others.find(({ id }) => id === model.replacement) ?? null;
-    return Group(h, {
-      id: h.id("policies"),
-      icon: "archive",
-      title: "Backup policies",
-      count: policies === null ? undefined : `${policies.length}`,
-      description:
-        "Shared across all volumes in this organisation. Automatic pruning only removes scheduled backups.",
-      actions: [
-        gate(0).allowed
-          ? Button(h, {
-              onPress: BackupPoliciesMessage.ClickedNew(),
-              children: [
-                Icon(h, "plus"),
-                h.span.children("New", h.span.class("@max-md/group:sr-only").children(" policy")),
-              ],
-            })
-          : null,
-      ],
-      children: [
-        Awaited(h, AsyncResult.isInitial(access)),
-        AsyncResult.isFailure(read)
-          ? h.div.class("p-3").children(
-              ProblemBanner(h, {
+    return h.div.class("contents").children(
+      Group(h, {
+        id: h.id("policies"),
+        icon: "archive",
+        title: "Backup policies",
+        count: policies === null ? undefined : `${policies.length}`,
+        description:
+          "Shared across all volumes in this organisation. Automatic pruning only removes scheduled backups.",
+        actions: [
+          gate(0).allowed
+            ? Button(h, {
+                onPress: BackupPoliciesMessage.ClickedNew(),
+                children: [
+                  Icon(h, "plus"),
+                  h.span.children("New", h.span.class("@max-md/group:sr-only").children(" policy")),
+                ],
+              })
+            : null,
+        ],
+        notices: [
+          Awaited(h, AsyncResult.isInitial(access)),
+          AsyncResult.isFailure(read)
+            ? ProblemBanner(h, {
                 title: "Could not load the backup policies",
                 error: read.cause,
                 retry: { pending: read.waiting },
-              }),
-            )
-          : null,
-        AsyncResult.isInitial(read)
-          ? h.div
-              .class("grid place-items-center py-10")
-              .attrs({
-                role: "status",
-                "aria-label": "Loading backup policies",
-                "data-awaited": "",
               })
-              .children(Spinner(h, "text-muted-foreground"))
-          : null,
-        policies === null
-          ? null
-          : policies.length === 0
-            ? EmptyState(h, {
-                icon: "history",
-                title: "No backup policies",
-                description:
-                  "Create a policy to back up volumes on a schedule and automatically prune old backups.",
-              })
-            : h.ul
-                .class("divide-y")
-                .attr("aria-label", "Backup policies")
-                .children(
-                  policies.map((policy) =>
-                    h.li
-                      .key(policy.id)
-                      .class("flex items-center gap-3 px-4 py-3")
-                      .children(
-                        PolicySummary(h, policy),
-                        gate(1).allowed || gate(2).allowed
-                          ? Menu(h, {
-                              key: policy.id,
-                              props: {
-                                endsRow: true,
-                                label: `Actions for ${policy.name}`,
-                                entries: [
-                                  {
-                                    value: "edit",
-                                    label: "Edit",
-                                    icon: "edit",
-                                    disabled: !gate(1).allowed,
-                                  },
-                                  {
-                                    value: "delete",
-                                    label: "Delete…",
-                                    icon: "trash",
-                                    danger: true,
-                                    disabled: !gate(2).allowed,
-                                  },
-                                ],
-                              },
-                              onEmit: {
-                                Picked: ({ value }) =>
-                                  BackupPoliciesMessage.PickedAction({
-                                    action: value,
-                                    policyId: policy.id,
-                                    replacement:
-                                      policies.find(({ id }) => id !== policy.id)?.id ?? null,
-                                  }),
-                              },
-                            })
-                          : null,
-                      ),
+            : null,
+        ],
+        children: [
+          AsyncResult.isInitial(read)
+            ? h.div
+                .class("grid place-items-center py-10")
+                .attrs({
+                  role: "status",
+                  "aria-label": "Loading backup policies",
+                  "data-awaited": "",
+                })
+                .children(Spinner(h, "text-muted-foreground"))
+            : null,
+          policies === null
+            ? null
+            : policies.length === 0
+              ? EmptyState(h, {
+                  icon: "history",
+                  title: "No backup policies",
+                  description:
+                    "Create a policy to back up volumes on a schedule and automatically prune old backups.",
+                })
+              : h.ul
+                  .class("divide-y")
+                  .attr("aria-label", "Backup policies")
+                  .children(
+                    policies.map((policy) =>
+                      h.li
+                        .key(policy.id)
+                        .class("flex items-center gap-3 px-4 py-3")
+                        .children(
+                          PolicySummary(h, policy),
+                          gate(1).allowed || gate(2).allowed
+                            ? Menu(h, {
+                                key: policy.id,
+                                props: {
+                                  endsRow: true,
+                                  label: `Actions for ${policy.name}`,
+                                  entries: [
+                                    {
+                                      value: "edit",
+                                      label: "Edit",
+                                      icon: "edit",
+                                      disabled: !gate(1).allowed,
+                                    },
+                                    {
+                                      value: "delete",
+                                      label: "Delete…",
+                                      icon: "trash",
+                                      danger: true,
+                                      disabled: !gate(2).allowed,
+                                    },
+                                  ],
+                                },
+                                onEmit: {
+                                  Picked: ({ value }) =>
+                                    BackupPoliciesMessage.PickedAction({
+                                      action: value,
+                                      policyId: policy.id,
+                                      replacement:
+                                        policies.find(({ id }) => id !== policy.id)?.id ?? null,
+                                    }),
+                                },
+                              })
+                            : null,
+                        ),
+                    ),
                   ),
-                ),
-        BackupPolicyForm(h, {
-          key: "form",
-          props: {
-            open: model.open === "form" && (model.policyId === null || picked !== null),
-            organisationId: h.props.organisationId,
-            policy: picked,
-            otherNames: others.map(({ name }) => name),
-            restored: model.restored,
-          },
-          onEmit: { Closed: () => BackupPoliciesMessage.ClosedDialog() },
-        }),
-        Dialog(h, {
-          key: "delete",
-          alert: true,
-          open: model.open === "delete",
-          title: `Delete ${picked?.name ?? "this policy"}?`,
-          description: `${
-            replacement === null
-              ? "Volumes using this policy will no longer be backed up automatically."
-              : `Volumes using this policy will switch to ${replacement.name}.`
-          } Existing backups are kept until you delete them.`,
-          dismissible: !model.deleting,
-          onClose: BackupPoliciesMessage.ClosedDialog(),
-          body: () => [
-            others.length === 0
-              ? null
-              : ChoiceField<typeof BackupPoliciesMessage.Type, Ids.BackupPolicyId | "">(h, {
-                  key: "replacement",
-                  label: "Reassign volumes to",
-                  labelShown: true,
-                  disabled: model.deleting,
-                  value: model.replacement ?? "",
-                  choices: [
-                    { value: "", label: "No scheduled backups" },
-                    ...others.map(({ id, name }) => ({ value: id, label: name })),
-                  ],
-                  onPick: (id) =>
-                    BackupPoliciesMessage.PickedReplacement({
-                      replacement: id === "" ? null : id,
-                    }),
-                }),
-            model.problem === null ? null : ProblemBanner(h, { error: model.problem }),
-          ],
-          footer: (dialog) => [
-            DialogCancel(h, dialog, { disabled: model.deleting }),
-            Button(h, {
-              variant: "destructive",
-              loading: model.deleting,
-              onPress: BackupPoliciesMessage.ConfirmedDelete(),
-              children: [Icon(h, "trash"), "Delete policy"],
-            }),
-          ],
-        }),
-      ],
-    });
+        ],
+      }),
+      BackupPolicyForm(h, {
+        key: "form",
+        props: {
+          open: model.open === "form" && (model.policyId === null || picked !== null),
+          organisationId: h.props.organisationId,
+          policy: picked,
+          otherNames: others.map(({ name }) => name),
+          restored: model.restored,
+        },
+        onEmit: { Closed: () => BackupPoliciesMessage.ClosedDialog() },
+      }),
+      Dialog(h, {
+        key: "delete",
+        alert: true,
+        open: model.open === "delete",
+        title: `Delete ${picked?.name ?? "this policy"}?`,
+        description: `${
+          replacement === null
+            ? "Volumes using this policy will no longer be backed up automatically."
+            : `Volumes using this policy will switch to ${replacement.name}.`
+        } Existing backups are kept until you delete them.`,
+        dismissible: !model.deleting,
+        onClose: BackupPoliciesMessage.ClosedDialog(),
+        body: () => [
+          others.length === 0
+            ? null
+            : ChoiceField<typeof BackupPoliciesMessage.Type, Ids.BackupPolicyId | "">(h, {
+                key: "replacement",
+                label: "Reassign volumes to",
+                labelShown: true,
+                disabled: model.deleting,
+                value: model.replacement ?? "",
+                choices: [
+                  { value: "", label: "No scheduled backups" },
+                  ...others.map(({ id, name }) => ({ value: id, label: name })),
+                ],
+                onPick: (id) =>
+                  BackupPoliciesMessage.PickedReplacement({
+                    replacement: id === "" ? null : id,
+                  }),
+              }),
+          model.problem === null ? null : ProblemBanner(h, { error: model.problem }),
+        ],
+        footer: (dialog) => [
+          DialogCancel(h, dialog, { disabled: model.deleting }),
+          Button(h, {
+            variant: "destructive",
+            loading: model.deleting,
+            onPress: BackupPoliciesMessage.ConfirmedDelete(),
+            children: [Icon(h, "trash"), "Delete policy"],
+          }),
+        ],
+      }),
+    );
   },
 });
 

@@ -17,7 +17,7 @@ import { Hint } from "../ui/Hint.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
 import { MoreRow } from "../ui/MoreRow.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { Moment } from "../ui/RelativeTime.ts";
 import { BuildLogSheet } from "./BuildLogSheet.ts";
 import {
@@ -248,6 +248,11 @@ export const BuildsTab = Html.component({
               .class("divide-y")
               .attr("aria-label", "Build history")
               .children(shown.map((build) => BuildRow(h, build)));
+    const table = groupRead(h, {
+      result: read,
+      what: "builds",
+      children: () => [history()],
+    });
     return h.div.class("flex min-w-0 flex-col gap-4").children(
       Group(h, {
         id: h.id("builds"),
@@ -281,13 +286,9 @@ export const BuildsTab = Html.component({
                 onUpdate: (typed) => BuildsTabMessage.UpdatedSearch({ search: typed }),
               }),
         ],
+        notices: table.notices,
         children: [
-          ...ReadState(h, {
-            result: read,
-            what: "builds",
-            className: "m-4",
-            children: () => [history()],
-          }),
+          ...table.children,
           list === null || !more
             ? null
             : MoreRow(h, {

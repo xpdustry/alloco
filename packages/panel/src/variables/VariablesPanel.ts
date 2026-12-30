@@ -27,7 +27,7 @@ import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { Menu } from "../ui/Menu.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
 import { problemOf } from "../ui/problem.ts";
-import { ReadState, sectionColumn } from "../ui/ReadState.ts";
+import { groupRead, sectionColumn } from "../ui/ReadState.ts";
 import { COLUMN_ROW, nextSort, Sort, SortedTable, sortedRows } from "../ui/SortedTable.ts";
 import { VariableDialog } from "./unitVariableDialogs.ts";
 import { VariableAction } from "./unitVariableDraft.ts";
@@ -425,14 +425,12 @@ const removeWords = (options: {
   ].join(" ");
 
 const InheritedFailed = (h: H, read: { readonly cause: unknown; readonly waiting: boolean }) =>
-  h.div.class("p-4 pb-0").children(
-    ProblemBanner(h, {
-      title: "Could not load the variables inherited from the project",
-      raised: false,
-      error: read.cause,
-      retry: { pending: read.waiting },
-    }),
-  );
+  ProblemBanner(h, {
+    title: "Could not load the variables inherited from the project",
+    raised: false,
+    error: read.cause,
+    retry: { pending: read.waiting },
+  });
 
 const NoVariables = (h: H, isUnit: boolean) =>
   EmptyState(h, {
@@ -600,6 +598,29 @@ const UnitVariablesPanelNoDeps = Html.component({
         ? queries.project
         : null;
     const read: AsyncResult.AsyncResult<unknown, unknown> = isUnit ? queries.own : queries.project;
+    const table = groupRead(h, {
+      result: read,
+      what: "the variables",
+      children: () => [
+        rows.length === 0
+          ? NoVariables(h, isUnit)
+          : shown.length === 0
+            ? NoMatch(h, {
+                title: "No matching variables",
+                clear: "Clear filters",
+                onClear: UnitVariablesMessage.ClickedClearFilters(),
+              })
+            : VariableTable(h, shown, {
+                sort: model.sort,
+                showSource: inherited.length > 0,
+                writes,
+                mayReveal: (from) =>
+                  from.kind === owner.kind
+                    ? right("secret.reveal").allowed
+                    : projectRight("secret.reveal").allowed,
+              }),
+      ],
+    });
     return sectionColumn(h).children(
       Group(h, {
         id: h.id("variables"),
@@ -615,33 +636,11 @@ const UnitVariablesPanelNoDeps = Html.component({
             children: [Icon(h, "plus"), "Add variable"],
           }),
         ],
-        children: [
+        notices: [
           lostInherited === null ? null : InheritedFailed(h, lostInherited),
-          ...ReadState(h, {
-            result: read,
-            what: "the variables",
-            children: () => [
-              rows.length === 0
-                ? NoVariables(h, isUnit)
-                : shown.length === 0
-                  ? NoMatch(h, {
-                      title: "No matching variables",
-                      clear: "Clear filters",
-                      onClear: UnitVariablesMessage.ClickedClearFilters(),
-                    })
-                  : VariableTable(h, shown, {
-                      sort: model.sort,
-                      showSource: inherited.length > 0,
-                      writes,
-                      mayReveal: (from) =>
-                        from.kind === owner.kind
-                          ? right("secret.reveal").allowed
-                          : projectRight("secret.reveal").allowed,
-                    }),
-            ],
-          }),
-          RightNote(h, mayWrite),
+          ...table.notices,
         ],
+        children: [...table.children, RightNote(h, mayWrite)],
       }),
       builtins.length === 0 ? null : BuiltinGroup(h, builtins),
       VariableDialog(h, {

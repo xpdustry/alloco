@@ -9,8 +9,8 @@ import { GetNodeIdentity } from "../api/sharedQueries.ts";
 import { StatusDot } from "../ui/Badge.ts";
 import { Callout } from "../ui/Callout.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
-import { ValueRow, WideRow } from "../ui/FormRows.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { ValueRow } from "../ui/FormRows.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { Awaited } from "../ui/Together.ts";
@@ -55,37 +55,23 @@ const StateRows = <M>(h: Html.H<M>, gateway: Gateway.GatewayStatus, detached: bo
   ];
 };
 
-const FailureRow = <M>(
-  h: Html.H<M>,
-  error: Gateway.GatewayStatus["lastError"],
-  detached: boolean,
-) => {
+const Failure = <M>(h: Html.H<M>, error: Gateway.GatewayStatus["lastError"], detached: boolean) => {
   if (detached)
-    return WideRow(h, {
-      key: "detached",
-      children: [
-        Callout(h, {
-          tone: "note",
-          title: "No gateway is connected",
-          children: ["Domains start working once a Caddy gateway answers on its admin socket."],
-        }),
-      ],
+    return Callout(h, {
+      tone: "note",
+      title: "No gateway is connected",
+      children: ["Domains start working once a Caddy gateway answers on its admin socket."],
     });
   return error === null
     ? null
-    : WideRow(h, {
-        key: "error",
+    : Callout(h, {
+        tone: "danger",
+        title: gatewayFailure(error.tag),
         children: [
-          Callout(h, {
-            tone: "danger",
-            title: gatewayFailure(error.tag),
-            children: [
-              h.p(asSentence(error.detail)),
-              h.p
-                .class("text-xs text-muted-foreground")
-                .children(RelativeTime(h, { key: "failed", props: { at: error.at } })),
-            ],
-          }),
+          h.p(asSentence(error.detail)),
+          h.p
+            .class("text-xs text-muted-foreground")
+            .children(RelativeTime(h, { key: "failed", props: { at: error.at } })),
         ],
       });
 };
@@ -115,24 +101,28 @@ export const GatewaySection = Html.component({
     const detached = known !== null && isDetached(known, status?.container ?? null);
     return h.div.class("contents").children(
       // Without a container, the gateway may turn out not to be connected.
-      Awaited(h, AsyncResult.isInitial(system) || AsyncResult.isInitial(identity)),
+      Awaited(
+        h,
+        AsyncResult.isInitial(system) ||
+          AsyncResult.isInitial(identity) ||
+          (manages && AsyncResult.isInitial(gateway)),
+      ),
       TitledGroup(h, {
         id: h.id("gateway"),
         icon: "gateway",
         title: "Gateway",
         actions: [SyncGatewayButton(h, { key: "sync", props: { size: "default" } })],
+        notices: [
+          ...groupRead<unknown, unknown, never, []>(h, {
+            result: manages ? gateway : system,
+            what: "the gateway",
+            children: () => [],
+          }).notices,
+          known === null ? null : Failure(h, known.lastError, detached),
+        ],
         children: [
           h.div.class("contents").children(
-            ReadState<unknown, unknown, never, ReadonlyArray<never>>(h, {
-              result: manages ? gateway : system,
-              what: "the gateway",
-              className: "p-4",
-              children: () => [],
-            }),
-          ),
-          h.div.class("contents").children(
             ...(known === null ? [] : StateRows(h, known, detached)),
-            known === null ? null : FailureRow(h, known.lastError, detached),
             ValueRow(h, {
               key: "addresses",
               label: "Public addresses",

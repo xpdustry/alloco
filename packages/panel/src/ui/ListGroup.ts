@@ -4,7 +4,8 @@ import type { Html } from "effect/ui/html";
 import { Card } from "./Card.ts";
 import { EmptyState } from "./EmptyState.ts";
 import { FilterField } from "./FilterField.ts";
-import { type Count, GroupHead } from "./Group.ts";
+import { type Count, GroupHead, GroupNotices } from "./Group.ts";
+import { holds } from "./holds.ts";
 import type { IconName } from "./Icons.ts";
 import { type Counted, ListCount } from "./ListCount.ts";
 import { MoreRow } from "./MoreRow.ts";
@@ -98,6 +99,7 @@ export const ListGroup = <
   const A extends View.Children<M> = [],
   const C extends View.Children<M> = [],
   const EmptyAction extends View.Children<M> = [],
+  const N extends View.Children<M> = [],
 >(
   h: Html.H<M>,
   options: {
@@ -134,6 +136,8 @@ export const ListGroup = <
       readonly problem?: { readonly title: string; readonly error: unknown };
       readonly onPress: M;
     } | null;
+    readonly notices?: N;
+    /** Without any, there is no card. */
     readonly children: C;
   },
 ) => {
@@ -159,6 +163,9 @@ export const ListGroup = <
         tools,
         ...(options.actions === undefined ? {} : { actions: options.actions }),
       }),
-      Card(h).children(listGroupBody(h, { empty, noMatch, more, children: options.children })),
+      holds(options.notices) ? GroupNotices(h, options.notices ?? []) : null,
+      empty !== null || noMatch !== null || holds(options.children)
+        ? Card(h).children(listGroupBody(h, { empty, noMatch, more, children: options.children }))
+        : null,
     );
 };

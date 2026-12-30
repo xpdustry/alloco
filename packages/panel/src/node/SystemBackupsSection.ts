@@ -17,7 +17,7 @@ import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { formatExact, RelativeTime } from "../ui/RelativeTime.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { CreateSystemBackup, DeleteSystemBackup } from "./nodeCommands.ts";
@@ -144,10 +144,9 @@ export const SystemBackupsSection = Html.component({
             onEmit: { Pressed: () => Message.ClickedCreate() },
           }),
         ],
-        children: ReadState(h, {
+        ...groupRead(h, {
           result: backups,
           what: "the database backups",
-          className: "p-4",
           children: ({ backups: list }) => [
             list.length === 0
               ? EmptyState(h, { icon: "database", title: "No database backups yet" })

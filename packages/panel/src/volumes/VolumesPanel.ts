@@ -35,11 +35,12 @@ import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { Group } from "../ui/Group.ts";
+import { holds } from "../ui/holds.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import type { MenuEntry } from "../ui/Menu.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
-import { ReadState, sectionColumn } from "../ui/ReadState.ts";
+import { groupRead, sectionColumn } from "../ui/ReadState.ts";
 import { DeleteVolumeDialog } from "./DeleteVolumeDialog.ts";
 import { HalfRestored } from "./IncompleteRestoreBanner.ts";
 import { KeepFilesDialog } from "./KeepFilesDialog.ts";
@@ -631,6 +632,11 @@ const VolumesPanelNoDeps = Html.component({
       );
     };
     const note = unit !== null && loaded ? sharedNote(unit, volumes) : null;
+    const list = groupRead(h, {
+      result: read,
+      what: "the volumes",
+      children: () => [listed()],
+    });
     return sectionColumn(h).children(
       Group(h, {
         id: h.id("volumes"),
@@ -644,23 +650,20 @@ const VolumesPanelNoDeps = Html.component({
             ? [Search(h, model.search, unitId === null)]
             : [],
         actions: count === 0 ? [] : [add],
+        notices: list.notices,
         children: [
-          h.div
-            .key("list")
-            .onMount(
-              HtmlMount.Size().pipe(
-                Mount.map(({ width }) =>
-                  VolumesMessage.Resized({ compact: width > 0 && width < WIDE }),
-                ),
-              ),
-            )
-            .children(
-              ReadState(h, {
-                result: read,
-                what: "the volumes",
-                children: () => [listed()],
-              }),
-            ),
+          holds(list.children)
+            ? h.div
+                .key("list")
+                .onMount(
+                  HtmlMount.Size().pipe(
+                    Mount.map(({ width }) =>
+                      VolumesMessage.Resized({ compact: width > 0 && width < WIDE }),
+                    ),
+                  ),
+                )
+                .children(list.children)
+            : null,
           mayMount?.allowed === false ? RightNote(h, mayMount) : null,
         ],
       }),

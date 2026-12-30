@@ -19,7 +19,7 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { inksOf, ResourceSection } from "./BudgetBar.ts";
 import { BudgetDialog } from "./BudgetDialog.ts";
@@ -202,56 +202,57 @@ export const BudgetCard = Html.component({
             onEmit: { Pressed: () => Message.ClickedEdit() },
           }),
         ],
-        children: [
-          h.div.class("flex flex-col gap-5 p-4").children(
-            ReadState(h, {
-              result: usageRead,
-              what: "the organisation’s usage",
-              children: ({ usage: totals }) =>
-                settled
-                  ? [
-                      firstFailed !== undefined && AsyncResult.isFailure(firstFailed)
-                        ? ProblemBanner(h, {
-                            title: unreadTitle(gaps),
-                            error: firstFailed.cause,
-                            raised: false,
-                            retry: { pending: firstFailed.waiting },
-                          })
-                        : null,
-                      firstFailed === undefined
-                        ? null
-                        : h.p
-                            .class("text-xs text-muted-foreground")
-                            .children(
-                              "Reserved and free totals come from the node. Allocated limits and live usage omit unreadable resources.",
-                            ),
-                      h.div.class("contents").children(
-                        RESOURCES.map((resource) =>
-                          ResourceSection(h, {
-                            orgId: organisation.id,
-                            resource,
-                            inkOf,
-                            summary: resourceSummaryOf(resource, totals, parts, listed !== null),
-                          }),
-                        ),
+        ...groupRead(h, {
+          result: usageRead,
+          what: "the organisation’s usage",
+          notices: () => [
+            settled && firstFailed !== undefined && AsyncResult.isFailure(firstFailed)
+              ? ProblemBanner(h, {
+                  title: unreadTitle(gaps),
+                  error: firstFailed.cause,
+                  raised: false,
+                  retry: { pending: firstFailed.waiting },
+                })
+              : null,
+          ],
+          children: ({ usage: totals }) => [
+            h.div.class("flex flex-col gap-5 p-4").children(
+              settled
+                ? [
+                    firstFailed === undefined
+                      ? null
+                      : h.p
+                          .class("text-xs text-muted-foreground")
+                          .children(
+                            "Reserved and free totals come from the node. Allocated limits and live usage omit unreadable resources.",
+                          ),
+                    h.div.class("contents").children(
+                      RESOURCES.map((resource) =>
+                        ResourceSection(h, {
+                          orgId: organisation.id,
+                          resource,
+                          inkOf,
+                          summary: resourceSummaryOf(resource, totals, parts, listed !== null),
+                        }),
                       ),
-                      OperationHolds(
-                        h,
-                        operationHoldsOf(
-                          totals.holds,
-                          new Map([...named].map(([id, { name }]) => [id, name])),
-                        ),
+                    ),
+                    OperationHolds(
+                      h,
+                      operationHoldsOf(
+                        totals.holds,
+                        new Map([...named].map(([id, { name }]) => [id, name])),
                       ),
-                    ]
-                  : [
-                      h.div
-                        .class("grid place-items-center p-6")
-                        .attr("data-awaited", "")
-                        .children(Spinner(h, "text-muted-foreground")),
-                    ],
-            }),
-          ),
-        ],
+                    ),
+                  ]
+                : [
+                    h.div
+                      .class("grid place-items-center p-6")
+                      .attr("data-awaited", "")
+                      .children(Spinner(h, "text-muted-foreground")),
+                  ],
+            ),
+          ],
+        }),
       }),
       BudgetDialog(h, {
         key: "edit",

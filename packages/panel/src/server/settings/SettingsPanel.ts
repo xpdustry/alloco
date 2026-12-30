@@ -363,19 +363,19 @@ const StartOrderGroup = (
     title: "Start order",
     icon: "order",
     actions: [EditButton(h, "Edit start order", "start-order", gate, servers !== null)],
-    children: [
+    notices: [
       failure === null
         ? null
-        : h.div.class("p-4").children(
-            ProblemBanner(h, {
-              title: "Could not load the organisation’s servers",
-              raised: false,
-              error: failure,
-              retry: {
-                pending: false,
-              },
-            }),
-          ),
+        : ProblemBanner(h, {
+            title: "Could not load the organisation’s servers",
+            raised: false,
+            error: failure,
+            retry: {
+              pending: false,
+            },
+          }),
+    ],
+    children: [
       Row(h, "Wait for", [
         servers === null
           ? QuietValue(h, unit.startsAfter.length === 0 ? "None" : "Loading…")

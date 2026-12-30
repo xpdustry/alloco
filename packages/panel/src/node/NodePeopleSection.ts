@@ -33,7 +33,7 @@ import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
 import { NoMatch } from "../ui/NoMatch.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead, ReadState } from "../ui/ReadState.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { RoleGlyph } from "../ui/RoleGlyph.ts";
 import { RowMenu } from "../ui/RowMenu.ts";
@@ -559,10 +559,9 @@ export const NodePeopleSection = Html.component({
               })
             : null,
         ],
-        children: ReadState(h, {
+        ...groupRead(h, {
           result: h.queries.people,
           what: "the people on this node",
-          className: "p-4",
           children: ({ people }) => sectionsOf(people),
         }),
       }),

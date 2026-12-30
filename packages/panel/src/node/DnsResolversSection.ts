@@ -7,7 +7,7 @@ import { GetDomainSettings } from "../access/accountOrgNodeApi.ts";
 import { gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ControlRow, ValueRow } from "../ui/FormRows.ts";
-import { ReadState } from "../ui/ReadState.ts";
+import { groupRead } from "../ui/ReadState.ts";
 import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { ValueList } from "../ui/ValueList.ts";
@@ -91,10 +91,9 @@ export const DnsResolversSection = Html.component({
       icon: "search",
       title: "Domain DNS checks",
       description: "Approve domains in organisation settings to skip TXT verification.",
-      children: ReadState(h, {
+      ...groupRead(h, {
         result: h.queries.settings,
         what: "the DNS resolvers",
-        className: "p-4",
         children: (settings) => [
           gate.state === "denied"
             ? ValueRow(h, {
