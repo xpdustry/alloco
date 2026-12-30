@@ -11,10 +11,11 @@ export const test = baseTest.extend({ reducedMotion: "reduce" });
 
 /** Waits for pending spinners, web fonts, and two layout frames so measurements are deterministic. */
 export const waitUntilSettled = async (page: Page) => {
-  await expect(page.locator('main [data-slot="spinner"], main [data-slot="skeleton"]')).toHaveCount(
-    0,
-    { timeout: 15_000 },
-  );
+  // A read that failed keeps a spinner at hand for when the connection is cut.
+  const loading = page
+    .locator('main [data-slot="spinner"], main [data-slot="skeleton"]')
+    .and(page.locator(":not(.lost-read-wait > *)"));
+  await expect(loading).toHaveCount(0, { timeout: 15_000 });
   await page.evaluate(async () => {
     await document.fonts.ready;
     // A fold's chevron still turning is wider than at rest, and starts left of its row.

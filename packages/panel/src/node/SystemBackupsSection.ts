@@ -1,35 +1,26 @@
 import { type Access, Bytes, System } from "@alloco/contract";
-import * as DateTime from "effect/DateTime";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { ListSystemBackups } from "../access/accountOrgNodeApi.ts";
-import { gateOf } from "../api/accessGates.ts";
+import { type Gate, gateOf } from "../api/accessGates.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
+import { BackupEntry, BackupRows } from "../backups/BackupEntry.ts";
 import { Badge } from "../ui/Badge.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
+import { copiedNotice, CopyText } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { makeConfirmAction } from "../ui/makeConfirmAction.ts";
+import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { ReadState } from "../ui/ReadState.ts";
 import { formatExact, RelativeTime } from "../ui/RelativeTime.ts";
-import { RemoveButton } from "../ui/RemoveButton.ts";
-import {
-  COLUMN_CELL,
-  COLUMN_ROW,
-  nextSort,
-  Sort,
-  SortedTable,
-  sortedRows,
-} from "../ui/SortedTable.ts";
 import { TitledGroup } from "../ui/TitledGroup.ts";
 import { CreateSystemBackup, DeleteSystemBackup } from "./nodeCommands.ts";
-
-type Backup = System.SystemBackup;
 
 const { definition: DeleteSystemBackupDialog } = makeConfirmAction({
   name: "DeleteSystemBackupDialog",
@@ -47,8 +38,8 @@ const SystemBackupsMessage = UiSchema.TaggedEnum({
   ClickedCreate: {},
   SucceededCreate: {},
   FailedCreate: { problem: Problem },
-  ClickedSort: { by: Schema.String },
-  ClickedDelete: { backup: System.SystemBackup },
+  Picked: { action: Schema.String, backup: System.SystemBackup },
+  SettledCopy: { what: Schema.String, text: Schema.String, copied: Schema.Boolean },
   ClosedDialog: {},
 });
 const Message = SystemBackupsMessage;
@@ -57,36 +48,35 @@ type Message = typeof Message.Type;
 const CREATE: Access.Check = { action: "systemBackup.create", targets: {} };
 const DELETE: Access.Check = { action: "systemBackup.delete", targets: {} };
 
-const SORTS = {
-  created: (backup: Backup) => DateTime.toEpochMillis(backup.createdAt),
-  size: (backup: Backup) => backup.sizeBytes,
-};
+const COPIES = {
+  id: { label: "Copy backup ID", what: "Backup ID" },
+  sha256: { label: "Copy SHA-256", what: "SHA-256" },
+} as const;
+const Copyable = Schema.Literals(["id", "sha256"]);
 
-const Copied = (h: Html.H<Message>, backup: Backup) =>
-  h.div
-    .class(
-      "flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground copy-room",
-    )
-    .children(
-      CopyValue(h, {
-        key: `id:${backup.id}`,
-        props: { text: backup.id, what: "Backup ID", long: "wrap" },
-      }),
-      h.span.class("inline-flex min-w-0 items-center gap-1.5").children(
-        "SHA-256",
-        h.span.class("inline-flex w-28 min-w-0").children(
-          CopyValue(h, {
-            key: `sha:${backup.id}`,
-            props: { text: backup.sha256, what: "SHA-256" },
-          }),
-        ),
-      ),
-    );
+const isCopyable = Schema.is(Copyable);
+
+const actionsOf = ({ allowed, reason }: Gate): ReadonlyArray<MenuEntry> => [
+  { value: "id", label: COPIES.id.label, icon: "copy" },
+  { value: "sha256", label: COPIES.sha256.label, icon: "copy" },
+  {
+    value: "delete",
+    label: "Delete…",
+    icon: "trash",
+    danger: true,
+    separated: true,
+    ...(allowed ? {} : { disabled: true, ...(reason === null ? {} : { note: reason }) }),
+  },
+];
+
+const KINDS = {
+  manual: { label: "Manual backup", icon: "archive" },
+  scheduled: { label: "Scheduled backup", icon: "calendar" },
+} as const;
 
 export const SystemBackupsSection = Html.component({
   name: "SystemBackupsSection",
   model: Schema.Struct({
-    sort: Sort,
     creating: Schema.Boolean,
     deleting: Schema.NullOr(System.SystemBackup),
   }),
@@ -97,7 +87,6 @@ export const SystemBackupsSection = Html.component({
   },
 }).make({
   init: () => ({
-    sort: null,
     creating: false,
     deleting: null,
   }),
@@ -120,11 +109,21 @@ export const SystemBackupsSection = Html.component({
         ToastProvider,
         failureNotice("Could not create the backup", problem),
       ),
-    ClickedSort: ($, { by }) => $.evolve({ sort: (sort) => nextSort(sort, by) }),
-    ClickedDelete: ($, { backup }) => $.evolve({ deleting: backup }),
+    Picked: ($, { action, backup }) =>
+      isCopyable(action)
+        ? $.run(
+            CopyText.make({ text: Redacted.make(backup[action]) }).pipe(
+              Command.map((copied) =>
+                Message.SettledCopy({ what: COPIES[action].what, text: backup[action], copied }),
+              ),
+            ),
+          )
+        : $.evolve({ deleting: backup }),
+    SettledCopy: ($, { what, text, copied }) =>
+      $.send(ToastProvider, copiedNotice(what, copied, text)),
     ClosedDialog: ($) => $.evolve({ deleting: null }),
   },
-  view: (h, { sort, creating, deleting }) => {
+  view: (h, { creating, deleting }) => {
     const { backups, gates } = h.queries;
     const remove = gateOf(gates, DELETE);
     return h.div.class("contents").children(
@@ -152,54 +151,42 @@ export const SystemBackupsSection = Html.component({
           children: ({ backups: list }) => [
             list.length === 0
               ? EmptyState(h, { icon: "database", title: "No database backups yet" })
-              : SortedTable(h, {
-                  label: "Database backups",
-                  layout: "columns",
-                  className: "table-fixed",
-                  sort,
-                  onSort: (by) => Message.ClickedSort({ by }),
-                  columns: [
-                    { id: "created", label: "Created", sorts: true },
-                    { id: "size", label: "Size", sorts: true, className: "w-32 phone:hidden" },
-                    { id: "actions", label: "Actions", hidden: true, className: "w-16" },
-                  ],
-                  rows: sortedRows(list, sort, SORTS).map((backup) =>
-                    h.tr
-                      .key(backup.id)
-                      .class(COLUMN_ROW)
-                      .children(
-                        h.td.class(COLUMN_CELL, "py-2").children(
-                          h.div.class("flex flex-wrap items-center gap-x-2 gap-y-1").children(
-                            RelativeTime(h, {
-                              key: `created:${backup.id}`,
-                              props: { at: backup.createdAt },
-                            }),
-                            Badge(h, {
-                              variant: backup.kind === "manual" ? "info" : "secondary",
-                            }).children(backup.kind === "manual" ? "Manual" : "Scheduled"),
-                            h.span
-                              .class("text-xs text-muted-foreground tabular-nums desk:hidden")
-                              .children(Bytes.format(backup.sizeBytes)),
-                          ),
-                          Copied(h, backup),
-                        ),
-                        h.td
-                          .class(
-                            COLUMN_CELL,
-                            "phone:hidden text-xs whitespace-nowrap text-muted-foreground tabular-nums",
-                          )
-                          .children(Bytes.format(backup.sizeBytes)),
-                        h.td.class(COLUMN_CELL, "text-right").children(
-                          RemoveButton(h, {
-                            key: `delete:${backup.id}`,
-                            label: "Delete backup",
-                            gate: remove,
-                            onPress: Message.ClickedDelete({ backup }),
+              : BackupRows(
+                  h,
+                  "Database backups",
+                  list.map((backup) =>
+                    BackupEntry(h, {
+                      id: backup.id,
+                      icon: KINDS[backup.kind].icon,
+                      kind: KINDS[backup.kind].label,
+                      sizeBytes: backup.sizeBytes,
+                      children: [
+                        h.div.class("flex items-center gap-2 text-sm text-foreground").children(
+                          RelativeTime(h, {
+                            key: `created:${backup.id}`,
+                            props: { at: backup.createdAt },
                           }),
+                          backup.kind === "manual"
+                            ? Badge(h, { variant: "info" }).children("Manual")
+                            : null,
                         ),
-                      ),
+                      ],
+                      menu: [
+                        Menu(h, {
+                          key: `menu:${backup.id}`,
+                          props: {
+                            endsRow: true,
+                            label: `Actions for the database backup from ${formatExact(backup.createdAt)}`,
+                            entries: actionsOf(remove),
+                          },
+                          onEmit: {
+                            Picked: ({ value }) => Message.Picked({ action: value, backup }),
+                          },
+                        }),
+                      ],
+                    }),
                   ),
-                }),
+                ),
           ],
         }),
       }),

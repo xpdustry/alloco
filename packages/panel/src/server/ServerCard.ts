@@ -149,7 +149,7 @@ export const ServerCard = <M>(
   return Card(
     h,
     cn(
-      "relative gap-1.5 px-4 py-3 transition-colors hover:border-foreground/20",
+      "@container/server relative gap-1.5 px-4 py-3 transition-colors hover:border-foreground/20",
       highlight,
       FRAME[tone],
     ),
@@ -169,7 +169,8 @@ export const ServerCard = <M>(
             .children(RunsWhat(h, entry)),
         ),
         h.div
-          .class("pointer-events-none flex items-center")
+          // A narrow card gives the room of the uptime to the name.
+          .class("pointer-events-none flex items-center @max-sm/server:[&_[data-uptime]]:hidden")
           .children(StateBadge(h, unit, { uptime: true })),
       ),
       note === null

@@ -59,6 +59,8 @@ export const ValueRow = <
     readonly description?: D | undefined;
     /** Shown beside the name. */
     readonly badge?: string | undefined;
+    /** For a value of a few words, which stays beside its name on the narrowest phone. */
+    readonly short?: boolean;
     readonly children: C;
   },
 ) =>
@@ -68,12 +70,17 @@ export const ValueRow = <
     .attr("data-slot", "field-row")
     .children(
       h.div
-        .class("flex min-h-14 flex-wrap items-center justify-between gap-x-6 gap-y-2.5 px-4 py-2.5")
+        .class(
+          "flex min-h-14 items-center justify-between gap-y-2.5 px-4 py-2.5",
+          options.short === true ? "gap-x-4" : "flex-wrap gap-x-6",
+        )
         .children(
           h.div
             .class(
               "flex min-w-0 flex-col gap-0.5",
-              options.description === undefined ? "grow" : "grow basis-52",
+              options.description === undefined || options.short === true
+                ? "grow"
+                : "grow basis-52",
             )
             .children(
               h.span
@@ -91,7 +98,10 @@ export const ValueRow = <
             ),
           h.div
             .class(
-              "flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2 text-sm wrap-anywhere @max-sm/row:has-[.pills-track>:nth-child(4)]:w-full",
+              "flex items-center justify-end gap-2 text-sm",
+              options.short === true
+                ? "shrink-0 whitespace-nowrap"
+                : "max-w-full min-w-0 flex-wrap wrap-anywhere @max-sm/row:has-[.pills-track>:nth-child(4)]:w-full",
             )
             .children(options.children),
         ),

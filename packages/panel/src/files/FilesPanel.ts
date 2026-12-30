@@ -648,7 +648,7 @@ export const FilesPanelNoDeps = Html.component({
                   id: h.id("files"),
                   icon: "folder",
                   title: "Files",
-                  actions: [PlaceMenu(h, mounts, usages, notables, { file: shown, folder })],
+                  actions: [PlaceMenu(h, mounts, usages, notables)],
                 }),
               ),
         (shown === null ? Card : Pane)(

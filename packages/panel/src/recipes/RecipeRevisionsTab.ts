@@ -424,7 +424,7 @@ export const RecipeRevisionsTab = Html.component({
         id: h.id("revision"),
         title: summary === null ? "Revision" : `Revision #${summary.number}`,
         icon: "history",
-        ...(summary === null ? {} : { about: [RevisionFacts(h, summary, isLatest)] }),
+        ...(summary === null ? {} : { facts: [RevisionFacts(h, summary, isLatest)] }),
         actions: [
           mayWrite && !isLatest && !same && summary !== null
             ? Button(h, {

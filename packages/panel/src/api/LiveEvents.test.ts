@@ -64,6 +64,27 @@ layer(
     }),
   );
 
+  it.effect("says that the node answers when only its stream does not open", () =>
+    Effect.gen(function* () {
+      const { node, serve } = yield* following;
+      const { follow } = yield* LiveEvents;
+      const answers = yield* Ref.make(false);
+      yield* follow.pipe(
+        Stream.runForEach((live) => Ref.set(answers, live.answers === true)),
+        Effect.forkScoped,
+      );
+      yield* serve(refusal(502, "Down"));
+      yield* node.answer("GET /v1/live", Effect.succeed(refusal(502, "Down")));
+      yield* seconds(20);
+      const down = yield* Ref.get(answers);
+      assert.isFalse(down);
+      yield* node.answer("GET /v1/live", Effect.succeed({ status: 200, body: "{}" }));
+      yield* seconds(70);
+      const up = yield* Ref.get(answers);
+      assert.isTrue(up);
+    }),
+  );
+
   it.effect("slows down for a node that only ever resets", () =>
     Effect.gen(function* () {
       const { opened, serve } = yield* following;

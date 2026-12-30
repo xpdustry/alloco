@@ -131,7 +131,7 @@ export const Toaster = <M, const C extends View.Children<M>>(h: Html.H<M>, child
                       : provider
                           .description({
                             element: h.div.class(
-                              "mt-0.5 text-xs wrap-anywhere text-muted-foreground",
+                              "mt-0.5 text-xs wrap-anywhere text-muted-foreground select-text",
                             ),
                             toast,
                           })

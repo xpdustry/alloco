@@ -357,7 +357,10 @@ const ShellNoDeps = Html.component({
             .class(
               "group/sidebar-wrapper flex w-full has-data-[variant=inset]:bg-sidebar visible-frame min-h-0 overflow-hidden phone:bg-background phone:px-safe",
             )
-            .attr("data-slot", "sidebar-wrapper")
+            .attrs({
+              "data-slot": "sidebar-wrapper",
+              "data-connection": isCut(live) && live.answers !== true ? "cut" : "live",
+            })
             .style({ "--sidebar-width": "16rem", "--sidebar-width-icon": "3rem" })
             .children(
               SkipLink(h),

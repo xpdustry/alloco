@@ -15,7 +15,7 @@ import {
   ListSystemBackups,
 } from "../access/accountOrgNodeApi.ts";
 import { GetNodeIdentity } from "../api/sharedQueries.ts";
-import { FollowedUpdate, isEnded, progressOf, UpdateProgress } from "./updateProgress.ts";
+import { FollowedUpdate, furthest, isEnded, progressOf, UpdateProgress } from "./updateProgress.ts";
 
 export class FollowSystemUpdate extends Query.Service<FollowSystemUpdate>()(
   "panel/FollowSystemUpdate",
@@ -29,7 +29,10 @@ export class FollowSystemUpdate extends Query.Service<FollowSystemUpdate>()(
 ) {
   static readonly layer = FollowSystemUpdate.toLayer(
     Effect.map(AccountOrgNodeClient, ({ health, system }) => {
-      const startedAt = new Map<string, number>();
+      const seen = new Map<
+        string,
+        { readonly started: number; wentDown: boolean; progress: UpdateProgress | null }
+      >();
       const answering = health.ready({}).pipe(
         Effect.map(({ version }) => version),
         Effect.catch((error) => Effect.succeed("version" in error ? error.version : null)),
@@ -38,13 +41,24 @@ export class FollowSystemUpdate extends Query.Service<FollowSystemUpdate>()(
       return (followed) =>
         Effect.gen(function* () {
           const at = yield* Clock.currentTimeMillis;
-          const started = startedAt.get(followed.updateId) ?? at;
-          startedAt.set(followed.updateId, started);
-          return progressOf(followed, {
-            answering: yield* answering,
-            status: yield* status,
-            waitedMs: at - started,
-          });
+          const known = seen.get(followed.updateId) ?? {
+            started: at,
+            wentDown: false,
+            progress: null,
+          };
+          seen.set(followed.updateId, known);
+          const version = yield* answering;
+          known.wentDown ||= version === null;
+          known.progress = furthest(
+            known.progress,
+            progressOf(followed, {
+              answering: version,
+              status: yield* status,
+              waitedMs: at - known.started,
+              wentDown: known.wentDown,
+            }),
+          );
+          return known.progress;
         });
     }),
   );

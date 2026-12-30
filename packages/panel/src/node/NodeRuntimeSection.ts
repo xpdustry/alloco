@@ -41,6 +41,12 @@ const uptimeText = (seconds: number) => {
         .join(" ");
 };
 
+/** The name and the start of the digest tell an image from another. Copying gives all of it. */
+const shortImage = (image: string) => {
+  const [name = image, digest] = image.slice(image.lastIndexOf("/") + 1).split("@sha256:");
+  return digest === undefined ? name : `${name}@${digest.slice(0, 12)}`;
+};
+
 export const NodeRuntimeSection = Html.component({
   name: "NodeRuntimeSection",
   model: Schema.Struct({}),
@@ -94,7 +100,11 @@ export const NodeRuntimeSection = Html.component({
                   ? h.span.class("text-sm text-muted-foreground").children("None")
                   : CopyValue(h, {
                       key: "image",
-                      props: { text: container.image, what: "Gateway image", long: "wrap" },
+                      props: {
+                        text: container.image,
+                        shown: shortImage(container.image),
+                        what: "Gateway image",
+                      },
                     }),
               ],
             }),

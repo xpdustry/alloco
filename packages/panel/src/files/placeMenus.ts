@@ -6,7 +6,6 @@ import { buttonLook } from "../ui/Button.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import type { Notable } from "./fileFilters.ts";
-import type { FilesPlace } from "./fileLocation.ts";
 import { nameOf, parentOf } from "./filePaths.ts";
 import { FilesMessage, ManagedAsking } from "./filesProtocol.ts";
 
@@ -75,7 +74,6 @@ export const PlaceMenu = (
   mounts: Files.FileRoots["mounts"],
   usages: ReadonlyMap<Ids.VolumeId, Runtime.VolumeUsage>,
   notables: ReadonlyArray<Notable>,
-  { file, folder }: Pick<FilesPlace, "file" | "folder">,
 ) =>
   Menu(h, {
     key: "places",
@@ -92,7 +90,6 @@ export const PlaceMenu = (
           note: readOnly ? `${volumeName}, read-only` : volumeName,
           ...fullness(usages.get(volumeId)),
           icon: "storage",
-          current: file === null && target === folder,
         })),
         ...GROUPS.flatMap(({ heading, icon, holds }) =>
           headed(
@@ -102,7 +99,6 @@ export const PlaceMenu = (
               label: nameOf(path),
               note: parentOf(path),
               icon,
-              current: path === file,
             })),
           ),
         ),

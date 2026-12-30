@@ -16,7 +16,13 @@ import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts"
 import { RestartNode } from "./nodeCommands.ts";
 import { listed, recreatesGateway, RESTART_LABELS } from "./nodeSettingsDraft.ts";
 import { hostCommand } from "./updateProgress.ts";
-import { FollowedUpdate, isEnded, isUnderWay, type UpdateProgress } from "./updateProgress.ts";
+import {
+  FollowedUpdate,
+  isEnded,
+  isUnderWay,
+  type UpdateProgress,
+  WorkingNotice,
+} from "./updateProgress.ts";
 
 const NodeRestartMessage = UiSchema.TaggedEnum({
   SavedSettings: {},
@@ -35,12 +41,7 @@ const RESTART: Access.Check = { action: "system.update", targets: {} };
 const Outcome = (h: Html.H<Message>, progress: UpdateProgress, updaterLog: string | undefined) => {
   switch (progress._tag) {
     case "Working":
-      return Callout(h, {
-        tone: "info",
-        title: `${progress.label}…`,
-        busy: true,
-        children: ["The panel reconnects once Alloco answers again."],
-      });
+      return WorkingNotice(h, progress);
     case "Done":
       return Callout(h, { tone: "success", title: "Alloco restarted with its new settings." });
     case "RolledBack":
@@ -142,7 +143,7 @@ export const NodeRestartRow = Html.component({
           ? null
           : Outcome(
               h,
-              progress ?? { _tag: "Working", label: "Starting the restart" },
+              progress ?? { _tag: "Working", label: "Starting the restart", step: 1 },
               status?.hostCommands?.updaterLog,
             ),
         waits

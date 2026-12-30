@@ -1,3 +1,4 @@
+import { BuiltInRoles } from "@alloco/contract";
 import { expect, type Page } from "@playwright/test";
 
 import {
@@ -37,6 +38,14 @@ const tokenNamed = (id: string, name: string): Schemas["AgentToken"] => ({
   expiresAt: null,
   revokedAt: null,
 });
+
+const RELEASE = {
+  version: "2026.12.16",
+  allocoImage: "alloco",
+  gatewayImage: null,
+  builderImage: null,
+  upToDate: false,
+};
 
 const AREAS: Readonly<Record<string, (node: WorkerNode) => ReadonlyArray<string>>> = {
   "the fleet, activity and recipes": (node) => [
@@ -100,6 +109,28 @@ for (const [area, screens] of Object.entries(AREAS)) {
     await patchJson<Schemas["OffsiteBackups"]>(page, "**/v1/system/backups/offsite", (offsite) => {
       offsite.destination = bucket;
     });
+    // Nor a release on offer, or a gateway that runs an image of that release.
+    await patchJson<Schemas["SystemUpdateStatus"]>(page, "**/v1/system/update", (status) => {
+      Object.assign(status, {
+        supported: true,
+        available: { ...RELEASE, checkedAt: new Date().toISOString() },
+        record: {
+          updateId: "u1",
+          kind: "update",
+          stage: "done",
+          targetVersion: "2026.12.15",
+          failure: null,
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      });
+    });
+    await patchJson<{ gateway: { container: { image: string | null } } }>(
+      page,
+      "**/v1/system/status",
+      ({ gateway }) => {
+        gateway.container.image = `ghcr.io/xpdustry/alloco-gateway@sha256:${"a2".repeat(32)}`;
+      },
+    );
     for (const path of screens(node)) {
       await page.setViewportSize({ width, height });
       await page.goto(path);
@@ -365,42 +396,124 @@ for (const [search, pathOf] of Object.entries(FILTERED).slice(0, 1)) {
   });
 }
 
+test(
+  "keeps one rhythm on a crashed run, a person added twice and the places to go to",
+  { tag: "@mobile" },
+  async ({ page, node }) => {
+    const { width = 0, height = 0 } = page.viewportSize() ?? {};
+    const measure = async (what: string) => {
+      for (const each of width < 768 ? [width, 390, 360, 320] : [1920, 1024, 800]) {
+        await page.setViewportSize({ width: each, height });
+        await waitUntilSettled(page);
+        expect.soft(await problemsOn(page), `${what} at ${each}px`).toEqual([]);
+      }
+      await page.setViewportSize({ width, height });
+    };
+    const crashed: Schemas["UnitRun"] = {
+      id: "run_01m83gn9e8ef7bz15dxksj99sv",
+      startedAt: "2026-01-09T10:00:00Z",
+      exitedAt: "2026-01-09T11:15:00Z",
+      exitCode: 1,
+      cause: "crash",
+      hasLogs: true,
+      firstSeq: 1,
+    };
+    await patchJson<Schemas["UnitRunList"]>(page, /\/runs(?:\?|$)/u, ({ runs }) => {
+      runs.splice(1, runs.length, crashed);
+    });
+    await page.route(`**/runs/${crashed.id}/logs*`, (route) =>
+      route.fulfill({ json: { lines: [], truncated: false, available: false } }),
+    );
+    await page.goto(`${node.paperPath}/console?run=${crashed.id}`);
+    await expect(page.getByText("Exit code 1, restarted")).toBeVisible();
+    await measure("a crashed run");
+
+    const { person } = await node.call<{ person: { id: string } }>("GET", "/v1/me");
+    const { id } = await node.call<{ id: string }>("POST", "/v1/memberships", {
+      personId: person.id,
+      scope: `project:${node.project}`,
+      roleId: BuiltInRoles.OPERATOR_ROLE_ID,
+    });
+    try {
+      await page.goto(`${node.paperPath}/access`);
+      await page
+        .getByRole("main")
+        .getByRole("button", { name: /^admin/u, expanded: false })
+        .first()
+        .click();
+      await expect(page.getByText("Added in 2 places")).toBeVisible();
+      await measure("a person added twice");
+    } finally {
+      await node.call("DELETE", `/v1/memberships/${id}`);
+    }
+
+    await patchJson<{ mounts: Array<{ volumeName: string }> }>(
+      page,
+      "**/v1/units/*/files/roots",
+      ({ mounts }) => {
+        for (const mount of mounts) mount.volumeName = "chaotic-attack-data";
+      },
+    );
+    await patchJson<{ usage: object }>(page, "**/v1/volumes/*/usage", ({ usage }) => {
+      Object.assign(usage, { bytesUsed: 130_652_570, capBytes: 1_073_741_824 });
+    });
+    await page.goto(`${node.paperPath}/files`);
+    await page.getByRole("button", { name: "Go to a volume or file" }).click();
+    await expect(page.getByText("124.6 MiB of 1 GiB")).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /chaotic-attack-data/u })).toBeVisible();
+    await waitUntilSettled(page);
+    expect(await problemsOn(page), "the places to go to").toEqual([]);
+  },
+);
+
 /** Longer than S3 allows, and as long as the node does. */
 const BUCKET = "long-example-bucket-for-game-backups-".repeat(7).slice(0, 220);
 
-test("wraps a long bucket name inside its row", { tag: "@mobile" }, async ({ page, node }) => {
-  const { backupId, operationId } = await node.call<{ backupId: string; operationId: string }>(
-    "POST",
-    `/v1/volumes/${node.world}/backups`,
-  );
-  await node.wait(operationId);
-  await patchJson<{ backups: Array<Schemas["Backup"]> }>(
-    page,
-    "**/v1/projects/*/backups",
-    ({ backups }) => {
-      for (const backup of backups)
-        backup.destination = {
-          kind: "s3",
-          integrationId: "int_01m83gn9e8ef7bz15dxksj99sv",
-          bucket: BUCKET,
-          region: "eu-west-1",
-          prefix: "",
-        };
-    },
-  );
-  const { width = 0, height = 0 } = page.viewportSize() ?? {};
-  try {
-    await page.goto(`${node.paperPath}/backups`);
-    for (const each of width < 768 ? [width, 360, 320] : [1920, 1200, 1100, 1024, 800]) {
-      await page.setViewportSize({ width: each, height });
-      await expect(page.getByText(BUCKET).first()).toBeVisible();
-      await waitUntilSettled(page);
-      expect.soft(await problemsOn(page), `at ${each}px`).toEqual([]);
+test(
+  "says a long bucket name in whole, off its row",
+  { tag: "@mobile" },
+  async ({ page, node }) => {
+    const { backupId, operationId } = await node.call<{ backupId: string; operationId: string }>(
+      "POST",
+      `/v1/volumes/${node.world}/backups`,
+    );
+    await node.wait(operationId);
+    await patchJson<{ backups: Array<Schemas["Backup"]> }>(
+      page,
+      "**/v1/projects/*/backups",
+      ({ backups }) => {
+        for (const backup of backups)
+          backup.destination = {
+            kind: "s3",
+            integrationId: "int_01m83gn9e8ef7bz15dxksj99sv",
+            bucket: BUCKET,
+            region: "eu-west-1",
+            prefix: "",
+          };
+      },
+    );
+    const { width = 0, height = 0 } = page.viewportSize() ?? {};
+    try {
+      await page.goto(`${node.paperPath}/backups`);
+      for (const each of width < 768 ? [width, 360, 320] : [1920, 1200, 1100, 1024, 800]) {
+        await page.setViewportSize({ width: each, height });
+        const place = page.getByRole("button", { name: `In the S3 bucket ${BUCKET}` }).first();
+        await expect(place).toBeVisible();
+        await waitUntilSettled(page);
+        expect.soft(await problemsOn(page), `at ${each}px`).toEqual([]);
+        await place.click();
+        const name = page.getByText(BUCKET);
+        await expect(name).toBeVisible();
+        const { x, width: wide } = await boxOf(name);
+        expect(x >= 0 && x + wide <= each, `the bucket's name at ${each}px`).toBe(true);
+        await page.keyboard.press("Escape");
+        await expect(name).toHaveCount(0);
+      }
+    } finally {
+      await node.call("DELETE", `/v1/backups/${backupId}`);
     }
-  } finally {
-    await node.call("DELETE", `/v1/backups/${backupId}`);
-  }
-});
+  },
+);
 
 test("keeps its rhythm as every long value unfolds", { tag: "@mobile" }, async ({ page, node }) => {
   const { width = 0, height = 0 } = page.viewportSize() ?? {};

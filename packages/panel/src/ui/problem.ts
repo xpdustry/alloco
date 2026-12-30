@@ -16,6 +16,8 @@ export const Problem = Schema.Struct({
   wholeNode: Schema.optionalKey(Schema.Boolean),
   /** The node said what the person lacks, so asking again does not help. */
   denied: Schema.optionalKey(Schema.Boolean),
+  /** Nothing of the node answered, which the shell says once for the whole page. */
+  unreachable: Schema.optionalKey(Schema.Boolean),
   /** The change was sent, and may have been made. */
   unconfirmed: Schema.optionalKey(Schema.Boolean),
 });
@@ -57,6 +59,10 @@ const answerOf = (error: unknown) => {
   return error.kind === "TransportError" ? null : error.status;
 };
 
+/** What a proxy answers when the node does not. Cloudflare has its own statuses for it. */
+export const isUnreachable = (status: number) =>
+  (status >= 502 && status <= 504) || (status >= 520 && status <= 530);
+
 export const problemOf = (error: unknown): Problem => {
   if (isProblem(error)) return error;
   if (Cause.isCause(error)) return problemOf(Cause.squash(error));
@@ -69,9 +75,12 @@ export const problemOf = (error: unknown): Problem => {
   const status = answerOf(error);
   if (status === undefined) return unread("The node sent an unexpected reply.");
   if (status === LOST_ANSWER) return UNCONFIRMED;
-  if (status === null) return unread("Unable to reach the node.");
-  return status >= 502 && status <= 504
-    ? unread("The node is temporarily unreachable. Try again in a moment.", status)
+  if (status === null) return { ...unread("Unable to reach the node."), unreachable: true };
+  return isUnreachable(status)
+    ? {
+        ...unread("The node is temporarily unreachable. Try again in a moment.", status),
+        unreachable: true,
+      }
     : unread(`Request failed (${status}).`, status);
 };
 

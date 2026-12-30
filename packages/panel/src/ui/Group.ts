@@ -5,6 +5,7 @@ import { Badge } from "./Badge.ts";
 import { Card } from "./Card.ts";
 import { cn } from "./cn.ts";
 import { Icon, type IconName } from "./Icons.ts";
+import { InfoNote } from "./InfoNote.ts";
 
 /** How many of a list show while a filter may hide some. */
 export interface Count {
@@ -43,21 +44,35 @@ const CountBadge = <M>(h: Html.H<M>, count: string | Count) => {
     );
 };
 
-interface Head<Tools, Actions, About, Note> {
+interface Head<Tools, Actions, About, Note, Facts> {
   readonly id: string;
   readonly title?: string;
   /** Lets a button that disappears hand its focus to the title. */
   readonly focusable?: boolean;
   readonly icon?: IconName;
   readonly count?: string | Count | undefined;
+  /** What the group is for. It waits behind a mark beside the title, as most people know it. */
   readonly description?: string;
   /** A short fact beside the title, for a list whose place must not depend on it. */
   readonly note?: Note;
   /** A description that needs more than text. */
   readonly about?: About;
+  /** What is true now, such as a draft's state, on a line under the title. */
+  readonly facts?: Facts;
   readonly toolbar?: Tools;
   readonly actions?: Actions;
 }
+
+/** Beside the buttons there is room for three words a line on a phone, so facts go under them. */
+const factsLook = ({
+  icon,
+  actions,
+}: Pick<Head<unknown, unknown, unknown, unknown, unknown>, "icon" | "actions">) =>
+  cn(
+    "text-xs text-pretty text-muted-foreground @max-lg/group:order-last @max-lg/group:basis-full",
+    actions === undefined ? "@max-lg/group:-mt-2" : "@max-lg/group:-mt-1",
+    icon !== undefined && "@max-lg/group:pl-11 @max-[22rem]/group:pl-0",
+  );
 
 export const GroupHead = <
   M,
@@ -65,11 +80,13 @@ export const GroupHead = <
   const Actions extends View.Children<M> = [],
   const About extends View.Children<M> = [],
   const Note extends View.Children<M> = [],
+  const Facts extends View.Children<M> = [],
 >(
   h: Html.H<M>,
-  head: Head<Tools, Actions, About, Note>,
-) =>
-  h.div
+  head: Head<Tools, Actions, About, Note, Facts>,
+) => {
+  const about = head.about ?? (head.description === undefined ? undefined : [head.description]);
+  return h.div
     .class("flex min-w-0 flex-wrap items-center gap-2")
     .attr("data-slot", "group-head")
     .children(
@@ -77,8 +94,9 @@ export const GroupHead = <
         ? null
         : h.span
             .class(
-              "mr-1 grid size-8 shrink-0 place-items-center rounded-lg tile-ink [&_svg]:size-4.5",
-              (head.description ?? head.about) !== undefined && "self-start pointer-coarse:mt-0.5",
+              // The narrowest phones need its room for the title and its buttons.
+              "mr-1 grid size-8 shrink-0 @max-[22rem]/group:hidden place-items-center rounded-lg tile-ink [&_svg]:size-4.5",
+              head.facts !== undefined && "self-start pointer-coarse:mt-0.5",
             )
             .attrs({ "data-slot": "tile", "aria-hidden": "true" })
             .children(Icon(h, head.icon)),
@@ -86,14 +104,14 @@ export const GroupHead = <
         ? null
         : h.div
             .class(
-              "mr-auto flex min-w-0 flex-1 flex-col",
-              (head.description ?? head.about ?? head.note) === undefined
-                ? "basis-auto"
-                : "basis-28 pr-2",
+              "mr-auto flex min-w-0 flex-1 flex-col @max-lg/group:contents",
+              (head.facts ?? head.note) === undefined ? "basis-auto" : "basis-28 pr-2",
             )
             .children(
               h.div
-                .class("flex min-h-8 min-w-0 items-center gap-x-3 pointer-coarse:min-h-9")
+                .class(
+                  "flex min-h-8 min-w-0 items-center gap-x-3 pointer-coarse:min-h-9 @max-lg/group:mr-auto @max-lg/group:flex-1 @max-lg/group:basis-auto",
+                )
                 .children(
                   h.h2
                     .class(
@@ -105,6 +123,15 @@ export const GroupHead = <
                       head.title,
                       head.count === undefined ? null : CountBadge(h, head.count),
                     ),
+                  about === undefined
+                    ? null
+                    : InfoNote(h, {
+                        key: `about:${head.id}`,
+                        label: `About ${head.title}`,
+                        look: "-ml-1 grid size-6 place-items-center text-muted-foreground/75 hover:text-foreground",
+                        children: [Icon(h, "info", "size-3.5")],
+                        note: [h.p.class("text-pretty").children(about)],
+                      }),
                   head.note === undefined
                     ? null
                     : h.div
@@ -113,14 +140,12 @@ export const GroupHead = <
                         )
                         .children(head.note),
                 ),
-              head.description === undefined
+              head.facts === undefined
                 ? null
                 : h.div
-                    .class("text-xs text-pretty text-muted-foreground")
-                    .children(head.description),
-              head.about === undefined
-                ? null
-                : h.div.class("text-xs text-pretty text-muted-foreground").children(head.about),
+                    .class(factsLook(head))
+                    .attr("data-slot", "group-facts")
+                    .children(head.facts),
             ),
       head.toolbar === undefined
         ? null
@@ -139,6 +164,7 @@ export const GroupHead = <
             .class("ml-auto flex min-w-0 flex-wrap items-center gap-2 empty:hidden")
             .children(head.actions),
     );
+};
 
 export const Group = <
   M,
@@ -147,9 +173,10 @@ export const Group = <
   const Actions extends View.Children<M> = [],
   const About extends View.Children<M> = [],
   const Note extends View.Children<M> = [],
+  const Facts extends View.Children<M> = [],
 >(
   h: Html.H<M>,
-  options: Head<Tools, Actions, About, Note> & {
+  options: Head<Tools, Actions, About, Note, Facts> & {
     readonly label?: string;
     readonly tone?: "danger";
     readonly className?: string;

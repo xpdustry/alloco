@@ -209,6 +209,7 @@ test("sorts several tokens by touch and by keyboard", { tag: "@touch" }, async (
     await expectNoMisses(page, "account with several tokens");
 
     const table = page.getByRole("table", { name: "Agent tokens" });
+    await table.getByRole("button", { name: "Name", exact: true }).scrollIntoViewIfNeeded();
     for (const name of ["Name", "Last used", "Expires"])
       await expect(table.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
     const ordered = async () =>

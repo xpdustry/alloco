@@ -24,7 +24,10 @@ import {
   isEnded,
   isUnderWay,
   offeredRelease,
+  observed,
+  underWay,
   UpdateProgress,
+  WorkingNotice,
 } from "./updateProgress.ts";
 
 type Status = System.SystemUpdateStatus;
@@ -57,40 +60,39 @@ const STAGES = {
 
 const kindOf = (record: Status["record"]) => (record?.kind === "restart" ? "restart" : "update");
 
-const FACTS = "flex flex-wrap items-center justify-end gap-1.5 text-sm";
+const ReleaseFacts = (
+  h: Html.H<Message>,
+  version: string,
+  { variant, label }: Pick<Parameters<typeof Badge>[1], "variant"> & { readonly label: string },
+) => [Badge(h, { variant }).children(label), h.span.class("font-mono text-xs").children(version)];
 
-const LatestRelease = (h: Html.H<Message>, { available }: Status) =>
-  available === null
-    ? h.span.class("text-sm text-muted-foreground").children("Not checked yet")
-    : h.span
-        .class(FACTS)
-        .children(
-          h.span.class("font-mono").children(available.version),
-          available.upToDate
-            ? Badge(h, { variant: "secondary" }).children("Up to date")
-            : Badge(h, { variant: "info" }).children("Update available"),
-          h.span
-            .class("text-xs text-muted-foreground")
-            .children(
-              "checked ",
-              RelativeTime(h, { key: "checked", props: { at: available.checkedAt } }),
-            ),
-        );
+const none = (h: Html.H<Message>, words: string) => [
+  h.span.class("text-sm text-muted-foreground").children(words),
+];
 
-const LastUpdate = (h: Html.H<Message>, { record, needsRecovery }: Status) => {
-  if (record === null) return h.span.class("text-sm text-muted-foreground").children("None yet");
-  const { label, variant } = STAGES[record.stage];
-  return h.span
-    .class(FACTS)
-    .children(
-      Badge(h, { variant: needsRecovery ? "warning" : variant }).children(
-        needsRecovery ? "Interrupted" : label[kindOf(record)],
-      ),
-      h.span.class("font-mono").children(record.targetVersion),
-      h.span
-        .class("text-xs text-muted-foreground")
-        .children(RelativeTime(h, { key: "updated", props: { at: record.updatedAt } })),
-    );
+const LatestRelease = (h: Html.H<Message>, { available }: Status) => {
+  if (available === null) return none(h, "Not checked yet");
+  return ReleaseFacts(
+    h,
+    available.version,
+    available.upToDate
+      ? { variant: "secondary", label: "Up to date" }
+      : { variant: "info", label: "Available" },
+  );
+};
+
+const LastUpdate = (h: Html.H<Message>, { record, needsRecovery, inProgress }: Status) => {
+  if (record === null) return none(h, "None yet");
+  // A node can be accepted while its updater still cleans up.
+  const isFinishing = inProgress && record.stage === "done";
+  const { label, variant } = STAGES[isFinishing ? "running" : record.stage];
+  return ReleaseFacts(
+    h,
+    record.targetVersion,
+    needsRecovery
+      ? { variant: "warning", label: "Interrupted" }
+      : { variant, label: label[kindOf(record)] },
+  );
 };
 
 const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) => {
@@ -112,12 +114,7 @@ const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) => {
 const Followed = (h: Html.H<Message>, progress: UpdateProgress, status: Status) => {
   switch (progress._tag) {
     case "Working":
-      return Callout(h, {
-        tone: "info",
-        title: `${progress.label}…`,
-        busy: true,
-        children: ["The panel reconnects once Alloco answers again."],
-      });
+      return WorkingNotice(h, progress);
     case "Done":
       return Callout(h, { tone: "success", title: `Updated to ${progress.version}.` });
     case "RolledBack":
@@ -168,16 +165,10 @@ const Followed = (h: Html.H<Message>, progress: UpdateProgress, status: Status) 
   }
 };
 
-const LastOutcome = (h: Html.H<Message>, status: Status) => {
+const LastOutcome = (h: Html.H<Message>, status: Status, seen: UpdateProgress | null) => {
   const { needsRecovery, inProgress, record } = status;
   if (needsRecovery) return Recovery(h, status);
-  if (inProgress)
-    return Callout(h, {
-      tone: "info",
-      title: "An update is under way.",
-      busy: true,
-      children: ["This page follows it until it settles."],
-    });
+  if (inProgress) return Followed(h, seen?._tag === "Working" ? seen : underWay(status), status);
   if (record?.stage !== "rolled_back" || record.failure === null) return null;
   const restart = kindOf(record) === "restart";
   return Callout(h, {
@@ -211,7 +202,11 @@ export const SystemUpdatesSection = Html.component({
     update: { query: GetSystemUpdate, args: () => ({}) },
     progress: {
       query: FollowSystemUpdate,
-      args: ({ model }) => model.followed ?? undefined,
+      // A restart is followed from the settings too, and both must tell the same step.
+      args: ({ model, queries }) => {
+        const status = retainedQueryValue(queries.update);
+        return model.followed ?? (status === null ? null : observed(status)) ?? undefined;
+      },
       onChange: (result) =>
         isEnded(retainedQueryValue(result)) ? Message.SettledUpdate() : undefined,
     },
@@ -294,7 +289,7 @@ export const SystemUpdatesSection = Html.component({
             : GatedButton(h, {
                 key: "update",
                 props: {
-                  label: `Update to ${offered.version}`,
+                  label: "Update",
                   icon: "download",
                   variant: "default",
                   gate,
@@ -326,12 +321,33 @@ export const SystemUpdatesSection = Html.component({
                 ValueRow(h, {
                   key: "latest",
                   label: "Latest release",
-                  children: [LatestRelease(h, read)],
+                  description:
+                    read.available === null
+                      ? undefined
+                      : [
+                          "Checked ",
+                          RelativeTime(h, {
+                            key: "checked",
+                            props: { at: read.available.checkedAt },
+                          }),
+                        ],
+                  short: true,
+                  children: LatestRelease(h, read),
                 }),
                 ValueRow(h, {
                   key: "last",
                   label: "Last update or restart",
-                  children: [LastUpdate(h, read)],
+                  description:
+                    read.record === null
+                      ? undefined
+                      : [
+                          RelativeTime(h, {
+                            key: "updated",
+                            props: { at: read.record.updatedAt },
+                          }),
+                        ],
+                  short: true,
+                  children: LastUpdate(h, read),
                 }),
                 WideRow(h, {
                   key: "state",
@@ -350,10 +366,11 @@ export const SystemUpdatesSection = Html.component({
                           progress ??
                             UpdateProgress.Working({
                               label: `Updating to ${followed.targetVersion}`,
+                              step: 1,
                             }),
                           read,
                         )
-                      : LastOutcome(h, read),
+                      : LastOutcome(h, read, progress),
                   ],
                 }),
               ],
