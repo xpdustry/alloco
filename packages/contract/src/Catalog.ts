@@ -229,8 +229,9 @@ export const RestartNote = Schema.Struct({
 export type RestartNote = typeof RestartNote.Type;
 
 export const UnitRollback = Schema.Struct({
-  watchSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 900 })).annotate({
-    description: "How long the new image must stay ready before the deploy succeeds.",
+  watchSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })).annotate({
+    description:
+      "How long the new image must run without crashing, once it is ready, before the deploy succeeds. Its readiness check is not asked again.",
   }),
 }).annotate({
   identifier: "UnitRollback",

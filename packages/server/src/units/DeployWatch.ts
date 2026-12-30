@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 
 import { fetchUnit } from "#catalog/UnitRows.ts";
 import * as Alerts from "#ops/Alerts.ts";
+import * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
 import { StepCancelled, StepFailed } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
@@ -62,6 +63,8 @@ const SeenRow = Schema.Struct({
     Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean, detail: Schema.String })),
   ),
   crashes: Schema.Int,
+  /** The longest a run that ended had been ready for. */
+  lasted: Schema.NullOr(Schema.Int),
   failedStarts: Schema.Int,
   startError: Schema.NullOr(Schema.String),
   ran: Schema.BooleanFromBit,
@@ -78,16 +81,26 @@ const seenOf = Effect.fn("DeployWatch.seenOf")(function* (
   const sql = yield* ReadSql;
   const since = sql`max(src.deployed_at, o.created_at)`;
   const crashed = sql`c.unit_id = u.id AND c.cause IN ('crash', 'after OOM')
-    AND c.started_at >= ${since}`;
+    AND c.started_at >= src.deployed_at AND c.exited_at >= o.created_at`;
+  // The deploy that brought it was still watching it when this one asked for it again.
+  const unproven = sql`EXISTS (
+    SELECT 1 FROM operation l
+    JOIN operation_step s ON s.operation_id = l.id AND s.tag = ${OperationSteps.UNIT.watch}
+    WHERE l.scope = o.scope AND l.id <> o.id AND s.state <> 'pending'
+      AND l.created_at <= src.deployed_at
+      AND (l.finished_at IS NULL OR l.finished_at > o.created_at)
+  )`;
   const failedStart = sql`h.place = 'unit:' || u.id AND h.verb = 'unit.start.failed' AND h.at >= ${since}`;
   return yield* sql`
     SELECT src.deploy_id AS "deployId", u.wanted_state AS wanted,
       CASE WHEN u.observed_unconfirmed = 0 THEN u.observed_state END AS state,
       EXISTS (SELECT 1 FROM unit_source p WHERE p.unit_id = u.id AND p.place = 'previous')
         AS "hasPrevious",
-      coalesce(src.deployed_at >= o.created_at, 0) AS "isNew",
+      coalesce(src.deployed_at >= o.created_at OR ${unproven}, 0) AS "isNew",
       r.ready_at AS "readyAt", r.ready_late_at IS NOT NULL AS late, r.ready_probe_json AS probe,
       (SELECT count(*) FROM run c WHERE ${crashed}) AS crashes,
+      (SELECT max(c.exited_at - c.ready_at) FROM run c
+        WHERE c.unit_id = u.id AND c.started_at >= ${since}) AS lasted,
       (SELECT count(*) FROM history_entry h WHERE ${failedStart}) AS "failedStarts",
       (SELECT json_extract(h.detail_json, '$.reason') FROM history_entry h WHERE ${failedStart}
         ORDER BY h.seq DESC LIMIT 1) AS "startError",
@@ -187,14 +200,18 @@ export const make = Effect.fnUntraced(function* (options: {
     const seen = found.value;
     const ran = seen.ran || seen.failedStarts > 0;
     const lasts = lastsMs(seen, state._tag === "restored" ? 0 : watchMs);
+    // A run can outlast the watch and end while alloco itself is down.
+    const proven =
+      (seen.state === "running" && seen.readyAt !== null && now - seen.readyAt >= lasts) ||
+      (seen.lasted ?? -1) >= lasts;
     return Watch.transition(state, {
       _tag: "Look",
       ours: seen.deployId === operationId,
       // One that waits for its dependencies takes the image once they are up.
       wanted: seen.wanted === "running" && (ran || seen.state !== "waiting"),
       ran,
-      proven: seen.state === "running" && seen.readyAt !== null && now - seen.readyAt >= lasts,
-      trouble: troubleOf(seen),
+      proven,
+      trouble: proven ? null : troubleOf(seen),
       canUndo: undo && seen.hasPrevious && seen.isNew,
     });
   });
@@ -209,6 +226,14 @@ export const make = Effect.fnUntraced(function* (options: {
         checkpoint.commit(
           Effect.succeed({ result: state, checkpoint: state, releasesLocks: true }),
         );
+      // The same request can ask for an image pushed since, so it is no repeat of this one.
+      const begin = checkpoint.commit(
+        Effect.as(Journal.forgetRequest(operationId), {
+          result: { _tag: "watching" } as const,
+          checkpoint: { _tag: "watching" } as const,
+          releasesLocks: true,
+        }),
+      );
       const settledFrom = (from: State) =>
         readDb.read(look(from, operationId, input)).pipe(
           Effect.withTracerEnabled(false),
@@ -219,7 +244,7 @@ export const make = Effect.fnUntraced(function* (options: {
         );
 
       const saved = yield* checkpoint.read;
-      let state: State = Option.isSome(saved) ? saved.value : yield* enter({ _tag: "watching" });
+      let state: State = Option.isSome(saved) ? saved.value : yield* begin;
       if (state._tag === "watching") {
         state = yield* settledFrom(state);
         if (state._tag === "undoing") yield* checkpoint.write(state);

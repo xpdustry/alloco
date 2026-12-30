@@ -585,6 +585,39 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     }),
   );
 
+  it.effect("asked again while it watches, starts anew and can still go back", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const first = yield* watching(node, unit, NEW);
+      const again = yield* watching(node, unit, NEW);
+      assert.notStrictEqual(again.operationId, first.operationId);
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual((yield* ended(first.operationId)).state, "cancelled");
+      yield* TestClock.adjust("12 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual((yield* ended(again.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
+    }),
+  );
+
+  it.effect("keeps an image that crashed only after its watch, while nothing looked", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node);
+      const asked = yield* watching(node, unit, NEW);
+      const container = yield* TestLifecycle.containerOf(unit);
+      yield* TestLifecycle.engineDown;
+      yield* TestClock.adjust("70 seconds");
+      yield* TestLifecycle.exits(container, { exitCode: 1 });
+      yield* TestClock.adjust("5 seconds");
+      yield* TestLifecycle.engineUp;
+      yield* TestClock.adjust("5 seconds");
+      yield* landed(asked);
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, NEXT);
+    }),
+  );
+
   it.effect("does not go back past another name for the image that ran", () =>
     onNode(function* (node) {
       const unit = yield* watched(node);

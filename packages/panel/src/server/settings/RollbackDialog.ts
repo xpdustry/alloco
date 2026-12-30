@@ -6,7 +6,7 @@ import { SelectField } from "../../ui/SelectField.ts";
 import { savedWords, saveUnit } from "./unitEditDialogs.ts";
 
 const OFF = "off";
-const MINUTES = [1, 2, 5, 10, 15];
+const MINUTES = [1, 2, 5, 10];
 
 const lasts = (seconds: number) =>
   seconds % 60 === 0

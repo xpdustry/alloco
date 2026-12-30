@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
-/** How long a new image must stay ready, else its deploy is undone; `NULL` where none is. */
+/** How long a new image must run without a crash, else its deploy is undone; `NULL` where none is. */
 export const migration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
