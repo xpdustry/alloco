@@ -1,6 +1,6 @@
 /**
  * Watches the certificate Caddy serves for each routed hostname, every minute until there is a
- * valid one and then every hour, and raises `certificate_failed` when it cannot get one.
+ * valid one and then every hour, and raises `certificate_failed` when it keeps failing to get one.
  */
 import { Access, DnsWarnings, type Events, Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
@@ -26,10 +26,17 @@ import { CaddySync } from "./CaddySync.ts";
 interface Observed {
   readonly seen: CertificateSeen;
   readonly checkedAt: number;
+  /** Since when every look failed; `null` while the last one did not, or DNS is still missing. */
+  readonly failingSince: number | null;
 }
 
 const LOOK_EVERY = Duration.minutes(1);
 const ACTIVE_EVERY = Duration.hours(1);
+/**
+ * Caddy's first tries often fail on a new domain, as each one may use another ACME challenge. It
+ * retries about 1, 3, 5 and 10 minutes after the first failure: this leaves room for two retries.
+ */
+const RAISE_AFTER = Duration.minutes(4);
 const CONCURRENCY = 8;
 const WILDCARD_PROBE = "alloco-dns-check";
 
@@ -43,7 +50,8 @@ export interface Options {
 }
 
 const SubjectRow = Schema.Struct({ subject: Schema.String });
-const UnitRow = Schema.Struct({ unit: Ids.UnitId, waiting: Schema.BooleanFromBit });
+const HostnameRow = Schema.Struct({ hostname: Schema.String });
+const UnitRow = Schema.Struct({ unit: Ids.UnitId });
 
 const subjectOf = (hostname: string) => `domain:${hostname}`;
 
@@ -55,15 +63,12 @@ const raise = Effect.fn("GatewayCertificates.raise")(function* (
 ) {
   const sql = yield* ReadSql;
   const [claim] = yield* sql`
-    SELECT p.unit_id AS unit,
-      d.dns_integration_id IS NULL AND d.dns_lost_detail IS ${DnsWarnings.NOT_POINTING} AS waiting
+    SELECT p.unit_id AS unit
     FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
     WHERE d.hostname = ${hostname} AND d.kind = 'http' AND d.acme_state = 'active'
     ORDER BY d.id LIMIT 1
   `.pipe(Rows.all(UnitRow));
-  // Without a DNS integration, no certificate can be issued before the name points here.
-  if (claim?.waiting === true) return [];
-  const raised = yield* Alerts.raise({
+  return yield* Alerts.raise({
     kind: "certificate_failed",
     severity: "critical",
     scope: claim === undefined ? "node" : Access.unitScope(claim.unit),
@@ -72,7 +77,6 @@ const raise = Effect.fn("GatewayCertificates.raise")(function* (
     detail: { hostname, reason },
     at,
   });
-  return [raised];
 });
 
 const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) {
@@ -90,10 +94,20 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
     ),
   );
 
-  /** Raises after two failed looks in a row, and resolves once served again or no longer routed. */
+  /** Without a DNS integration, no certificate can be issued before the name points here. */
+  const waitingForDns = readDb.read(
+    ReadSql.use((sql) =>
+      sql`
+        SELECT hostname FROM domain_claim
+        WHERE kind = 'http' AND acme_state = 'active'
+          AND dns_integration_id IS NULL AND dns_lost_detail IS ${DnsWarnings.NOT_POINTING}
+      `.pipe(Rows.all(HostnameRow)),
+    ),
+  );
+
+  /** Raises once a name kept failing for `RAISE_AFTER`, and resolves once served again or no longer routed. */
   const alert = Effect.fn("GatewayCertificates.alert")(function* (
     looked: ReadonlyMap<string, Observed>,
-    known: ReadonlyMap<string, Observed>,
     gone: (hostname: string) => boolean,
   ) {
     const rows = yield* openAlerts;
@@ -102,9 +116,10 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
       open,
       (hostname) => looked.get(hostname)?.seen.state === "active" || gone(hostname),
     );
-    const failed = Arr.flatMap([...looked], ([hostname, { seen }]) =>
+    const failed = Arr.flatMap([...looked], ([hostname, { seen, checkedAt, failingSince }]) =>
       seen.state === "failed" &&
-      known.get(hostname)?.seen.state === "failed" &&
+      failingSince !== null &&
+      checkedAt - failingSince >= Duration.toMillis(RAISE_AFTER) &&
       !open.includes(hostname)
         ? [{ hostname, reason: seen.reason }]
         : [],
@@ -116,7 +131,7 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
         const events: Array<Events.EventDraft> = [];
         for (const { hostname, reason } of failed) {
           const raised = yield* raise(hostname, reason, at);
-          events.push(...raised);
+          events.push(raised);
         }
         for (const hostname of healed) {
           const resolved = yield* Alerts.resolve("certificate_failed", subjectOf(hostname), at);
@@ -127,10 +142,16 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
     );
   });
 
-  const look = Effect.fn("GatewayCertificates.look")(function* (hostname: string) {
+  const look = Effect.fn("GatewayCertificates.look")(function* (
+    hostname: string,
+    previous: Observed | undefined,
+    waiting: boolean,
+  ) {
     const seen = yield* caddy.certificate(hostname, serverNameOf(hostname));
     const checkedAt = yield* Clock.currentTimeMillis;
-    return [hostname, { seen, checkedAt }] as const;
+    const failingSince =
+      seen.state === "failed" && !waiting ? (previous?.failingSince ?? checkedAt) : null;
+    return [hostname, { seen, checkedAt, failingSince }] as const;
   });
 
   const sweep = Effect.fn("GatewayCertificates.sweep")(function* (
@@ -141,15 +162,17 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
     const routed = yield* caddySync.served;
     const now = yield* Clock.currentTimeMillis;
     const known = yield* Ref.get(observed);
+    const rows = yield* waitingForDns;
+    const waiting = new Set(Arr.map(rows, ({ hostname }) => hostname));
     const looked = yield* Effect.forEach(
       Arr.filter(routed, (hostname) => due(known.get(hostname), now)),
-      look,
+      (hostname) => look(hostname, known.get(hostname), waiting.has(hostname)),
       { concurrency: CONCURRENCY },
     );
     const seen = new Map(looked);
     // A boot starts without Caddy's routes: until they are known, no name is gone.
     const gone = (hostname: string) => rendered && !routed.includes(hostname);
-    yield* alert(seen, known, gone).pipe(
+    yield* alert(seen, gone).pipe(
       Effect.catchCause((cause) => Effect.logWarning("certificate alerts not updated", cause)),
     );
     yield* Ref.update(

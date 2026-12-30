@@ -31,10 +31,8 @@ export const explanationOf = (alert: Alerts.Alert, subject: string): string => {
     }
     case "backup_failed":
       return `${BACKUP_KINDS[text(alert.detail["kind"]) ?? ""] ?? "Backup"} failed.`;
-    case "certificate_failed": {
-      const reason = text(alert.detail["reason"]) ?? alert.summary.replace(/\.+$/u, "");
-      return `${reason}. Check DNS records and retry.`;
-    }
+    case "certificate_failed":
+      return "Browsers may refuse to open it over HTTPS. Alloco keeps trying: check that its DNS records point to this node.";
     case "volume_near_full":
       return "Close to its disk or file limit. Once it is full, servers using it can fail to save or stop. Delete files or raise the limit, and this clears within a few minutes.";
     case "ready_timeout": {

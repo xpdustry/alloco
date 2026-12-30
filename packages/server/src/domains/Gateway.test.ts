@@ -793,9 +793,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           SELECT kind, scope, subject, occurrences, resolved_at IS NOT NULL AS resolved FROM alert
         `;
         yield* control.failIssuance("bad.example.com", "acme: rate limited");
-        // One failed look may be a certificate on its way: it takes two in a row.
+        // Caddy retries for a while on a new domain: only a name that keeps failing is a problem.
+        yield* certificates.checkNow;
+        yield* TestClock.adjust("3 minutes");
         yield* certificates.checkNow;
         assert.deepStrictEqual(yield* alerts, []);
+        yield* TestClock.adjust("1 minute");
         yield* certificates.checkNow;
         const raised = [
           "certificate_failed",
@@ -821,6 +824,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         const control = yield* FakeCaddy.FakeCaddyControl;
         const target = yield* httpUnit(scene.admin, scene.org);
         yield* served(scene, target, "early.example.com");
+        // The DNS check that runs meanwhile must find it elsewhere too.
+        scene.records.set("early.example.com", ["198.51.100.7"]);
         yield* TestStore.write(
           WriteSql.use(
             (sql) => sql`
@@ -832,7 +837,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         yield* caddySync.reconcileNow;
         yield* control.failIssuance("early.example.com", "acme: no such host");
         yield* certificates.checkNow;
-        yield* certificates.checkNow;
+        yield* TestClock.adjust("4 minutes");
         yield* certificates.checkNow;
         assert.deepStrictEqual(yield* select`SELECT kind FROM alert`, []);
         // Proven through a DNS integration instead, it needs no address here: failing is a problem.
@@ -845,6 +850,10 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             `,
           ),
         );
+        // The time it waited for DNS does not count as failing.
+        yield* certificates.checkNow;
+        assert.deepStrictEqual(yield* select`SELECT kind FROM alert`, []);
+        yield* TestClock.adjust("4 minutes");
         yield* certificates.checkNow;
         assert.deepStrictEqual(yield* select`SELECT kind FROM alert`, [["certificate_failed"]]);
       }),
@@ -866,6 +875,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             const control = yield* FakeCaddy.FakeCaddyControl;
             yield* control.failIssuance("bad.example.com", "acme: down");
             yield* certificates.checkNow;
+            yield* TestClock.adjust("4 minutes");
             yield* certificates.checkNow;
             const raised = yield* open;
             assert.deepStrictEqual(raised, [["certificate_failed"]]);
