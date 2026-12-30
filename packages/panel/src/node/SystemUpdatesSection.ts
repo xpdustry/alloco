@@ -24,7 +24,9 @@ import {
   isEnded,
   isUnderWay,
   offeredRelease,
+  underWay,
   UpdateProgress,
+  WorkingNotice,
 } from "./updateProgress.ts";
 
 type Status = System.SystemUpdateStatus;
@@ -109,12 +111,7 @@ const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) => {
 const Followed = (h: Html.H<Message>, progress: UpdateProgress, status: Status) => {
   switch (progress._tag) {
     case "Working":
-      return Callout(h, {
-        tone: "info",
-        title: `${progress.label}…`,
-        busy: true,
-        children: ["The panel reconnects once Alloco answers again."],
-      });
+      return WorkingNotice(h, progress);
     case "Done":
       return Callout(h, { tone: "success", title: `Updated to ${progress.version}.` });
     case "RolledBack":
@@ -168,13 +165,7 @@ const Followed = (h: Html.H<Message>, progress: UpdateProgress, status: Status) 
 const LastOutcome = (h: Html.H<Message>, status: Status) => {
   const { needsRecovery, inProgress, record } = status;
   if (needsRecovery) return Recovery(h, status);
-  if (inProgress)
-    return Callout(h, {
-      tone: "info",
-      title: "An update is under way.",
-      busy: true,
-      children: ["This page follows it until it settles."],
-    });
+  if (inProgress) return Followed(h, underWay(status), status);
   if (record?.stage !== "rolled_back" || record.failure === null) return null;
   const restart = kindOf(record) === "restart";
   return Callout(h, {
@@ -368,6 +359,7 @@ export const SystemUpdatesSection = Html.component({
                           progress ??
                             UpdateProgress.Working({
                               label: `Updating to ${followed.targetVersion}`,
+                              step: 1,
                             }),
                           read,
                         )

@@ -19,8 +19,13 @@ const BADGES = {
 const UpFor = <M>(h: Html.H<M>, unit: Catalog.Unit) =>
   isRunning(unit) && unit.runtime.startedAt !== null
     ? [
-        h.span.class("mx-0.5 h-2.5 border-l border-current/30").attr("aria-hidden", "true"),
-        Uptime(h, { key: "uptime", props: { since: unit.runtime.startedAt } }),
+        h.span
+          .class("mx-0.5 h-2.5 border-l border-current/30")
+          .attrs({ "aria-hidden": "true", "data-uptime": "" }),
+        h.span
+          .class("contents")
+          .attr("data-uptime", "")
+          .children(Uptime(h, { key: "uptime", props: { since: unit.runtime.startedAt } })),
       ]
     : [];
 

@@ -2,7 +2,13 @@ import type { System } from "@alloco/contract";
 import { describe, expect, it } from "@effect/vitest";
 
 import { at } from "../access/TestAccount.ts";
-import { type FollowedUpdate, progressOf, UPDATE_WAIT_MS } from "./updateProgress.ts";
+import {
+  type FollowedUpdate,
+  furthest,
+  progressOf,
+  underWay,
+  UPDATE_WAIT_MS,
+} from "./updateProgress.ts";
 
 const followed: FollowedUpdate = {
   updateId: "u2",
@@ -40,13 +46,19 @@ const status = (
 };
 
 const probe = (read: System.SystemUpdateStatus | null, waitedMs = 1000) =>
-  progressOf(followed, { answering: read?.version ?? null, status: read, waitedMs });
+  progressOf(followed, {
+    answering: read?.version ?? null,
+    status: read,
+    waitedMs,
+    wentDown: false,
+  });
 
 describe("following an update", () => {
   it("settles only on the update's own record", () => {
     expect(probe(status("done", { updateId: "u1" }))).toEqual({
       _tag: "Working",
       label: "Starting the updater",
+      step: 1,
     });
     expect(probe(status("done"))).toEqual({ _tag: "Done", version: "1.1.0" });
     expect(probe(status("rolled_back"))).toEqual({
@@ -56,8 +68,24 @@ describe("following an update", () => {
   });
 
   it("keeps waiting while nothing answers, until the updater would have given up", () => {
-    expect(probe(null)).toEqual({ _tag: "Working", label: "Restarting Alloco" });
+    expect(probe(null)).toEqual({ _tag: "Working", label: "Restarting Alloco", step: 2 });
     expect(probe(null, UPDATE_WAIT_MS + 1)).toEqual({ _tag: "TimedOut" });
+  });
+
+  it("takes no step back while the gateway restarts after the node", () => {
+    const up = probe(status("running", { version: "1.1.0" }));
+    expect(up).toMatchObject({ step: 3 });
+    expect(furthest(up, probe(null))).toBe(up);
+    expect(furthest(up, probe(status("done")))).toMatchObject({ _tag: "Done" });
+    const back = furthest(up, probe(status("rolling_back", { inProgress: true })));
+    expect(back).toMatchObject({ step: null });
+  });
+
+  it("tells the step from the status alone, and not from the update before", () => {
+    const step = (read: System.SystemUpdateStatus) => underWay(read);
+    expect(step(status("done", { inProgress: true }))).toMatchObject({ step: 1 });
+    expect(step(status("running"))).toMatchObject({ step: 2 });
+    expect(step(status("running", { version: "1.1.0" }))).toMatchObject({ step: 3 });
   });
 
   it("notices an updater that never started, and one that was interrupted", () => {

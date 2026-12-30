@@ -300,7 +300,7 @@ export const PortRangesCard = Html.component({
         title: NAME,
         ...(ranges.length > 1
           ? {
-              about: [
+              facts: [
                 h.span.class("tabular-nums").children(usedOfText(usedTotal, total, complete)),
               ],
             }

@@ -41,7 +41,7 @@ for (const status of GONE)
       // The node announces an update to every page, and this one reloaded since.
       await page.addInitScript(() => sessionStorage.setItem("alloco:updating", `${Date.now()}`));
       await page.goto("/node/system");
-      await expect(page.getByText("An update is under way.")).toBeVisible();
+      await expect(page.getByRole("progressbar", { name: "Update progress" })).toBeVisible();
       await expect(page.getByText("Uptime", { exact: true })).toBeVisible();
       await watchFailures(page);
       // The proxy keeps the stream open after the node is gone, so only the reads fail.

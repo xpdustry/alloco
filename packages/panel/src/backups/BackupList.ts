@@ -5,10 +5,11 @@ import type { Html } from "effect/ui/html";
 import type { Gate } from "../operations/accessChecks.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Icon } from "../ui/Icons.ts";
+import { InfoNote } from "../ui/InfoNote.ts";
 import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import { formatExact, RelativeTime } from "../ui/RelativeTime.ts";
 import { withSecrets } from "./backupAccess.ts";
-import { BackupEntry, BackupRows, Note } from "./BackupEntry.ts";
+import { BackupEntry, BackupRows } from "./BackupEntry.ts";
 import { isExpired, KINDS, nounOf, statusOf, unfinishedReason } from "./backupWording.ts";
 
 type Backup = Backups.Backup;
@@ -89,22 +90,24 @@ const BackupRow = <M>(
           : Badge(h, { variant: status.variant }).children(status.label),
         warnings.length === 0
           ? null
-          : Note(h, {
+          : InfoNote(h, {
               key: `warnings:${id}`,
               look: "text-warning-foreground",
-              lines: warnings,
+              label: warnings.join(". "),
               children: [Icon(h, "alert", "size-3.5")],
+              note: warnings.map((line) => h.p.key(line).children(line)),
             }),
       ),
       h.div.class("flex flex-wrap items-baseline gap-x-3").children(
         RelativeTime(h, { key: `created:${id}`, props: { at: createdAt } }),
         destination.kind === "local"
           ? null
-          : Note(h, {
+          : InfoNote(h, {
               key: `destination:${id}`,
               look: "underline decoration-muted-foreground/50 decoration-dotted underline-offset-4",
-              lines: [`In the S3 bucket ${destination.bucket}`],
+              label: `In the S3 bucket ${destination.bucket}`,
               children: ["S3"],
+              note: [h.p.class("wrap-anywhere").children(`In the S3 bucket ${destination.bucket}`)],
             }),
         expiresAt === null || backup.state !== "done" || isExpired(backup, now)
           ? null

@@ -289,61 +289,64 @@ export const PersonAccess = Html.component({
         h.p
           .class(NOTE)
           .children(`Added in ${grants.length} ${grants.length === 1 ? "place" : "places"}`),
-        h.ul.attr("aria-label", `Where ${username} was added`).children(
-          grants.map((grant) => {
-            const { membership, place, scope } = grant;
-            const edit = gateOf(gates, editCheck(grant));
-            const remove = gateOf(gates, removeCheck(grant));
-            return h.li
-              .key(membership.id)
-              .class("flex min-h-9 items-center gap-2 pointer-coarse:min-h-11")
-              .children(
-                placeGlyph(h, place),
-                h.span
-                  .class("flex min-w-0 flex-1 items-center gap-x-4 py-1")
-                  .attr("data-one-line", "")
-                  .children(
-                    h.span
-                      .class("flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2")
-                      .children(
-                        h.span
-                          .class("min-w-0 font-medium wrap-anywhere")
-                          .children(place.kind === "node" ? "This node" : names(scope)),
-                        h.span
-                          .class("text-xs text-muted-foreground")
-                          .children(scope === here ? "here" : PLACE_KINDS[place.kind]),
-                      ),
-                    h.span
-                      .class("flex max-w-1/2 min-w-0 items-center gap-1.5 text-xs")
-                      .children(
-                        RoleName(h, grant, gateOf(gates, roleListCheck(homeOf(place))).allowed),
-                      ),
-                  ),
-                edit.allowed || remove.allowed
-                  ? RowMenu(h, {
-                      key: `manage:${membership.id}`,
-                      label: `Manage ${username}'s access here`,
-                      entries: [
-                        {
-                          value: "edit",
-                          label: "Edit access…",
-                          icon: "edit",
-                          disabled: !edit.allowed || orgId === null || place.kind === "node",
-                        },
-                        {
-                          value: "remove",
-                          label: "Remove access…",
-                          icon: "trash",
-                          disabled: !remove.allowed,
-                          danger: true,
-                        },
-                      ],
-                      onPick: (value) => Message.PickedAction({ membership, action: value }),
-                    })
-                  : null,
-              );
-          }),
-        ),
+        h.ul
+          .class("mt-1 divide-y divide-border/60")
+          .attr("aria-label", `Where ${username} was added`)
+          .children(
+            grants.map((grant) => {
+              const { membership, place, scope } = grant;
+              const edit = gateOf(gates, editCheck(grant));
+              const remove = gateOf(gates, removeCheck(grant));
+              return h.li
+                .key(membership.id)
+                .class("flex min-h-9 items-center gap-2 pointer-coarse:min-h-11")
+                .children(
+                  placeGlyph(h, place),
+                  h.span
+                    .class("flex min-w-0 flex-1 items-center gap-x-4 py-1")
+                    .attr("data-one-line", "")
+                    .children(
+                      h.span
+                        .class("flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2")
+                        .children(
+                          h.span
+                            .class("min-w-0 font-medium wrap-anywhere")
+                            .children(place.kind === "node" ? "This node" : names(scope)),
+                          h.span
+                            .class("text-xs text-muted-foreground")
+                            .children(scope === here ? "here" : PLACE_KINDS[place.kind]),
+                        ),
+                      h.span
+                        .class("flex max-w-1/2 min-w-0 items-center gap-1.5 text-xs")
+                        .children(
+                          RoleName(h, grant, gateOf(gates, roleListCheck(homeOf(place))).allowed),
+                        ),
+                    ),
+                  edit.allowed || remove.allowed
+                    ? RowMenu(h, {
+                        key: `manage:${membership.id}`,
+                        label: `Manage ${username}'s access here`,
+                        entries: [
+                          {
+                            value: "edit",
+                            label: "Edit access…",
+                            icon: "edit",
+                            disabled: !edit.allowed || orgId === null || place.kind === "node",
+                          },
+                          {
+                            value: "remove",
+                            label: "Remove access…",
+                            icon: "trash",
+                            disabled: !remove.allowed,
+                            danger: true,
+                          },
+                        ],
+                        onPick: (value) => Message.PickedAction({ membership, action: value }),
+                      })
+                    : null,
+                );
+            }),
+          ),
       ),
       disabled
         ? h.p

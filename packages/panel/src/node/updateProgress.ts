@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
+import { Callout } from "../ui/Callout.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 
 type UpdateStatus = System.SystemUpdateStatus;
@@ -17,7 +18,8 @@ export const FollowedUpdate = Schema.Struct({
 export type FollowedUpdate = typeof FollowedUpdate.Type;
 
 export const UpdateProgress = UiSchema.TaggedEnum({
-  Working: { label: Schema.String },
+  /** Which of the `STEPS` it is on. Null while it goes back. */
+  Working: { label: Schema.String, step: Schema.NullOr(Schema.Int) },
   Done: { version: Schema.String },
   RolledBack: { failure: Schema.NullOr(Schema.String) },
   Interrupted: {},
@@ -30,7 +32,12 @@ export interface UpdateProbe {
   readonly answering: string | null;
   readonly status: UpdateStatus | null;
   readonly waitedMs: number;
+  /** Whether the node has stopped answering since. A restart keeps its version. */
+  readonly wentDown: boolean;
 }
+
+/** The updater starts, then Alloco restarts, then it has to stay ready. */
+const STEPS = 3;
 
 export const UPDATE_WAIT_MS = 3 * 60_000;
 
@@ -53,7 +60,7 @@ const STAGES: Readonly<Record<FollowedUpdate["kind"], Readonly<Record<Stage, str
 
 export const progressOf = (
   followed: FollowedUpdate,
-  { answering, status, waitedMs }: UpdateProbe,
+  { answering, status, waitedMs, wentDown }: UpdateProbe,
 ): UpdateProgress => {
   const record = status?.record;
   const ours = record?.updateId === followed.updateId ? record : null;
@@ -63,15 +70,80 @@ export const progressOf = (
   const idle = status !== null && !status.inProgress && !status.needsRecovery;
   if (ours === null && idle && waitedMs > STALL_MS) return UpdateProgress.Stalled();
   if (waitedMs > UPDATE_WAIT_MS) return UpdateProgress.TimedOut();
-  if (answering === null) return UpdateProgress.Working({ label: "Restarting Alloco" });
-  if (answering === followed.targetVersion && answering !== followed.fromVersion)
+  if (ours?.stage === "rolling_back")
+    return UpdateProgress.Working({ label: STAGES[followed.kind].rolling_back, step: null });
+  if (answering === null) return UpdateProgress.Working({ label: "Restarting Alloco", step: 2 });
+  const swapped = answering === followed.targetVersion && answering !== followed.fromVersion;
+  if (swapped || (followed.kind === "restart" && wentDown))
     return UpdateProgress.Working({
       label: `Alloco ${answering} is up; checking it stays ready`,
+      step: 3,
     });
-  return UpdateProgress.Working({
-    label: ours === null ? "Starting the updater" : STAGES[followed.kind][ours.stage],
-  });
+  return ours === null
+    ? UpdateProgress.Working({ label: "Starting the updater", step: 1 })
+    : UpdateProgress.Working({ label: STAGES[followed.kind][ours.stage], step: 2 });
 };
+
+/** The gateway may restart after the node does, which takes no step back. */
+export const furthest = (before: UpdateProgress | null, now: UpdateProgress) =>
+  before?._tag === "Working" &&
+  now._tag === "Working" &&
+  before.step !== null &&
+  now.step !== null &&
+  before.step > now.step
+    ? before
+    : now;
+
+/** What a page that did not start the update can tell from the node's own status. */
+export const underWay = (status: UpdateStatus) => {
+  const { record, version } = status;
+  // The updater writes its own record a moment after it starts.
+  if (record === null || record.stage === "done" || record.stage === "rolled_back")
+    return UpdateProgress.Working({ label: "Starting the updater", step: 1 });
+  const { updateId, kind, targetVersion } = record;
+  const fromVersion = kind === "restart" ? targetVersion : "";
+  return progressOf(
+    { updateId, kind, targetVersion, fromVersion },
+    { answering: version, status, waitedMs: 0, wentDown: false },
+  );
+};
+
+export const WorkingNotice = <M>(
+  h: Html.H<M>,
+  { label, step }: Extract<UpdateProgress, { readonly _tag: "Working" }>,
+) =>
+  Callout(h, {
+    tone: "info",
+    title: `${label}…`,
+    busy: true,
+    children: [
+      step === null
+        ? null
+        : h.div
+            .class("my-2 flex gap-1")
+            .attrs({
+              role: "progressbar",
+              "aria-label": "Update progress",
+              "aria-valuemin": "0",
+              "aria-valuemax": `${STEPS}`,
+              "aria-valuenow": `${step}`,
+              "aria-valuetext": `Step ${step} of ${STEPS}`,
+            })
+            .children(
+              Array.from({ length: STEPS }, (_, at) =>
+                h.span
+                  .key(`${at}`)
+                  .class(
+                    "h-1.5 flex-1 rounded-full transition-colors duration-300 motion-reduce:transition-none",
+                    at < step ? "bg-info" : "bg-info/20",
+                  ),
+              ),
+            ),
+      step === null
+        ? "The panel reconnects by itself."
+        : `Step ${step} of ${STEPS}. The panel reconnects by itself.`,
+    ],
+  });
 
 /** Nothing comes after these. A later read can still replace any other progress. */
 export const isEnded = (progress: UpdateProgress | null) =>

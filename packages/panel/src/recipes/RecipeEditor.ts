@@ -492,7 +492,7 @@ const EditorHead = (
   return GroupHead(h, {
     id,
     ...(yaml ? YAML : FORM),
-    about: [
+    facts: [
       readOnly ? "Read-only" : Status(h, { created, edited, check, problems: visible.length }),
       FoldPanel(h, {
         key: "yaml",

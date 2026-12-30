@@ -12,6 +12,7 @@ export const TitledGroup = <
   const T extends View.Children<M> = [],
   const A extends View.Children<M> = [],
   const S extends View.Children<M> = [],
+  const F extends View.Children<M> = [],
 >(
   h: Html.H<M>,
   options: {
@@ -22,6 +23,8 @@ export const TitledGroup = <
     readonly description?: string;
     /** A description that needs more than text. */
     readonly about?: D;
+    /** What is true now, on a line under the title. */
+    readonly facts?: F;
     readonly toolbar?: T;
     readonly actions?: A;
     readonly children: C;
@@ -40,6 +43,7 @@ export const TitledGroup = <
         count: options.count,
         ...(options.description === undefined ? {} : { description: options.description }),
         ...(options.about === undefined ? {} : { about: options.about }),
+        ...(options.facts === undefined ? {} : { facts: options.facts }),
         ...(options.toolbar === undefined ? {} : { toolbar: options.toolbar }),
         ...(options.actions === undefined ? {} : { actions: options.actions }),
       }),
