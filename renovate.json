@@ -14,13 +14,6 @@
       "minimumReleaseAge": "1 day"
     },
     {
-      "description": "CI does not build the flake, so nothing else reports a stale hash",
-      "matchManagers": ["bun"],
-      "prBodyNotes": [
-        "If this changes a dependency of the CLI or the server, update `nodeModules` in `nix/hashes.json`. CI does not check it."
-      ]
-    },
-    {
       "matchManagers": ["github-actions"],
       "groupName": "build systems"
     },
@@ -70,10 +63,7 @@
     },
     {
       "matchFileNames": ["packages/labs/src/containerd/provision.sh"],
-      "groupName": "lab engine",
-      "prBodyNotes": [
-        "Update the matching checksums in `packages/labs/src/containerd/provision.sh`. The labs fail until then."
-      ]
+      "groupName": "lab engine"
     },
     {
       "description": "The release resolves the digest of BUILDER_IMAGE itself",
@@ -84,10 +74,7 @@
     {
       "matchPackageNames": ["bun", "oven/bun", "oven-sh/bun", "@types/bun"],
       "groupName": "bun",
-      "separateMajorMinor": false,
-      "prBodyNotes": [
-        "Update the `bun` hashes in `nix/hashes.json` (CI does not check them) and `bun_sum` in `packages/labs/src/containerd/provision.sh` (the labs fail until then)."
-      ]
+      "separateMajorMinor": false
     }
   ],
   "customManagers": [
@@ -129,35 +116,43 @@
     },
     {
       "customType": "regex",
+      "description": "Finds the new checksum in the release, so it must sit next to its version",
       "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
-      "matchStrings": ["\\ncontainerd=(?<currentValue>\\S+)"],
+      "matchStrings": [
+        "\\scontainerd=(?<currentValue>\\S+) containerd_sum=(?<currentDigest>[a-f0-9]{64})"
+      ],
       "depNameTemplate": "containerd/containerd",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.+)$"
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
     },
     {
       "customType": "regex",
       "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
-      "matchStrings": [" runc=(?<currentValue>\\S+)"],
+      "matchStrings": ["\\srunc=(?<currentValue>\\S+) runc_sum=(?<currentDigest>[a-f0-9]{64})"],
       "depNameTemplate": "opencontainers/runc",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.+)$"
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
     },
     {
       "customType": "regex",
       "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
-      "matchStrings": [" buildkit=(?<currentValue>\\S+)"],
+      "matchStrings": [
+        "\\sbuildkit=(?<currentValue>\\S+) buildkit_sum=(?<currentDigest>[a-f0-9]{64})"
+      ],
       "depNameTemplate": "moby/buildkit",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.+)$"
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
     },
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/"],
-      "matchStrings": [" bun=(?<currentValue>\\S+)"],
+      "managerFilePatterns": ["/^packages/labs/src/containerd/provision\\.sh$/", "/^flake\\.nix$/"],
+      "matchStrings": [
+        "\\sbun=(?<currentValue>\\S+) bun_sum=(?<currentDigest>[a-f0-9]{64})",
+        "tag = \"(?<currentValue>[^\"]+)\";\\s+sha256 = \"(?<currentDigest>[a-f0-9]{64})\""
+      ],
       "depNameTemplate": "oven-sh/bun",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^bun-v(?<version>.+)$"
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "regex:^bun-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     }
   ]
 }
