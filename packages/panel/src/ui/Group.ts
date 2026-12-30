@@ -71,7 +71,7 @@ const factsLook = ({
   cn(
     "text-xs text-pretty text-muted-foreground @max-lg/group:order-last @max-lg/group:basis-full",
     actions === undefined ? "@max-lg/group:-mt-2" : "@max-lg/group:-mt-1",
-    icon !== undefined && "@max-lg/group:pl-11",
+    icon !== undefined && "@max-lg/group:pl-11 @max-[22rem]/group:pl-0",
   );
 
 export const GroupHead = <
@@ -94,7 +94,8 @@ export const GroupHead = <
         ? null
         : h.span
             .class(
-              "mr-1 grid size-8 shrink-0 place-items-center rounded-lg tile-ink [&_svg]:size-4.5",
+              // The narrowest phones need its room for the title and its buttons.
+              "mr-1 grid size-8 shrink-0 @max-[22rem]/group:hidden place-items-center rounded-lg tile-ink [&_svg]:size-4.5",
               head.facts !== undefined && "self-start pointer-coarse:mt-0.5",
             )
             .attrs({ "data-slot": "tile", "aria-hidden": "true" })
