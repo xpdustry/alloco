@@ -217,7 +217,7 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
   NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
   NodeAssert.deepEqual(matrices(plan([])), {
     unit_shards: ["1/3", "2/3", "3/3"],
-    browser_shards: ["1/4", "2/4", "3/4", "4/4", "iphone", "firefox"],
+    browser_shards: ["1/4", "2/4", "3/4", "4/4", "webkit", "firefox"],
     lab_shards: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   });
   const selected = matrices(
@@ -226,6 +226,19 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
   NodeAssert.deepEqual(selected.unit_shards, ["selected"]);
   NodeAssert.deepEqual(selected.lab_shards, ["selected"]);
   NodeAssert.equal(workflow("release").jobs.verify.permissions.actions, "read");
+});
+
+await NodeTest.test("the browser shards run every Playwright project", async () => {
+  const { default: config } = await import("../../packages/panel/playwright.config.ts");
+  const runs = workflow("ci").jobs.browser.steps.flatMap((step) => step.run ?? []);
+  const named = runs.flatMap((run) =>
+    [...run.matchAll(/--project ([\w-]+)/gu)].map(([, name]) => name),
+  );
+  const apart = matrices(plan([])).browser_shards.filter((shard) => !shard.includes("/"));
+  NodeAssert.deepEqual(
+    new Set([...named, ...apart]),
+    new Set(config.projects.map(({ name }) => name)),
+  );
 });
 
 await NodeTest.test("the names GitHub reports unlock reuse only with every shard", () => {

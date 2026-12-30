@@ -208,7 +208,7 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
     "Browser (2/4)",
     "Browser (3/4)",
     "Browser (4/4)",
-    "Browser (iphone)",
+    "Browser (webkit)",
     "Browser (firefox)",
     ...labShards.map((shard) => `Labs (${shard})`),
     "Unit tests (1/3)",
@@ -287,7 +287,7 @@ await NodeTest.test("a README follow-up reuses the tested CI tree even on a work
     "Browser (2/4)",
     "Browser (3/4)",
     "Browser (4/4)",
-    "Browser (iphone)",
+    "Browser (webkit)",
     "Browser (firefox)",
     ...labShards.map((shard) => `Labs (${shard})`),
   ]);
@@ -404,7 +404,7 @@ await NodeTest.test("a squash merge reruns only what changed since the PR's test
     "Browser (2/4)",
     "Browser (3/4)",
     "Browser (4/4)",
-    "Browser (iphone)",
+    "Browser (webkit)",
     "Browser (firefox)",
     ...labShards.map((shard) => `Labs (${shard})`),
   ]);

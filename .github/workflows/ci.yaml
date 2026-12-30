@@ -203,7 +203,7 @@ jobs:
       # The runner image ships Chrome and Firefox, so it has the system libraries of every browser
       # but WebKit. Downloads take about two seconds, no slower than restoring a cache.
       - name: Install browsers
-        run: bun --cwd packages/panel --bun playwright install --only-shell ${{ matrix.shard == 'iphone' && '--with-deps webkit' || matrix.shard == 'firefox' && 'firefox' || 'chromium' }}
+        run: bun --cwd packages/panel --bun playwright install --only-shell ${{ matrix.shard == 'webkit' && '--with-deps webkit' || matrix.shard == 'firefox' && 'firefox' || 'chromium' }}
 
       # The built panel against the node over fakes, at desktop and phone widths.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
@@ -218,7 +218,7 @@ jobs:
         if: contains(matrix.shard, '/')
         run: bun run check:bundle
 
-      # The touch contract on an iPhone, and what the panel does left alone in Firefox.
+      # The touch contract in an iPhone's WebKit, and the idle, motion and message checks in Firefox.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: ${{ !contains(matrix.shard, '/') }}
         run: bun run test:e2e --project ${{ matrix.shard }}
