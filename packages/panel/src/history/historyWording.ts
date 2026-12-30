@@ -151,6 +151,7 @@ const updateNote = (detail: Detail) => {
     ...(detail["startOrder"] === true ? ["Changed its start order"] : []),
     ...(detail["mounts"] === true ? ["Changed its mounts"] : []),
     ...(detail["rollback"] === "on" ? ["Turned automatic rollback on"] : []),
+    ...(detail["rollback"] === "edited" ? ["Changed its automatic rollback"] : []),
     ...(detail["rollback"] === "off" ? ["Turned automatic rollback off"] : []),
   ];
   return lines.length === 0 ? null : lines.join("\n");

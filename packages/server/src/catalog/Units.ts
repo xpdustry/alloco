@@ -326,7 +326,8 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
   const encoded = yield* limitsJson(limits);
   yield* sql`
     UPDATE unit SET name = ${name}, limits_json = ${encoded},
-      rollback_watch_seconds = ${rollback?.watchSeconds ?? null}, revision = revision + 1,
+      rollback_watch_seconds = ${rollback?.watchSeconds ?? null},
+      rollback_backups = ${rollback?.backups === false ? 0 : 1}, revision = revision + 1,
       updated_at = ${now}
     WHERE id = ${unit.id}
   `.pipe(nameTaken(name));

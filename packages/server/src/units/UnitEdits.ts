@@ -380,7 +380,9 @@ const changesOf = Effect.fn("UnitEdits.changesOf")(function* (
       ? undefined
       : rollback === null
         ? "off"
-        : "on",
+        : unit.config.rollback === null
+          ? "on"
+          : "edited",
   };
   return Record.filter(detail, Predicate.isNotUndefined);
 });

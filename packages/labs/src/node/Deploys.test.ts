@@ -485,7 +485,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
   );
 
   /** A server on OTHER that goes back once an image fails, and the volume it writes to. */
-  const watched = Effect.fn("watched")(function* (node: Node, watchSeconds = 60) {
+  const watched = Effect.fn("watched")(function* (node: Node, backups = true) {
     const control = yield* FakeEngine.FakeEngineControl;
     for (const image of [OTHER, NEXT]) yield* control.addImage(image);
     const volume = yield* volumeIn(node, node.project.id, "data");
@@ -496,8 +496,9 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
       mounts: [{ volumeId: volume.id, target: "/data" }],
       start: true,
     });
-    const { config } = yield* edited(node, id, { rollback: { watchSeconds } });
-    assert.deepStrictEqual(config?.rollback, { watchSeconds });
+    const rollback = { watchSeconds: 60, backups };
+    const { config } = yield* edited(node, id, { rollback });
+    assert.deepStrictEqual(config?.rollback, rollback);
     return id;
   });
 
@@ -677,6 +678,20 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     }),
   );
 
+  it.effect("goes back without a backup where they are off", () =>
+    onNode(function* (node) {
+      const unit = yield* watched(node, false);
+      const asked = yield* watching(node, unit, NEW);
+      yield* TestClock.adjust("30 seconds");
+      yield* TestLifecycle.exits(yield* TestLifecycle.containerOf(unit), { exitCode: 1 });
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual((yield* ended(asked.operationId)).state, "failed");
+      assert.strictEqual((yield* sourceOf(node, unit)).current?.image, OTHER);
+      assert.deepStrictEqual(yield* TestAccess.select`SELECT id FROM backup`, []);
+    }),
+  );
+
   it.effect("only who may back up a volume can have its server's deploys do so", () =>
     onNode(function* (node) {
       const unit = yield* watched(node);
@@ -696,6 +711,13 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
         return yield* node.send.patch(`/api/units/${unit}`, cookie, { revision, mounts });
       });
       assert.strictEqual((yield* attach(false)).status, 403);
+      const change = Effect.fn("change")(function* (backups: boolean) {
+        const { revision } = yield* unitOf(node, unit);
+        const rollback = { watchSeconds: 60, backups };
+        return yield* node.send.patch(`/api/units/${unit}`, cookie, { revision, rollback });
+      });
+      assert.strictEqual((yield* change(false)).status, 200);
+      assert.strictEqual((yield* change(true)).status, 403);
       const allowed = yield* attach(true);
       assert.isBelow(allowed.status, 300, yield* jsonText(allowed.json));
     }),

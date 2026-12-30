@@ -233,10 +233,14 @@ export const UnitRollback = Schema.Struct({
     description:
       "How long the new image must run without crashing, once it is ready, before the deploy succeeds. Its readiness check is not asked again.",
   }),
+  backups: Schema.Boolean.annotate({
+    description:
+      "Whether each deploy first backs up the writable volumes, which pauses the servers that write to them. The last 3 are kept.",
+  }),
 }).annotate({
   identifier: "UnitRollback",
   description:
-    "Each deploy backs up the writable volumes first, then goes back to the previous image once if the new one crashes or is not ready in time. Volumes keep what the new image wrote.",
+    "A deploy goes back to the previous image once if the new one cannot start, crashes or is not ready in time. Volumes keep what the new image wrote.",
 });
 export type UnitRollback = typeof UnitRollback.Type;
 

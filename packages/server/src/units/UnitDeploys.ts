@@ -178,13 +178,12 @@ export const make = Effect.fnUntraced(function* ({
     const target = undo ? previous : null;
     const image = asked?.kind === "image" ? asked.image : current.image;
     const watched = undo ? null : rollback;
-    if (watched !== null) yield* readDb.read(requireComplete({ unit: unitId }));
+    const saved = watched?.backups === true ? kept : [];
+    if (saved.length > 0) yield* readDb.read(requireComplete({ unit: unitId }));
     const backups = yield* readDb.read(
-      Effect.forEach(
-        watched === null ? [] : kept,
-        (volume) => backupSteps(volume, "safety", workerImage, false),
-        { concurrency: 1 },
-      ),
+      Effect.forEach(saved, (volume) => backupSteps(volume, "safety", workerImage, false), {
+        concurrency: 1,
+      }),
     );
     const put: Arr.NonEmptyReadonlyArray<StepDefinitions.StepDefinition> = [
       {
@@ -219,7 +218,7 @@ export const make = Effect.fnUntraced(function* ({
       backups.length === 0
         ? []
         : [
-            { tag: UNIT_STEPS.hold, input: { unitId, volumes: kept } },
+            { tag: UNIT_STEPS.hold, input: { unitId, volumes: saved } },
             ...backups.flatMap(({ steps }) => steps),
           ];
     if (build !== undefined) yield* usable(buildKit);

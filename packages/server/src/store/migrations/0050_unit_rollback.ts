@@ -7,4 +7,8 @@ export const migration = Effect.gen(function* () {
   yield* sql`
     ALTER TABLE unit ADD COLUMN rollback_watch_seconds INTEGER CHECK (rollback_watch_seconds >= 0)
   `;
+  yield* sql`
+    ALTER TABLE unit ADD COLUMN rollback_backups INTEGER NOT NULL DEFAULT 1
+      CHECK (rollback_backups IN (0, 1))
+  `;
 });

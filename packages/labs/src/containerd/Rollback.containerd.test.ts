@@ -39,7 +39,7 @@ const watched = Effect.fn("watched")(function* (scene: Lab.Scene) {
     limits: { cpuMillis: 500, memoryMiB: 128, pidsLimit: 512 },
   });
   yield* Lab.until(unitOf(scene, unit.id), ({ runtime }) => runtime.ready);
-  yield* edited(scene, unit.id, { rollback: { watchSeconds: 3 } });
+  yield* edited(scene, unit.id, { rollback: { watchSeconds: 3, backups: true } });
   return unit.id;
 });
 
@@ -120,7 +120,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: automatic rollback", (i
           Effect.gen(function* () {
             const scene = yield* Lab.setUp("/data/eula.txt");
             const id = yield* watched(scene);
-            yield* edited(scene, id, { rollback: { watchSeconds: 600 } });
+            yield* edited(scene, id, { rollback: { watchSeconds: 600, backups: true } });
             const crashes = yield* image("sleep 12; exit 1", "true");
             const operation = yield* deploy(scene, id, crashes);
             yield* Lab.until(
