@@ -1274,8 +1274,8 @@
 }
 /*
  * A phone paints every button at 32px, as a desktop does, and `touch-target` lets it answer to 44px.
- * Fields of a form paint 44px, since an input has no room outside its box. In a bar or a group's
- * head they are as tall as the buttons beside them.
+ * Fields of a form paint 44px, since an input has no room outside its box. In a bar, a group's head
+ * or beside a slider they are as tall as the buttons.
  */
 @layer utilities {
   @variant pointer-coarse {

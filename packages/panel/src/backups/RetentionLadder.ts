@@ -13,7 +13,7 @@ import { Hint } from "../ui/Hint.ts";
 import { Icon } from "../ui/Icons.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
 import { percent, SliderTrack } from "../ui/SliderTrack.ts";
-import { INPUT } from "../ui/TextField.ts";
+import { AMOUNT_INPUT, AmountRoom } from "../ui/TextField.ts";
 import {
   hintOf,
   KEEP_PROBLEM,
@@ -199,22 +199,24 @@ const Lane = (
           ),
         ),
         h.span.class("ml-auto flex items-center gap-1 sm:ml-0").children(
-          Input(h, {
-            element: field.control(
-              h.input
-                .ref(LaneInput.at(tier))
-                .class(cn(INPUT, "h-7 w-16 text-right font-mono tabular-nums desk:text-xs"))
-                .attrs({
-                  "data-slot": "input",
-                  type: "text",
-                  inputmode: "numeric",
-                  autocomplete: "off",
-                  "aria-label": `${label} backup count`,
-                }),
-            ),
-            props: { disabled, value: typed },
-            onUpdate: ({ value }) => LadderMessage.Typed({ tier, text: value }),
-          }),
+          AmountRoom(h).children(
+            Input(h, {
+              element: field.control(
+                h.input
+                  .ref(LaneInput.at(tier))
+                  .class(cn(AMOUNT_INPUT, "w-16"))
+                  .attrs({
+                    "data-slot": "input",
+                    type: "text",
+                    inputmode: "numeric",
+                    autocomplete: "off",
+                    "aria-label": `${label} backup count`,
+                  }),
+              ),
+              props: { disabled, value: typed },
+              onUpdate: ({ value }) => LadderMessage.Typed({ tier, text: value }),
+            }),
+          ),
           RemoveButton(h, {
             key: "remove",
             label: `Remove ${label.toLowerCase()} tier`,

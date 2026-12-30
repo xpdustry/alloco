@@ -10,7 +10,7 @@ import { Icon } from "./Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "./InfoPopover.ts";
 import { parseAmount, shownAmount } from "./sliderStops.ts";
 import { percent, SliderTrack } from "./SliderTrack.ts";
-import { INPUT } from "./TextField.ts";
+import { AMOUNT_INPUT, AmountRoom } from "./TextField.ts";
 
 interface SliderOptions<M> {
   readonly key: string;
@@ -165,27 +165,24 @@ export const ResourceSlider = <M, const N extends string | View.Children<M> = st
         StopLabels(h, { ...options, unlimited: uncapped }),
       ];
       const amount = [
-        Input(h, {
-          element: field.control(
-            h.input
-              .class(
-                cn(
-                  INPUT,
-                  "h-7 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 desk:text-xs",
-                ),
-              )
-              .attrs({
-                type: "number",
-                inputmode: "decimal",
-                min: "0",
-                step: "any",
-                autocomplete: "off",
-                placeholder: uncapped ? "∞" : undefined,
-              }),
-          ),
-          props: { disabled: disabled || uncapped, value },
-          onUpdate: (typed) => onChange(typed.value),
-        }),
+        AmountRoom(h).children(
+          Input(h, {
+            element: field.control(
+              h.input
+                .class(cn(AMOUNT_INPUT, "w-20 placeholder:font-sans disabled:opacity-70 sm:w-24"))
+                .attrs({
+                  type: "number",
+                  inputmode: "decimal",
+                  min: "0",
+                  step: "any",
+                  autocomplete: "off",
+                  placeholder: uncapped ? "∞" : undefined,
+                }),
+            ),
+            props: { disabled: disabled || uncapped, value },
+            onUpdate: (typed) => onChange(typed.value),
+          }),
+        ),
         h.span
           .class("w-8 shrink-0 text-xs text-muted-foreground sm:w-9 phone:w-10.5 phone:text-sm")
           .children(unit),
