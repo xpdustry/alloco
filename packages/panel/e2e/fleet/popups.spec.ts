@@ -36,13 +36,22 @@ interface Area {
   readonly reaches: ReadonlyArray<RegExp>;
 }
 
+const fleetScreens = (names: RegExp) => async (node: FleetNode) =>
+  (await screensOf(node)).filter(([name]) => names.test(name));
+
+/** Loading a screen takes most of the time, so an area holds no more than one test has time for. */
 const AREAS: Readonly<Record<string, Area>> = {
   "the fleet": {
-    screens: async (node) =>
-      (await screensOf(node)).filter(
-        ([name]) => !name.startsWith("missing") && name !== "settings",
-      ),
+    screens: fleetScreens(/^(?:fleet|project|recipes)/u),
+    reaches: [/^project activity: \d/u],
+  },
+  "a server": {
+    screens: fleetScreens(/^server/u),
     reaches: [/^server: Network breakdown/u],
+  },
+  "a stopped server and one from Git": {
+    screens: fleetScreens(/^(?:git|stopped)/u),
+    reaches: [/^git server: Network breakdown/u],
   },
   "the settings": {
     screens: orgScreens,
