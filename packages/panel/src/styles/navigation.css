@@ -88,6 +88,10 @@ main > [data-slot="scroll-area"] {
 [data-screen][data-arriving] [data-page-content] {
   visibility: hidden;
 }
+/* On a phone an open file has the only way back. */
+[data-screen][data-arriving] [data-screen-header][data-file-bar] {
+  visibility: visible;
+}
 /* The bar speaks for the sidebar too while it runs. */
 [data-slot="sidebar-wrapper"]:has([data-arriving], [data-going]) [data-under-bar] {
   visibility: hidden;

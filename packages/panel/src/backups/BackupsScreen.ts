@@ -51,7 +51,10 @@ export const BackupsScreen = Html.component({
       .find((result) => AsyncResult.isFailure(result));
     const target = restoreTargetOf(h.props.search);
     const picked = model.projectId === "" ? target?.projectId : model.projectId;
-    const project = projects.find(({ id }) => id === picked) ?? projects[0] ?? null;
+    /** Another project's backups do not stand in for the one a link asks for. */
+    const missing = picked !== undefined && (loading || failed !== undefined);
+    const project =
+      projects.find(({ id }) => id === picked) ?? (missing ? null : (projects[0] ?? null));
     return Page(h, {
       shell: h.reads.viewport.shell,
       title: "Backups",
