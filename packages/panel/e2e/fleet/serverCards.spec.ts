@@ -134,7 +134,10 @@ test("moves a server to a Dockerfile of its own, and keeps a broken one to fix @
   expect(await source()).toMatchObject({ kind: "git" });
 
   const fixed = "FROM nginx:1.29\nRUN nginx -t";
-  await editor.fill(fixed);
+  // The editor puts its own cursor back on focus, so `fill` can add to the text instead.
+  await editor.press("ControlOrMeta+a");
+  await page.keyboard.insertText(fixed);
+  await expect(editor).not.toContainText("web.broken.conf");
   await save.click();
   await expect(save).toHaveCount(0);
   await expect.poll(source).toEqual({ kind: "dockerfile", dockerfileContent: fixed });
