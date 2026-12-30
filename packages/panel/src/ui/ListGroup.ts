@@ -39,18 +39,18 @@ const ListGroupHead = <M, const T extends View.Children<M>, const A extends View
     });
   }
   return h.div
-    .class("flex min-w-0 flex-wrap items-center gap-2")
+    .class("flex min-w-0 flex-wrap items-center gap-2 pointer-coarse:gap-y-3")
     .attr("data-slot", "group-head")
     .children(
       h.div
-        .class("mr-auto flex min-h-8 items-center pointer-coarse:min-h-9")
+        .class("mr-auto flex min-h-8 items-center")
         .children(count !== null && isCounted(count) ? ListCount(h, count) : null),
       h.div
-        .class("ml-auto flex min-w-0 flex-wrap items-center gap-2")
+        .class("ml-auto flex min-w-0 flex-wrap items-center gap-2 pointer-coarse:gap-3")
         .children(options.actions ?? []),
       h.div
         .class(
-          "order-last flex min-w-0 basis-full items-center gap-2 *:data-quick-filter:min-w-0 *:data-quick-filter:flex-1",
+          "order-last flex min-w-0 basis-full items-center gap-2 pointer-coarse:gap-3 *:data-quick-filter:min-w-0 *:data-quick-filter:flex-1",
         )
         .attr("data-slot", "group-toolbar")
         .children(options.tools),

@@ -225,7 +225,7 @@ const NewProject = (h: H) =>
       text: "New project",
       label: "New project",
       side: "right",
-      look: "relative mb-1 flex size-6 shrink-0 items-center justify-center self-end rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden after:absolute after:-inset-1 after:hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground pointer-coarse:mb-0 pointer-coarse:size-9 pointer-coarse:self-center pointer-coarse:after:block [&>svg]:size-4",
+      look: "relative mb-1 flex size-6 shrink-0 items-center justify-center self-end rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden after:absolute after:-inset-1.5 after:hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground pointer-coarse:mb-0 pointer-coarse:size-8 pointer-coarse:self-center pointer-coarse:after:block [&>svg]:size-4",
       attrs: { "data-sidebar": "group-action" },
     },
     onEmit: { Pressed: () => SidebarMessage.ClickedNewProject() },

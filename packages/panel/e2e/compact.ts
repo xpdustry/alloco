@@ -15,7 +15,7 @@ function targetIssues(elements: Element[]) {
     if (el.getAttribute("data-quick-filter") === "lg") return 44;
     if (!coarse) return 32;
     if (el.closest(".header-bar") !== null) return 32;
-    return el.closest("[data-chrome-bar], [data-slot=group-head]") === null ? 44 : 36;
+    return el.closest("[data-chrome-bar], [data-slot=group-head]") === null ? 44 : 32;
   };
   const filterIssues = (el: Element) => {
     const expected = filterHeight(el);

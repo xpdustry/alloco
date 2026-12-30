@@ -248,7 +248,7 @@ const FilterMenu = (h: H, { choices, filter, filterName, filtered }: Filtering) 
       look: buttonLook({
         variant: "outline",
         className: cn(
-          "@max-md/group:w-8 @max-md/group:px-0 pointer-coarse:@max-md/group:w-9",
+          "@max-md/group:w-8 @max-md/group:px-0",
           filtered &&
             "border-primary/30 bg-primary/10 text-primary dark:border-primary/30 dark:bg-primary/10",
         ),
@@ -282,7 +282,7 @@ const ClearFilter = (h: H, filterName: string) =>
   h.div.class("border-b px-4 py-1 @md/group:hidden").children(
     PlainButton(h)
       .class(
-        "touch-target relative inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring pointer-coarse:h-11",
+        "touch-target relative inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring pointer-coarse:h-8",
       )
       .attrs({ "aria-label": "Clear backup filter" })
       .on("click", VolumeBackupsMessage.PickedFilter({ filter: "all" }))

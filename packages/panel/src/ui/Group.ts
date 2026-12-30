@@ -88,7 +88,7 @@ export const GroupHead = <
 ) => {
   const about = head.about ?? (head.description === undefined ? undefined : [head.description]);
   return h.div
-    .class("flex min-w-0 flex-wrap items-center gap-2")
+    .class("flex min-w-0 flex-wrap items-center gap-2 pointer-coarse:gap-y-3")
     .attr("data-slot", "group-head")
     .children(
       head.icon === undefined
@@ -97,7 +97,7 @@ export const GroupHead = <
             .class(
               // The narrowest phones need its room for the title and its buttons.
               "mr-1 grid size-8 shrink-0 @max-[22rem]/group:hidden place-items-center rounded-lg tile-ink [&_svg]:size-4.5",
-              head.facts !== undefined && "self-start pointer-coarse:mt-0.5",
+              head.facts !== undefined && "self-start",
             )
             .attrs({ "data-slot": "tile", "aria-hidden": "true" })
             .children(Icon(h, head.icon)),
@@ -111,7 +111,7 @@ export const GroupHead = <
             .children(
               h.div
                 .class(
-                  "flex min-h-8 min-w-0 items-center gap-x-3 pointer-coarse:min-h-9 @max-lg/group:mr-auto @max-lg/group:flex-1 @max-lg/group:basis-auto",
+                  "flex min-h-8 min-w-0 items-center gap-x-3 @max-lg/group:mr-auto @max-lg/group:flex-1 @max-lg/group:basis-auto",
                 )
                 .children(
                   h.h2
@@ -152,7 +152,7 @@ export const GroupHead = <
         ? null
         : h.div
             .class(
-              "flex min-w-0 items-center gap-2 empty:hidden *:data-quick-filter:min-w-0 *:data-quick-filter:flex-1",
+              "flex min-w-0 items-center gap-2 empty:hidden pointer-coarse:gap-3 *:data-quick-filter:min-w-0 *:data-quick-filter:flex-1",
               head.title === undefined
                 ? "mr-auto flex-1 has-data-quick-filter:basis-56 *:data-quick-filter:max-w-sm"
                 : "order-last basis-full @3xl/group:order-none @3xl/group:basis-auto @3xl/group:*:data-quick-filter:w-60 @3xl/group:*:data-quick-filter:flex-none",
@@ -162,7 +162,9 @@ export const GroupHead = <
       head.actions === undefined
         ? null
         : h.div
-            .class("ml-auto flex min-w-0 flex-wrap items-center gap-2 empty:hidden")
+            .class(
+              "ml-auto flex min-w-0 flex-wrap items-center gap-2 empty:hidden pointer-coarse:gap-3",
+            )
             .children(head.actions),
     );
 };

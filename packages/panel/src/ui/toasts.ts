@@ -147,7 +147,7 @@ export const Toaster = <M, const C extends View.Children<M>>(h: Html.H<M>, child
                     .close({
                       element: h.button
                         .class(
-                          "touch-target relative grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground motion-safe:transition-colors pointer-coarse:size-9 [&_svg]:size-3.5",
+                          "touch-target relative grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground motion-safe:transition-colors pointer-coarse:size-8 [&_svg]:size-3.5",
                         )
                         .attr("aria-label", "Dismiss"),
                       toast,

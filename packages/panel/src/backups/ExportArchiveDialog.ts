@@ -187,7 +187,7 @@ export const ExportArchiveDialog = Html.component({
                 ? null
                 : h.a
                     .class(
-                      "touch-target relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-primary px-2.5 text-sm font-medium text-primary-foreground focus-ring hover:bg-primary/80 pointer-coarse:h-11",
+                      "touch-target relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-primary px-2.5 text-sm font-medium text-primary-foreground focus-ring hover:bg-primary/80",
                     )
                     .attrs({
                       href: archiveHref(ready.id),

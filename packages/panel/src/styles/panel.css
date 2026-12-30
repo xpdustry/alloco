@@ -1262,21 +1262,19 @@
   }
 }
 /*
- * Paint by role, hit by input. In a chrome bar (the app header and what stands above a card) a
- * phone paints controls at 36px and their 44px hit areas fit the 56px bar. Compact toolbar controls
- * keep 32px, as do the fields beside them in a pane's bar; rows, fields and buttons elsewhere paint 44px.
+ * A phone paints every button at 32px, as a desktop does, and `touch-target` lets it answer to 44px.
+ * Fields of a form paint 44px, since an input has no room outside its box. In a bar or a group's
+ * head they are as tall as the buttons beside them.
  */
 @layer utilities {
   @variant pointer-coarse {
     :is([data-chrome-bar], [data-slot="group-head"])
       :is(
-        [data-slot="button"]:not([data-compact-control]),
         [data-slot="select-trigger"]:not([data-compact-control]),
-        [data-slot="dropdown-menu-trigger"]:not([data-compact-control]),
         [data-slot="input-group"],
         [data-slot="input"]
       ) {
-      height: 2.25rem;
+      height: 2rem;
     }
     /* They reserve the rest of their 44px like the icons beside them, so every row of a bar is as tall. */
     .header-bar
@@ -1319,6 +1317,12 @@
       display: grid;
       width: 100%;
       grid-template-columns: 1fr 1fr;
+      @variant pointer-coarse {
+        row-gap: 0.75rem;
+        & > button {
+          height: 2rem;
+        }
+      }
     }
   }
 }

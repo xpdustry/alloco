@@ -101,7 +101,7 @@ export const SettingsNav = Html.component({
         .children(
           h.span
             .class(
-              "grid size-7 shrink-0 place-items-center rounded-md border bg-card/75 text-muted-foreground transition-colors group-hover/leave:bg-muted group-hover/leave:text-foreground pointer-coarse:size-9",
+              "grid size-7 shrink-0 place-items-center rounded-md border bg-card/75 text-muted-foreground transition-colors group-hover/leave:bg-muted group-hover/leave:text-foreground pointer-coarse:size-8",
             )
             .children(
               Icon(

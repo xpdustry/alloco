@@ -189,9 +189,9 @@ export function probeRhythm(): ReadonlyArray<string> {
   };
 
   const painted = (el: Element) => {
-    const { backgroundColor, borderTopWidth, borderTopColor } = getComputedStyle(el);
+    const { backgroundColor, borderLeftWidth, borderLeftColor } = getComputedStyle(el);
     const clear = (color: string) => /(?:, 0|\/ 0)\)$/u.test(color);
-    return !clear(backgroundColor) || (borderTopWidth !== "0px" && !clear(borderTopColor));
+    return !clear(backgroundColor) || (borderLeftWidth !== "0px" && !clear(borderLeftColor));
   };
 
   /** What ends a row stands 16px from the card's edge: a painted control's side, or a bare icon. */
@@ -362,13 +362,23 @@ export function probeRhythm(): ReadonlyArray<string> {
   const checkHeadHeight = (head: Element) => {
     const line = head.querySelector("h2")?.parentElement;
     if (!line || !shown(line)) return;
-    const tall =
-      matchMedia("(pointer: coarse)").matches &&
-      document.documentElement.dataset["shell"] === "phone"
-        ? 36
-        : 32;
+    const tall = 32;
     const { height } = line.getBoundingClientRect();
     if (height < tall - 1) problems.add(`${words(head)}: a title's line of ${round(height)}px`);
+  };
+
+  /** A finger gets more room around a button, not a larger button. */
+  const checkButton = (button: Element) => {
+    const { width, height } = button.getBoundingClientRect();
+    const { borderLeftWidth, borderLeftColor, backgroundColor } = getComputedStyle(button);
+    const isClear = (color: string) => /(?:, |\/ )0\)$|transparent/u.test(color);
+    const isPainted =
+      !isClear(backgroundColor) || (borderLeftWidth !== "0px" && !isClear(borderLeftColor));
+    // A card that opens a menu, such as the workspace's, is a row: all of it is the target.
+    const isRow =
+      button.matches('[data-slot="dropdown-menu-trigger"]') && width > innerWidth * 0.75;
+    if (shown(button) && isPainted && !isRow && height > 33)
+      problems.add(`“${words(button) || button.ariaLabel}” paints ${round(height)}px tall`);
   };
 
   const checkBar = (bar: Element) => {
@@ -439,6 +449,9 @@ export function probeRhythm(): ReadonlyArray<string> {
     .querySelectorAll('main [data-slot="card"] :is(.ends-row svg, [data-slot="badge"])')
     .forEach(checkLevel);
   document.querySelectorAll('main [data-slot="button"]').forEach(checkWrap);
+  document
+    .querySelectorAll('[data-slot="button"]:not(.h-auto), [data-slot="dropdown-menu-trigger"]')
+    .forEach(checkButton);
   document.querySelectorAll("main :is(ul, ol)").forEach(checkColumns);
   document.querySelectorAll('main [data-slot="mobile-readings"]').forEach(checkReadings);
   document.querySelectorAll("main .value-disclosure[data-open]").forEach(checkUnfolded);
@@ -509,11 +522,7 @@ export function probeLook(): ReadonlyArray<string> {
   const checkControls = (head: Element) => {
     const CONTROL =
       '[data-slot="button"], [data-slot="dropdown-menu-trigger"], [data-slot="input-group"], [data-slot="select-trigger"], [role="group"]';
-    const tall =
-      matchMedia("(pointer: coarse)").matches &&
-      document.documentElement.dataset["shell"] === "phone"
-        ? 36
-        : 32;
+    const tall = 32;
     const boxes = [...head.querySelectorAll(CONTROL)]
       .filter((el) => shown(el) && !el.parentElement?.closest(CONTROL))
       .map((el) => ({
@@ -537,7 +546,7 @@ export function probeLook(): ReadonlyArray<string> {
       (el) => el !== card && el.matches('[data-slot="card"]') && shown(el),
     );
     if (twin === undefined) return;
-    for (const part of ["borderRadius", "borderTopWidth"] as const) {
+    for (const part of ["borderRadius", "borderLeftWidth"] as const) {
       const [a, b] = [getComputedStyle(card)[part], getComputedStyle(twin)[part]];
       if (a !== b) problems.add(`“${words(card)}” and “${words(twin)}”: ${part} ${a} and ${b}`);
     }

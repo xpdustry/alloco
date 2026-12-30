@@ -64,7 +64,7 @@ export const MobileTypingKeysBar = <M, const S extends View.Children<M>>(
     .children(
       h.div
         .class(
-          "-my-1 no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain py-1 pl-1",
+          "-my-1.5 no-scrollbar flex min-w-0 flex-1 items-center gap-3 overflow-x-auto overscroll-x-contain px-1.5 py-1.5",
         )
         .children(
           command("undo", "Undo", !options.history.undo),

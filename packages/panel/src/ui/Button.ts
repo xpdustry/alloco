@@ -22,15 +22,15 @@ const VARIANTS = {
 } as const;
 
 const SIZES = {
-  default: "h-8 gap-1.5 px-2.5 pointer-coarse:h-11",
-  xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs pointer-coarse:h-11 [&_svg:not([class*='size-'])]:size-3",
-  sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] pointer-coarse:h-11 [&_svg:not([class*='size-'])]:size-3.5",
+  default: "h-8 gap-1.5 px-2.5",
+  xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs pointer-coarse:h-8 [&_svg:not([class*='size-'])]:size-3",
+  sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] pointer-coarse:h-8 [&_svg:not([class*='size-'])]:size-3.5",
   toolbar: "h-8 gap-1 rounded-md px-2.5 text-[0.8rem] [&_svg:not([class*='size-'])]:size-3.5",
   "toolbar-icon": "size-8 rounded-md",
-  icon: "size-8 pointer-coarse:size-9",
+  icon: "size-8",
   "icon-xs":
-    "size-6 rounded-[min(var(--radius-md),10px)] pointer-coarse:size-9 [&_svg:not([class*='size-'])]:size-3",
-  "icon-sm": "size-7 rounded-[min(var(--radius-md),12px)] pointer-coarse:size-9",
+    "size-6 rounded-[min(var(--radius-md),10px)] pointer-coarse:size-8 [&_svg:not([class*='size-'])]:size-3",
+  "icon-sm": "size-7 rounded-[min(var(--radius-md),12px)] pointer-coarse:size-8",
 } as const;
 
 export interface ButtonLook {
@@ -53,7 +53,7 @@ export const ButtonShape = <M>(h: Html.H<M>, look: ButtonLook = {}) =>
 export const PlainButton = <M>(h: Html.H<M>) => h.button.attr("type", "button");
 
 export const ROUND =
-  "touch-target relative inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-white/20 bg-sidebar/85 p-0 text-foreground shadow-sm backdrop-blur-xl focus-ring hover:bg-sidebar active:bg-accent dark:border-white/20 dark:bg-sidebar/85 dark:hover:bg-sidebar [&_svg]:size-4.5";
+  "touch-target relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-white/20 bg-sidebar/85 p-0 text-foreground shadow-sm backdrop-blur-xl focus-ring hover:bg-sidebar active:bg-accent dark:border-white/20 dark:bg-sidebar/85 dark:hover:bg-sidebar [&_svg]:size-4.5";
 
 export const Button = <M, C extends View.Children<M>>(
   h: Html.H<M>,

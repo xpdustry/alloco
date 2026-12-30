@@ -229,17 +229,21 @@ export const OrgIntegrationsTab = Html.component({
         title: "Add integration",
         children: [
           h.div.class("@container px-4 py-3").children(
-            h.div.class("grid grid-cols-2 items-center gap-2 @2xl:flex @2xl:flex-wrap").children(
-              INTEGRATION_PROVIDERS.map((provider) =>
-                ProviderButton(h, {
-                  key: provider.kind,
-                  kind: provider.kind,
-                  gate: provider.kind === "discord" ? discord : write,
-                  state: list === null ? null : providerState(provider, list),
-                  onPress: Message.Asked({ about: Asking.Create({ kind: provider.kind }) }),
-                }),
+            h.div
+              .class(
+                "grid grid-cols-2 items-center gap-2 pointer-coarse:gap-y-3 @2xl:flex @2xl:flex-wrap",
+              )
+              .children(
+                INTEGRATION_PROVIDERS.map((provider) =>
+                  ProviderButton(h, {
+                    key: provider.kind,
+                    kind: provider.kind,
+                    gate: provider.kind === "discord" ? discord : write,
+                    state: list === null ? null : providerState(provider, list),
+                    onPress: Message.Asked({ about: Asking.Create({ kind: provider.kind }) }),
+                  }),
+                ),
               ),
-            ),
           ),
         ],
       }),

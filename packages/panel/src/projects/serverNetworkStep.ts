@@ -499,7 +499,7 @@ export const ServerNetworkStep = <M>(
             props: {
               text: "Choose servers to start first",
               label: "Choose servers to wait for",
-              look: "touch-target relative inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background focus-ring hover:bg-muted dark:border-input dark:bg-input/30 dark:hover:bg-input/50 pointer-coarse:size-9",
+              look: "touch-target relative inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background focus-ring hover:bg-muted dark:border-input dark:bg-input/30 dark:hover:bg-input/50 pointer-coarse:size-8",
               attrs: { "aria-haspopup": "dialog" },
             },
             onEmit: { Pressed: () => waitFor.onToggle(true) },

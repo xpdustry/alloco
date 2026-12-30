@@ -312,7 +312,7 @@ const FilterBar = (
             label: `Filter variables, ${filter}`,
             align: "end",
             look: cn(
-              "touch-target relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs focus-ring hover:bg-accent pointer-coarse:h-11",
+              "touch-target relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs focus-ring hover:bg-accent",
               filter !== "All" && "border-primary/30 bg-primary/10 text-primary",
             ),
             entries: choices.map(({ key, count }) => ({
