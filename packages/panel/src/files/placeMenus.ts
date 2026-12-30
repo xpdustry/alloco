@@ -22,12 +22,12 @@ export const askedIn = (action: string, folder: string | null) =>
         : ManagedAsking.File({ folder }),
   });
 
-export const ManageMenu = (h: H, { allowed, reason }: Gate, folder: string) => {
+export const ManageMenu = (h: H, { allowed, reason }: Gate) => {
   const refused = allowed ? {} : { disabled: true, ...(reason === null ? {} : { note: reason }) };
   return Menu(h, {
     key: "manage",
     props: {
-      label: "Manage in this folder",
+      label: "Manage files",
       ghost: true,
       align: "end",
       entries: [
@@ -35,7 +35,7 @@ export const ManageMenu = (h: H, { allowed, reason }: Gate, folder: string) => {
         { value: "keys", label: "Manage keys in a file…", icon: "key", ...refused },
       ],
     },
-    onEmit: { Picked: ({ value }) => askedIn(value, folder) },
+    onEmit: { Picked: ({ value }) => askedIn(value, null) },
     slots: { trigger: null, footer: null },
   });
 };

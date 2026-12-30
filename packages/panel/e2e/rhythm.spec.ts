@@ -201,6 +201,12 @@ test(
     await page.goto(`${node.paperPath}/files`);
     await expect(page.getByText("No volumes to browse")).toBeVisible();
     await measure("files");
+    await patchJson<{ pins: { files: Array<unknown> } }>(page, "**/api/me", (json) => {
+      json.pins.files = [{ unitId: node.paper, path: "/etc/caddy/Caddyfile" }];
+    });
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Caddyfile" })).toBeVisible();
+    await measure("files outside volumes");
     await page.goto(`${node.paperPath}/history`);
     await page.getByRole("button", { name: "Runs" }).click();
     await expect(page.getByRole("list", { name: "Run history" })).toBeVisible();
