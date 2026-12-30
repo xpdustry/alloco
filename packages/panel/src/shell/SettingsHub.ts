@@ -10,7 +10,6 @@ import { SignOut } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
 import { Install, InstallApp, InstallWay } from "../browser/installApp.ts";
 import { GoTo } from "../navigation/Navigation.ts";
-import { OrgTab } from "../navigation/routes.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Card } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";
@@ -231,15 +230,8 @@ const SettingsHubNoDeps = Html.component({
                 .children(
                   h.span.class("sr-only").children("Loading the organisation's settings…"),
                   h.div.class("h-6"),
-                  Card(h).children(
-                    h.div
-                      .class("divide-y divide-border/60")
-                      .children(
-                        OrgTab.literals.map((tab) =>
-                          h.div.key(tab).children(h.div.class("min-h-13")),
-                        ),
-                      ),
-                  ),
+                  // As tall as the six rows and the lines between them.
+                  h.div.class("grid min-h-79.25 place-items-center").children(Spinner(h)),
                 )
             : null,
           groups.map(({ scope, pages }) =>

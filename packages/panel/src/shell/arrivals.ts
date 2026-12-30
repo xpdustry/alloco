@@ -11,7 +11,10 @@ import type { Route } from "../navigation/routes.ts";
 import { loadScreen } from "./screens.ts";
 import { checksIn, type SettingsGroup } from "./settingsPages.ts";
 
-const HOLD = "1200 millis";
+/** Someone who waited this long on the screen before would rather see what there is of the next. */
+const HOLD = "1800 millis";
+
+export const heldTooLong = Stream.fromEffect(Effect.sleep(HOLD));
 
 const settled = <A, E, R>(read: Stream.Stream<AsyncResult.AsyncResult<A, E>, never, R>) =>
   Stream.filter(
@@ -42,9 +45,8 @@ const listOf = (
 };
 
 /**
- * Says when a screen can show its heading, and the sidebar the settings in `rail`, or when they have
- * taken too long. Both stay watched after that, as a failed read is forgotten with its last watcher
- * and would be sent again.
+ * Says when a screen can show its heading, and the sidebar the settings in `rail`. Both stay watched
+ * after that, as a failed read is forgotten with its last watcher and would be sent again.
  */
 export const arrivalAt = (
   route: Route,
@@ -55,6 +57,5 @@ export const arrivalAt = (
     return headingOf(route).pipe(
       Stream.zipLatest(listOf(rail)),
       Stream.mapEffect(() => Effect.promise(() => (within ? section : screen))),
-      Stream.merge(Stream.fromEffect(Effect.sleep(HOLD))),
     );
   });

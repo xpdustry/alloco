@@ -7,7 +7,7 @@ import { CheckAccess } from "../api/sharedQueries.ts";
 import { LeaveSettings } from "../navigation/Navigation.ts";
 import { inSettings, paths, Route } from "../navigation/routes.ts";
 import { PlainButton } from "../ui/Button.ts";
-import { Icon } from "../ui/Icons.ts";
+import { Icon, Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { ScrollFade } from "../ui/ScrollFade.ts";
 import {
@@ -130,7 +130,11 @@ export const SettingsNav = Html.component({
             .attr("aria-label", "Settings")
             .children(
               groups === null && inSettings(h.props.route)
-                ? h.div.key("pending").attrs({ hidden: "", "data-awaited": "" })
+                ? h.div
+                    .key("pending")
+                    .class("grid place-items-center py-6 text-muted-foreground")
+                    .attrs({ "data-awaited": "", "data-under-bar": "" })
+                    .children(Spinner(h))
                 : null,
               (groups ?? []).map(({ scope, pages }) =>
                 h.section

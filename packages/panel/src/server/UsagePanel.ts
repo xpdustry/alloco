@@ -2,7 +2,6 @@ import { Bytes, Catalog, Ids, type Runtime } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -10,7 +9,6 @@ import { Command, Component, Subscription, UiSchema, type View } from "effect/ui
 import { Html } from "effect/ui/html";
 
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { ServerClient } from "../api/ServerApi.ts";
 import { UnitMetrics } from "../api/UnitMetrics.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
@@ -610,9 +608,5 @@ const UsagePanelNoDeps = Html.component({
 });
 
 export const UsagePanel = UsagePanelNoDeps.pipe(
-  Component.provide([
-    UnitMetrics.layer.pipe(Layer.provide(ServerClient.layer)),
-    MeasureDisk.layerLive,
-    ReadMetricsAgain.layer,
-  ]),
+  Component.provide([UnitMetrics.layer, MeasureDisk.layerLive, ReadMetricsAgain.layer]),
 );

@@ -88,6 +88,10 @@ main > [data-slot="scroll-area"] {
 [data-screen][data-arriving] [data-page-content] {
   visibility: hidden;
 }
+/* The bar speaks for the sidebar too while it runs. */
+[data-slot="sidebar-wrapper"]:has([data-arriving], [data-going]) [data-under-bar] {
+  visibility: hidden;
+}
 main:not(:has([data-arriving])) > [data-slot="arriving"] {
   display: none;
 }

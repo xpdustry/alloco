@@ -49,7 +49,9 @@ const focusHeading = (view: HTMLElement, from: Element | null) => {
 };
 
 /** Someone who waited this long would rather read what is there. */
-const WAITS = "2 seconds";
+const FIRST_WAITS = "2 seconds";
+/** A later screen had its time while the one before stayed, and mostly has everything by now. */
+const NEXT_WAITS = "300 millis";
 
 const SCREEN = "[data-screen]";
 /** Without tabs to go on with, the whole screen. */
@@ -148,8 +150,13 @@ export const FollowPlaces = Mount.makeStream(
           sameView,
         );
         return Stream.drain(
-          Stream.switchMap(arriving, () =>
-            Stream.fromEffectDrain(Effect.andThen(Effect.sleep(WAITS), Effect.sync(stopWaiting))),
+          Stream.switchMap(Stream.zipWithIndex(arriving), ([, index]) =>
+            Stream.fromEffectDrain(
+              Effect.andThen(
+                Effect.sleep(index === 0 ? FIRST_WAITS : NEXT_WAITS),
+                Effect.sync(stopWaiting),
+              ),
+            ),
           ),
         );
       }),

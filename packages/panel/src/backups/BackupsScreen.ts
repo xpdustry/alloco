@@ -1,3 +1,4 @@
+import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -7,6 +8,7 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetMe } from "../api/session.ts";
 import { restoreTargetOf } from "../navigation/routes.ts";
 import { ChoiceField } from "../operations/ChoiceField.ts";
+import { Awaited } from "../ui/Awaited.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Page } from "../ui/Page.ts";
 import { Viewport } from "../ui/Viewport.ts";
@@ -40,6 +42,9 @@ export const BackupsScreen = Html.component({
     const projects = h.queries.projects.flatMap(
       ({ result }) => retainedQueryValue(result)?.projects ?? [],
     );
+    const loading =
+      AsyncResult.isInitial(h.queries.orgs) ||
+      h.queries.projects.some(({ result }) => AsyncResult.isInitial(result));
     const target = restoreTargetOf(h.props.search);
     const picked = model.projectId === "" ? target?.projectId : model.projectId;
     const project = projects.find(({ id }) => id === picked) ?? projects[0] ?? null;
@@ -48,11 +53,13 @@ export const BackupsScreen = Html.component({
       title: "Backups",
       children: [
         project === null
-          ? EmptyState(h, {
-              icon: "save",
-              title: "No projects",
-              description: "Backups belong to a project. Create one to back up its volumes.",
-            })
+          ? loading
+            ? Awaited(h, true)
+            : EmptyState(h, {
+                icon: "save",
+                title: "No projects",
+                description: "Backups belong to a project. Create one to back up its volumes.",
+              })
           : h.div.class("flex min-w-0 flex-col gap-6").children(
               projects.length < 2
                 ? null

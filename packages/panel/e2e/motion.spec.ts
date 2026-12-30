@@ -806,6 +806,8 @@ interface Look {
   readonly held: boolean;
   readonly heading: string | null;
   readonly placeholder: boolean;
+  /** Something on the screen itself still awaits its first read. */
+  readonly loads: boolean;
   readonly tab: string;
   readonly crumb: string | null;
 }
@@ -822,6 +824,7 @@ const watchScreens = async (page: Page) => {
         held: screen?.getAttribute("aria-busy") === "true",
         heading: screen?.querySelector("h1")?.textContent ?? null,
         placeholder: (title?.querySelector("[data-slot=untitled]") ?? null) !== null,
+        loads: (screen?.querySelector("[data-awaited]") ?? null) !== null,
         tab: document.title,
         crumb: document.querySelector("[data-slot=breadcrumb-list]")?.textContent ?? null,
       });
@@ -856,8 +859,8 @@ const later = (page: Page, url: string | RegExp, wait: number) =>
 
 const READS = /\/api\/(?!events)/u;
 
-/** Reads that no heading waits for, nor the list of settings in the sidebar. */
-const UNNAMED = /\/api\/(?!events|checks$|(?:projects|units|recipes)\/[^/]+$)/u;
+/** Reads that no heading waits for. */
+const UNNAMED = /\/api\/(?!events|(?:projects|units|recipes)\/[^/]+$)/u;
 
 const settledOn = (page: Page) =>
   expect(page.locator("[data-screen]:not([aria-busy])")).toHaveCount(1);
@@ -926,26 +929,81 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     }
   });
 
-  test("waits for nothing but the heading", async ({ page, node }) => {
+  test("waits for all that a screen loads first", async ({ page, node }) => {
     await holdForever(page);
     const { step, looks } = await watchScreens(page);
     await page.goto(node.orgPath);
     await waitUntilSettled(page);
+    let before: string | RegExp = node.orgName;
     for (const [to, name] of [
       [node.projectPath, "survival"],
       [`${node.paperPath}/files`, /paper/u],
       ["/recipes", "Recipes"],
       [`${node.orgPath}/members`, "Members"],
     ] as const) {
-      // Each held read takes one of the few connections that HTTP/1 has for the next screen's code.
       const letGo = await holdRoute(page, UNNAMED);
       await step(to);
-      await expect(heading(page, name)).toBeVisible();
-      expect.soft(blanksIn(await looks()), to).toEqual([]);
+      await expect(page.locator("[data-going]")).toBeAttached();
+      await expect(heading(page, before)).toBeVisible();
       letGo();
+      await expect(heading(page, name)).toBeVisible();
+      await settledOn(page);
+      const seen = await looks();
+      expect.soft(blanksIn(seen), to).toEqual([]);
+      expect
+        .soft(
+          seen.filter(({ loads }) => loads),
+          `${to} shows nothing that loads`,
+        )
+        .toEqual([]);
       await page.unrouteAll({ behavior: "wait" });
       await waitUntilSettled(page);
+      before = name;
     }
+  });
+
+  test("takes over what a server drawn ahead follows", async ({ page, node }) => {
+    const followed = /\/api\/units\/[^/]+\/(?:console|metrics|runs)\b/u;
+    const { step } = await watchScreens(page);
+    await page.goto(node.projectPath);
+    await waitUntilSettled(page);
+    const asked: Array<string> = [];
+    page.on("websocket", (socket) => asked.push(socket.url()));
+    page.on("request", (request) => asked.push(request.url()));
+    for (const to of [node.paperPath, `${node.paperPath}/console`]) {
+      await step(to);
+      await expect(heading(page, /paper/u)).toBeVisible();
+      await waitUntilSettled(page);
+    }
+    const seen = asked.filter((url) => followed.test(url));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).toEqual([...new Set(seen)]);
+  });
+
+  test("runs the bar for a tab that only the search names", async ({ page, node }) => {
+    await holdForever(page);
+    const { step } = await watchScreens(page);
+    await page.goto(`/node/recipes/${node.recipe}`);
+    await waitUntilSettled(page);
+    const letGo = await holdRoute(page, READS);
+    await step(`/node/recipes/${node.recipe}?tab=revisions`);
+    await expect(page.locator("[data-going]")).toBeAttached();
+    letGo();
+    await waitUntilSettled(page);
+    await expect(page.locator("[data-going]")).toHaveCount(0);
+  });
+
+  test("does not call an organisation empty while its projects load", async ({ page, node }) => {
+    const { step } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    const letGo = await holdRoute(page, READS);
+    await step(`${node.orgPath}/backups`);
+    await expect(heading(page, "Backups")).toBeVisible();
+    await expect(page.getByText("No projects")).toHaveCount(0);
+    letGo();
+    await waitUntilSettled(page);
+    await expect(page.getByText("No projects")).toHaveCount(0);
   });
 
   test("shows a screen again at once", async ({ page, node }) => {
@@ -1368,7 +1426,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       menu.showPopover();
     });
     await step(`/node/recipes/${node.recipe}?tab=revisions`);
-    await expect(page.locator("[data-section-nav] [aria-current]")).toHaveText(/Revisions/u);
+    await expect(page.locator("main [data-section-nav] [aria-current]")).toHaveText(/Revisions/u);
     await step(node.orgPath);
     await expect(heading(page, node.orgName)).toBeVisible();
     expect((await transitionsOf(page)).flat()).toEqual([]);
