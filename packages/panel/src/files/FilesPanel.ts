@@ -17,9 +17,8 @@ import { followChoice, KeepChoice } from "../browser/localChoices.ts";
 import { LookAt } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
-import { Card, Pane, PaneBar } from "../ui/Card.ts";
+import { Card, Pane } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { GroupHead } from "../ui/Group.ts";
@@ -41,11 +40,12 @@ import { HoldFiles } from "./fileUploads.ts";
 import { FolderBrowser } from "./FolderBrowser.ts";
 import { ReadKeptDraft } from "./keptDrafts.ts";
 import { KeyPatchDialog } from "./KeyPatchDialog.ts";
+import { LooseFiles } from "./LooseFiles.ts";
 import { ManagedFileDialog } from "./ManagedFileDialog.ts";
 import { ManagedFileView } from "./ManagedFileView.ts";
 import { ManagedKeysAside } from "./ManagedKeysAside.ts";
 import { OpenFile } from "./OpenFile.ts";
-import { askedIn, ManageMenu, PlaceMenu } from "./placeMenus.ts";
+import { askedIn, PlaceMenu } from "./placeMenus.ts";
 import { ListManagedFiles } from "./unitManagedFilesApi.ts";
 
 const DOTTED = "alloco_files_dotted";
@@ -221,42 +221,6 @@ const NoVolumes = (
         : null,
     );
 };
-
-const OffVolume = (
-  h: H,
-  options: {
-    readonly folder: string;
-    readonly browsable: boolean;
-    readonly manage: Gate;
-  },
-) =>
-  h.section
-    .key("off-volume")
-    .class("flex min-h-0 min-w-0 flex-1 flex-col")
-    .attr("aria-label", options.folder)
-    .children(
-      PaneBar(h, "gap-1 phone:gap-0").children(
-        h.div.class("min-w-0 flex-1 pr-1").children(
-          CopyValue(h, {
-            key: "path",
-            props: { text: options.folder, what: "Folder path", path: "line" },
-          }),
-        ),
-        ManageMenu(h, options.manage, options.folder),
-      ),
-      options.browsable
-        ? EmptyState(h, {
-            icon: "folder",
-            title: "Not on a volume",
-            description: "Managed files and key patches are in the Go to menu.",
-          })
-        : EmptyState(h, {
-            icon: "lock",
-            title: "Managed files only",
-            description:
-              "You can view this server's configuration, but not its volume files. Managed files and key patches are in the Go to menu.",
-          }),
-    );
 
 const writeAt = (write: Gate, mounts: Mounts, path: string) =>
   write.allowed && isOnVolume(mounts, path) && !isWritable(mounts, path)
@@ -648,7 +612,12 @@ export const FilesPanelNoDeps = Html.component({
                   id: h.id("files"),
                   icon: "folder",
                   title: "Files",
-                  actions: [PlaceMenu(h, mounts, usages, notables)],
+                  actions: [
+                    // Without a volume, the list below already has every place to go.
+                    shown === null && mounts.length === 0
+                      ? null
+                      : PlaceMenu(h, mounts, usages, notables),
+                  ],
                 }),
               ),
         (shown === null ? Card : Pane)(
@@ -705,7 +674,7 @@ export const FilesPanelNoDeps = Html.component({
                   : null,
                 shown !== null || isOnVolume(mounts, folder)
                   ? null
-                  : OffVolume(h, { folder, browsable, manage }),
+                  : LooseFiles(h, { files: notables, manage }),
               ),
             FileTransferBar(h, {
               key: "transfers",
