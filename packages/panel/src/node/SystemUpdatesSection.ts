@@ -24,6 +24,7 @@ import {
   isEnded,
   isUnderWay,
   offeredRelease,
+  observed,
   underWay,
   UpdateProgress,
   WorkingNotice,
@@ -80,9 +81,11 @@ const LatestRelease = (h: Html.H<Message>, { available }: Status) => {
   );
 };
 
-const LastUpdate = (h: Html.H<Message>, { record, needsRecovery }: Status) => {
+const LastUpdate = (h: Html.H<Message>, { record, needsRecovery, inProgress }: Status) => {
   if (record === null) return none(h, "None yet");
-  const { label, variant } = STAGES[record.stage];
+  // A node can be accepted while its updater still cleans up.
+  const isFinishing = inProgress && record.stage === "done";
+  const { label, variant } = STAGES[isFinishing ? "running" : record.stage];
   return ReleaseFacts(
     h,
     record.targetVersion,
@@ -162,10 +165,10 @@ const Followed = (h: Html.H<Message>, progress: UpdateProgress, status: Status) 
   }
 };
 
-const LastOutcome = (h: Html.H<Message>, status: Status) => {
+const LastOutcome = (h: Html.H<Message>, status: Status, seen: UpdateProgress | null) => {
   const { needsRecovery, inProgress, record } = status;
   if (needsRecovery) return Recovery(h, status);
-  if (inProgress) return Followed(h, underWay(status), status);
+  if (inProgress) return Followed(h, seen?._tag === "Working" ? seen : underWay(status), status);
   if (record?.stage !== "rolled_back" || record.failure === null) return null;
   const restart = kindOf(record) === "restart";
   return Callout(h, {
@@ -199,7 +202,11 @@ export const SystemUpdatesSection = Html.component({
     update: { query: GetSystemUpdate, args: () => ({}) },
     progress: {
       query: FollowSystemUpdate,
-      args: ({ model }) => model.followed ?? undefined,
+      // A restart is followed from the settings too, and both must tell the same step.
+      args: ({ model, queries }) => {
+        const status = retainedQueryValue(queries.update);
+        return model.followed ?? (status === null ? null : observed(status)) ?? undefined;
+      },
       onChange: (result) =>
         isEnded(retainedQueryValue(result)) ? Message.SettledUpdate() : undefined,
     },
@@ -363,7 +370,7 @@ export const SystemUpdatesSection = Html.component({
                             }),
                           read,
                         )
-                      : LastOutcome(h, read),
+                      : LastOutcome(h, read, progress),
                   ],
                 }),
               ],

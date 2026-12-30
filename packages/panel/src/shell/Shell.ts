@@ -359,7 +359,7 @@ const ShellNoDeps = Html.component({
             )
             .attrs({
               "data-slot": "sidebar-wrapper",
-              "data-connection": isCut(live) ? "cut" : "live",
+              "data-connection": isCut(live) && live.answers !== true ? "cut" : "live",
             })
             .style({ "--sidebar-width": "16rem", "--sidebar-width-icon": "3rem" })
             .children(

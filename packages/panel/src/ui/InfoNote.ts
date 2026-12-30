@@ -29,7 +29,11 @@ export const InfoNote = <M, const C extends View.Children<M>, const N extends Vi
           ?.children(
             popover
               .positioner(h.div.class(INFO_POSITIONER))
-              .children(popover.popup(h.div.class(INFO_POPUP.note)).children(options.note)),
+              .children(
+                popover
+                  .popup(h.div.class(INFO_POPUP.note).attr("aria-label", options.label))
+                  .children(options.note),
+              ),
           ) ?? null,
       ),
   });

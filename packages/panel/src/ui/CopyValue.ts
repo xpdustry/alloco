@@ -51,10 +51,18 @@ export const CopyText = Command.make(
     ),
 );
 
-export const copiedNotice = (what: string, copied: boolean) =>
-  copied
-    ? notice("success", `${what} copied`)
-    : notice("danger", "Could not copy to clipboard", `Copy the ${inSentence(what)} manually.`);
+/** `text` is for a value that shows nowhere else: it stays until a person has copied it. */
+export const copiedNotice = (what: string, copied: boolean, text?: string) => {
+  if (copied) return notice("success", `${what} copied`);
+  if (text === undefined)
+    return notice(
+      "danger",
+      "Could not copy to clipboard",
+      `Copy the ${inSentence(what)} manually.`,
+    );
+  const { _tag, toast } = notice("danger", `Could not copy the ${inSentence(what)}`, text);
+  return { _tag, toast: { ...toast, timeout: 0 } };
+};
 
 /** Leaves copying to the person: the browser refused to. */
 const SelectWhole = Command.make("SelectWhole", { args: { id: Schema.String } }, ({ id }) =>

@@ -66,3 +66,21 @@ test("still says what failed when only one read does", async ({ page, node, refu
   await expect(page.getByText("Could not load the volumes")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
 });
+
+test("still says what failed when the event stream does not open", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  const path = `/v1/projects/${node.project}/volumes`;
+  refusals.push(
+    { method: "GET", path, status: 502 },
+    { method: "GET", path: "/v1/events", status: 502 },
+  );
+  for (const refused of [path, "/v1/events?*"])
+    await page.route(`**${refused}`, (route) => route.fulfill({ status: 502, body: "" }));
+  await page.goto(`${node.projectPath}/volumes`);
+  const cut = page.getByRole("status").filter({ hasText: /^Reconnecting…?$/u });
+  await expect(cut.first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Could not load the volumes")).toBeVisible({ timeout: 15_000 });
+});

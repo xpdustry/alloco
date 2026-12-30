@@ -64,9 +64,12 @@ export const progressOf = (
 ): UpdateProgress => {
   const record = status?.record;
   const ours = record?.updateId === followed.updateId ? record : null;
+  // A node can be accepted and its updater still fail while it cleans up.
+  if (ours !== null && status?.needsRecovery === true) return UpdateProgress.Interrupted();
+  if (ours?.stage === "done" && status?.inProgress === true)
+    return UpdateProgress.Working({ label: "Cleaning up", step: 3 });
   if (ours?.stage === "done") return UpdateProgress.Done({ version: ours.targetVersion });
   if (ours?.stage === "rolled_back") return UpdateProgress.RolledBack({ failure: ours.failure });
-  if (ours !== null && status?.needsRecovery === true) return UpdateProgress.Interrupted();
   const idle = status !== null && !status.inProgress && !status.needsRecovery;
   if (ours === null && idle && waitedMs > STALL_MS) return UpdateProgress.Stalled();
   if (waitedMs > UPDATE_WAIT_MS) return UpdateProgress.TimedOut();
@@ -94,18 +97,28 @@ export const furthest = (before: UpdateProgress | null, now: UpdateProgress) =>
     ? before
     : now;
 
+/** The update that a page did not start itself, once its record says which it is. */
+export const observed = ({ record, inProgress }: UpdateStatus): FollowedUpdate | null => {
+  if (!inProgress || record === null) return null;
+  const { updateId, kind, stage, targetVersion } = record;
+  if (stage === "done" || stage === "rolled_back") return null;
+  return { updateId, kind, targetVersion, fromVersion: kind === "restart" ? targetVersion : "" };
+};
+
 /** What a page that did not start the update can tell from the node's own status. */
 export const underWay = (status: UpdateStatus) => {
-  const { record, version } = status;
-  // The updater writes its own record a moment after it starts.
-  if (record === null || record.stage === "done" || record.stage === "rolled_back")
-    return UpdateProgress.Working({ label: "Starting the updater", step: 1 });
-  const { updateId, kind, targetVersion } = record;
-  const fromVersion = kind === "restart" ? targetVersion : "";
-  return progressOf(
-    { updateId, kind, targetVersion, fromVersion },
-    { answering: version, status, waitedMs: 0, wentDown: false },
-  );
+  const followed = observed(status);
+  if (followed !== null)
+    return progressOf(followed, {
+      answering: status.version,
+      status,
+      waitedMs: 0,
+      wentDown: false,
+    });
+  return status.record === null
+    ? UpdateProgress.Working({ label: "Starting the updater", step: 1 })
+    : // The last record is of an update that cleans up, or of the one before.
+      UpdateProgress.Working({ label: "The updater is at work", step: null });
 };
 
 export const WorkingNotice = <M>(

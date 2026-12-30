@@ -39,7 +39,7 @@ const SystemBackupsMessage = UiSchema.TaggedEnum({
   SucceededCreate: {},
   FailedCreate: { problem: Problem },
   Picked: { action: Schema.String, backup: System.SystemBackup },
-  SettledCopy: { what: Schema.String, copied: Schema.Boolean },
+  SettledCopy: { what: Schema.String, text: Schema.String, copied: Schema.Boolean },
   ClosedDialog: {},
 });
 const Message = SystemBackupsMessage;
@@ -113,11 +113,14 @@ export const SystemBackupsSection = Html.component({
       isCopyable(action)
         ? $.run(
             CopyText.make({ text: Redacted.make(backup[action]) }).pipe(
-              Command.map((copied) => Message.SettledCopy({ what: COPIES[action].what, copied })),
+              Command.map((copied) =>
+                Message.SettledCopy({ what: COPIES[action].what, text: backup[action], copied }),
+              ),
             ),
           )
         : $.evolve({ deleting: backup }),
-    SettledCopy: ($, { what, copied }) => $.send(ToastProvider, copiedNotice(what, copied)),
+    SettledCopy: ($, { what, text, copied }) =>
+      $.send(ToastProvider, copiedNotice(what, copied, text)),
     ClosedDialog: ($) => $.evolve({ deleting: null }),
   },
   view: (h, { creating, deleting }) => {

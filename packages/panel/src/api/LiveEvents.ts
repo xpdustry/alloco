@@ -28,6 +28,8 @@ import { eyesOf, GetMe } from "./session.ts";
 export const Liveness = Schema.Struct({
   state: Schema.Literals(["connecting", "live", "reconnecting", "updating", "offline"]),
   since: Schema.NullOr(Schema.Finite),
+  /** The stream is cut but the node answers, so a read that fails has its own reason. */
+  answers: Schema.optionalKey(Schema.Boolean),
 });
 export type Liveness = typeof Liveness.Type;
 
@@ -52,6 +54,8 @@ const STEADY = Duration.seconds(15);
 /** The updater's own budget. After it, the node is down rather than updating. */
 const UPDATE_BUDGET = Duration.minutes(3);
 const UPDATE_WAIT = Duration.seconds(1);
+/** Once a stream stays open for this long after an update, the update is over. */
+const UPDATE_SETTLED = Duration.seconds(30);
 /** The page reloads in the middle of an update, when the new release has another panel. */
 const ANNOUNCED = "alloco:updating";
 
@@ -59,6 +63,8 @@ const readAnnounced = attempt(() => {
   const at = Number(sessionStorage.getItem(ANNOUNCED) ?? Number.NaN);
   return Number.isFinite(at) ? at : null;
 }, null);
+
+const forgetAnnounced = attempt(() => sessionStorage.removeItem(ANNOUNCED), undefined);
 
 const STALE = notice(
   "info",
@@ -176,20 +182,34 @@ export class LiveEvents extends Context.Service<
         return yield* Ref.set(cursor, event.id);
       });
 
+      const isGone = anyStatus.get("/v1/live").pipe(
+        Effect.timeout(CONNECT),
+        Effect.map(({ status }) => isUnreachable(status)),
+        Effect.orElseSucceed(() => true),
+      );
+
       /** Ends when the node is gone, though a proxy may still hold its stream open. */
       const gone = lost.pipe(
-        Stream.mapEffect(() =>
-          anyStatus.get("/v1/live").pipe(
-            Effect.timeout(CONNECT),
-            Effect.map(({ status }) => isUnreachable(status)),
-            Effect.orElseSucceed(() => true),
-          ),
-        ),
+        Stream.mapEffect(() => isGone),
         Stream.filter((unreachable) => unreachable),
         Stream.take(1),
         Stream.runDrain,
         Effect.andThen(StreamEnded.make()),
       );
+
+      /** Forgets an update that a stream opened after it has outlived. Never ends the stream. */
+      const outlive = Effect.gen(function* () {
+        const began = yield* Ref.get(announced);
+        if (began !== null) {
+          yield* Effect.sleep(UPDATE_SETTLED);
+          // Another update may have begun since.
+          if ((yield* Ref.get(announced)) === began) {
+            yield* forgetAnnounced;
+            yield* Ref.set(announced, null);
+          }
+        }
+        return yield* Effect.never;
+      });
 
       type Opening = "initial" | "resume" | "reset";
       const connection = Effect.fn("LiveEvents.connection")(function* (
@@ -228,6 +248,7 @@ export class LiveEvents extends Context.Service<
           Stream.flattenIterable,
           Stream.runForEach((event) => receive(event)),
           Effect.raceFirst(gone),
+          Effect.raceFirst(outlive),
         );
         return yield* StreamEnded.make();
       });
@@ -244,6 +265,29 @@ export class LiveEvents extends Context.Service<
           ? ({ state: "updating", since } as const)
           : ({ state: "reconnecting", since } as const);
       });
+
+      /** How often in a row the node answered while its stream did not open. */
+      const answered = yield* Ref.make(0);
+      const sayCut = Effect.fnUntraced(function* (
+        tell: (state: Liveness) => Effect.Effect<unknown>,
+        attempt: number,
+      ) {
+        const now = yield* cut;
+        const told = (count: number) => tell(count > 1 ? { ...now, answers: true } : now);
+        const before = yield* Ref.get(answered);
+        yield* told(before);
+        // A node that just came back also answers once before its stream opens.
+        const answers = attempt > 1 && now.state === "reconnecting" && !(yield* isGone);
+        const times = answers ? before + 1 : 0;
+        yield* Ref.set(answered, times);
+        yield* told(times);
+        return now;
+      });
+
+      const waitOf = ({ state }: Liveness, attempt: number) => {
+        if (state === "offline") return Effect.succeed(LONGEST_WAIT);
+        return state === "updating" ? Effect.succeed(UPDATE_WAIT) : jittered(waitBefore(attempt));
+      };
 
       const follow = Effect.fn("LiveEvents.follow")(function* (
         tell: (state: Liveness) => Effect.Effect<unknown>,
@@ -264,23 +308,13 @@ export class LiveEvents extends Context.Service<
           resets = error._tag === "StreamReset" ? resets + 1 : 0;
           opening = resets === 0 ? "resume" : "reset";
           if (resets === 1 || (resets > 1 && attempt === 1)) continue;
-          const now = yield* cut;
-          yield* tell(now);
+          const now = yield* sayCut(tell, attempt);
           const { status } = problemOf(error);
           if (status === 401 || status === 403) {
             yield* refused(status);
             yield* Effect.sleep(LONGEST_WAIT);
           } else
-            yield* Effect.race(
-              Effect.sleep(
-                now.state === "offline"
-                  ? LONGEST_WAIT
-                  : now.state === "updating"
-                    ? UPDATE_WAIT
-                    : yield* jittered(waitBefore(attempt)),
-              ),
-              backOnline,
-            );
+            yield* waitOf(now, attempt).pipe(Effect.flatMap(Effect.sleep), Effect.race(backOnline));
         }
       });
 

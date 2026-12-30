@@ -83,9 +83,15 @@ describe("following an update", () => {
 
   it("tells the step from the status alone, and not from the update before", () => {
     const step = (read: System.SystemUpdateStatus) => underWay(read);
-    expect(step(status("done", { inProgress: true }))).toMatchObject({ step: 1 });
+    expect(step(status(null, { inProgress: true }))).toMatchObject({ step: 1 });
+    expect(step(status("done", { inProgress: true }))).toMatchObject({ step: null });
     expect(step(status("running"))).toMatchObject({ step: 2 });
     expect(step(status("running", { version: "1.1.0" }))).toMatchObject({ step: 3 });
+  });
+
+  it("is not done while its updater cleans up, or failed to", () => {
+    expect(probe(status("done", { inProgress: true }))).toMatchObject({ step: 3 });
+    expect(probe(status("done", { needsRecovery: true }))).toEqual({ _tag: "Interrupted" });
   });
 
   it("notices an updater that never started, and one that was interrupted", () => {
