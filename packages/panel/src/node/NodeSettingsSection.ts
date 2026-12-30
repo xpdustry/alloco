@@ -13,6 +13,7 @@ import { SelectRow, TextRow, ValueRow, WideRow } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
 import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { groupRead } from "../ui/ReadState.ts";
+import { RemoveButton } from "../ui/RemoveButton.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
 import { settingsForm, thenRefetched } from "../ui/settingsForm.ts";
 import { parseAmount } from "../ui/sliderStops.ts";
@@ -101,32 +102,33 @@ const HeaderRow = <M>(
     description: removing
       ? "Removed when you save."
       : stored
-        ? "Sent with every export. Write-only."
+        ? "Stored encrypted and sent with every export."
         : "Optional, such as a collector's API key.",
+    short: true,
     children: [
-      stored && !removing
-        ? h.span
-            .class("inline-flex items-center gap-1 text-sm")
-            .children(Icon(h, "lock", "size-3"), "Headers stored")
-        : h.span
-            .class("text-sm text-muted-foreground")
-            .children(removing ? "Headers will be removed" : "None"),
       Button(h, {
         size: "sm",
         disabled,
         reveals: true,
         onPress: onChange(HeadersDraft.Replace({ rows: [] })),
-        children: [stored ? "Replace" : "Add headers"],
+        children: stored ? ["Replace"] : [Icon(h, "plus"), "Add headers"],
       }),
-      stored
+      removing
         ? Button(h, {
             variant: "ghost",
             size: "sm",
             disabled,
-            onPress: onChange(removing ? HeadersDraft.Keep() : HeadersDraft.Remove()),
-            children: removing ? ["Undo"] : [Icon(h, "trash"), "Remove"],
+            onPress: onChange(HeadersDraft.Keep()),
+            children: ["Undo"],
           })
-        : null,
+        : stored
+          ? RemoveButton(h, {
+              key: "remove",
+              label: "Remove the OTLP headers",
+              disabled,
+              onPress: onChange(HeadersDraft.Remove()),
+            })
+          : null,
     ],
   });
 };
