@@ -877,16 +877,7 @@ export const CreateServerScreenNoDeps = Html.component({
 
     return Page(h, {
       ...header,
-      meta: [
-        line === null || quiet
-          ? null
-          : h.span
-              .key(line)
-              .class(
-                "motion-safe:animate-in motion-safe:duration-(--duration-pop) motion-safe:fade-in-0",
-              )
-              .children(line),
-      ],
+      meta: [line === null || quiet ? null : h.span.key(line).children(line)],
       phoneMeta: [
         h.span
           .attr("data-facts", "")

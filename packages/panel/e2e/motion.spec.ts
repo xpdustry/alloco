@@ -1338,10 +1338,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
   });
 
   for (const motion of ["no-preference", "reduce"] as const) {
-    test(`${motion === "reduce" ? "cuts" : "fades"} from one to the next`, async ({
-      page,
-      node,
-    }) => {
+    test(`goes from one to the next with ${motion} motion`, async ({ page, node }) => {
       await page.emulateMedia({ reducedMotion: motion });
       await holdForever(page);
       await watchTransitions(page);
@@ -1351,7 +1348,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       await step(node.projectPath);
       await expect(heading(page, "survival")).toBeVisible();
       expect(await transitionsOf(page)).toEqual(
-        motion === "reduce"
+        motion === "reduce" || !isCompactViewport(page)
           ? []
           : [["::view-transition-new(screen)", "::view-transition-old(screen)"]],
       );

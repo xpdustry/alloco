@@ -262,7 +262,10 @@ const ShellNoDeps = Html.component({
       const { shown, lastOrg } = $.model;
       if (samePlace(place, shown) || !samePlace(place, $.props.place)) return $.model;
       const next = $.evolve({ shown: place, shownOrg: lastOrg });
-      return !place.animated ? next.viewTransition([moveBetween(shown, place)]) : next;
+      const move = moveBetween(shown, place);
+      return $.reads.viewport.shell === "phone" && !place.animated && move !== "across"
+        ? next.viewTransition([move])
+        : next;
     },
     ReadLastOrg: ($, { value }) => {
       const org = isOrgId(value) ? value : null;

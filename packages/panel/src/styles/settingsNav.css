@@ -1,30 +1,4 @@
-/* The app's navigation and Settings share the sidebar's slot, so the page beside them never moves.
-   The one leaving is gone before the other arrives, so their rows never show through each other. A
-   transition, unlike a View Transition, turns around from wherever it is when someone changes their mind. */
-[data-sidebar-panel] {
-  transition:
-    translate 320ms var(--ease-panel),
-    opacity 180ms var(--ease-panel) 70ms;
-
-  &:not([data-shown]) {
-    opacity: 0;
-    visibility: hidden;
-    transition:
-      translate 320ms var(--ease-panel),
-      opacity 90ms var(--ease-panel),
-      visibility 0s 90ms;
-  }
-  /* Half a rem keeps Settings' right edge inside the slot, which clips. */
-  &[data-sidebar-panel="app"]:not([data-shown]) {
-    translate: -0.5rem 0;
-  }
-  &[data-sidebar-panel="settings"]:not([data-shown]) {
-    translate: 0.5rem 0;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    &,
-    &:not([data-shown]) {
-      transition: none;
-    }
-  }
+/* The app's navigation and Settings share the sidebar's slot, so the page beside them never moves. */
+[data-sidebar-panel]:not([data-shown]) {
+  visibility: hidden;
 }

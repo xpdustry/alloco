@@ -844,7 +844,7 @@ export const PhoneConsolePreview = Html.component({
             : h.div
                 .key("lines")
                 .class(
-                  "flex min-h-0 flex-1 animate-in flex-col justify-end overflow-x-auto overflow-y-hidden duration-200 fade-in motion-reduce:animate-none [&>*]:shrink-0",
+                  "flex min-h-0 flex-1 flex-col justify-end overflow-x-auto overflow-y-hidden [&>*]:shrink-0",
                 )
                 .children(recent.map((line) => PlainLine(h, line, log).key(`${line.seq}`))),
         closed === null && attempt > 0 ? Connection(h, output) : null,

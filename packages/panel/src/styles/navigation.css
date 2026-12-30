@@ -24,55 +24,51 @@
   overflow: clip;
   animation: none;
 }
-::view-transition-old(screen) {
-  animation: screen-out 120ms ease-out both;
-}
+/* Both screens stay opaque: one slides over the other, and nothing shows through. */
+::view-transition-old(screen),
 ::view-transition-new(screen) {
-  animation: screen-in 200ms var(--ease-panel) both;
+  mix-blend-mode: normal;
+  animation: var(--duration-panel) var(--ease-panel) both;
 }
-[data-shell="phone"]:active-view-transition-type(forward)::view-transition-new(screen) {
-  animation-name: screen-in, screen-from-right;
+main > [data-slot="scroll-area"] {
+  background: var(--background);
 }
-[data-shell="phone"]:active-view-transition-type(back)::view-transition-new(screen) {
-  animation-name: screen-in, screen-from-left;
-}
-/* On a desktop the next screen fades in over the one before, so that a heading both have stays still. */
-[data-shell="desktop"] {
-  & main > [data-slot="scroll-area"] {
-    background: var(--background);
-  }
+:active-view-transition-type(forward) {
   &::view-transition-old(screen) {
-    animation: screen-stays 160ms;
+    animation-name: screen-to-left;
   }
   &::view-transition-new(screen) {
-    animation: screen-in 160ms ease-out both;
-    mix-blend-mode: normal;
+    animation-name: screen-from-right;
   }
 }
-@keyframes screen-stays {
-  from,
-  to {
-    opacity: 1;
+:active-view-transition-type(back) {
+  &::view-transition-old(screen) {
+    z-index: 1;
+    animation-name: screen-to-right;
   }
-}
-@keyframes screen-out {
-  to {
-    opacity: 0;
-  }
-}
-@keyframes screen-in {
-  from {
-    opacity: 0;
+  &::view-transition-new(screen) {
+    animation-name: screen-from-left;
   }
 }
 @keyframes screen-from-right {
   from {
-    translate: 1rem 0;
+    translate: 100% 0;
   }
 }
+@keyframes screen-to-right {
+  to {
+    translate: 100% 0;
+  }
+}
+/* The screen underneath moves less than the one on top. */
 @keyframes screen-from-left {
   from {
-    translate: -1rem 0;
+    translate: -25% 0;
+  }
+}
+@keyframes screen-to-left {
+  to {
+    translate: -25% 0;
   }
 }
 
@@ -87,8 +83,10 @@
   animation: none;
 }
 
-/* The next screen is taking a moment. It never fills, for the screen to take over from it. */
-[data-going] {
+/* One bar from the press until the next screen shows, with any sections that load together. It slows
+   down but never fills, for the screen to take over from it. */
+main:has(> [data-going], [data-arriving])::before {
+  content: "";
   position: absolute;
   z-index: 20;
   inset: 0 0 auto;
@@ -96,20 +94,21 @@
   pointer-events: none;
   transform-origin: left;
   background: var(--brand);
-  animation: going 450ms 150ms var(--ease-panel) both;
+  animation: going 2.5s 120ms var(--ease-panel) both;
   @media (prefers-reduced-motion: reduce) {
-    display: none;
+    animation: going-still 0s 120ms both;
   }
 }
 @keyframes going {
   from {
-    opacity: 0;
     scale: 0 1;
   }
-  20% {
-    opacity: 1;
-  }
   to {
-    scale: 0.85 1;
+    scale: 0.9 1;
+  }
+}
+@keyframes going-still {
+  from {
+    visibility: hidden;
   }
 }
