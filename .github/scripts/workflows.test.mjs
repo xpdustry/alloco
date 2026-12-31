@@ -217,7 +217,19 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
   NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
   NodeAssert.deepEqual(matrices(plan([])), {
     unit_shards: ["1/3", "2/3", "3/3"],
-    browser_shards: ["1/4", "2/4", "3/4", "4/4", "webkit", "firefox"],
+    browser_shards: [
+      "1/8",
+      "2/8",
+      "3/8",
+      "4/8",
+      "5/8",
+      "6/8",
+      "7/8",
+      "8/8",
+      "webkit",
+      "firefox 1/2",
+      "firefox 2/2",
+    ],
     lab_shards: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   });
   const selected = matrices(

@@ -7,6 +7,7 @@ import * as NodeTest from "node:test";
 import * as NodeURL from "node:url";
 
 import {
+  browserShards,
   changedFiles,
   checkpoint,
   labShards,
@@ -204,12 +205,7 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   const all = plan([]);
   const fix = plan(["packages/cli/src/CliRender.test.ts"]);
   const passed = new Set([
-    "Browser (1/4)",
-    "Browser (2/4)",
-    "Browser (3/4)",
-    "Browser (4/4)",
-    "Browser (webkit)",
-    "Browser (firefox)",
+    ...browserShards.map((shard) => `Browser (${shard})`),
     ...labShards.map((shard) => `Labs (${shard})`),
     "Unit tests (1/3)",
     "Unit tests (2/3)",
@@ -219,9 +215,9 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   NodeAssert.deepEqual(retry.tests, ["*"]);
   NodeAssert.deepEqual(retry.labs, []);
   NodeAssert.equal(retry.smoke, false);
-  passed.delete("Browser (4/4)");
+  passed.delete("Browser (firefox 2/2)");
   NodeAssert.ok(incremental(all, fix, passed).smoke);
-  passed.add("Browser (4/4)");
+  passed.add("Browser (firefox 2/2)");
   passed.add("Unit tests (3/3)");
   const next = incremental(all, fix, passed);
   NodeAssert.deepEqual(next.tests, fix.tests);
@@ -283,12 +279,7 @@ await NodeTest.test("a README follow-up reuses the tested CI tree even on a work
     "Unit tests (2/3)",
     "Unit tests (3/3)",
     "Deep tests",
-    "Browser (1/4)",
-    "Browser (2/4)",
-    "Browser (3/4)",
-    "Browser (4/4)",
-    "Browser (webkit)",
-    "Browser (firefox)",
+    ...browserShards.map((shard) => `Browser (${shard})`),
     ...labShards.map((shard) => `Labs (${shard})`),
   ]);
   const previous = { before, passed, green: true };
@@ -400,12 +391,7 @@ await NodeTest.test("a squash merge reruns only what changed since the PR's test
     "Unit tests (2/3)",
     "Unit tests (3/3)",
     "Deep tests",
-    "Browser (1/4)",
-    "Browser (2/4)",
-    "Browser (3/4)",
-    "Browser (4/4)",
-    "Browser (webkit)",
-    "Browser (firefox)",
+    ...browserShards.map((shard) => `Browser (${shard})`),
     ...labShards.map((shard) => `Labs (${shard})`),
   ]);
   const previous = { before: tested, passed: all, green: true, url: "run", pr: 7 };

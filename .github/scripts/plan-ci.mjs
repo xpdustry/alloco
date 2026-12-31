@@ -191,7 +191,11 @@ const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 
 const unitShards = shards(3);
 export const labShards = shards(6);
 // These Playwright projects run apart, so each job installs only its own browser.
-const browserShards = [...shards(4), "webkit", "firefox"];
+export const browserShards = [
+  ...shards(8),
+  "webkit",
+  ...shards(2).map((shard) => "firefox " + shard),
+];
 
 export function matrices(jobs) {
   return {
