@@ -21,16 +21,16 @@
     "@alloco/runtime": "workspace:*",
     "@alloco/worker": "workspace:*",
     "@distilled.cloud/s3": "1.0.0-rc.25",
-    "@effect/platform-bun": "4.2.2",
-    "@effect/sql-sqlite-bun": "4.2.2",
-    "effect": "4.2.2",
+    "@effect/platform-bun": "4.2.3",
+    "@effect/sql-sqlite-bun": "4.2.3",
+    "effect": "4.2.3",
     "jsonc-parser": "3.3.1",
-    "tldts": "7.5.0",
+    "tldts": "7.6.10",
     "yaml": "2.9.1"
   },
   "devDependencies": {
     "@types/ini": "4.1.1",
     "ini": "7.0.0",
-    "properties-file": "5.0.7"
+    "properties-file": "5.0.8"
   }
 }

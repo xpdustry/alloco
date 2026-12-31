@@ -51,9 +51,6 @@ class PresentVolume<K extends VolumeKind> {
   constructor(kind: K, installation: string, name: string) {
     this.#found = { kind, installation, name };
   }
-  get kind() {
-    return this.#found.kind;
-  }
   get name() {
     return this.#found.name;
   }

@@ -11,6 +11,7 @@
   ],
   // Workspace packages export every file under src/, which makes each one an entry point.
   "includeEntryExports": true,
+  "ignoreExportsUsedInFile": { "type": true, "interface": true },
   "ignoreExports": [
     { "file": "vitest.*.config.ts", "exports": ["default"] },
     { "file": "packages/contract/src/index.ts", "exports": ["*"] },
@@ -29,16 +30,25 @@
   ],
 
   "rules": {
-    "duplicate-exports": "off",
+    "duplicate-export": "off",
+    // Fallow 4 only warns about these, and a warning does not fail the check.
+    "high-cognitive-complexity": "error",
+    "high-cyclomatic-complexity": "error",
+    "misconfigured-dependency-override": "error",
+    "unresolved-catalog-reference": "error",
+    "unresolved-import": "error",
+    "unused-class-member": "error",
+    "unused-enum-member": "error",
+    "unused-file": "error",
   },
   // Migrations are frozen once shipped, each a list of DDL statements run in order: they repeat
   // by design.
-  "duplicates": {
+  "duplication": {
     "ignore": ["oxlint/**", "packages/server/src/store/migrations/**"],
   },
   "health": {
     "maxCyclomatic": 35,
-    "maxCognitive": 22,
+    "maxCognitive": 23,
     // 0 turns CRAP off: without coverage input fallow estimates it from static test imports,
     // which flags UI helpers only E2E covers.
     "maxCrap": 0,

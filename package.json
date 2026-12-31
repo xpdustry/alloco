@@ -59,19 +59,19 @@
     "test:e2e": "bun run --filter @alloco/panel test:e2e"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.79.0",
-    "@effect/vitest": "4.2.2",
-    "@oxlint/plugins": "1.98.0",
+    "@effect/tsgo": "0.81.1",
+    "@effect/vitest": "4.2.3",
+    "@oxlint/plugins": "1.100.0",
     "@types/bun": "1.5.0",
-    "@types/node": "26.6.6",
-    "effect": "4.2.2",
-    "fallow": "3.39.0",
+    "@types/node": "26.6.12",
+    "effect": "4.2.3",
+    "fallow": "4.1.0",
     "ox-mutator": "github:xpdustry/ox-mutator#b4993fc04cf7d02d7ab4fe437a97c23468e64b15",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.98.0",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
     "tsrs": "7.1.0",
-    "vite": "8.3.7",
-    "vitest": "5.1.0"
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
   },
   "engines": {
     "bun": ">=1.5.0"

@@ -10,7 +10,7 @@
     "./*": "./src/*"
   },
   "dependencies": {
-    "effect": "4.2.2",
+    "effect": "4.2.3",
     "tar-stream": "3.3.0",
     "yauzl": "3.4.0"
   },
