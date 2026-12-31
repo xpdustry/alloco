@@ -210,7 +210,7 @@ jobs:
         if: contains(matrix.shard, '/')
         env:
           # Playwright splits by test count. These even out the time each shard takes.
-          PWTEST_SHARD_WEIGHTS: "22:24:24:30"
+          PWTEST_SHARD_WEIGHTS: "136:160:143:157"
         run: bun run test:e2e --project desktop --project phone --shard=${{ matrix.shard }}
 
       # The panel that suite built stays within its size budget.

@@ -13,10 +13,18 @@ import { DIALOGS, screensOf } from "./screens.ts";
 
 test.use({ contextOptions: { reducedMotion: "reduce" } });
 
-test("keeps one rhythm on every screen and width @mobile", async ({ page, node, problems }) => {
+/** `e2e/rhythm.spec.ts` checks a running server, a project's tabs, the recipes and the settings. */
+const ELSEWHERE = /^(?:server|project|recipes|settings)\b/u;
+
+test("keeps one rhythm on the fleet, stopped servers, builds and missing pages @mobile", async ({
+  page,
+  node,
+  problems,
+}) => {
   test.slow();
   const { width = 0, height = 0 } = page.viewportSize() ?? {};
-  for (const [name, path] of await screensOf(node)) {
+  const screens = (await screensOf(node)).filter(([name]) => !ELSEWHERE.test(name));
+  for (const [name, path] of screens) {
     await page.setViewportSize({ width, height });
     await page.goto(path);
     for (const each of isCompactViewport(page) ? [width, 360, 320] : [1920, 1024, 800]) {

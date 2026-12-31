@@ -162,45 +162,48 @@ const nextKind = async (
 };
 
 for (const [area, { screens, reaches }] of Object.entries(AREAS)) {
-  test(`keeps every tooltip and popover on ${area} whole and on screen @mobile @firefox`, async ({
-    page,
-    node,
-  }) => {
-    test.slow();
-    const seen = new Set<string>();
-    const tries = new Map<string, number>();
-    const opened: Array<string> = [];
-    for (const [name, path] of await screens(node)) {
-      const land = async () => {
-        await page.goto(path);
-        await waitUntilSettled(page);
-        for (const ready of READY[name] ?? []) {
-          await expect(page.locator(ready).first()).toBeVisible({ timeout: 15_000 });
-        }
-        return page.url();
-      };
-      const landed = await land();
-      for (const tooltip of [true, false]) {
-        for (;;) {
-          const next = await nextKind(page, tooltip, seen, tries);
-          if (next === null) break;
-          const label = `${name}: ${next.label}`;
-          if (await checkPopup(page, next.trigger, label, tooltip)) {
-            seen.add(next.kind);
-            opened.push(label);
-          } else {
-            tries.set(next.kind, (tries.get(next.kind) ?? 0) + 1);
+  // One area in Firefox: the same code places every popup.
+  const tag = area === "the fleet" ? ["@mobile", "@firefox"] : "@mobile";
+  test(
+    `keeps every tooltip and popover on ${area} whole and on screen`,
+    { tag },
+    async ({ page, node }) => {
+      test.slow();
+      const seen = new Set<string>();
+      const tries = new Map<string, number>();
+      const opened: Array<string> = [];
+      for (const [name, path] of await screens(node)) {
+        const land = async () => {
+          await page.goto(path);
+          await waitUntilSettled(page);
+          for (const ready of READY[name] ?? []) {
+            await expect(page.locator(ready).first()).toBeVisible({ timeout: 15_000 });
           }
-          // Some dialogs go back in history as they close.
-          if (page.url() !== landed) await land();
+          return page.url();
+        };
+        const landed = await land();
+        for (const tooltip of [true, false]) {
+          for (;;) {
+            const next = await nextKind(page, tooltip, seen, tries);
+            if (next === null) break;
+            const label = `${name}: ${next.label}`;
+            if (await checkPopup(page, next.trigger, label, tooltip)) {
+              seen.add(next.kind);
+              opened.push(label);
+            } else {
+              tries.set(next.kind, (tries.get(next.kind) ?? 0) + 1);
+            }
+            // Some dialogs go back in history as they close.
+            if (page.url() !== landed) await land();
+          }
         }
       }
-    }
-    for (const reach of reaches) {
-      expect(
-        opened.some((label) => reach.test(label)),
-        `opens ${reach.source}`,
-      ).toBe(true);
-    }
-  });
+      for (const reach of reaches) {
+        expect(
+          opened.some((label) => reach.test(label)),
+          `opens ${reach.source}`,
+        ).toBe(true);
+      }
+    },
+  );
 }
