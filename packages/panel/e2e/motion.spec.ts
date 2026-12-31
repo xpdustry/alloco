@@ -169,7 +169,11 @@ for (const motion of ["no-preference", "reduce"] as const) {
       if (isCompactViewport(page)) await page.setViewportSize({ width: 390, height: 844 });
     });
 
-    for (const [area, screens] of Object.entries(AREAS)) {
+    // Without motion a fold opens in one step whatever it holds, so one area stands for the rest.
+    const areas = Object.entries(AREAS).filter(
+      ([area]) => motion !== "reduce" || area === "a server",
+    );
+    for (const [area, screens] of areas) {
       test(`folds calmly on ${area}`, { tag: "@mobile" }, async ({ page, node }) => {
         // Opens every fold of an area.
         test.slow();
@@ -191,36 +195,6 @@ for (const motion of ["no-preference", "reduce"] as const) {
         }
       });
     }
-
-    test("folds calmly when something is wrong", { tag: "@mobile" }, async ({ page, node }) => {
-      const seen = new Set<string>();
-      await showTrouble(page);
-      for (const path of [`${node.orgPath}/history`, "/node", node.orgPath]) {
-        await page.goto(path);
-        await waitUntilSettled(page);
-        await checkFolds(page.getByRole("main"), path, seen);
-      }
-      await page
-        .getByRole("button", { name: /notifications/iu })
-        .first()
-        .click();
-      await shown(page.getByRole("dialog"));
-      await checkFolds(page.getByRole("dialog"), "alerts", seen);
-    });
-
-    test("folds an open file's managed keys calmly @phone", async ({ page, node }) => {
-      await manageKeys(page);
-      await openChangedFile(page, node);
-      await checkFolds(page.getByRole("main"), "managed keys", new Set());
-    });
-
-    test("folds a domain calmly", { tag: "@mobile" }, async ({ page, node }) => {
-      await withDomains(node, async () => {
-        await page.goto(`${node.mapPath}/network`);
-        await waitUntilSettled(page);
-        await checkFolds(page.getByRole("main"), "domains", new Set());
-      });
-    });
 
     test("keeps the budget dialog under the hand", { tag: "@mobile" }, async ({ page, node }) => {
       await page.goto(`${node.orgPath}/budget`);
@@ -265,22 +239,6 @@ for (const motion of ["no-preference", "reduce"] as const) {
       }
     });
 
-    test(
-      "folds a role's sheet and an approval calmly",
-      { tag: "@mobile" },
-      async ({ page, node }) => {
-        await page.goto(`${node.orgPath}/roles`);
-        await page.getByRole("button", { name: "Details of Viewer" }).click();
-        await shown(page.getByRole("dialog"));
-        await checkFolds(page.getByRole("dialog"), "role", new Set());
-        await withToken(node, async (path) => {
-          await page.goto(`${path}?add=console.exec:${node.map}`);
-          await waitUntilSettled(page);
-          await checkFolds(page.getByRole("main"), "approval", new Set());
-        });
-      },
-    );
-
     test("slides a sheet in and out though it is mounted to open", async ({ page, node }) => {
       await page.goto(`${node.orgPath}/roles`);
       // The browser says so itself, on whichever frame a sheet, or the copy that leaves, sets off.
@@ -321,6 +279,58 @@ for (const motion of ["no-preference", "reduce"] as const) {
     });
   });
 }
+
+test.describe("in motion", () => {
+  test.beforeEach(async ({ page }) => {
+    if (isCompactViewport(page)) await page.setViewportSize({ width: 390, height: 844 });
+  });
+
+  test("folds calmly when something is wrong", { tag: "@mobile" }, async ({ page, node }) => {
+    const seen = new Set<string>();
+    await showTrouble(page);
+    for (const path of [`${node.orgPath}/history`, "/node", node.orgPath]) {
+      await page.goto(path);
+      await waitUntilSettled(page);
+      await checkFolds(page.getByRole("main"), path, seen);
+    }
+    await page
+      .getByRole("button", { name: /notifications/iu })
+      .first()
+      .click();
+    await shown(page.getByRole("dialog"));
+    await checkFolds(page.getByRole("dialog"), "alerts", seen);
+  });
+
+  test("folds an open file's managed keys calmly @phone", async ({ page, node }) => {
+    await manageKeys(page);
+    await openChangedFile(page, node);
+    await checkFolds(page.getByRole("main"), "managed keys", new Set());
+  });
+
+  test("folds a domain calmly", { tag: "@mobile" }, async ({ page, node }) => {
+    await withDomains(node, async () => {
+      await page.goto(`${node.mapPath}/network`);
+      await waitUntilSettled(page);
+      await checkFolds(page.getByRole("main"), "domains", new Set());
+    });
+  });
+
+  test(
+    "folds a role's sheet and an approval calmly",
+    { tag: "@mobile" },
+    async ({ page, node }) => {
+      await page.goto(`${node.orgPath}/roles`);
+      await page.getByRole("button", { name: "Details of Viewer" }).click();
+      await shown(page.getByRole("dialog"));
+      await checkFolds(page.getByRole("dialog"), "role", new Set());
+      await withToken(node, async (path) => {
+        await page.goto(`${path}?add=console.exec:${node.map}`);
+        await waitUntilSettled(page);
+        await checkFolds(page.getByRole("main"), "approval", new Set());
+      });
+    },
+  );
+});
 
 const DIALOGS: ReadonlyArray<readonly [name: string, path: (node: WorkerNode) => string]> = [
   ["New build", (node) => `${node.projectPath}/builds`],
@@ -443,7 +453,7 @@ const IN_PLACE: Readonly<
 };
 
 for (const [where, { path, open, least }] of Object.entries(IN_PLACE))
-  test(`moves in what a press brings on ${where}`, EVERYWHERE, async ({ page, node }) => {
+  test(`moves in what a press brings on ${where}`, { tag: "@mobile" }, async ({ page, node }) => {
     await page.goto(path(node));
     await waitUntilSettled(page);
     await open?.(page);

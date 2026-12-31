@@ -12,7 +12,14 @@ import {
 } from "./harness.ts";
 import { probeMessages } from "./messages.ts";
 import { headOf, probeLook, probeRhythm } from "./rhythm.ts";
-import { checkTaskSurface, test, touchOn, waitUntilSettled } from "./visualHelpers.ts";
+import {
+  assertCleanLayout,
+  assertSurfaceConsistency,
+  checkTaskSurface,
+  test,
+  touchOn,
+  waitUntilSettled,
+} from "./visualHelpers.ts";
 import type { Schemas } from "./wire.ts";
 
 const problemsOn = async (page: Page) => [
@@ -53,7 +60,15 @@ const AREAS: Readonly<Record<string, (node: WorkerNode) => ReadonlyArray<string>
     "/recipes",
   ],
   "a project": (node) =>
-    under(node.projectPath, ["builds", "volumes", "variables", "network", "access", "new"]),
+    under(node.projectPath, [
+      "builds",
+      "volumes",
+      "variables",
+      "network",
+      "access",
+      "history",
+      "new",
+    ]),
   "a server": (node) =>
     under(node.paperPath, [
       "console",
@@ -75,6 +90,9 @@ const AREAS: Readonly<Record<string, (node: WorkerNode) => ReadonlyArray<string>
     "/account",
   ],
 };
+
+/** The areas whose cards and headings cut nothing off. */
+const CONTAINED = new Set(["the fleet, activity and recipes", "a server"]);
 
 for (const [area, screens] of Object.entries(AREAS)) {
   test(`keeps one rhythm on ${area}`, { tag: "@mobile" }, async ({ page, node }) => {
@@ -138,6 +156,9 @@ for (const [area, screens] of Object.entries(AREAS)) {
         await page.setViewportSize({ width: each, height });
         await waitUntilSettled(page);
         expect.soft(await problemsOn(page), `${path} at ${each}px`).toEqual([]);
+        if (!CONTAINED.has(area)) continue;
+        await assertCleanLayout(page, `${path} at ${each}px`);
+        await assertSurfaceConsistency(page, `${path} at ${each}px`);
       }
     }
   });

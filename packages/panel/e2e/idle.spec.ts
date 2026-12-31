@@ -75,7 +75,9 @@ test.describe("on a node nobody changes", () => {
   test.use({ baseURL: BUSY.url });
 
   for (const screen of SCREENS) {
-    test(`keeps ${screen.name} quiet while nobody touches it @idle`, async ({ page }) => {
+    // One screen in Firefox: no other has failed there without failing in Chromium.
+    const tag = screen.path === "budget" ? "@idle" : [];
+    test(`keeps ${screen.name} quiet while nobody touches it`, { tag }, async ({ page }) => {
       test.setTimeout(90_000);
       const signedIn = await page.request.post("/api/auth/login", {
         data: ADMIN,

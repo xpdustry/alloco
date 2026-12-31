@@ -6,7 +6,7 @@ import { test } from "./harness.ts";
 
 const WATCH_MS = 10_000;
 
-test("keeps the fleet quiet while only readings arrive @mobile", async ({ page, node }) => {
+test("keeps the fleet quiet while only readings arrive @phone", async ({ page, node }) => {
   test.setTimeout(150_000);
   const idle = await watchIdle(page);
   const { projectPath } = await node.unit("survival");
