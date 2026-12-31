@@ -1,6 +1,6 @@
 import { Access, BuiltInRoles, Ids, Permissions, PermissionScopes } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
-import * as FastCheck from "fast-check";
+import * as Schema from "effect/Schema";
 
 import { testToken } from "../access/TestAccount.ts";
 import {
@@ -114,49 +114,25 @@ const rolesIn = (form: TokenForm): ReadonlyArray<Permission> => {
 
 const SCOPES = [acme, beta, night, closed, web];
 
-type Step =
-  | { readonly do: "everywhere" | "account" | "role" }
-  | { readonly do: "split"; readonly answered: boolean }
-  | { readonly do: "everywhereRole"; readonly role: EverywhereRole }
-  | { readonly do: "scope"; readonly from: Access.Scope; readonly to: Access.Scope }
-  | { readonly do: "add" | "remove"; readonly scope: Access.Scope }
-  | { readonly do: "scopeRole"; readonly scope: Access.Scope; readonly role: Ids.RoleId }
-  | { readonly do: "toggle"; readonly scope: Access.Scope; readonly permission: Permission };
-
-const scope = FastCheck.constantFrom(...SCOPES);
-const everywhereRole = FastCheck.constantFrom(...EverywhereRole.literals);
-const steps: FastCheck.Arbitrary<ReadonlyArray<Step>> = FastCheck.array(
-  FastCheck.oneof(
-    FastCheck.record({
-      do: FastCheck.constantFrom<"everywhere" | "account" | "role">(
-        "everywhere",
-        "account",
-        "role",
-      ),
-    }),
-    FastCheck.record({ do: FastCheck.constant<"split">("split"), answered: FastCheck.boolean() }),
-    FastCheck.record({
-      do: FastCheck.constant<"everywhereRole">("everywhereRole"),
-      role: everywhereRole,
-    }),
-    FastCheck.record({ do: FastCheck.constant<"scope">("scope"), from: scope, to: scope }),
-    FastCheck.record({ do: FastCheck.constantFrom<"add" | "remove">("add", "remove"), scope }),
-    FastCheck.record({
-      do: FastCheck.constant<"scopeRole">("scopeRole"),
-      scope,
-      role: FastCheck.constantFrom(
-        CREW,
-        ...EverywhereRole.literals.map((id) => Ids.RoleId.make(id)),
-      ),
-    }),
-    FastCheck.record({
-      do: FastCheck.constant<"toggle">("toggle"),
-      scope,
-      permission: FastCheck.constantFrom(...Permissions.PERMISSION_IDS),
-    }),
-  ),
-  { maxLength: 14 },
-);
+const scope = Schema.Literals(SCOPES);
+const Step = Schema.Union([
+  Schema.Struct({ do: Schema.Literals(["everywhere", "account", "role"]) }),
+  Schema.Struct({ do: Schema.Literal("split"), answered: Schema.Boolean }),
+  Schema.Struct({ do: Schema.Literal("everywhereRole"), role: EverywhereRole }),
+  Schema.Struct({ do: Schema.Literal("scope"), from: scope, to: scope }),
+  Schema.Struct({ do: Schema.Literals(["add", "remove"]), scope }),
+  Schema.Struct({
+    do: Schema.Literal("scopeRole"),
+    scope,
+    role: Schema.Literals([CREW, ...EverywhereRole.literals.map((id) => Ids.RoleId.make(id))]),
+  }),
+  Schema.Struct({
+    do: Schema.Literal("toggle"),
+    scope,
+    permission: Schema.Literals(Permissions.PERMISSION_IDS),
+  }),
+]);
+type Step = typeof Step.Type;
 
 const take = (form: TokenForm, step: Step): TokenForm => {
   switch (step.do) {
@@ -232,22 +208,22 @@ const checkSteps = (start: TokenForm, taken: ReadonlyArray<Step>) => {
 };
 
 describe("token form", () => {
-  it("never grants what was neither shown nor chosen", () => {
-    FastCheck.assert(
-      FastCheck.property(steps, (taken) => {
-        checkSteps(minting(), taken);
-        checkSteps(
-          editing([
-            { scope: acme, roleId: UNREADABLE },
-            { scope: web, roleId: Ids.RoleId.make(OWNER_ROLE_ID) },
-            { scope: night, permission: "files.read" },
-          ]),
-          taken,
-        );
-      }),
-      { numRuns: 1500 },
-    );
-  });
+  it.prop(
+    "never grants what was neither shown nor chosen",
+    { taken: Schema.Array(Step).check(Schema.isMaxLength(14)) },
+    ({ taken }) => {
+      checkSteps(minting(), taken);
+      checkSteps(
+        editing([
+          { scope: acme, roleId: UNREADABLE },
+          { scope: web, roleId: Ids.RoleId.make(OWNER_ROLE_ID) },
+          { scope: night, permission: "files.read" },
+        ]),
+        taken,
+      );
+    },
+    { arbitrary: { runs: 1500, size: 14 } },
+  );
 
   it("gives a scope that comes back only what is chosen on it", () => {
     const owner = Ids.RoleId.make(OWNER_ROLE_ID);

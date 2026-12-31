@@ -5,9 +5,10 @@
  */
 import { Access, type Ids, Permissions, PermissionScopes } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as Arbitrary from "effect/Arbitrary";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as FastCheck from "fast-check";
+import * as Schema from "effect/Schema";
 
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -38,23 +39,20 @@ const TENANT_ROLES = [
 ];
 
 /** A world: custom roles by their permissions, and each person's grants as place and role picks. */
-const anyWorld = FastCheck.record({
-  roles: FastCheck.array(
-    FastCheck.uniqueArray(FastCheck.constantFrom(...TENANT), { maxLength: 5 }),
-    {
-      minLength: 2,
-      maxLength: 4,
-    },
-  ),
-  people: FastCheck.array(
-    FastCheck.uniqueArray(FastCheck.record({ place: FastCheck.nat(7), role: FastCheck.nat(20) }), {
-      minLength: 1,
-      maxLength: 4,
-      selector: (held) => held.place,
-    }),
-    { minLength: 8, maxLength: 14 },
-  ),
+const upTo = (maximum: number) => Schema.Int.check(Schema.isBetween({ minimum: 0, maximum }));
+const World = Schema.Struct({
+  roles: Schema.Array(
+    Schema.Array(Schema.Literals(TENANT)).check(Schema.isUnique(), Schema.isMaxLength(5)),
+  ).check(Schema.isMinLength(2), Schema.isMaxLength(4)),
+  people: Schema.Array(
+    Schema.Array(Schema.Struct({ place: upTo(7), role: upTo(20) })).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(4),
+      Schema.makeFilter((held) => new Set(held.map(({ place }) => place)).size === held.length),
+    ),
+  ).check(Schema.isMinLength(8), Schema.isMaxLength(14)),
 });
+const anyWorld = Arbitrary.schema(World);
 
 /** Fixed, so a counterexample replays. */
 const SEEDS = [1, 2, 3, 4];
@@ -84,7 +82,7 @@ const grantsFrom = (
 const agree = (seed: number) =>
   TestAccess.world(({ admin, org }) =>
     Effect.gen(function* () {
-      const [world] = FastCheck.sample(anyWorld, { seed, numRuns: 1 });
+      const [world] = yield* Arbitrary.sampleEffect(anyWorld, { seed, count: 1, size: 14 });
       if (world === undefined) return assert.fail("no world drawn");
       const users = yield* People;
       const memberships = yield* Memberships;

@@ -1,11 +1,12 @@
 import type { Runtime } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
+import * as Arbitrary from "effect/Arbitrary";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Rec from "effect/Record";
+import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-import * as FastCheck from "fast-check";
 import * as Ini from "ini";
 import * as JsoncParser from "jsonc-parser";
 import * as PropertiesFile from "properties-file";
@@ -75,9 +76,11 @@ LEVEL = info
 type Tree = Readonly<Record<string, unknown>>;
 
 /** `ini` nests sections and reads `true`/`null` as values: flatten back to `[section].key` text. */
-const flatIni = (text: string): Tree =>
-  Rec.fromEntries(
-    Arr.flatMap(Rec.toEntries(Ini.parse(text)), ([name, entry]) =>
+const flatIni = (text: string): Tree => {
+  // `ini` alone unescapes what is in quotes.
+  const literal = text.replaceAll(/"[^"\n]*"$/gmu, (quoted) => quoted.replaceAll("\\", "\\\\"));
+  return Rec.fromEntries(
+    Arr.flatMap(Rec.toEntries(Ini.parse(literal)), ([name, entry]) =>
       Predicate.isObject(entry)
         ? Arr.map(
             Rec.toEntries(entry),
@@ -86,6 +89,7 @@ const flatIni = (text: string): Tree =>
         : [[name, String(entry)] as const],
     ),
   );
+};
 
 const jsonc = (text: string): unknown => {
   const errors: Array<JsoncParser.ParseError> = [];
@@ -116,7 +120,7 @@ interface Spec {
   readonly flat: boolean;
   /** Scalars the file sets and keys it lacks: each must take any value `applies` accepts. */
   readonly keys: ReadonlyArray<string>;
-  readonly strings: FastCheck.Arbitrary<string>;
+  readonly strings: Arbitrary.Arbitrary<string>;
   readonly applies: (value: Runtime.PatchScalar) => boolean;
 }
 
@@ -125,23 +129,48 @@ const RESERVED = ["0o17", "0x1f", "1_000", "12:30", ".inf", "2026-01-01", "y", "
 /** Characters that quote, escape, comment or break a line in some format. */
 const HAZARDS = " \\'\"#:-=[]{}*&!%@|>\t\n\r\f\u0085\u2028\u007F\u0007aé日😀";
 
-const anyString = FastCheck.array(
-  FastCheck.oneof(
-    FastCheck.constantFrom(...RESERVED),
-    FastCheck.string({ unit: FastCheck.constantFrom(...Arr.fromIterable(HAZARDS)), maxLength: 6 }),
-    FastCheck.string({ unit: "grapheme" }),
+const upTo = (maximum: number) => Schema.Int.check(Schema.isBetween({ minimum: 0, maximum }));
+/** Any character of Unicode: past the surrogates, a code stands for the one 2048 after it. */
+const anyCharacter = Arbitrary.map(Arbitrary.schema(upTo(0x10_f7_ff)), (code) =>
+  String.fromCodePoint(code < 0xd8_00 ? code : code + 0x8_00),
+);
+
+const joined = <A extends string>(
+  part: Schema.Schema<A | ReadonlyArray<string>>,
+  maxLength: number,
+) =>
+  Arbitrary.array(Arbitrary.schema(part), { maxLength }).pipe(
+    Arbitrary.map((parts) => parts.flat().join("")),
+  );
+
+const written = joined(
+  Schema.Union([
+    Schema.Literals(RESERVED),
+    Schema.Array(Schema.Literals(Arr.fromIterable(HAZARDS))).check(Schema.isMaxLength(6)),
+    Schema.String,
+  ]),
+  4,
+);
+const anyString = Arbitrary.all([
+  written,
+  Arbitrary.array(anyCharacter, { maxLength: 4 }),
+  Arbitrary.schema(Schema.Boolean),
+]).pipe(
+  Arbitrary.map(([text, characters, isFirst]) =>
+    isFirst ? characters.join("") + text : text + characters.join(""),
   ),
-  { maxLength: 4 },
-).map((parts) => parts.join(""));
+);
 
 /** INI dialects agree on bare text and on quotes around it, not on escapes, quotes or controls. */
-const iniString = FastCheck.array(
-  FastCheck.oneof(
-    FastCheck.constantFrom("true", "null", "0o17", "2026-01-01", " ; x", " # y", "a=b", "[s]"),
-    FastCheck.stringMatching(/^[\w .:;#=[\]/é日😀-]{0,12}$/u),
-  ),
-  { maxLength: 3 },
-).map((parts) => Arr.join(parts, ""));
+const iniString = joined(
+  Schema.Union([
+    Schema.Literals(["true", "null", "0o17", "2026-01-01", " ; x", " # y", "a=b", "[s]"]),
+    Schema.Array(Schema.Literals(Arr.fromIterable("azAZ_09 .:;#=[]/é日😀-"))).check(
+      Schema.isMaxLength(12),
+    ),
+  ]),
+  3,
+);
 
 /** What INI cannot hold: C0 controls, DEL and Unicode line breaks. */
 const hasControl = (text: string) =>
@@ -150,13 +179,16 @@ const hasControl = (text: string) =>
     return code < 0x20 || code === 0x7f || code === 0x85 || code === 0x20_28 || code === 0x20_29;
   });
 
-const scalars = (strings: FastCheck.Arbitrary<string>): FastCheck.Arbitrary<Runtime.PatchScalar> =>
-  FastCheck.oneof(
-    strings,
-    FastCheck.integer(),
-    FastCheck.double({ noNaN: true, noDefaultInfinity: true }).map((value) => value || 0),
-    FastCheck.boolean(),
-  );
+const scalars = (strings: Arbitrary.Arbitrary<string>): Arbitrary.Arbitrary<Runtime.PatchScalar> =>
+  Arbitrary.all({
+    kind: Arbitrary.schema(Schema.Literals(["text", "integer", "double", "boolean"])),
+    text: strings,
+    integer: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: -(2 ** 31), maximum: 2 ** 31 - 1 })),
+    ),
+    double: Arbitrary.map(Arbitrary.schema(Schema.Finite), (value) => value || 0),
+    boolean: Arbitrary.schema(Schema.Boolean),
+  }).pipe(Arbitrary.map(({ kind, ...drawn }) => drawn[kind]));
 
 const SPECS: ReadonlyArray<Spec> = [
   {
@@ -180,7 +212,9 @@ const SPECS: ReadonlyArray<Spec> = [
       "[server].OFFLINE_MODE",
       "[mailer].ENABLED",
     ],
-    strings: FastCheck.oneof(iniString, anyString),
+    strings: Arbitrary.all([iniString, anyString, Arbitrary.schema(Schema.Boolean)]).pipe(
+      Arbitrary.map(([bare, any, isBare]) => (isBare ? bare : any)),
+    ),
     applies: (value) =>
       typeof value !== "string" ||
       (!hasControl(value) &&
@@ -244,31 +278,26 @@ const expectedOf = (spec: Spec, tree: unknown, key: string, value: Runtime.Patch
   spec.flat ? setIn(tree, [key], String(value)) : setIn(tree, Str.split(key, "."), value);
 
 describe("storage/KeyPatchEngine property", () => {
-  it.each(SPECS)(
-    "$format: only the target leaf changes, as independent parsers read it",
-    (spec) => {
-      const baselines = Arr.map(spec.oracles, (oracle) => [oracle, oracle(spec.fixture)] as const);
-      FastCheck.assert(
-        FastCheck.property(
-          FastCheck.constantFrom(...spec.keys),
-          scalars(spec.strings),
-          (key, value) => {
-            const out = Patch.patch(spec.format, spec.fixture, [{ key, value }]);
-            if (!spec.applies(value)) {
-              assert.strictEqual(out.text, spec.fixture);
-              assert.lengthOf(out.warnings, 1);
-              return;
-            }
-            assert.deepStrictEqual(out.warnings, []);
-            for (const [oracle, parsedFixture] of baselines) {
-              const expected = expectedOf(spec, parsedFixture, key, value);
-              assert.deepStrictEqual(plain(oracle(out.text)), plain(expected));
-            }
-            assert.isAtMost(rewrittenLines(spec.fixture, out.text), 1);
-          },
-        ),
-        { seed: 20_261_122, numRuns: 150 },
-      );
-    },
-  );
+  for (const spec of SPECS) {
+    const baselines = Arr.map(spec.oracles, (oracle) => [oracle, oracle(spec.fixture)] as const);
+    it.prop(
+      `${spec.format}: only the target leaf changes, as independent parsers read it`,
+      { key: Schema.Literals(spec.keys), value: scalars(spec.strings) },
+      ({ key, value }) => {
+        const out = Patch.patch(spec.format, spec.fixture, [{ key, value }]);
+        if (!spec.applies(value)) {
+          assert.strictEqual(out.text, spec.fixture);
+          assert.lengthOf(out.warnings, 1);
+          return;
+        }
+        assert.deepStrictEqual(out.warnings, []);
+        for (const [oracle, parsedFixture] of baselines) {
+          const expected = expectedOf(spec, parsedFixture, key, value);
+          assert.deepStrictEqual(plain(oracle(out.text)), plain(expected));
+        }
+        assert.isAtMost(rewrittenLines(spec.fixture, out.text), 1);
+      },
+      { arbitrary: { seed: 20_261_122, runs: 150, size: 12 } },
+    );
+  }
 });
