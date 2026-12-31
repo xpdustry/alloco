@@ -190,8 +190,9 @@ export function checkpoint(cwd) {
 const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
 const unitShards = shards(3);
 export const labShards = shards(6);
-// These Playwright projects run apart, so each job installs only its own browser.
-const browserShards = [...shards(4), "webkit", "firefox"];
+// WebKit and Firefox run apart, so each job installs only its own browser. `fleet` has the tests
+// of a node with many servers, which takes most of a minute to start.
+const browserShards = [...shards(3), "fleet", "webkit", "firefox"];
 
 export function matrices(jobs) {
   return {

@@ -217,7 +217,7 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
   NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
   NodeAssert.deepEqual(matrices(plan([])), {
     unit_shards: ["1/3", "2/3", "3/3"],
-    browser_shards: ["1/4", "2/4", "3/4", "4/4", "webkit", "firefox"],
+    browser_shards: ["1/3", "2/3", "3/3", "fleet", "webkit", "firefox"],
     lab_shards: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   });
   const selected = matrices(
@@ -234,7 +234,9 @@ await NodeTest.test("the browser shards run every Playwright project", async () 
   const named = runs.flatMap((run) =>
     [...run.matchAll(/--project ([\w-]+)/gu)].map(([, name]) => name),
   );
-  const apart = matrices(plan([])).browser_shards.filter((shard) => !shard.includes("/"));
+  const apart = matrices(plan([])).browser_shards.filter(
+    (shard) => !shard.includes("/") && shard !== "fleet",
+  );
   NodeAssert.deepEqual(
     new Set([...named, ...apart]),
     new Set(config.projects.map(({ name }) => name)),
