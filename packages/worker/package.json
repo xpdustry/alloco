@@ -10,8 +10,8 @@
     "./*": "./src/*"
   },
   "dependencies": {
-    "effect": "4.2.3",
-    "tar-stream": "3.3.0",
+    "effect": "catalog:",
+    "tar-stream": "catalog:",
     "yauzl": "3.4.0"
   },
   "devDependencies": {

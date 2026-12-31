@@ -12,7 +12,7 @@
   "dependencies": {
     "@alloco/contract": "workspace:*",
     "@alloco/core": "workspace:*",
-    "@effect/platform-bun": "4.2.3",
-    "effect": "4.2.3"
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
   }
 }

@@ -11,6 +11,6 @@
   },
   "dependencies": {
     "@alloco/contract": "workspace:*",
-    "effect": "4.2.3"
+    "effect": "catalog:"
   }
 }
