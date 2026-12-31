@@ -27,7 +27,7 @@ export const LAB_DEFAULTS = {
   builder: BUILDER_IMAGE,
 } as const;
 
-export const ALPINE = "alpine:3.21";
+export const ALPINE = "alpine:3.25";
 
 /** The registry labs publish their own images to, as alloco runs servers from a registry only. */
 export const REGISTRY_IMAGE = "registry:3";

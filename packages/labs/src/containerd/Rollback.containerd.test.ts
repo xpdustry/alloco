@@ -15,7 +15,7 @@ import * as Lab from "./Lab.ts";
 const image = (command: string, check: string, setup = "") =>
   Lab.build(
     "alloco-lab/rollback",
-    `FROM alpine:3.21
+    `FROM alpine:3.25
 ${setup}
 HEALTHCHECK --interval=1s --timeout=1s CMD ${check}
 CMD ["sh","-c","${command}"]

@@ -29,7 +29,7 @@ import * as Str from "effect/String";
 
 export const MiB = 1024 * 1024;
 export const CTR = "ctr --namespace alloco";
-export const ALPINE = "docker.io/library/alpine:3.22";
+export const ALPINE = "docker.io/library/alpine:3.25";
 
 /** On a filesystem with project quotas, like containerd's own. */
 const DISK = "/srv/alloco/lab";

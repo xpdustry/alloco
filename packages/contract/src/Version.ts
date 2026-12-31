@@ -9,4 +9,4 @@ export const userAgent = (part?: "cli" | "mcp" | "readiness") =>
   `alloco${part === undefined ? "" : `-${part}`}/${VERSION}`;
 
 /** Single source of truth for the rootless BuildKit image pinned into release manifests and the labs. */
-export const BUILDER_IMAGE = "moby/buildkit:v0.35.1-rootless";
+export const BUILDER_IMAGE = "moby/buildkit:v0.35.2-rootless";

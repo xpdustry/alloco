@@ -177,7 +177,7 @@ export const resolve = (spec: ContainerCreateSpec, node: NodeContext) => {
     [Label.kind]: kind,
     [Label.spec]: specHash(spec),
   };
-  // Rootless BuildKit (v0.35.1) needs `newuidmap`/`newgidmap` file caps (blocked by `no-new-privileges`),
+  // Rootless BuildKit (v0.35.2) needs `newuidmap`/`newgidmap` file caps (blocked by `no-new-privileges`),
   // userns unshare/mount (blocked by seccomp/AppArmor), and per-RUN `/proc` mounts (blocked by masked paths).
   const isConfined = !(kind === "builder" && spec.userNamespaces === true);
   const process: Process = {
