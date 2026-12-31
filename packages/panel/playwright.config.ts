@@ -11,17 +11,41 @@ const webkit = WEBKIT_SERVER === undefined ? {} : { connectOptions: { wsEndpoint
 
 const workers = Array.from({ length: WORKERS }, (_, index) => index);
 const SMALL = workers.map(nodeOf);
-const SHOWCASE = [BUSY, LIVELY, ...workers.map(fleetNodeOf)];
+const FLEET = workers.map(fleetNodeOf);
+const SHOWCASE = [BUSY, LIVELY, ...FLEET];
+
+/**
+ * Showcase nodes write months of history before the first test, which takes most of a minute, so each
+ * suite starts only the nodes its tests need. `ALLOCO_E2E_SUITE` picks one. Without it all tests run.
+ */
+const FLEET_TESTS = "**/e2e/fleet/*.spec.ts";
+// `fleet/` has an idle.spec.ts too.
+const IDLE_TESTS = "**/e2e/idle.spec.ts";
+const SEED = { globalSetup: "./e2e/fleet/seed.ts" };
+const SUITES = {
+  panel: { nodes: SMALL, config: { testIgnore: [FLEET_TESTS, IDLE_TESTS] } },
+  fleet: { nodes: FLEET, config: { testMatch: FLEET_TESTS, ...SEED } },
+  idle: { nodes: [BUSY, LIVELY], config: { testMatch: IDLE_TESTS } },
+  all: { nodes: [...SMALL, ...SHOWCASE], config: SEED },
+};
+const name = process.env["ALLOCO_E2E_SUITE"] ?? "all";
+const suite = Object.entries(SUITES).find(([each]) => each === name)?.[1];
+if (suite === undefined)
+  throw new Error(`ALLOCO_E2E_SUITE is "${name}". Use ${Object.keys(SUITES).join(", ")}.`);
 
 export default defineConfig({
   testDir: "e2e",
-  globalSetup: "./e2e/fleet/seed.ts",
+  ...suite.config,
   workers: WORKERS,
   fullyParallel: true,
   forbidOnly: process.env["CI"] !== undefined,
   reporter: process.env["CI"] === undefined ? "list" : [["list"], ["github"]],
   use: {
-    trace: process.env["CI"] ? "retain-on-failure" : "off",
+    // Without its film strip, which takes a quarter of the time of every test, failed or not. The
+    // snapshots before and after each action stay.
+    trace: process.env["CI"]
+      ? { mode: "retain-on-failure", screenshots: false, snapshots: true, sources: true }
+      : "off",
   },
   projects: [
     {
@@ -39,7 +63,7 @@ export default defineConfig({
       grep: /@(?:idle|firefox)/u,
     },
   ],
-  webServer: [...SMALL, ...SHOWCASE].map((node, index) => ({
+  webServer: suite.nodes.map((node, index) => ({
     command:
       index === 0
         ? "bun run build && exec bun ../labs/src/ServeFake.ts"
