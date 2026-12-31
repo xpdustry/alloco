@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as FastCheck from "fast-check";
 
 import { type Options, PIECE_BYTES, search } from "./TextSearch.ts";
 
@@ -118,32 +118,33 @@ describe("TextSearch", () => {
     }),
   );
 
-  it.effect("finds the same matches however the file is cut", () =>
-    Effect.gen(function* () {
-      const files = FastCheck.tuple(
-        FastCheck.array(
-          FastCheck.constantFrom("a", "B", "ab", "\n", "é", "€", " ", "\r\n", "x".repeat(70_000)),
-          { maxLength: 40 },
-        ),
-        FastCheck.constantFrom("ab", "a", "ba", "aba", "€a", "x a"),
-        FastCheck.array(FastCheck.nat(), { maxLength: 6 }),
-      );
-      for (const [parts, query, cuts] of FastCheck.sample(files, { numRuns: 200, seed: 1 })) {
-        const text = parts.join("");
-        const bytes = Buffer.from(text.toLowerCase());
-        const expected: Array<ReadonlyArray<number>> = [];
-        let at = bytes.indexOf(query);
-        while (at !== -1) {
-          expected.push([bytes.subarray(0, at).filter((byte) => byte === 10).length + 1, at]);
-          at = bytes.indexOf(query, at + Buffer.byteLength(query));
-        }
-        const places = cuts.map((cut) => cut % (bytes.length + 1));
-        const { matches } = yield* searchIn(text, { query }, places);
-        assert.deepStrictEqual(
-          matches.map(({ line, offset }) => [line, offset]),
-          expected.slice(0, 500),
-        );
+  it.effect.prop(
+    "finds the same matches however the file is cut",
+    {
+      parts: Schema.Array(
+        Schema.Literals(["a", "B", "ab", "\n", "é", "€", " ", "\r\n", "x".repeat(70_000)]),
+      ).check(Schema.isMaxLength(40)),
+      query: Schema.Literals(["ab", "a", "ba", "aba", "€a", "x a"]),
+      cuts: Schema.Array(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 ** 31 - 1 })),
+      ).check(Schema.isMaxLength(6)),
+    },
+    Effect.fnUntraced(function* ({ parts, query, cuts }) {
+      const text = parts.join("");
+      const bytes = Buffer.from(text.toLowerCase());
+      const expected: Array<ReadonlyArray<number>> = [];
+      let at = bytes.indexOf(query);
+      while (at !== -1) {
+        expected.push([bytes.subarray(0, at).filter((byte) => byte === 10).length + 1, at]);
+        at = bytes.indexOf(query, at + Buffer.byteLength(query));
       }
+      const places = cuts.map((cut) => cut % (bytes.length + 1));
+      const { matches } = yield* searchIn(text, { query }, places);
+      assert.deepStrictEqual(
+        matches.map(({ line, offset }) => [line, offset]),
+        expected.slice(0, 500),
+      );
     }),
+    { arbitrary: { runs: 200, size: 40, seed: 1 } },
   );
 });

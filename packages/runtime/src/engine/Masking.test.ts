@@ -6,9 +6,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
-import * as FastCheck from "fast-check";
 
 import type { RawChunk } from "./EngineTypes.ts";
 import * as Masking from "./Masking.ts";
@@ -29,6 +29,8 @@ const encodeJson = (text: string) => JSON.stringify(text);
 const isMaskable = (value: string) => Masking.gapsIn([value])(value) !== "short";
 
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+const upTo = (maximum: number) => Schema.Int.check(Schema.isBetween({ minimum: 0, maximum }));
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 const textOf = (chunks: ReadonlyArray<Uint8Array>) => Buffer.concat(chunks).toString("utf8");
@@ -120,52 +122,55 @@ describe("engine/Masking", () => {
     assert.strictEqual(end("s3cr3t-values3c"), "[alloco_secret]");
   });
 
+  const escape = String.fromCharCode(27);
+  const bell = String.fromCharCode(7);
   it("strips exactly the codes that clients strip, and finds secrets inside them", () => {
-    const escape = String.fromCharCode(27);
-    const bell = String.fromCharCode(7);
     const link = `${escape}]8;;https://x.y/?t=s3cr3t-value${bell}s3cr${escape}]8;;${bell}3t-value`;
     assert.strictEqual(
       masked(["s3cr3t-value"], link),
       `${escape}]8;;https://x.y/?t=[alloco_secret]${bell}[alloco_secret]`,
     );
-    const part = FastCheck.constantFrom(
-      escape,
-      "\u009b",
-      "\u009c",
-      bell,
-      `${escape}\\`,
-      "[",
-      "]",
-      "(",
-      ")",
-      "#",
-      ";",
-      "?",
-      "0",
-      "31",
-      "m",
-      "K",
-      "8;;",
-      "https://x.y/a?b=c",
-      "M",
-      "s",
-      "p",
-      " ",
-      "é",
-      "A",
-      "~",
-      ":",
-      "w",
-    );
-    FastCheck.assert(
-      FastCheck.property(FastCheck.array(part, { maxLength: 14 }), (parts) => {
-        const text = parts.join("");
-        const bare = withoutCodes(bytesOf(text), true).bytes;
-        assert.strictEqual(textOf([bare]), NodeUtil.stripVTControlCharacters(text));
-      }),
-      { numRuns: 3000 },
-    );
   });
+
+  const CODES = [
+    escape,
+    "\u009b",
+    "\u009c",
+    bell,
+    `${escape}\\`,
+    "[",
+    "]",
+    "(",
+    ")",
+    "#",
+    ";",
+    "?",
+    "0",
+    "31",
+    "m",
+    "K",
+    "8;;",
+    "https://x.y/a?b=c",
+    "M",
+    "s",
+    "p",
+    " ",
+    "é",
+    "A",
+    "~",
+    ":",
+    "w",
+  ];
+  it.prop(
+    "strips from any text what clients strip",
+    { parts: Schema.Array(Schema.Literals(CODES)).check(Schema.isMaxLength(14)) },
+    ({ parts }) => {
+      const text = parts.join("");
+      const bare = withoutCodes(bytesOf(text), true).bytes;
+      assert.strictEqual(textOf([bare]), NodeUtil.stripVTControlCharacters(text));
+    },
+    { arbitrary: { runs: 3000, size: 14 } },
+  );
 
   it("ends in time with many or very long secrets", () => {
     const random = (seed: number, length: number) =>
@@ -220,31 +225,31 @@ describe("engine/Masking", () => {
     }
   });
 
-  it("shows no secret after unfinished codes, wherever the input is cut", () => {
-    const secrets = ["Lorem-1", "cabcabc-long", "hunter22"];
-    const mask = maskOf(...secrets);
-    const piece = FastCheck.tuple(
-      FastCheck.constantFrom("", "L", "c", "h", "hun", "x "),
-      FastCheck.constantFrom(...openers),
-      FastCheck.constantFrom("", "0;", " "),
-      FastCheck.constantFrom(...secrets),
-    ).map((parts) => parts.join(""));
-    FastCheck.assert(
-      FastCheck.property(
-        FastCheck.array(piece, { minLength: 1, maxLength: 3 }),
-        FastCheck.nat(60),
-        (pieces, cut) => {
-          const bytes = bytesOf(pieces.join(""));
-          const cuts = [[bytes], [bytes.subarray(0, cut), bytes.subarray(cut)]];
-          for (const chunks of [...cuts, Array.from(bytes, (byte) => Uint8Array.of(byte))]) {
-            const shown = pushed(mask, chunks).toString();
-            for (const secret of secrets) assert.notInclude(shown, secret);
-          }
-        },
-      ),
-      { numRuns: 500 },
-    );
-  });
+  const CUT_SECRETS = ["Lorem-1", "cabcabc-long", "hunter22"];
+  const cutMask = maskOf(...CUT_SECRETS);
+  it.prop(
+    "shows no secret after unfinished codes, wherever the input is cut",
+    {
+      pieces: Schema.Array(
+        Schema.Tuple([
+          Schema.Literals(["", "L", "c", "h", "hun", "x "]),
+          Schema.Literals(openers),
+          Schema.Literals(["", "0;", " "]),
+          Schema.Literals(CUT_SECRETS),
+        ]),
+      ).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+      cut: upTo(60),
+    },
+    ({ pieces, cut }) => {
+      const bytes = bytesOf(pieces.flat().join(""));
+      const cuts = [[bytes], [bytes.subarray(0, cut), bytes.subarray(cut)]];
+      for (const chunks of [...cuts, Array.from(bytes, (byte) => Uint8Array.of(byte))]) {
+        const shown = pushed(cutMask, chunks).toString();
+        for (const secret of CUT_SECRETS) assert.notInclude(shown, secret);
+      }
+    },
+    { arbitrary: { runs: 500 } },
+  );
 
   it("shows no half of a terminal code after the start of a secret when the output pauses", () => {
     const link = `${ESC}]8;;http://x.y/z\u0007`;
@@ -305,69 +310,72 @@ describe("engine/Masking", () => {
     );
   });
 
-  it("gives the same output wherever the input is cut, binary included", () => {
-    const secrets = [KEY, PEM, "abcabcabd", "cabcabc-long", "hunter22"];
-    const piece = FastCheck.oneof(
-      FastCheck.constantFrom(...secrets),
-      FastCheck.constantFrom(...secrets).chain((value) =>
-        FastCheck.nat(value.length).map((end) => value.slice(0, end)),
-      ),
-      FastCheck.constantFrom("abc", "\n", "é", "[alloco_secret]", encodeURIComponent(KEY)),
-      FastCheck.string({ maxLength: 8 }),
-    ).map(bytesOf);
-    const input = FastCheck.array(FastCheck.oneof(piece, FastCheck.uint8Array({ maxLength: 6 })), {
-      maxLength: 12,
-    }).map((parts) => Buffer.concat(parts));
-    const mask = maskOf(...secrets);
-    FastCheck.assert(
-      FastCheck.property(
-        input,
-        FastCheck.array(FastCheck.nat(400), { maxLength: 8 }),
-        (text, cuts) => {
-          const at = [0, ...cuts.map((cut) => cut % (text.length + 1)), text.length].toSorted(
-            (a, b) => a - b,
-          );
-          const chunks = at.slice(1).map((end, index) => text.subarray(at[index], end));
-          const whole = pushed(mask, [text]);
-          assert.deepStrictEqual(pushed(mask, chunks), whole);
-          assert.deepStrictEqual(
-            pushed(
-              mask,
-              Array.from(text, (byte) => Uint8Array.of(byte)),
-            ),
-            whole,
-          );
-          for (const secret of secrets) assert.isFalse(whole.includes(secret), secret);
-        },
-      ),
-      { numRuns: 500 },
-    );
-  });
+  const ANY_SECRETS = [KEY, PEM, "abcabcabd", "cabcabc-long", "hunter22"];
+  const anyMask = maskOf(...ANY_SECRETS);
+  const anyBytes = Schema.Union([
+    Schema.Literals(ANY_SECRETS),
+    Schema.Struct({ of: Schema.Literals(ANY_SECRETS), end: upTo(PEM.length) }),
+    Schema.Literals(["abc", "\n", "é", "[alloco_secret]", encodeURIComponent(KEY)]),
+    Schema.String.check(Schema.isMaxLength(8)),
+    Schema.Array(upTo(255)).check(Schema.isMaxLength(6)),
+  ]);
+  const bytesIn = (part: typeof anyBytes.Type) => {
+    if (typeof part === "string") return bytesOf(part);
+    return "of" in part
+      ? bytesOf(part.of.slice(0, part.end % (part.of.length + 1)))
+      : Uint8Array.from(part);
+  };
+  it.prop(
+    "gives the same output wherever the input is cut, binary included",
+    {
+      input: Schema.Array(anyBytes).check(Schema.isMaxLength(12)),
+      cuts: Schema.Array(upTo(400)).check(Schema.isMaxLength(8)),
+    },
+    ({ input, cuts }) => {
+      const text = Buffer.concat(input.map(bytesIn));
+      const at = [0, ...cuts.map((cut) => cut % (text.length + 1)), text.length].toSorted(
+        (a, b) => a - b,
+      );
+      const chunks = at.slice(1).map((end, index) => text.subarray(at[index], end));
+      const whole = pushed(anyMask, [text]);
+      assert.deepStrictEqual(pushed(anyMask, chunks), whole);
+      assert.deepStrictEqual(
+        pushed(
+          anyMask,
+          Array.from(text, (byte) => Uint8Array.of(byte)),
+        ),
+        whole,
+      );
+      for (const secret of ANY_SECRETS) assert.isFalse(whole.includes(secret), secret);
+    },
+    { arbitrary: { runs: 500, size: 12 } },
+  );
 
-  it("finds what a plain search finds", () => {
-    const letter = FastCheck.constantFrom("a", "b", "c");
-    const word = FastCheck.array(letter, { minLength: 6, maxLength: 9 }).map((all) => all.join(""));
-    FastCheck.assert(
-      FastCheck.property(
-        FastCheck.array(word, { minLength: 1, maxLength: 6 }),
-        FastCheck.array(letter, { maxLength: 60 }).map((all) => all.join("")),
-        (words, text) => {
-          const hidden = Array.from(text, () => false);
-          for (const secret of words.filter(isMaskable)) {
-            for (let at = text.indexOf(secret); at !== -1; at = text.indexOf(secret, at + 1)) {
-              hidden.fill(true, at, at + secret.length);
-            }
-          }
-          const expected = Array.from(text, (char, at) =>
-            hidden[at] === true ? (hidden[at - 1] === true ? "" : "[alloco_secret]") : char,
-          ).join("");
-          const chunks = pushed(maskOf(...words), [bytesOf(`${text}.`)]);
-          assert.strictEqual(chunks.toString(), `${expected}.`);
-        },
-      ),
-      { numRuns: 500 },
-    );
-  });
+  const letter = Schema.Literals(["a", "b", "c"]);
+  const word = Schema.Array(letter).check(Schema.isMinLength(6), Schema.isMaxLength(9));
+  it.prop(
+    "finds what a plain search finds",
+    {
+      drawn: Schema.Array(word).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
+      letters: Schema.Array(letter).check(Schema.isMaxLength(60)),
+    },
+    ({ drawn, letters }) => {
+      const words = drawn.map((all) => all.join(""));
+      const text = letters.join("");
+      const hidden = Array.from(text, () => false);
+      for (const secret of words.filter(isMaskable)) {
+        for (let at = text.indexOf(secret); at !== -1; at = text.indexOf(secret, at + 1)) {
+          hidden.fill(true, at, at + secret.length);
+        }
+      }
+      const expected = Array.from(text, (char, at) =>
+        hidden[at] === true ? (hidden[at - 1] === true ? "" : "[alloco_secret]") : char,
+      ).join("");
+      const chunks = pushed(maskOf(...words), [bytesOf(`${text}.`)]);
+      assert.strictEqual(chunks.toString(), `${expected}.`);
+    },
+    { arbitrary: { runs: 500, size: 60 } },
+  );
 
   const told = (text: string): RawChunk => ({ stream: "stdout", chunk: bytesOf(text) });
   const shownOf = (chunks: ReadonlyArray<RawChunk>) => textOf(chunks.map(({ chunk }) => chunk));
@@ -457,122 +465,121 @@ describe("engine/Masking", () => {
     }),
   );
 
-  it("shows no 4 characters of a secret in a row, however it is written, cut or paused", () => {
-    const secret = FastCheck.string({ minLength: 6, maxLength: 150 }).filter(
-      (value) => value === value.trim() && isMaskable(value),
-    );
-    /** Some hold another one, as a database's URL holds its password. */
-    const large = [1, 2, 3].map((seed) =>
-      Array.from({ length: 50 }, (_, at) => `${seed}${at}${ALPHABET.slice(at, at + 61)}`).join(
-        "\n",
-      ),
-    );
-    const secrets = FastCheck.tuple(secret, secret, FastCheck.boolean()).map(([one, two, isIn]) => [
-      ...(isIn ? [one, `db://${one}@${two}`] : [one, two]),
-      ...large,
-    ]);
-    const bell = String.fromCharCode(7);
-    const escape = String.fromCharCode(27);
-    const base64 = (value: string) => Buffer.from(value).toString("base64");
-    const forms: ReadonlyArray<(value: string) => string> = [
-      (value) => value,
-      encodeURIComponent,
-      (value) => new URLSearchParams([["", value]]).toString().slice(1),
-      (value) => encodeJson(value).slice(1, -1),
-      base64,
-      (value) => base64(`u:${value}`),
-      (value) => base64(`us:${value}`),
-    ];
-    /** Every run of characters of `value`, in any form, that is too long to be seen. */
-    const piecesOf = (value: string) =>
-      Arr.flatMap(forms, (form, index) => {
-        // The characters of base64 that a cut line can show, after the 4 that "us:" takes.
-        const size = index < 4 ? 4 : value.length < 24 ? 8 : 12;
-        const written = form(value)
-          .replace(/=+$/u, "")
-          .slice(index > 4 ? 4 : 0);
-        return Array.from({ length: Math.max(0, written.length - size + 1) }, (_, from) =>
-          written.slice(from, from + size),
-        );
-      });
-    const plan = FastCheck.record({
-      secrets,
-      parts: FastCheck.array(
-        FastCheck.record({
-          before: FastCheck.string({ maxLength: 12 }),
-          which: FastCheck.nat(1),
-          form: FastCheck.nat(forms.length - 1),
-          wrap: FastCheck.constantFrom(0, 64, 76),
-          code: FastCheck.constantFrom("", `${escape}[31m`, `${escape}]8;;http://x.y/z${bell}`),
-        }),
-        { maxLength: 4 },
-      ),
-      cuts: FastCheck.array(FastCheck.tuple(FastCheck.nat(1500), FastCheck.boolean()), {
-        maxLength: 12,
-      }),
+  const secret = Schema.String.check(
+    Schema.isMinLength(6),
+    Schema.isMaxLength(150),
+    Schema.makeFilter((value) => value === value.trim() && isMaskable(value)),
+  );
+  const large = [1, 2, 3].map((seed) =>
+    Array.from({ length: 50 }, (_, at) => `${seed}${at}${ALPHABET.slice(at, at + 61)}`).join("\n"),
+  );
+  const base64 = (value: string) => Buffer.from(value).toString("base64");
+  const forms: ReadonlyArray<(value: string) => string> = [
+    (value) => value,
+    encodeURIComponent,
+    (value) => new URLSearchParams([["", value]]).toString().slice(1),
+    (value) => encodeJson(value).slice(1, -1),
+    base64,
+    (value) => base64(`u:${value}`),
+    (value) => base64(`us:${value}`),
+  ];
+  /** Every run of characters of `value`, in any form, that is too long to be seen. */
+  const piecesOf = (value: string) =>
+    Arr.flatMap(forms, (form, index) => {
+      // The characters of base64 that a cut line can show, after the 4 that "us:" takes.
+      const size = index < 4 ? 4 : value.length < 24 ? 8 : 12;
+      const written = form(value)
+        .replace(/=+$/u, "")
+        .slice(index > 4 ? 4 : 0);
+      return Array.from({ length: Math.max(0, written.length - size + 1) }, (_, from) =>
+        written.slice(from, from + size),
+      );
     });
-    FastCheck.assert(
-      FastCheck.property(plan, ({ secrets: values, parts, cuts }) => {
-        const own = parts.map(({ before }) => before).join("");
-        const text = parts
-          .map(({ before, which, form, wrap, code }) => {
-            const written = forms[form]?.(values[which] ?? "") ?? "";
-            const isBase64 = form >= 4 && wrap > 0;
-            const half = written.length / 2;
-            const cut = `${written.slice(0, half)}${code}${written.slice(half)}`;
-            const lines = written.replaceAll(new RegExp(`.{${wrap}}`, "gu"), "$&\n");
-            return `${before}\n${isBase64 ? lines : cut}\n`;
-          })
-          .join("");
-        const bytes = bytesOf(text);
-        const masker = maskOf(...values).masker();
-        const out: Array<Uint8Array> = [];
-        let at = 0;
-        for (const [cut, isPause] of cuts.toSorted(([a], [b]) => a - b)) {
-          out.push(masker.push(bytes.subarray(at, cut)));
-          if (isPause) out.push(masker.settle());
-          at = Math.max(at, cut);
-        }
-        out.push(masker.push(bytes.subarray(at)), masker.end());
-        // The "[" of the marker could pass for the next character of a secret.
-        const shown = textOf(out).replaceAll("[alloco_secret]", "\n");
-        const texts = [shown, NodeUtil.stripVTControlCharacters(shown)];
-        const allowed = `${own}http://x.y/z`;
-        const leaks = Arr.flatMap(values.slice(0, 2), piecesOf).filter(
-          (piece) => !allowed.includes(piece) && texts.some((one) => one.includes(piece)),
-        );
-        assert.deepStrictEqual(leaks, [], shown);
-      }),
-      { numRuns: 200 },
-    );
-  });
+  it.prop(
+    "shows no 4 characters of a secret in a row, however it is written, cut or paused",
+    {
+      one: secret,
+      two: secret,
+      // As a database's URL holds its password.
+      isIn: Schema.Boolean,
+      parts: Schema.Array(
+        Schema.Struct({
+          before: Schema.String.check(Schema.isMaxLength(12)),
+          which: upTo(1),
+          form: upTo(forms.length - 1),
+          wrap: Schema.Literals([0, 64, 76]),
+          code: Schema.Literals(["", `${escape}[31m`, `${escape}]8;;http://x.y/z${bell}`]),
+        }),
+      ).check(Schema.isMaxLength(4)),
+      cuts: Schema.Array(Schema.Tuple([upTo(1500), Schema.Boolean])).check(Schema.isMaxLength(12)),
+    },
+    ({ one, two, isIn, parts, cuts }) => {
+      const values = [one, isIn ? `db://${one}@${two}` : two, ...large];
+      const own = parts.map(({ before }) => before).join("");
+      const text = parts
+        .map(({ before, which, form, wrap, code }) => {
+          const written = forms[form]?.(values[which] ?? "") ?? "";
+          const isBase64 = form >= 4 && wrap > 0;
+          const half = written.length / 2;
+          const cut = `${written.slice(0, half)}${code}${written.slice(half)}`;
+          const lines = written.replaceAll(new RegExp(`.{${wrap}}`, "gu"), "$&\n");
+          return `${before}\n${isBase64 ? lines : cut}\n`;
+        })
+        .join("");
+      const bytes = bytesOf(text);
+      const masker = maskOf(...values).masker();
+      const out: Array<Uint8Array> = [];
+      let at = 0;
+      for (const [cut, isPause] of cuts.toSorted(([a], [b]) => a - b)) {
+        out.push(masker.push(bytes.subarray(at, cut)));
+        if (isPause) out.push(masker.settle());
+        at = Math.max(at, cut);
+      }
+      out.push(masker.push(bytes.subarray(at)), masker.end());
+      // The "[" of the marker could pass for the next character of a secret.
+      const shown = textOf(out).replaceAll("[alloco_secret]", "\n");
+      const texts = [shown, NodeUtil.stripVTControlCharacters(shown)];
+      const allowed = `${own}http://x.y/z`;
+      const leaks = Arr.flatMap(values.slice(0, 2), piecesOf).filter(
+        (piece) => !allowed.includes(piece) && texts.some((one) => one.includes(piece)),
+      );
+      assert.deepStrictEqual(leaks, [], shown);
+    },
+    { arbitrary: { runs: 200, size: 150 } },
+  );
 
-  it("changes nothing in text without a secret, wherever it is cut or paused", () => {
-    const text = FastCheck.array(
-      FastCheck.oneof(
-        FastCheck.constantFrom(
-          "Hello world\n",
-          "Password: ",
-          "pos ",
-          "\u001b[31mred\u001b[0m ",
-          "s3c ",
-        ),
-        FastCheck.string({ unit: "binary", maxLength: 20 }),
-      ),
-      { maxLength: 12 },
-    ).map((all) => all.join(""));
-    const values = ["worm-42", "postgres://app:hunter22@db/app", "s3cr3t-value", PEM];
-    const mask = maskOf(...values);
-    FastCheck.assert(
-      FastCheck.property(text, FastCheck.nat(200), (whole, cut) => {
-        const masker = mask.masker();
-        const bytes = bytesOf(whole);
-        const out = [masker.push(bytes.subarray(0, cut)), masker.settle()];
-        out.push(masker.push(bytes.subarray(cut)), masker.end());
-        assert.strictEqual(textOf(out), new TextDecoder().decode(bytes));
-        assert.strictEqual(mask.text(whole), whole);
-      }),
-      { numRuns: 1000 },
-    );
-  });
+  const VALUES = ["worm-42", "postgres://app:hunter22@db/app", "s3cr3t-value", PEM];
+  const plainMask = maskOf(...VALUES);
+  /** Any character of Unicode: past the surrogates, a code stands for the one 2048 after it. */
+  const characterOf = (code: number) => String.fromCodePoint(code < 0xd8_00 ? code : code + 0x8_00);
+  it.prop(
+    "changes nothing in text without a secret, wherever it is cut or paused",
+    {
+      parts: Schema.Array(
+        Schema.Union([
+          Schema.Literals([
+            "Hello world\n",
+            "Password: ",
+            "pos ",
+            "\u001b[31mred\u001b[0m ",
+            "s3c ",
+          ]),
+          Schema.Array(Schema.Union([upTo(0x7f), upTo(0x10_f7_ff)])).check(Schema.isMaxLength(20)),
+        ]),
+      ).check(Schema.isMaxLength(12)),
+      cut: upTo(200),
+    },
+    ({ parts, cut }) => {
+      const whole = parts
+        .map((part) => (typeof part === "string" ? part : part.map(characterOf).join("")))
+        .join("");
+      const masker = plainMask.masker();
+      const bytes = bytesOf(whole);
+      const out = [masker.push(bytes.subarray(0, cut)), masker.settle()];
+      out.push(masker.push(bytes.subarray(cut)), masker.end());
+      assert.strictEqual(textOf(out), new TextDecoder().decode(bytes));
+      assert.strictEqual(plainMask.text(whole), whole);
+    },
+    { arbitrary: { runs: 1000, size: 20 } },
+  );
 });

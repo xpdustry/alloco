@@ -1,5 +1,5 @@
-import * as FastCheck from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 
 import { integerOf, valueProblem, type Typed } from "./RecipeVariables.ts";
 
@@ -85,17 +85,18 @@ describe("RecipeVariables", () => {
     expect(valueProblem("V", variable, value)).toBe(problem);
   });
 
-  it("reads back exactly the integers it writes, and nothing else", () => {
-    FastCheck.assert(
-      FastCheck.property(FastCheck.maxSafeInteger(), (value) => {
-        expect(integerOf(String(value))).toBe(Object.is(value, -0) ? 0 : value);
-      }),
-    );
-    FastCheck.assert(
-      FastCheck.property(FastCheck.string(), (text) => {
-        const value = integerOf(text);
-        if (value !== undefined) expect(String(value)).toBe(text);
-      }),
-    );
+  const safe = { minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER };
+
+  it.prop(
+    "reads back exactly the integers it writes",
+    { value: Schema.Int.check(Schema.isBetween(safe)) },
+    ({ value }) => {
+      expect(integerOf(String(value))).toBe(Object.is(value, -0) ? 0 : value);
+    },
+  );
+
+  it.prop("reads nothing but the integers it writes", { text: Schema.String }, ({ text }) => {
+    const value = integerOf(text);
+    if (value !== undefined) expect(String(value)).toBe(text);
   });
 });

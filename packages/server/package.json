@@ -30,7 +30,6 @@
   },
   "devDependencies": {
     "@types/ini": "4.1.1",
-    "fast-check": "4.10.3",
     "ini": "7.0.0",
     "properties-file": "5.0.7"
   }

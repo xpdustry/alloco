@@ -1,15 +1,12 @@
-import * as FastCheck from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 
 import { isReserved, unescape } from "./VariableValues.ts";
 
 /** Strings dense in what the syntax is made of: dollars, braces, dots and names. */
-const value = FastCheck.array(
-  FastCheck.constantFrom("$", "{", "}", "{{", "}}", "${{", ".", "a", "B_1", " ", "é"),
-  { maxLength: 24 },
-).map((parts) => parts.join(""));
-
-const anyValue = FastCheck.oneof(value, FastCheck.string());
+const parts = Schema.Array(
+  Schema.Literals(["$", "{", "}", "{{", "}}", "${{", ".", "a", "B_1", " ", "é"]),
+).check(Schema.isMaxLength(24));
 
 describe("VariableValues", () => {
   it("reads each run of dollars before {{ as one fewer, and refuses a lone one", () => {
@@ -33,13 +30,14 @@ describe("VariableValues", () => {
     }
   });
 
-  it("refuses exactly the values holding ${{ unescaped", () => {
-    FastCheck.assert(
-      FastCheck.property(anyValue, (written) => {
-        const lone = /(^|[^$])\$\{\{/u.test(written);
-        return isReserved(written) === lone && (unescape(written) === undefined) === lone;
-      }),
-      { numRuns: 2000 },
-    );
-  });
+  it.prop(
+    "refuses exactly the values holding ${{ unescaped",
+    { drawn: Schema.Union([parts, Schema.String]) },
+    ({ drawn }) => {
+      const written = typeof drawn === "string" ? drawn : drawn.join("");
+      const lone = /(^|[^$])\$\{\{/u.test(written);
+      return isReserved(written) === lone && (unescape(written) === undefined) === lone;
+    },
+    { arbitrary: { runs: 2000, size: 24 } },
+  );
 });
