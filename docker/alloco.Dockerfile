@@ -1,10 +1,10 @@
-# syntax=docker/dockerfile:1.14@sha256:4c68376a702446fc3c79af22de146a148bc3367e73c25a5803d453b6b3f722fb
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # Debian snapshot Release files expire. apt still verifies their signatures.
 ARG BUN_IMAGE=oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d
 # The base has the packages of the same day's snapshot, so its libraries match what apt installs.
-ARG DEBIAN_IMAGE=debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-ARG DEBIAN_SNAPSHOT=20261123T000000Z
+ARG DEBIAN_IMAGE=debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+ARG DEBIAN_SNAPSHOT=20261218T000000Z
 
 FROM ${BUN_IMAGE} AS workspace
 WORKDIR /app

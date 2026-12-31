@@ -22,6 +22,8 @@ test("deploys from the header, keeps a failed edit, and undoes a deploy @mobile"
   page,
   node,
 }, { outputDir }) => {
+  // Its builds alone take over half of the usual 30 seconds.
+  test.slow();
   const name = `web-${Date.now().toString(36)}`;
   const { id, path } = await node.createFromGit(name);
   const running = async () => {

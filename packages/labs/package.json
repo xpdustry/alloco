@@ -18,7 +18,7 @@
     "@alloco/scripts": "workspace:*",
     "@alloco/server": "workspace:*",
     "@alloco/worker": "workspace:*",
-    "@effect/platform-bun": "4.2.2",
-    "effect": "4.2.2"
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
   }
 }

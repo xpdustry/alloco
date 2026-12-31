@@ -4,7 +4,7 @@ icon: grafana
 description: Build dashboards and alerts for metrics and logs from sources such as Prometheus and Loki.
 kind: app
 runtime:
-  image: grafana/grafana:12.3
+  image: grafana/grafana:13.4
   user: { uid: 472, gid: 10000 }
 limits: { cpuMillis: 1000, memoryMiB: 512 }
 ports:

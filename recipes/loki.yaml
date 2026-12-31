@@ -5,7 +5,7 @@ description: Collect and search logs from your servers with Grafana Loki.
 notes: Loki has no authentication. Keep its port private.
 kind: app
 runtime:
-  image: grafana/loki:3.6
+  image: grafana/loki:3.7
   user: { uid: 10001, gid: 10001 }
   cmd: ["-config.file=/loki/config.yaml"]
 limits: { cpuMillis: 1000, memoryMiB: 1024 }

@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # The managed gateway: Caddy with the Cloudflare DNS provider `domains/CaddyConfig.ts` uses for DNS-01
 # challenges.
@@ -9,7 +9,7 @@
 # the admin API bound to `CADDY_ADMIN`, and `/data` and `/config` mounted as volumes. We omit the
 # file capability from the official image because `no-new-privileges` ignores it anyway.
 
-ARG CADDY_BUILDER=caddy:2.11.9-builder-alpine@sha256:86e132d1d6db8850352b2dbc15f82a4cb25363ac305ee41e11405873e5931f37
+ARG CADDY_BUILDER=caddy:2.11.9-builder-alpine@sha256:9b3b78b3c3217d80a9c3b1ed0bef225f88a08b13b6ab49d2acb9c25236ce2d8b
 ARG CADDY_IMAGE=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 
 FROM ${CADDY_BUILDER} AS build

@@ -3090,7 +3090,10 @@ test("compresses a selection beside the running server, and cancels one @mobile"
   await tab(page, "Files");
   const folder = { name: path.slice("/data/".length), exact: true };
   await page.getByRole("button", folder).or(page.getByRole("link", folder)).first().click();
-  await expect(page.getByText("Compressing 2 items into second.slow.zip")).toBeVisible();
+  // By role, as the text also matches the next screen while it is drawn out of sight.
+  await expect(
+    page.getByRole("status").filter({ hasText: "Compressing 2 items into second.slow.zip" }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
   await expect(page.getByText("Created second.slow.zip")).toBeVisible({ timeout: 15_000 });
   // As slow as the second and started before it, the first would be here by now.

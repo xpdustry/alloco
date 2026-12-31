@@ -7,7 +7,7 @@
     "screenshots": "bun screenshots.ts"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "@types/node": "26.6.6"
+    "@playwright/test": "catalog:",
+    "@types/node": "catalog:"
   }
 }

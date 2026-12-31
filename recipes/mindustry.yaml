@@ -7,7 +7,7 @@ name: Mindustry
 icon: mindustry
 description: Dedicated server for Mindustry, a factory-building and tower-defence game. Keeps a shared multiplayer world running for your group.
 runtime:
-  image: eclipse-temurin:21-jre
+  image: eclipse-temurin:25-jre
   user: { uid: 1000, gid: 1000 }
   cmd: [ java, -XX:MaxRAMPercentage=75.0, -jar, server.jar, host ]
   workingDir: /srv
