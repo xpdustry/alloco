@@ -37,7 +37,7 @@ const encodeSnapshot = Schema.encodeEffect(Schema.fromJsonString(Catalog.UnitSna
 const encodeUpdated = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Struct({ unit: Catalog.Unit, operationId: Schema.Null })),
 );
-const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(Events.ResourceChangedEvent));
+const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(Events.CommittedEvent));
 
 const decodeRename = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ name: Schema.String, revision: Schema.Finite })),
@@ -51,6 +51,8 @@ export class TestNode extends Context.Service<
     readonly answer: (request: string, reply: Answer) => Effect.Effect<void>;
     readonly cutEvents: Effect.Effect<void>;
     readonly changedOnNode: (kind: Events.ResourceKind) => Effect.Effect<void>;
+    /** Sends an event down the open stream, so that nothing but its own topic is read again. */
+    readonly report: (event: Events.CommittedEvent) => Effect.Effect<void>;
     readonly asked: Effect.Effect<ReadonlyArray<string>>;
     /** What was sent with each request of this name. */
     readonly bodiesOf: (request: string) => Effect.Effect<ReadonlyArray<string>>;
@@ -65,13 +67,18 @@ export class TestNode extends Context.Service<
       const asked = yield* Ref.make<ReadonlyArray<string>>([]);
       const bodies = yield* Ref.make<ReadonlyArray<readonly [asks: string, body: string]>>([]);
 
+      const report = Effect.fn("TestNode.report")(function* (event: Events.CommittedEvent) {
+        const text = yield* encodeEvent(event);
+        yield* PubSub.publish(events, `data: ${text}\n\n`);
+      });
+
       const rename = Effect.fn("TestNode.rename")(function* (name: string) {
         const { unit, seq } = yield* Ref.updateAndGet(node, (held) => ({
           ...held,
           unit: { ...held.unit, name, revision: held.unit.revision + 1 },
           seq: held.seq + 1,
         }));
-        const event = yield* encodeEvent({
+        yield* report({
           type: "resource.changed",
           id: cursorOf(seq),
           at: yield* DateTime.now,
@@ -80,7 +87,6 @@ export class TestNode extends Context.Service<
           revision: unit.revision,
           data: { kind: "unit" },
         });
-        yield* PubSub.publish(events, `data: ${event}\n\n`);
         return unit;
       });
 
@@ -88,7 +94,7 @@ export class TestNode extends Context.Service<
         kind: Events.ResourceKind,
       ) {
         const { seq } = yield* Ref.updateAndGet(node, (held) => ({ ...held, seq: held.seq + 1 }));
-        const event = yield* encodeEvent({
+        yield* report({
           type: "resource.changed",
           id: cursorOf(seq),
           at: yield* DateTime.now,
@@ -97,7 +103,6 @@ export class TestNode extends Context.Service<
           revision: null,
           data: { kind },
         });
-        yield* PubSub.publish(events, `data: ${event}\n\n`);
       });
 
       const readUnit = Effect.gen(function* () {
@@ -173,6 +178,7 @@ export class TestNode extends Context.Service<
             Ref.update(replies, (before) => ({ ...before, [request]: reply })),
           cutEvents: Effect.asVoid(PubSub.publish(events, null)),
           changedOnNode: (kind) => Effect.orDie(changedOnNode(kind)),
+          report: (event) => Effect.orDie(report(event)),
           asked: Ref.get(asked),
           bodiesOf: (name) =>
             Effect.map(Ref.get(bodies), (all) =>

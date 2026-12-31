@@ -103,4 +103,26 @@ layer(PanelTest, { buildPerTest: true })("Try again", (it) => {
       { status: 403 },
     ),
   );
+
+  it.effect("offers a way home when a short link's server is gone", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* node.answer("GET /api/links/unit/zzzzzz", Effect.succeed(refusal(404, "Not found")));
+      const play = yield* HtmlPlay.make(
+        stageOf((h) => [
+          ShortLinkScreen(h, {
+            key: "link",
+            props: { source: "/servers/zzzzzz", kind: "unit", code: "zzzzzz", rest: "" },
+          }),
+        ]),
+        {},
+      );
+      yield* pass(40);
+      yield* play.expect(HtmlLocator.role("heading", { name: "Page not found" })).toHaveCount(1);
+      yield* play
+        .expect(HtmlLocator.role("link", { name: "Go home" }))
+        .toHaveAttribute("href", "/");
+      yield* play.expect(tryAgain).toBeAbsent();
+    }),
+  );
 });

@@ -1,4 +1,4 @@
-import { Access, Backups, Catalog, Ids, Runtime, SessionEndpoints } from "@alloco/contract";
+import { Access, Backups, Catalog, Events, Ids, Runtime, SessionEndpoints } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -146,9 +146,18 @@ const BACKUPS = `GET /api/projects/${PROJECT}/backups`;
 const POLICIES = `/api/orgs/${ORG}/backup-policies`;
 const operation = operationWith({ kind: "volume.restore" });
 
-const signedIn = Effect.gen(function* () {
+const backupStarted: Events.CommittedEvent = {
+  type: "backup.changed",
+  id: Events.formatCursor("boot", 5),
+  at: AT,
+  scope: `project:${PROJECT}`,
+  resourceId: Ids.BackupId.make("bak_4rjwbb"),
+  revision: null,
+  data: { state: "running", sizeBytes: null },
+};
+
+const served = Effect.gen(function* () {
   const node = yield* TestNode;
-  yield* node.answer("GET /api/events", Effect.never);
   yield* node.answer("GET /api/me", Effect.succeed(refusal(403, "Hidden")));
   const allow = { status: "allow", reason: null, missing: [], extendUrl: null } as const;
   yield* node.answer(
@@ -180,6 +189,8 @@ const signedIn = Effect.gen(function* () {
   yield* answerOperation(operation);
   return node;
 });
+
+const signedIn = Effect.tap(served, (node) => node.answer("GET /api/events", Effect.never));
 
 layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backups", (it) => {
   it.effect("backs up a volume", () =>
@@ -434,6 +445,42 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
       yield* pass(100);
       yield* play.expect(button("Back up now")).toHaveCount(1);
       yield* play.expect(HtmlLocator.role("list", { name: "Backup policies" })).toHaveCount(1);
+    }),
+  );
+
+  it.effect("shows a backup that started even when its answer was lost", () =>
+    Effect.gen(function* () {
+      const node = yield* served;
+      const start = `POST /api/volumes/${used.id}/backups`;
+      yield* node.answer(start, Effect.succeed({ status: LOST_ANSWER, body: "" }));
+      const play = yield* HtmlPlay.make(Stage, {});
+      yield* pass(60);
+      const rows = button(/^Backup actions for /u);
+      yield* play.expect(rows).toHaveCount(1);
+      yield* play.click(button("Back up now"));
+      yield* pass(40);
+      yield* play
+        .expect(
+          Locator.text(/The change may have been made\./u).pipe(
+            Locator.inside(Locator.className("toast-root")),
+          ),
+        )
+        .toHaveCount(1);
+      yield* play.expect(button("Back up now")).toBeEnabled();
+
+      const started = backupWith({ id: Ids.BackupId.make("bak_4rjwbb") });
+      yield* node.answer(
+        BACKUPS,
+        json(Backups.BackupList, { cursor: "boot:1", backups: [started, backupWith()] }),
+      );
+      yield* node.report(backupStarted);
+      yield* pass(60, "50 millis");
+      yield* play.expect(rows).toHaveCount(2);
+      const asked = yield* node.asked;
+      assert.lengthOf(
+        asked.filter((each) => each === start),
+        1,
+      );
     }),
   );
 });

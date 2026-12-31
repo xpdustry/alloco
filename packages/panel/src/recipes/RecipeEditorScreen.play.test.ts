@@ -1,4 +1,4 @@
-import { assert, layer } from "@effect/vitest";
+import { assert, layer, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -109,6 +109,40 @@ layer(PanelTest, { buildPerTest: true })("RecipeEditorScreen", (it) => {
       yield* pass(100);
       yield* play.expect(dialog).toBeAbsent();
       yield* play.expect(create).toBeEnabled();
+    }),
+  );
+
+  it.effect("keeps a port's exposure when it is opened again, and offers no HTTP for UDP", () =>
+    Effect.gen(function* () {
+      vi.stubGlobal("requestAnimationFrame", () => 0);
+      vi.stubGlobal("cancelAnimationFrame", () => {});
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()));
+      yield* answers;
+      const play = yield* HtmlPlay.make(Stage, {});
+      yield* pass(100);
+      const button = (name: string | RegExp) => HtmlLocator.role("button", { name });
+      const chosen = (name: string) =>
+        play.expect(button(name)).toHaveAttribute("aria-pressed", "true");
+      yield* play.click(button("Add port"));
+      yield* pass(100);
+      yield* play.type(HtmlLocator.role("textbox", { name: "Number" }), "7777");
+      yield* chosen("Public port");
+      yield* play.click(button("Private"));
+      yield* chosen("Private");
+      yield* play.click(button("Domain (HTTP)"));
+      yield* chosen("Domain (HTTP)");
+      yield* play.click(HtmlLocator.role("combobox", { name: "Protocol" }));
+      yield* pass(20);
+      yield* play.click(HtmlLocator.role("option", { name: "UDP" }));
+      yield* pass(20);
+      yield* chosen("Private");
+      yield* play.expect(button("Domain (HTTP)")).toBeDisabled();
+      yield* play.click(button("Public port"));
+      yield* play.click(button("Done"));
+      yield* pass(100);
+      yield* play.click(button(/^Port game/u));
+      yield* pass(100);
+      yield* chosen("Public port");
     }),
   );
 });

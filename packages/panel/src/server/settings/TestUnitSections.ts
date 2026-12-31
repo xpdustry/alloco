@@ -77,6 +77,22 @@ export const replyJson = (value: unknown, status = 200) =>
     Effect.orDie,
   );
 
+const decodeSent = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+
+/** What was sent with each request of this name, read back from its JSON. */
+export const sentWith = (request: string) =>
+  Effect.flatMap(TestNode, ({ bodiesOf }) =>
+    Effect.flatMap(bodiesOf(request), (bodies) =>
+      Effect.forEach(bodies, (body) => decodeSent(body), { concurrency: 1 }),
+    ),
+  );
+
+/** How often this request was made. */
+export const timesAsked = (request: string) =>
+  Effect.flatMap(TestNode, ({ asked }) =>
+    Effect.map(asked, (all) => all.filter((each) => each === request).length),
+  );
+
 export const allowEverything = replyJson({
   cursor: "boot:1",
   decisions: Array.from({ length: 24 }, () => ({
