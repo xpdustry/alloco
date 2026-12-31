@@ -1,4 +1,4 @@
-import { Gateway } from "@alloco/contract";
+import { Gateway, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -9,15 +9,18 @@ import { refusal, TestNode } from "../../api/TestNode.ts";
 import { PanelTest, pass } from "../../api/TestPanel.ts";
 import {
   button,
-  discard,
   configuredUnit,
+  discard,
   menuitem,
+  replyJson,
   replyWith,
   serveNetwork,
   stageOf,
+  staleRevision,
   testHttpDomain,
   testPort,
   textbox,
+  timesAsked,
   toast,
   unitPath,
   words,
@@ -148,6 +151,38 @@ layer(PanelTest, { buildPerTest: true })("UnitDomainsPanel", (it) => {
         asked.filter((each) => each === path),
         2,
       );
+    }),
+  );
+
+  it.effect("reports a refused primary domain change and lets the person retry", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const original = testHttpDomain({ hostname: "original.example.org" });
+      const chosen = testHttpDomain({
+        id: Ids.DomainClaimId.make("dom_4rjwbb"),
+        hostname: "chosen.example.org",
+        primary: false,
+      });
+      const play = yield* opened([original, chosen]);
+      const change = `PATCH ${unitPath(`/domains/${chosen.id}`)}`;
+      const row = HtmlLocator.role("row", { name: /chosen\.example\.org/u });
+      const primary = words("Primary").pipe(Locator.inside(row));
+      const choose = play
+        .click(button("Actions for chosen.example.org"))
+        .pipe(Effect.andThen(play.click(menuitem("Make primary"))), Effect.andThen(pass(100)));
+      yield* node.answer(change, replyJson(staleRevision, 409));
+      yield* choose;
+      yield* play.expect(toast(/This resource changed since you loaded it\./u)).toHaveCount(1);
+      yield* play.expect(primary).toBeAbsent();
+
+      const now = { ...chosen, primary: true };
+      yield* node.answer(change, replyWith(Gateway.Domain, now));
+      yield* serveNetwork(unit, { ports: [port], domains: [{ ...original, primary: false }, now] });
+      yield* choose;
+      yield* play.expect(toast("Primary domain changed")).toHaveCount(1);
+      yield* play.expect(primary).toHaveCount(1);
+      const times = yield* timesAsked(change);
+      assert.strictEqual(times, 2);
     }),
   );
 });

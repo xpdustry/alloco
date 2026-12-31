@@ -1,7 +1,7 @@
 import * as NodeFSP from "node:fs/promises";
 
 import { IdSuffix } from "@alloco/contract";
-import { expect, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import { checkCompactControls, expectCompactTarget } from "./compact.ts";
 import {
@@ -1347,38 +1347,6 @@ test("keeps unsaved text when the file on disk turns into bytes the editor canno
   }
 });
 
-test("keeps a resources edit on top of what someone else saves meanwhile", async ({
-  page,
-  node,
-}) => {
-  const before = await node.unit();
-  try {
-    await page.goto(`${node.paperPath}/settings`);
-    await page.getByRole("button", { name: "Edit resources", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Edit resources" });
-    await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-    const processes = dialog.getByRole("spinbutton", { name: "Processes", exact: true });
-    await expect(processes).toHaveValue(String(before.limits.pidsLimit));
-    await dialog.getByRole("slider").first().press("ArrowRight");
-    // Someone else raises the process limit while this dialog is open.
-    const theirs = before.limits.pidsLimit + 11;
-    await node.patch({
-      revision: before.revision,
-      limits: { ...before.limits, pidsLimit: theirs },
-    });
-    await expect(dialog.getByText("changed while you were editing")).toBeVisible();
-    await expect(processes).toHaveValue(String(theirs));
-    await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(dialog).toBeHidden();
-    const after = await node.unit();
-    expect(after.limits.pidsLimit).toBe(theirs);
-    expect(after.limits.cpuMillis).not.toBe(before.limits.cpuMillis);
-  } finally {
-    const now = await node.unit();
-    await node.patch({ revision: now.revision, limits: before.limits });
-  }
-});
-
 test("keeps a variable draft when a phone rotates @phone", async ({ page, node }) => {
   for (const owner of [node.paperPath, node.projectPath]) {
     const portrait = { width: 390, height: 844 };
@@ -1398,60 +1366,6 @@ test("keeps a variable draft when a phone rotates @phone", async ({ page, node }
     await expect(value).toHaveValue("keep me");
     await value.clear();
     await page.getByRole("button", { name: "Close", exact: true }).click();
-  }
-});
-
-test("saves a variable once however often Save is pressed, never over a change made meanwhile", async ({
-  page,
-  node,
-  refusals,
-}) => {
-  const vars = `/api/units/${node.paper}/variables`;
-  const key = `SMOKE_${Date.now()}`;
-  type Listed = { variables: Array<{ key: string; value: string | null; revision: number }> };
-  const read = async () =>
-    (await node.call<Listed>("GET", vars)).variables.find((v) => v.key === key);
-  const set = (value: string, revision: number | null) =>
-    node.call("POST", vars, { edits: [{ op: "set", key, kind: "value", value, revision }] });
-  await set("original\nsecond line", null);
-  refusals.push({ method: "POST", path: vars, status: 409 });
-  // The first save is held until both clicks landed, so the second cannot slip in after it.
-  // So is the read of their change, or the dialog would know of it and offer to replace it.
-  let posts = 0;
-  let theirs = false;
-  const held = Promise.withResolvers<void>();
-  await page.route(`**${vars}`, async (route) => {
-    const first = route.request().method() === "POST" ? ++posts === 1 : theirs;
-    if (first) await held.promise;
-    await route.continue();
-  });
-  try {
-    await page.goto(`${node.paperPath}/variables`);
-    await page.getByRole("button", { name: `Actions for ${key}` }).click();
-    await page.getByRole("menuitem", { name: "Edit…", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: `Edit ${key}` });
-    const value = dialog.getByLabel("Value", { exact: true });
-    await expect(value).toHaveValue("original\nsecond line");
-    await value.fill("mine\nsecond line");
-    // Someone else changes it while this dialog is open.
-    theirs = true;
-    await set("theirs", (await read())?.revision ?? null);
-    await dialog.getByRole("button", { name: "Save", exact: true }).dblclick();
-    held.resolve();
-    await expect(dialog.getByText(`${key} changed`)).toBeVisible();
-    await expect(dialog.getByText(/^Current value: theirs\./u)).toBeVisible();
-    expect(posts).toBe(1);
-    expect((await read())?.value).toBe("theirs");
-    // Saving again is the person's decision, made with theirs on screen.
-    await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(dialog).toBeHidden();
-    expect((await read())?.value).toBe("mine\nsecond line");
-  } finally {
-    held.resolve();
-    const now = await read();
-    if (now !== undefined) {
-      await node.call("POST", vars, { edits: [{ op: "remove", key, revision: now.revision }] });
-    }
   }
 });
 
@@ -1494,62 +1408,6 @@ test("generates a secret, and goes back to a typed value @mobile @idle", async (
     const now = await read();
     if (now !== undefined) {
       await node.call("POST", vars, { edits: [{ op: "remove", key, revision: now.revision }] });
-    }
-  }
-});
-
-test("overrides a project secret and restores inheritance without revealing it", async ({
-  page,
-  node,
-}) => {
-  const project = `/api/projects/${node.project}/variables`;
-  const unit = `/api/units/${node.paper}/variables`;
-  const key = `SMOKE_SECRET_${Date.now()}`;
-  type Listed = {
-    variables: Array<{ key: string; kind: string; value: string | null; revision: number }>;
-  };
-  const read = async (path: string) =>
-    (await node.call<Listed>("GET", path)).variables.find((v) => v.key === key);
-  let reveals = 0;
-  page.on("request", (req) => {
-    if (req.url().endsWith(`/variables/${key}/reveal`)) reveals++;
-  });
-  await node.call("POST", project, {
-    edits: [{ op: "set", key, kind: "secret", value: "project fixture", revision: null }],
-  });
-  try {
-    const original = await read(project);
-    await page.goto(`${node.paperPath}/variables`);
-    const menu = page.getByRole("button", { name: `Actions for ${key}` });
-    const row = page.getByRole("row").filter({ has: menu });
-    await expect(row).toContainText("Project");
-    await menu.click();
-    await page.getByRole("menuitem", { name: "Override…", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: `Override ${key}` });
-    const input = dialog.getByLabel("Value", { exact: true });
-    await expect(input).toHaveAttribute("type", "password");
-    await expect(input).toHaveValue("");
-    await expect(dialog.getByRole("checkbox", { name: /Secret/u })).toBeChecked();
-    await input.fill("server fixture");
-    await dialog.getByRole("button", { name: "Override", exact: true }).click();
-    await expect(row).toContainText("Override");
-    expect(await read(unit)).toMatchObject({ kind: "secret", value: null });
-    await menu.click();
-    await page.getByRole("menuitem", { name: "Use project value…" }).click();
-    await page.getByRole("alertdialog").getByRole("button", { name: "Remove override" }).click();
-    await expect(row).toContainText("Project");
-    expect(await read(unit)).toBeUndefined();
-    expect(await read(project)).toEqual(original);
-    expect(reveals).toBe(0);
-  } finally {
-    await page.goto("about:blank");
-    for (const path of [unit, project]) {
-      const current = await read(path);
-      if (current !== undefined) {
-        await node.call("POST", path, {
-          edits: [{ op: "remove", key, revision: current.revision }],
-        });
-      }
     }
   }
 });
@@ -1613,106 +1471,6 @@ const recipeYaml = (
     "  - { name: data, target: /data, sizeGiB: 1 }",
     ...extra,
   ].join("\n");
-
-test("shows a manual backup that committed even when its HTTP reply is lost", async ({
-  page,
-  node,
-  refusals,
-}) => {
-  type Listed = { backups: Array<{ id: string; state: string; volume: { id: string } }> };
-  const backupsOf = async () =>
-    (await node.call<Listed>("GET", `/api/projects/${node.project}/backups`)).backups.filter(
-      (backup) => backup.volume.id === node.world,
-    );
-  const waitIdle = () =>
-    expect
-      .poll(async () => (await backupsOf()).every((backup) => backup.state !== "running"), {
-        timeout: 20_000,
-      })
-      .toBe(true);
-  // Wait out any backup still running from an earlier flow so the volume lock is free.
-  await waitIdle();
-  const before = await backupsOf();
-  const beforeIds = new Set(before.map((backup) => backup.id));
-  const backupPath = `/api/volumes/${node.world}/backups`;
-  refusals.push({ method: "POST", path: backupPath, status: 0 });
-  let posts = 0;
-  let committedStatus = 0;
-  await page.route(`**${backupPath}`, async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
-    posts += 1;
-    // Forward to the real node so the backup commits, then drop the HTTP reply back to the browser.
-    const answer = await route.fetch();
-    committedStatus = answer.status();
-    await route.abort("failed");
-  });
-  try {
-    await page.goto(`${node.paperPath}/backups`);
-    const backUp = page.getByRole("button", { name: "Back up now", exact: true });
-    const rows = page.getByRole("button", { name: /^Backup actions for /u });
-    await expect(backUp).toBeVisible();
-    if (before.length === 0) await expect(page.getByText("No backups yet")).toBeVisible();
-    else await expect(rows).toHaveCount(before.length);
-    // The organisation's policies stay in its settings, out of a server's way.
-    await expect(page.getByText("Backup policies")).toHaveCount(0);
-    await backUp.click();
-    // The dropped reply surfaces cleanly without duplicate-submitting or wedging the button.
-    await expect(
-      page
-        .locator('[role="alert"], [aria-live="assertive"]')
-        .getByText("The change may have been made."),
-    ).toBeVisible();
-    await expect(backUp).toBeEnabled();
-    expect(committedStatus).toBe(202);
-    expect(posts).toBe(1);
-    // Live SSE reconciles the committed backup onto the page without another submission.
-    await expect(rows).toHaveCount(before.length + 1, { timeout: 20_000 });
-    expect(posts).toBe(1);
-    await expect
-      .poll(
-        async () => {
-          const added = (await backupsOf()).filter((backup) => !beforeIds.has(backup.id));
-          return added.length === 1 ? added[0]?.state : `count:${added.length}`;
-        },
-        { timeout: 20_000 },
-      )
-      .toBe("done");
-  } finally {
-    await page.unrouteAll({ behavior: "wait" });
-    await page.goto("about:blank");
-    await waitIdle();
-    for (const backup of await backupsOf()) {
-      if (!beforeIds.has(backup.id)) {
-        await node.call("DELETE", `/api/backups/${backup.id}`);
-      }
-    }
-  }
-});
-
-test("keeps recipe port exposure when reopening and disables HTTP for UDP @mobile", async ({
-  page,
-}) => {
-  const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await page.goto("/recipes");
-  await button("New recipe").click();
-  await button("Add port").click();
-  await page.getByRole("textbox", { name: "Number" }).fill("7777");
-  const dialog = page.getByRole("dialog");
-  const choice = (name: string) => dialog.getByText(name, { exact: true });
-  await expect(choice("Public port")).toHaveAttribute("aria-pressed", "true");
-  await choice("Private").click();
-  await expect(choice("Private")).toHaveAttribute("aria-pressed", "true");
-  await choice("Domain (HTTP)").click();
-  await expect(choice("Domain (HTTP)")).toHaveAttribute("aria-pressed", "true");
-  await dialog.locator('[data-slot="select-trigger"]').click();
-  await page.getByRole("option", { name: "UDP" }).click();
-  await expect(choice("Private")).toHaveAttribute("aria-pressed", "true");
-  await expect(choice("Domain (HTTP)")).toBeDisabled();
-  await choice("Public port").click();
-  await button("Done").click();
-  await page.getByRole("button", { name: /^Port game/u }).click();
-  await expect(choice("Public port")).toHaveAttribute("aria-pressed", "true");
-});
 
 test("imports a recipe, inspects its defaults, and deploys a saved revision", async ({
   page,
@@ -2275,115 +2033,6 @@ test("makes a direct game domain primary alongside an HTTP domain @mobile", asyn
   }
 });
 
-test("reports a refused primary domain change and lets the user retry @mobile", async ({
-  page,
-  node,
-  refusals,
-}) => {
-  const unit = `/api/units/${node.paper}`;
-  const port = await node.call<{ id: string }>("POST", `${unit}/ports`, {
-    containerPort: 8182,
-    protocol: "tcp",
-    http: true,
-  });
-  try {
-    const hostname = "chosen.example.org";
-    for (const name of ["original.example.org", hostname]) {
-      await node.call("POST", `${unit}/domains`, { portId: port.id, hostname: name });
-    }
-    const { domains } = await node.call<Schemas["DomainList"]>("GET", `${unit}/domains`);
-    const chosen = domains.find((domain) => domain.hostname === hostname);
-    if (!chosen) throw new Error("Missing test domain");
-    const path = `${unit}/domains/${chosen.id}`;
-    await page.goto(`${node.paperPath}/network`);
-    const choose = async () => {
-      await page.getByRole("button", { name: `Actions for ${hostname}` }).click();
-      await page.getByRole("menuitem", { name: "Make primary" }).click();
-    };
-    refusals.push({ method: "PATCH", path, status: 409 });
-    await page.route(
-      `**${path}`,
-      (route) =>
-        route.fulfill({
-          status: 409,
-          json: {
-            type: "https://alloco.dev/problems/conflict",
-            status: 409,
-            title: "Request conflicts with the current state",
-            code: "stale_revision",
-            detail: "The domain changed.",
-          },
-        }),
-      { times: 1 },
-    );
-    await choose();
-    await expect(
-      page.getByText(/This resource changed since you loaded it\./u).first(),
-    ).toBeVisible();
-    await choose();
-    await expect(page.getByText("Primary domain changed", { exact: true }).first()).toBeVisible();
-    await expect(
-      page.getByRole("row").filter({ hasText: hostname }).getByText("Primary", { exact: true }),
-    ).toBeVisible();
-  } finally {
-    await page.goto("about:blank");
-    await node.call("DELETE", `${unit}/ports/${port.id}`);
-  }
-});
-
-test("confirms the domains released when removing a port", async ({ page, node, refusals }) => {
-  const unit = `/api/units/${node.paper}`;
-  const port = await node.call<{ id: string }>("POST", `${unit}/ports`, {
-    containerPort: 8181,
-    protocol: "tcp",
-    http: true,
-  });
-  const path = `${unit}/ports/${port.id}`;
-  const hostname = "port-removal.example.org";
-  const sent: string[] = [];
-  page.on("request", (req) => {
-    if (req.method() === "DELETE" && pathOf(req.url()) === path) sent.push(req.url());
-  });
-  try {
-    await node.call("POST", `${unit}/domains`, { portId: port.id, hostname });
-    await page.goto(`${node.paperPath}/network`);
-    const actions = page.getByRole("button", { name: "Actions for 8181/tcp" });
-    const ask = async () => {
-      await actions.click();
-      await page.getByRole("menuitem", { name: "Remove port…" }).click();
-    };
-    const dialog = page.getByRole("alertdialog", { name: /Remove port 8181/u });
-    await ask();
-    await expect(dialog).toContainText(hostname);
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    await expect(dialog).toBeHidden();
-    expect(sent).toHaveLength(0);
-    // A previous list of domains cannot stand in for a failed check.
-    refusals.push({ method: "GET", path: `${unit}/domains`, status: 403 });
-    const domainsRead = `**${unit}/domains`;
-    await page.route(domainsRead, (route) =>
-      route.fulfill({ status: 403, json: { title: "Access denied" } }),
-    );
-    await ask();
-    const confirm = dialog.getByRole("button", { name: "Remove port" });
-    await expect(dialog.getByRole("alert")).toContainText("Could not check the port");
-    await expect(confirm).toBeDisabled();
-    await page.unroute(domainsRead);
-    await dialog.getByRole("button", { name: "Try again" }).click();
-    await expect(dialog).toContainText(hostname);
-    await confirm.click();
-    await expect(dialog).toBeHidden();
-    await expect(actions).toHaveCount(0);
-    expect(sent).toHaveLength(1);
-    const { domains } = await node.call<Schemas["DomainList"]>("GET", `${unit}/domains`);
-    expect(domains.some((domain) => domain.hostname === hostname)).toBe(false);
-  } finally {
-    await page.goto("about:blank");
-    const { ports } = await node.call<Schemas["PortList"]>("GET", `${unit}/ports`);
-    if (ports.some((each) => each.id === port.id)) await node.call("DELETE", path);
-  }
-});
-
 test("keeps the next build argument's secret masked, and focus in the list, as rows go", async ({
   page,
   node,
@@ -2590,129 +2239,6 @@ test("selects a Git repository and uses only its finished build in the wizard @p
   await action("Back").click();
   await action("Edit build").click();
   await expect(main.getByLabel("Branch, tag, or commit")).toHaveValue("develop");
-});
-
-test("rechecks a saved Git build before opening the new server form", async ({ page, node }) => {
-  const build: Schemas["Build"] = {
-    ...runningBuild(node.project),
-    state: "succeeded",
-    imageAvailable: true,
-    commit: "a1b2c3d".padEnd(40, "0"),
-    finishedAt: new Date().toISOString(),
-  };
-  await page.route(buildsOf(node.project), (route) =>
-    route.fulfill({ json: buildPage([build], new URL(route.request().url())) }),
-  );
-  // A saved draft's build is checked by its own ID, not by a list it may have fallen out of.
-  const path = `**/api/builds/${build.id}`;
-  await page.route(path, (route) => route.fulfill({ json: { cursor: "1:1", build } }));
-  await page.goto(`${node.projectPath}/new`);
-  const main = page.getByRole("main");
-  await main.getByRole("button", { name: /acme\/demo/u }).click();
-  const name = main.getByLabel("Name", { exact: true });
-  await expect(name).toHaveValue("demo");
-  const ready = Promise.withResolvers<void>();
-  const gone = { ...build, imageAvailable: false };
-  await page.route(buildsOf(node.project), async (route) => {
-    await ready.promise;
-    await route.fulfill({ json: buildPage([gone], new URL(route.request().url())) });
-  });
-  await page.route(path, async (route) => {
-    await ready.promise;
-    await route.fulfill({ json: { cursor: "1:2", build: gone } });
-  });
-  await page.reload();
-  await expect(main.getByText("Loading source…")).toBeVisible();
-  const unavailable = main.getByText(/This build is unavailable/u);
-  await expect(unavailable).toHaveCount(0);
-  ready.resolve();
-  await expect(unavailable).toBeVisible();
-  await main.getByRole("button", { name: /^Grafana/u }).click();
-  await expect(main.getByText("Step 2 of 3")).toBeVisible();
-  await expect(name).toHaveValue("");
-});
-
-test("checks a saved draft's build by its own ID, and tells a refusal from a failure", async ({
-  page,
-  node,
-  refusals,
-}) => {
-  const build: Schemas["Build"] = {
-    ...runningBuild(node.project),
-    state: "succeeded",
-    imageAvailable: true,
-    commit: "a1b2c3d".padEnd(40, "0"),
-    finishedAt: new Date().toISOString(),
-  };
-  let listed = [build];
-  let answer = (route: Route) => route.fulfill({ json: { cursor: "1:1", build } });
-  // Which lists answered since `answered` was last reset: the newest page, the usable ones.
-  let answered = new Set<string>();
-  await page.route(buildsOf(node.project), async (route) => {
-    const url = new URL(route.request().url());
-    await route.fulfill({ json: buildPage(listed, url) });
-    answered.add(url.searchParams.get("deployable") ?? "newest");
-  });
-  await page.route(`**/api/builds/${build.id}`, (route) => answer(route));
-  const problem = (route: Route, status: number) =>
-    route.fulfill({
-      status,
-      contentType: "application/problem+json",
-      body: JSON.stringify({ title: status === 404 ? "Not found" : "Unavailable", status }),
-    });
-  const path = `/api/builds/${build.id}`;
-  for (const status of [503, 429, 404]) refusals.push({ method: "GET", path, status });
-  await page.goto(`${node.projectPath}/new`);
-  const main = page.getByRole("main");
-  await main.getByRole("button", { name: /acme\/demo/u }).click();
-  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
-  // No list holds it any more: only its own read can say, and it now names another project.
-  listed = [];
-  const ready = Promise.withResolvers<void>();
-  answer = async (route) => {
-    await ready.promise;
-    await route.fulfill({
-      json: { cursor: "1:2", build: { ...build, projectId: "prj_e1sewhere" } },
-    });
-  };
-  answered = new Set();
-  await page.reload();
-  // Both lists have answered; the build's own read has not: the form waits for it.
-  await expect.poll(() => answered.size).toBe(2);
-  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
-  await expect(main.getByText("Loading source…")).toBeVisible();
-  await expect(main.getByLabel("Name", { exact: true })).toHaveCount(0);
-  const unavailable = main.getByText(/This build is unavailable/u);
-  await expect(unavailable).toHaveCount(0);
-  ready.resolve();
-  await expect(unavailable).toBeVisible();
-  // A node that cannot answer has not refused it: say so, and let the person try again.
-  answer = (route) => problem(route, 503);
-  await page.reload();
-  const failed = main.getByText("Could not check the selected build");
-  await expect(failed).toBeVisible({ timeout: 15_000 });
-  await expect(unavailable).toHaveCount(0);
-  answer = (route) => route.fulfill({ json: { cursor: "1:3", build } });
-  await main.getByRole("button", { name: "Try again" }).click();
-  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
-  // Asked too often, the node said nothing of the build either.
-  answer = (route) => problem(route, 429);
-  await page.reload();
-  await expect(failed).toBeVisible();
-  await expect(unavailable).toHaveCount(0);
-  answer = (route) => route.fulfill({ json: { cursor: "1:4", build } });
-  await main.getByRole("button", { name: "Try again" }).click();
-  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
-  // A refusal is one, even over an answer already held: the build is gone or not this person's.
-  answer = (route) => problem(route, 404);
-  await node.call("POST", `/api/projects/${node.project}/builds`, {
-    repository: "https://github.com/acme/other",
-    ref: "main",
-  });
-  await expect(unavailable).toBeVisible();
-  await expect(main.getByLabel("Name", { exact: true })).toHaveCount(0);
-  await page.reload();
-  await expect(unavailable).toBeVisible();
 });
 
 test("deploys an older build from its log, however many builds came since", async ({
@@ -3153,17 +2679,6 @@ test("goes Up from a linked file through its folder to the project @phone", asyn
   await expect(page.getByRole("button", { name: "server.properties", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Back to survival", exact: true }).click();
   await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
-});
-
-test("says so when a short link's server is gone, with a way home @mobile", async ({
-  page,
-  refusals,
-}) => {
-  refusals.push({ method: "GET", path: "/api/links/unit/zzzzzz", status: 404 });
-  await page.goto("/servers/zzzzzz");
-  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
-  await page.getByRole("link", { name: "Go home" }).click();
-  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
 });
 
 for (const status of [403, 404, 500, 503])

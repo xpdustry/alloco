@@ -18,6 +18,7 @@ import {
   testDirectDomain,
   testPort,
   textbox,
+  timesAsked,
   toast,
   unitPath,
   words,
@@ -132,6 +133,49 @@ layer(PanelTest, { buildPerTest: true })("UnitPortsPanel", (it) => {
       const asked = yield* node.asked;
       assert.include(asked, `DELETE ${unitPath(`/ports/${port.id}`)}`);
       yield* play.expect(discard).toBeAbsent();
+    }),
+  );
+
+  it.effect("removes no port before it knows which domains go away", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const port = testPort({ http: true });
+      const removal = `DELETE ${unitPath(`/ports/${port.id}`)}`;
+      const network = { ports: [port], domains: [testDirectDomain({ portId: port.id })] };
+      yield* serveNetwork(stopped, network);
+      yield* node.answer(removal, Effect.succeed({ status: 204, body: "" }));
+      const play = yield* opened(stopped);
+      const ask = play
+        .click(button("Actions for 80/tcp"))
+        .pipe(Effect.andThen(play.click(menuitem("Remove port…"))), Effect.andThen(pass(100)));
+      yield* ask;
+      yield* play.expect(discard).toHaveText(/play\.example\.org/u);
+      yield* play.click(button("Cancel"));
+      yield* pass(100);
+      yield* play.expect(discard).toBeAbsent();
+
+      // A previous list of domains cannot stand in for a failed check.
+      yield* node.answer(
+        `GET ${unitPath("/domains")}`,
+        Effect.succeed(refusal(403, "Access denied")),
+      );
+      yield* ask;
+      yield* play
+        .expect(HtmlLocator.role("alert").pipe(Locator.inside(discard)))
+        .toHaveText(/port and its domains/u);
+      yield* play.expect(button("Remove port")).toBeDisabled();
+      const early = yield* timesAsked(removal);
+      assert.strictEqual(early, 0);
+
+      yield* serveNetwork(stopped, network);
+      yield* play.click(button("Try again").pipe(Locator.inside(discard)));
+      yield* pass(100);
+      yield* play.expect(discard).toHaveText(/play\.example\.org/u);
+      yield* play.click(button("Remove port"));
+      yield* pass(100);
+      yield* play.expect(discard).toBeAbsent();
+      const times = yield* timesAsked(removal);
+      assert.strictEqual(times, 1);
     }),
   );
 });

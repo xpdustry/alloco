@@ -1,5 +1,5 @@
 import { Catalog } from "@alloco/contract";
-import { layer } from "@effect/vitest";
+import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 
@@ -12,6 +12,7 @@ import {
   dialog,
   replyJson,
   replyWith,
+  sentWith,
   serveUnit,
   stageOf,
   staleRevision,
@@ -104,6 +105,41 @@ layer(PanelTest, { buildPerTest: true })("UnitSettingsPanel", (it) => {
       yield* outlastRetries;
       yield* play.expect(words("Could not refresh this server")).toHaveCount(1);
       yield* play.expect(button("Edit resources")).toBeEnabled();
+    }),
+  );
+
+  it.effect("keeps a resources edit on top of what someone else saves meanwhile", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const play = yield* editingLimits;
+      yield* play.type(cpu, "1.5");
+      const theirs = { ...unit.limits, pidsLimit: unit.limits.pidsLimit + 11 };
+      yield* serveUnit({ ...unit, revision: unit.revision + 1, limits: theirs });
+      yield* node.changedOnNode("unit");
+      yield* pass(60, "50 millis");
+      yield* play.expect(words("survival changed while you were editing")).toHaveCount(1);
+      yield* play
+        .expect(HtmlLocator.role("spinbutton", { name: "Processes" }))
+        .toHaveValue(`${theirs.pidsLimit}`);
+      yield* play.expect(cpu).toHaveValue("1.5");
+
+      const save = `PATCH ${unitPath()}`;
+      yield* node.answer(
+        save,
+        replyWith(Catalog.UnitChange, {
+          unit: { ...unit, revision: unit.revision + 2 },
+          operationId: null,
+        }),
+      );
+      yield* play.click(button("Save"));
+      yield* pass(100);
+      yield* play.expect(cpu).toBeAbsent();
+      const sent = yield* sentWith(save);
+      assert.lengthOf(sent, 1);
+      assert.deepInclude(sent[0], {
+        revision: unit.revision + 1,
+        limits: { ...theirs, cpuMillis: 1500 },
+      });
     }),
   );
 });
