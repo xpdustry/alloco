@@ -24,6 +24,8 @@ const DEPTH = 6;
 /** What the export adds to each span and value. */
 const SPAN_BYTES = 100;
 const VALUE_BYTES = 8;
+/** What a span counts for while it is open: about the average of those that ended. */
+const OPEN_BYTES = 300;
 
 /** Marks the link from a span back to the parent it would have joined. */
 export const SPLIT_LINK = "alloco.trace.split_from";
@@ -70,14 +72,15 @@ interface Split {
 const budgeted = (inner: Tracer.Tracer, onSplit: (split: Split) => void) => {
   const traces = new WeakMap<Tracer.AnySpan, Trace>();
 
-  /** Adds the size of `span` to `trace` once it ends, with all its attributes. */
+  /** Counts `span` in `trace` now, and its actual size once it ends with all its attributes. */
   const counted = (span: Tracer.Span, trace: Trace = { bytes: 0 }) => {
     // What is not sampled is not exported.
     if (!span.sampled) return span;
     traces.set(span, trace);
+    trace.bytes += OPEN_BYTES;
     const end = span.end.bind(span);
     span.end = (endTime, exit) => {
-      if (span.status._tag === "Started") trace.bytes += weigh(span, exit);
+      if (span.status._tag === "Started") trace.bytes += weigh(span, exit) - OPEN_BYTES;
       end(endTime, exit);
     };
     return span;

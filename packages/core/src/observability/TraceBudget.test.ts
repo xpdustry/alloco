@@ -40,6 +40,10 @@ it.effect("splits a trace that grows too large, with links and a report", () => 
       Effect.exit,
     );
     yield* Effect.andThen(failing, child()).pipe(Effect.withSpan("failing"));
+    const open = Effect.yieldNow.pipe(Effect.withSpan("child"));
+    yield* Effect.replicateEffect(open, 7000, { concurrency: "unbounded", discard: true }).pipe(
+      Effect.withSpan("open"),
+    );
 
     const splitFrom = (name: string) => {
       const parent = spans.find((span) => span.name === name);
@@ -52,6 +56,8 @@ it.effect("splits a trace that grows too large, with links and a report", () => 
       return own.length;
     };
     assert.deepStrictEqual(["large", "failing"].map(splitFrom), [1, 1]);
+    const apart = splitFrom("open");
+    assert.isAbove(apart, 0);
 
     yield* child().pipe(Effect.withSpan("pass"), Spans.apart, Effect.withSpan("loop"));
     const [loop, pass, inPass] = spans.slice(-3);
@@ -66,6 +72,7 @@ it.effect("splits a trace that grows too large, with links and a report", () => 
     assert.sameDeepMembers(logged, [
       [["trace.split"], { parent: "large", child: "child", spans: 1 }],
       [["trace.split"], { parent: "failing", child: "child", spans: 1 }],
+      [["trace.split"], { parent: "open", child: "child", spans: apart }],
     ]);
     const metrics = yield* Metric.snapshot;
     const counted = Arr.filter(metrics, ({ id }) => id === "alloco_traces_split_total");
