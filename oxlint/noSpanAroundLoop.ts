@@ -84,7 +84,7 @@ const spanAround = (loop: Loop): ESTree.Node | undefined => {
  *
  * Only a span written right around the loop is seen. An untraced loop awaited from inside a span
  * written elsewhere, a loop on a condition that never turns false, and a function that calls
- * itself are not: the trace budget cuts those traces, and the test suite's detector fails on them.
+ * itself are not: the trace budget cuts those traces.
  */
 export const noSpanAroundLoop = defineRule({
   meta: {

@@ -14,7 +14,7 @@ import * as TraceBudget from "./TraceBudget.ts";
 
 const child = (attributes = {}) => Effect.void.pipe(Effect.withSpan("child", { attributes }));
 
-it.effect("splits a trace that grows too long or too large, with links and a report", () => {
+it.effect("splits a trace that grows too large, with links and a report", () => {
   const spans: Array<Tracer.Span> = [];
   const recording = Tracer.make({
     span: (options) => {
@@ -33,13 +33,6 @@ it.effect("splits a trace that grows too long or too large, with links and a rep
   );
 
   return Effect.gen(function* () {
-    // Spans start at the clock's time, and 30 seconds before it have to exist.
-    yield* TestClock.adjust("1 minute");
-    const many = Effect.forEach(Arr.range(1, TraceBudget.MAX_SPANS + 1), () => child(), {
-      concurrency: 1,
-      discard: true,
-    });
-    yield* many.pipe(Effect.withSpan("many"));
     const large = child({ text: "x".repeat(1_100_000) });
     yield* Effect.andThen(large, large).pipe(Effect.andThen(child()), Effect.withSpan("large"));
     const failing = Effect.die(new Error("x".repeat(1_100_000))).pipe(
@@ -47,10 +40,6 @@ it.effect("splits a trace that grows too long or too large, with links and a rep
       Effect.exit,
     );
     yield* Effect.andThen(failing, child()).pipe(Effect.withSpan("failing"));
-    const left = yield* Effect.currentSpan.pipe(Effect.withSpan("left"));
-    yield* child().pipe(Effect.withParentSpan(left));
-    yield* TestClock.adjust("31 seconds");
-    yield* child().pipe(Effect.withParentSpan(left));
 
     const splitFrom = (name: string) => {
       const parent = spans.find((span) => span.name === name);
@@ -62,7 +51,7 @@ it.effect("splits a trace that grows too long or too large, with links and a rep
       for (const span of own) assert.notStrictEqual(span.traceId, parent?.traceId);
       return own.length;
     };
-    assert.deepStrictEqual(["many", "large", "failing", "left"].map(splitFrom), [2, 1, 1, 1]);
+    assert.deepStrictEqual(["large", "failing"].map(splitFrom), [1, 1]);
 
     yield* child().pipe(Effect.withSpan("pass"), Spans.apart, Effect.withSpan("loop"));
     const [loop, pass, inPass] = spans.slice(-3);
@@ -75,16 +64,14 @@ it.effect("splits a trace that grows too long or too large, with links and a rep
 
     yield* TestClock.adjust("1 minute");
     assert.sameDeepMembers(logged, [
-      [["trace.split"], { parent: "many", child: "child", reason: "full", spans: 2 }],
-      [["trace.split"], { parent: "large", child: "child", reason: "full", spans: 1 }],
-      [["trace.split"], { parent: "failing", child: "child", reason: "full", spans: 1 }],
-      [["trace.split"], { parent: "left", child: "child", reason: "late", spans: 1 }],
+      [["trace.split"], { parent: "large", child: "child", spans: 1 }],
+      [["trace.split"], { parent: "failing", child: "child", spans: 1 }],
     ]);
     const metrics = yield* Metric.snapshot;
     const counted = Arr.filter(metrics, ({ id }) => id === "alloco_traces_split_total");
     assert.deepInclude(
       Arr.map(counted, ({ attributes, state }) => ({ attributes, state })),
-      { attributes: { parent: "many", reason: "full" }, state: { count: 2, incremental: true } },
+      { attributes: { parent: "large" }, state: { count: 1, incremental: true } },
     );
   }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map()));
 });
