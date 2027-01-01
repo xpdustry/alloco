@@ -69,7 +69,7 @@
     "ox-mutator": "github:xpdustry/ox-mutator#b4993fc04cf7d02d7ab4fe437a97c23468e64b15",
     "oxfmt": "0.85.0",
     "oxlint": "1.100.0",
-    "tsrs": "7.1.0",
+    "tsrs": "7.1.1",
     "vite": "catalog:",
     "vitest": "catalog:"
   },
