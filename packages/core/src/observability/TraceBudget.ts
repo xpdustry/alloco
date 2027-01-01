@@ -1,7 +1,7 @@
 /**
  * Keeps each trace within what a tracing backend accepts: Tempo refuses one of 5 MB, and all that
- * joins it later. A span that would join a trace that is full, or whose work ended long ago,
- * starts its own, linked to the parent it leaves.
+ * joins it later. A span that would join a trace that is full starts its own, linked to the parent
+ * it leaves.
  */
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
@@ -16,17 +16,16 @@ import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
 import * as Spans from "#fibers/Spans.ts";
 
-export const MAX_SPANS = 1000;
 /** Well below 5 MB, as `sizeOf` only estimates. */
 const MAX_BYTES = 2_000_000;
-/** How long after its parent ended a span may still join the trace. */
-const LATE_AFTER = Duration.toNanosUnsafe(Duration.seconds(30));
 const REPORT_EVERY = Duration.minutes(1);
 /** How deep `sizeOf` looks into a value. */
 const DEPTH = 6;
 /** What the export adds to each span and value. */
 const SPAN_BYTES = 100;
 const VALUE_BYTES = 8;
+/** What a span counts for while it is open: about the average of those that ended. */
+const OPEN_BYTES = 300;
 
 /** Marks the link from a span back to the parent it would have joined. */
 export const SPLIT_LINK = "alloco.trace.split_from";
@@ -34,8 +33,7 @@ export const SPLIT_LINK = "alloco.trace.split_from";
 const INBOUND_LINK = "alloco.trace.inbound";
 
 const splits = Metric.counter("alloco_traces_split_total", {
-  description:
-    "Spans that started their own trace because the one they would have joined had outlived them or was full",
+  description: "Spans that started their own trace because the one they would have joined was full",
   incremental: true,
 });
 
@@ -62,36 +60,27 @@ const weigh = (span: Tracer.Span, exit: Exit.Exit<unknown, unknown>) =>
     Exit.isFailure(exit) ? Cause.prettyErrors(exit.cause) : [],
   ]);
 
-/** Whether the nearest of `span` and its ancestors that ended did so long before `now`. */
-const isLate = (span: Tracer.AnySpan, now: bigint): boolean => {
-  if (span._tag === "ExternalSpan") return false;
-  if (span.status._tag === "Ended") return now - span.status.endTime > LATE_AFTER;
-  return Option.exists(span.parent, (parent) => isLate(parent, now));
-};
-
 interface Trace {
-  spans: number;
   bytes: number;
 }
 
 interface Split {
   readonly parent: string;
   readonly child: string;
-  readonly reason: "late" | "full";
 }
 
 const budgeted = (inner: Tracer.Tracer, onSplit: (split: Split) => void) => {
   const traces = new WeakMap<Tracer.AnySpan, Trace>();
 
-  /** Counts `span` in `trace` now, and its size once it ends with all its attributes. */
-  const counted = (span: Tracer.Span, trace: Trace = { spans: 0, bytes: 0 }) => {
+  /** Counts `span` in `trace` now, and its actual size once it ends with all its attributes. */
+  const counted = (span: Tracer.Span, trace: Trace = { bytes: 0 }) => {
     // What is not sampled is not exported.
     if (!span.sampled) return span;
     traces.set(span, trace);
-    trace.spans += 1;
+    trace.bytes += OPEN_BYTES;
     const end = span.end.bind(span);
     span.end = (endTime, exit) => {
-      if (span.status._tag === "Started") trace.bytes += weigh(span, exit);
+      if (span.status._tag === "Started") trace.bytes += weigh(span, exit) - OPEN_BYTES;
       end(endTime, exit);
     };
     return span;
@@ -116,16 +105,14 @@ const budgeted = (inner: Tracer.Tracer, onSplit: (split: Split) => void) => {
       // A client could send all its requests with one trace context.
       if (parent._tag === "ExternalSpan") return apart(INBOUND_LINK);
       const trace = traces.get(parent);
-      const isFull = trace !== undefined && (trace.spans >= MAX_SPANS || trace.bytes >= MAX_BYTES);
-      const isOver = isLate(parent, asked.startTime);
-      if (!isFull && !isOver) return counted(inner.span(asked), trace);
-      onSplit({ parent: parent.name, child: asked.name, reason: isOver ? "late" : "full" });
+      if (trace === undefined || trace.bytes < MAX_BYTES) return counted(inner.span(asked), trace);
+      onSplit({ parent: parent.name, child: asked.name });
       return apart(SPLIT_LINK);
     },
   });
 };
 
-/** Applies the budget to the current tracer, and reports each kind of split once a minute. */
+/** Applies the budget to the current tracer, and reports the splits once a minute. */
 export const layer = Layer.effect(
   Tracer.Tracer,
   Effect.gen(function* () {
@@ -143,10 +130,7 @@ export const layer = Layer.effect(
         ({ spans, ...split }) =>
           Effect.andThen(
             Effect.logWarning("trace.split").pipe(Effect.annotateLogs({ ...split, spans })),
-            Metric.update(
-              Metric.withAttributes(splits, { parent: split.parent, reason: split.reason }),
-              spans,
-            ),
+            Metric.update(Metric.withAttributes(splits, { parent: split.parent }), spans),
           ),
         { concurrency: 1, discard: true },
       );

@@ -125,8 +125,8 @@ describe("Telemetry", () => {
           });
           yield* Effect.void.pipe(Effect.withSpan("Telemetry.probe"));
           yield* Effect.void.pipe(
-            Effect.withSpan("Telemetry.tick"),
-            Effect.replicateEffect(TraceBudget.MAX_SPANS, { concurrency: 1, discard: true }),
+            Effect.withSpan("Telemetry.tick", { attributes: { text: "x".repeat(1_100_000) } }),
+            Effect.replicateEffect(3, { concurrency: 1, discard: true }),
             Effect.withSpan("Telemetry.loop"),
           );
           const redactedNames = yield* UrlParams.CurrentRedactedNames;

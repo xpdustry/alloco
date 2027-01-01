@@ -12,6 +12,7 @@ import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -46,6 +47,22 @@ const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(Events.Event));
 
 const allows = (viewer: Viewer, check: Access.Check) =>
   Effect.map(viewer.decide(check), ({ status }) => status === "allow");
+
+/** `viewer`, who asks each check once: in one snapshot, its answer stays the same. */
+const remembering = (viewer: Viewer): Viewer => {
+  const decided = MutableHashMap.empty<Access.Check, Access.CapabilityDecision>();
+  return {
+    ...viewer,
+    decide: (check) =>
+      Option.match(MutableHashMap.get(decided, check), {
+        onSome: Effect.succeed,
+        onNone: () =>
+          Effect.tap(viewer.decide(check), (decision) =>
+            Effect.sync(() => MutableHashMap.set(decided, check, decision)),
+          ),
+      }),
+  };
+};
 
 /** Reading a server, project or organisation itself. */
 const reading = (scope: Access.TenantScope): Access.Check => {
@@ -242,7 +259,8 @@ export const layer = HttpRouter.use(
       authorizer
         .read(
           principal,
-          Effect.fnUntraced(function* (viewer) {
+          Effect.fnUntraced(function* (loaded) {
+            const viewer = remembering(loaded);
             const measured = yield* viewer.allowedUnits(
               "power.read",
               pending.flatMap((signal) =>

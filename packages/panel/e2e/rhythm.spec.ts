@@ -435,6 +435,8 @@ test(
       }
       await page.setViewportSize({ width, height });
     };
+    // A run of another year says its year, which takes a second line.
+    await page.clock.setFixedTime("2026-01-20T10:00:00Z");
     const crashed: Schemas["UnitRun"] = {
       id: "run_01m83gn9e8ef7bz15dxksj99sv",
       startedAt: "2026-01-09T10:00:00Z",
